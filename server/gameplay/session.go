@@ -621,6 +621,7 @@ type gameplayPeerSession struct {
 	channelRegistry          *gameplaySessionRegistry
 	arenaEffectPool          *attachedEffectPool
 	acceptedActionGeneration uint64
+	fightRegistry            *gameplaySessionRegistry
 	scenarioPeerPreparation
 	scenarioPeerFixture
 	scenarioPeerReadiness
@@ -2257,6 +2258,7 @@ type gameplaySessionRegistry struct {
 	actionAdmissions         map[gameplayActionLeaseKey]struct{}
 	actionTerminals          map[gameplayActionLeaseKey]struct{}
 	diagnosticDecisions      []gameplayDiagnosticDecision
+	fightHistories           map[uint64]*recentFightHistory
 	dnaCollections           []*campaignDNACollection
 	isDNACollectionRunning   bool
 	arenaMatches             map[uint32]*arenaMatchState

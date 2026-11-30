@@ -29,6 +29,7 @@ func (e *gameplaySessionRegistry) BugContext(
 	}
 	e.mutex.RLock()
 	defer e.mutex.RUnlock()
+	result.RecentFights = e.recentFightsLocked(uint64(req.Sender.ID))
 	for _, peerSession := range e.sessions {
 		if peerSession.binding.UserID != uint64(req.Sender.ID) ||
 			(req.GameID != 0 && peerSession.binding.GameID != req.GameID) {

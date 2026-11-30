@@ -2296,6 +2296,7 @@ func (r gameplayJoinRuntime) handle(
 		transportGeneration = r.registry.lifecycle.nextGeneration()
 	}
 	nextSession := gameplayPeerSession{
+		fightRegistry: r.registry,
 		zoneMembership: zoneMembership{
 			generation: r.registry.lifecycle.nextGeneration(),
 		},

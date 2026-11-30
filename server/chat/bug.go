@@ -52,6 +52,7 @@ type BugContext struct {
 	NearbyNPCs             []BugNPC           `json:"nearby_npcs,omitempty"`
 	AttackTargetNPC        *BugNPC            `json:"attack_target_npc,omitempty"`
 	NPCCount               int                `json:"npc_count"`
+	RecentFights           []BugFight         `json:"recent_fights,omitempty"`
 
 	IsNPCSpawnCommandUsed bool              `json:"is_npc_spawn_command_used"`
 	IsGodModeEnabled      bool              `json:"is_god_mode_enabled"`

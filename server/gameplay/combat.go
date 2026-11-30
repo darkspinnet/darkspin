@@ -3006,6 +3006,9 @@ func (s *gameplayPeerSession) applyCampaignDamageTransitionWithKill(
 			s.tutorialHorde.observeDefeat(result.ObjectID)
 	}
 	defeatedNPC, isDefeatedNPCFound := s.zone.NPCs().NPC(result.ObjectID)
+	if isDefeatedNPCFound {
+		s.fightRegistry.recordFightDamageLocked(s, defeatedNPC, result, time.Now().UTC())
+	}
 	if isDefeatedNPCFound && corruptorRank(defeatedNPC.Plan.NounName) != 0 &&
 		(result.IsDefeated || result.IsCorruptorStageTwoStarted) {
 		phaseEffectRemove, marshalErr := raknet.MarshalApplication(

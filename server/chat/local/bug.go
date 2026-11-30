@@ -212,6 +212,10 @@ func addBugText(archive *zip.Writer, req chat.BugCommand) error {
 	if err != nil {
 		return fmt.Errorf("contextWrite: %w", err)
 	}
+	err = addBugFightText(w, gameplay.RecentFights)
+	if err != nil {
+		return fmt.Errorf("fightContext: %w", err)
+	}
 	if gameplay.Location.NavigationComponentID != 0 {
 		_, err = fmt.Fprintf(w, "Map area: %s; route section: %s; navigation component: %d; anchor: %s (approximate route color)\n",
 			gameplay.Location.MapAreaID, gameplay.Location.RouteSection,
