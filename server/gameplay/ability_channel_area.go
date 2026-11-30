@@ -161,9 +161,9 @@ func (e heroChannelAreaSchedule) lift() ([][]byte, error) {
 				e.definition.Radius {
 			continue
 		}
-		duration := zonenpc.CrowdControlDuration(
-			target.Plan, e.cleanupAt-e.definition.HitDelay,
-		)
+		// Modifier352 waits on the caster's channel time and fixed slam/get-up
+		// animations. Captain debuff-duration scaling cannot shorten that thread.
+		duration := e.cleanupAt - e.definition.HitDelay
 		expiresAt := e.runtime.now().Add(duration)
 		instance, err := e.runtime.modifierPool.Allocate()
 		if err != nil {
@@ -171,8 +171,15 @@ func (e heroChannelAreaSchedule) lift() ([][]byte, error) {
 			e.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("channelAreaModifier[%d]: %w", index, err)
 		}
-		reaction, isAdmitted, err := e.runtime.registry.admitLaserControlModifierLocked(
-			&peerSession, target.Plan.ObjectID, instance, sim.AbilityStatusKindStun, e.runtime.now(), expiresAt)
+		reaction, err := e.runtime.registry.prepareLaserControlReactionLocked(&peerSession, target.Plan.ObjectID)
+		if err != nil {
+			releaseErr := e.runtime.modifierPool.Release(instance)
+			e.run.ReleaseTargets(targets)
+			e.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("gravityReaction: %w", errors.Join(err, releaseErr))
+		}
+		isAdmitted, err := peerSession.zone.NPCs().AdmitGravityStormModifier(
+			target.Plan.ObjectID, instance, e.runtime.now(), expiresAt)
 		if err != nil {
 			releaseErr := e.runtime.modifierPool.Release(instance)
 			if releaseErr != nil {

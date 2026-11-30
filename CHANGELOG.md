@@ -2,6 +2,8 @@
 
 ### 2026-11-29
 
+- #225 Restore Botanical Tunnelers' separate Burrow action so distant targets are approached with the authored digging, underground movement and emergence sequence instead of ordinary pursuit.
+- #225 Give Gravity Storm its authored lift-and-slam control instead of conventional stun immunity and shortened captain durations.
 - #223 Retain live mission membership when clients close during reconnect loading so later login attempts resume instead of falling into initial mission voting.
 - #223 Let movement cancel an expired held basic-attack sequence when no attack resumes, preventing an indefinite movement lock.
 - #223 Expire unused campaign launch handoffs once gameplay starts so a later Abort request leaves the mission instead of being ignored.

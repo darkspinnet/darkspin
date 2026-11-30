@@ -36,6 +36,10 @@ func AdditionalKitProfile(nounName string) (ActionProfile, bool) {
 		profile.PassivePhysicalDamageReduction, profile.PassiveMeleeDamageReflection = 0.2, 0.5
 	case "stagnant.noun":
 		profile = SlowNovaProfile()
+	case "verdanthspecialone.noun", "verdanthspecialone_captain.noun",
+		"verdanthspecialone_2.noun", "verdanthspecialone_captain_2.noun",
+		"verdanthspecialone_3.noun", "verdanthspecialone_captain_3.noun":
+		return ActionProfileForNoun(nounName)
 	case "verdanthbosstest.noun":
 		var isFound bool
 		profile, isFound = OrcusDiseaseConeProfile("VerdanthBoss.Noun")
@@ -101,6 +105,18 @@ func (e *Session) SelectAdditionalKitAction(objectID uint32, timestamp uint64, a
 	state := actor.AdditionalKit
 	slot := 0
 	switch strings.ToLower(actor.Plan.NounName) {
+	case "verdanthspecialone.noun", "verdanthspecialone_captain.noun",
+		"verdanthspecialone_2.noun", "verdanthspecialone_captain_2.noun",
+		"verdanthspecialone_3.noun", "verdanthspecialone_captain_3.noun":
+		// Build 103 VerdanthSpecialOne.Phase tries StagnantNovaAbove,
+		// then Burrow. Burrow.IsAbleToHit requires distance greater than
+		// eight; ordinary pursuit must not replace that digging action.
+		if distance > profile.Range {
+			profile.AbilityName = "Burrow"
+			profile.Range = 55
+			profile.Cooldown = [...]time.Duration{6 * time.Second, 5 * time.Second, 4 * time.Second}[EffectiveNPCRank(actor.Plan)-1]
+			slot = 1
+		}
 	case "babymortar.noun":
 		if distance <= 10 {
 			profile = biteProfile(5.5, 5.5)

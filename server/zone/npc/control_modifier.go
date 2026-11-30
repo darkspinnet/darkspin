@@ -18,6 +18,17 @@ func (e *Session) AdmitStunModifier(objectID, instanceID uint32, at, expiresAt t
 	return isAdmitted, nil
 }
 
+// GravityStorm's build-103 modifier352 has no stun-immunity admission gate.
+// Its RaisedIntoTheAir priority owns the full lift, slam and get-up thread;
+// retain an action block without treating it as a conventional stun modifier.
+func (e *Session) AdmitGravityStormModifier(objectID, instanceID uint32, at, expiresAt time.Time) (bool, error) {
+	isAdmitted, err := e.admitControlModifier(objectID, instanceID, at, expiresAt, "gravityStorm")
+	if err != nil {
+		return false, fmt.Errorf("gravityModifier: %w", err)
+	}
+	return isAdmitted, nil
+}
+
 func (e *Session) AdmitSilenceModifier(objectID, instanceID uint32, at, expiresAt time.Time) (bool, error) {
 	isAdmitted, err := e.admitControlModifier(objectID, instanceID, at, expiresAt, "silence")
 	if err != nil {
@@ -74,7 +85,7 @@ func (e *Session) admitControlModifier(objectID, instanceID uint32, at, expiresA
 	}
 	var contributions *map[uint32]time.Time
 	switch kind {
-	case "stun":
+	case "stun", "gravityStorm":
 		contributions = &actor.status.stunModifiers
 	case "silence":
 		contributions = &actor.status.silenceModifiers
@@ -94,7 +105,7 @@ func (e *Session) admitControlModifier(objectID, instanceID uint32, at, expiresA
 		*contributions = make(map[uint32]time.Time)
 	}
 	(*contributions)[instanceID] = expiresAt
-	if kind == "stun" || kind == "silence" || kind == "banish" {
+	if kind == "stun" || kind == "gravityStorm" || kind == "silence" || kind == "banish" {
 		endDirectionalShield(&actor)
 	}
 	e.npcs[objectID] = actor

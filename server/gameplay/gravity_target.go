@@ -94,7 +94,7 @@ func (e *heroChannelAreaRun) finishInterruptedTargetsLocked() {
 			expiresAt: at.Add(gravityStormDropDuration),
 			timestamp: e.sourceTime + uint64(max(time.Duration(0), at.Sub(e.startedAt)+gravityStormDropDuration)/time.Millisecond),
 		}
-		isAdmitted, err := e.npc.AdmitStunModifier(step.objectID, instanceID, at, step.expiresAt)
+		isAdmitted, err := e.npc.AdmitGravityStormModifier(step.objectID, instanceID, at, step.expiresAt)
 		if err != nil {
 			log.Printf("RakNet gravity drop control failed target=%d: %v", step.objectID, err)
 		}
