@@ -3,7 +3,9 @@ package gameplay
 import (
 	"errors"
 	"fmt"
+	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/zone"
 	barrierraknet "github.com/darkspinnet/darkspin/server/zone/barrier/raknet103"
@@ -19,6 +21,7 @@ import (
 // Shared by movement and stationary polling; callers hold the session registry.
 func (e campaignEncounterRuntime) acceptTriggerPublicationsLocked(
 	packet raknet.Packet, peerSession *gameplayPeerSession, result campaignEncounterAdvance,
+	now time.Time,
 ) (campaignEncounterAdvance, error) {
 	for _, publication := range result.publications {
 		if zonehorde.IsTrigger(publication) && !peerSession.zone.IsHordeTriggerEnabled(publication) {
@@ -282,6 +285,13 @@ func (e campaignEncounterRuntime) acceptTriggerPublicationsLocked(
 			return result, fmt.Errorf("hordeIncoming: %w", alertErr)
 		}
 		plannedPackets = append([][]byte{alertPacket}, plannedPackets...)
+		if len(barrierPlans) > 0 {
+			advanceErr := e.advanceHordeParticipantsLocked(peerSession, now)
+			if advanceErr != nil {
+				return result, fmt.Errorf("hordeEntryAdvance: %w", advanceErr)
+			}
+			result.current = game.Vec3(peerSession.playerPosition)
+		}
 		hordeErr := peerSession.zone.AdmitFirstHorde(
 			publication, peerSession.deployedObjectID, plannedHorde,
 		)
@@ -296,4 +306,36 @@ func (e campaignEncounterRuntime) acceptTriggerPublicationsLocked(
 	}
 
 	return result, nil
+}
+
+// Trigger polling samples retained movement without consuming it. Commit that
+// elapsed travel while the fence is still open, so activating its collider
+// cannot invalidate an older movement origin behind the arriving hero.
+func (e campaignEncounterRuntime) advanceHordeParticipantsLocked(
+	caller *gameplayPeerSession, now time.Time,
+) error {
+	for sessionKey, member := range e.registry.sessions {
+		isCaller := member.binding.UserID == caller.binding.UserID &&
+			member.generation == caller.generation
+		if isCaller {
+			member = *caller
+		}
+		if member.zone != caller.zone || !isCampaignTriggerParticipant(member) ||
+			member.playerMotion == nil {
+			continue
+		}
+		err := member.advancePlayerPosition(now, raknet.Vector3{})
+		if err != nil {
+			return fmt.Errorf("hordeMemberAdvance: %w", err)
+		}
+		err = member.syncZoneHeroPose()
+		if err != nil {
+			return fmt.Errorf("hordeMemberPose: %w", err)
+		}
+		e.registry.sessions[sessionKey] = member
+		if isCaller {
+			*caller = member
+		}
+	}
+	return nil
 }

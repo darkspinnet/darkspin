@@ -2,7 +2,6 @@ package gameplay
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
@@ -22,7 +21,6 @@ type campaignFireVent struct {
 	cycle          uint64
 	completedCycle uint64
 	completedAt    time.Time
-	isDefeated     bool
 }
 
 func (e *gameplayPeerSession) pollFireVents(runtime campaignNPCActionRuntime, req raknet.Packet, now time.Time) ([][]byte, sporenet.PlayerStatDelta, error) {
@@ -47,21 +45,10 @@ func (e *gameplayPeerSession) pollFireVents(runtime campaignNPCActionRuntime, re
 				}
 			}
 			if state == nil {
-				state = &campaignFireVent{cycle: 1, isDefeated: vent.IsDefeated}
-				startAt := now
-				if strings.EqualFold(vent.Plan.NounName, "DEST_citadel_factoryvent_boss.Noun") && vent.IsDefeated {
-					// CitadelFactoryVentDeath waits a second before requesting the passive.
-					startAt = startAt.Add(time.Second)
-				}
-				state.rest(e, startAt)
+				state = &campaignFireVent{cycle: 1}
+				state.rest(e, now)
 			}
 			e.fireVents[objectID] = state
-		}
-		if vent.IsDefeated && !state.isDefeated {
-			state.isDefeated = true
-			state.completedCycle = 0
-			state.cycle++
-			state.rest(e, now.Add(time.Second))
 		}
 		if !now.Before(state.eruptionAt) {
 			state.completedCycle = state.cycle
@@ -163,9 +150,8 @@ func (e gameplayPeerSession) publishFireVentHitAfterCommit(registry *gameplaySes
 	return nil
 }
 
-// Some maps place the bare, noncombatant vent instead of its damageable prefab.
-// Keep selected scenery sources alongside live fixtures. Boss vents retain
-// their authored passive after CitadelFactoryVentDeath reopens the dead vent.
+// Vents are passive scenery. Keep selected scenery sources alongside any live
+// fixture owners without requiring health or a death transition to activate.
 func (e *gameplayPeerSession) fireVentSources() []zonenpc.Snapshot {
 	vents := make([]zonenpc.Snapshot, 0)
 	seenObjectIDs := make(map[uint32]bool)
@@ -174,8 +160,7 @@ func (e *gameplayPeerSession) fireVentSources() []zonenpc.Snapshot {
 			continue
 		}
 		seenObjectIDs[vent.Plan.ObjectID] = true
-		isBossVent := strings.EqualFold(vent.Plan.NounName, "DEST_citadel_factoryvent_boss.Noun")
-		if vent.IsPublished && (isBossVent || !vent.IsDefeated) {
+		if vent.IsPublished && !vent.IsDefeated {
 			vents = append(vents, vent)
 		}
 	}
@@ -190,11 +175,7 @@ func (e *gameplayPeerSession) fireVentSources() []zonenpc.Snapshot {
 				continue
 			}
 			fixture, isFixtureFound := e.zone.NPCs().NPC(definition.MarkerID)
-			isBossVent := strings.EqualFold(definition.NounName, "DEST_citadel_factoryvent_boss.Noun")
-			if isFixtureFound && (!fixture.IsPublished || (fixture.IsDefeated && !isBossVent)) {
-				continue
-			}
-			if !isFixtureFound && isBossVent {
+			if isFixtureFound && (!fixture.IsPublished || fixture.IsDefeated) {
 				continue
 			}
 			seenObjectIDs[definition.MarkerID] = true

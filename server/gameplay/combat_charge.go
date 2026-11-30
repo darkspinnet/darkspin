@@ -53,6 +53,7 @@ func (e campaignChargeSchedule) fail(
 
 func (e campaignChargeSchedule) restoreMovementState() ([][]byte, error) {
 	if e.plan.Profile.AbilityName != "BoomerCharge" &&
+		e.plan.Profile.AbilityName != "CryosBasicCharge" &&
 		e.plan.Profile.AbilityName != "NocturnaSpecialDriftCharge" &&
 		e.plan.Profile.AbilityName != "VerdanthBasicPicky" &&
 		e.plan.Profile.AbilityName != "ScaldronBoss_ShadowCharge" &&
@@ -157,9 +158,11 @@ func (e campaignChargeSchedule) move() ([][]byte, error) {
 	if movementProfile.AbilityName == "BoomerCharge" ||
 		movementProfile.AbilityName == "NomadSpecialOneCharge" ||
 		movementProfile.AbilityName == "VerdanthBasicPicky" ||
+		movementProfile.AbilityName == "CryosBasicCharge" ||
 		movementProfile.AbilityName == "NocturnaSpecialDriftCharge" {
 		// These charge scripts add speedIncrease to attribute 48, which native
 		// locomotion applies as a multiplier, not as flat world units/second.
+		// Build-103 chunks657/574 apply the same contract to Cryos Rush.
 		baseSpeed := enemy.Plan.NPCProfile.BaseCombatSpeed
 		if baseSpeed <= 0 {
 			baseSpeed = 3
@@ -167,6 +170,8 @@ func (e campaignChargeSchedule) move() ([][]byte, error) {
 				baseSpeed = 4
 			} else if movementProfile.AbilityName == "VerdanthBasicPicky" {
 				baseSpeed = 4.5
+			} else if movementProfile.AbilityName == "CryosBasicCharge" {
+				baseSpeed = e.plan.Profile.MovementSpeed
 			} else if movementProfile.AbilityName == "NocturnaSpecialDriftCharge" {
 				baseSpeed = 5
 			}
@@ -304,6 +309,7 @@ func (e campaignChargeSchedule) move() ([][]byte, error) {
 	}
 	if movementProfile.AbilityName == "NocturnaSpecialDriftCharge" ||
 		movementProfile.AbilityName == "NoctGhostCharge" ||
+		movementProfile.AbilityName == "CryosBasicCharge" ||
 		movementProfile.AbilityName == "BoomerCharge" {
 		movementSpeedBuff := zonenpc.EffectiveMovementSpeedBuff(enemy.Plan) +
 			movementProfile.ForcedMovementSpeed
@@ -391,6 +397,7 @@ func chargeCancelSpeed(
 	objectID uint32, enemy zonenpc.Snapshot, profile zonenpc.ActionProfile,
 ) ([][]byte, error) {
 	if profile.AbilityName == "NoctGhostCharge" ||
+		profile.AbilityName == "CryosBasicCharge" ||
 		profile.AbilityName == "NocturnaSpecialDriftCharge" || profile.AbilityName == "BoomerCharge" {
 		packets, err := npcraknet.ChargeMovementState(
 			objectID, zonenpc.EffectiveMovementSpeedBuff(enemy.Plan), profile.StealthType, false,
@@ -543,6 +550,7 @@ func (e campaignChargeSchedule) followup(timestamp uint64) ([][]byte, error) {
 	}
 	var restoredStatePackets [][]byte
 	if e.plan.Profile.AbilityName == "NocturnaSpecialDriftCharge" ||
+		e.plan.Profile.AbilityName == "CryosBasicCharge" ||
 		e.plan.Profile.AbilityName == "NoctGhostCharge" ||
 		e.plan.Profile.AbilityName == "BoomerCharge" ||
 		e.plan.Profile.AbilityName == "ScaldronBoss_ShadowCharge" ||

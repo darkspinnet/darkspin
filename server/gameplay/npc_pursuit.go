@@ -638,7 +638,8 @@ func (r campaignNPCPursuitRuntime) produceStep(
 	if isRedirectDue {
 		var redirectPackets [][]byte
 		var redirectErr error
-		if profile.AbilityName == "BoomerCharge" || profile.AbilityName == "VerdanthBasicPicky" {
+		if profile.AbilityName == "BoomerCharge" || profile.AbilityName == "VerdanthBasicPicky" ||
+			profile.AbilityName == "CryosBasicCharge" {
 			// The charge already installed its target and stopping distance.
 			// Native 5393D0/539900 reset mover progress on every complete
 			// command/reflection. Preserve that progress while following a
@@ -675,7 +676,7 @@ func (r campaignNPCPursuitRuntime) produceStep(
 		var stopPackets [][]byte
 		var stopErr error
 		switch profile.AbilityName {
-		case "NoctGhostCharge", "VerdanthBasicPicky", "Flee":
+		case "NoctGhostCharge", "VerdanthBasicPicky", "CryosBasicCharge", "Flee":
 			// These moves already run on the client. Finish with the native
 			// stop command so the accepted endpoint isn't presented as a teleport.
 			stopPacket, marshalErr := raknet.MarshalApplication(raknet.ObjectPlayerMoveMessage{

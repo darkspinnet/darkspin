@@ -2303,7 +2303,7 @@ func (r campaignEncounterRuntime) advance(
 		if err != nil {
 			return result, fmt.Errorf("moveCampaignDirector: %w", err)
 		}
-		result, err = r.acceptTriggerPublicationsLocked(packet, peerSession, result)
+		result, err = r.acceptTriggerPublicationsLocked(packet, peerSession, result, movementNow)
 		if err != nil {
 			return result, fmt.Errorf("moveTriggerAccept: %w", err)
 		}

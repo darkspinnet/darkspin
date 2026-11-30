@@ -58,9 +58,12 @@ func isCampaignNPCProjectileSampled(profile zonenpc.ActionProfile) bool {
 		return true
 	}
 	if (profile.IsHomingProjectile() && profile.AbilityName != "CitadelSpecificFour_Bolt" &&
+		profile.AbilityName != "CitadelSpecialTwo_HomingStun" &&
 		profile.AbilityName != "NocturnaSpecialHomer") || profile.IsProjectilePiercing || profile.AbilityName == "Puller" {
 		return false
 	}
+	// Suppression missiles use the existing StalkerShock contact operation;
+	// their homing motion must still stop at obstacles and actual range expiry.
 	return profile.ModifierName == "" || profile.ModifierName == "StalkerShock" ||
 		profile.ModifierName == "NocturnaSpecialHomerFear" ||
 		(profile.ModifierName == "NocturnaBasicRanged_SilenceModifier" && profile.ModifierDuration == 2*time.Second) ||

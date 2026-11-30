@@ -42,9 +42,13 @@ func (e *gameplayPeerSession) retireArcturusControllers() error {
 			continue
 		}
 		run := state.turret
-		err := state.zone.NPCs().Despawn([]uint32{run.objectID})
-		if err != nil {
-			retireErr = errors.Join(retireErr, fmt.Errorf("turretDespawn[%d]: %w", bossObjectID, err))
+		turret, isTurretFound := state.zone.NPCs().NPC(run.objectID)
+		isTurretDeleteNeeded := isTurretFound && !turret.IsDefeated
+		if isTurretDeleteNeeded {
+			err := state.zone.NPCs().Despawn([]uint32{run.objectID})
+			if err != nil {
+				retireErr = errors.Join(retireErr, fmt.Errorf("turretDespawn[%d]: %w", bossObjectID, err))
+			}
 		}
 		deaths := make([]zonenpc.DeathEvent, 0, 11)
 		for index, markerID := range run.markerIDs {
@@ -57,7 +61,11 @@ func (e *gameplayPeerSession) retireArcturusControllers() error {
 					TargetObjectID: markerID, EffectSlot: slot, IsEffectStopped: true})
 			}
 		}
-		for _, objectID := range []uint32{run.markerIDs[0], run.markerIDs[1], run.markerIDs[2], run.markerIDs[3], run.objectID} {
+		objectIDs := []uint32{run.markerIDs[0], run.markerIDs[1], run.markerIDs[2], run.markerIDs[3]}
+		if isTurretDeleteNeeded {
+			objectIDs = append(objectIDs, run.objectID)
+		}
+		for _, objectID := range objectIDs {
 			deaths = append(deaths, zonenpc.DeathEvent{Kind: zonenpc.DeathDelete, TargetObjectID: objectID})
 		}
 		state.zone.PublishNPCDeath(deaths, 0, 0)
@@ -151,7 +159,7 @@ func (e campaignArcturusSpawnStep) startTurret(current *gameplayPeerSession, bos
 	}
 	if err != nil {
 		despawnErr := current.zone.NPCs().Despawn([]uint32{objectID})
-		cleanupPackets, cleanupErr := run.cleanup()
+		cleanupPackets, cleanupErr := run.cleanup(true)
 		return append(packets, cleanupPackets...), fmt.Errorf("turretStart: %w", errors.Join(err, despawnErr, cleanupErr))
 	}
 	e.state.turret = run
@@ -171,12 +179,22 @@ func (e *campaignArcturusTurret) tick() ([][]byte, error) {
 	turret, isTurretFound := current.zone.NPCs().NPC(e.objectID)
 	if current.isZoneTerminal() || !isBossFound || boss.IsDefeated || !isTurretFound || turret.IsDefeated ||
 		current.campaignArcturusStates[owner.objectID] != owner.state || owner.state.turret != e {
-		err := current.zone.NPCs().Despawn([]uint32{e.objectID})
+		// A killing hit already owns the turret's deletion, either through
+		// its death run or the boss's owned-object retirement. Only a live
+		// turret retired by this controller needs another object deletion.
+		isTurretDeleteNeeded := isTurretFound && !turret.IsDefeated
+		var err error
+		if isTurretDeleteNeeded {
+			err = current.zone.NPCs().Despawn([]uint32{e.objectID})
+		}
+		if owner.state.turret == e {
+			owner.state.turret = nil
+		}
 		owner.runtime.registry.mutex.Unlock()
 		if err != nil {
 			return nil, fmt.Errorf("turretDespawn: %w", err)
 		}
-		return e.cleanup()
+		return e.cleanup(isTurretDeleteNeeded)
 	}
 	now := owner.runtime.now()
 	isAirborne := owner.state.launch != nil && now.Before(owner.state.launch.protectedUntil) &&
@@ -298,14 +316,22 @@ func (e *campaignArcturusTurret) tick() ([][]byte, error) {
 		owner.runtime.logger.Printf("Arcturus turret stopped after scheduler failure: %v", err)
 		owner.runtime.registry.mutex.Lock()
 		latest, isLatestFound := owner.runtime.registry.sessions[owner.sessionKey]
+		isTurretDeleteNeeded := false
 		if isLatestFound && latest.generation == owner.generation && latest.zone == e.zone {
-			despawnErr := latest.zone.NPCs().Despawn([]uint32{e.objectID})
-			if despawnErr != nil {
-				owner.runtime.logger.Printf("Arcturus turret retirement failed: %v", despawnErr)
+			turret, isTurretFound := latest.zone.NPCs().NPC(e.objectID)
+			isTurretDeleteNeeded = isTurretFound && !turret.IsDefeated
+			if isTurretDeleteNeeded {
+				despawnErr := latest.zone.NPCs().Despawn([]uint32{e.objectID})
+				if despawnErr != nil {
+					owner.runtime.logger.Printf("Arcturus turret retirement failed: %v", despawnErr)
+				}
+			}
+			if owner.state.turret == e {
+				owner.state.turret = nil
 			}
 		}
 		owner.runtime.registry.mutex.Unlock()
-		cleanupPackets, cleanupErr := e.cleanup()
+		cleanupPackets, cleanupErr := e.cleanup(isTurretDeleteNeeded)
 		if cleanupErr != nil {
 			return packets, fmt.Errorf("turretCleanup: %w", cleanupErr)
 		}
@@ -314,7 +340,7 @@ func (e *campaignArcturusTurret) tick() ([][]byte, error) {
 	return packets, nil
 }
 
-func (e *campaignArcturusTurret) cleanup() ([][]byte, error) {
+func (e *campaignArcturusTurret) cleanup(isTurretDeleteNeeded bool) ([][]byte, error) {
 	packets := make([][]byte, 0)
 	for index, objectID := range e.markerIDs {
 		maximumSlot := uint8(1)
@@ -330,7 +356,11 @@ func (e *campaignArcturusTurret) cleanup() ([][]byte, error) {
 			packets = append(packets, packet)
 		}
 	}
-	for _, objectID := range []uint32{e.markerIDs[0], e.markerIDs[1], e.markerIDs[2], e.markerIDs[3], e.objectID} {
+	objectIDs := []uint32{e.markerIDs[0], e.markerIDs[1], e.markerIDs[2], e.markerIDs[3]}
+	if isTurretDeleteNeeded {
+		objectIDs = append(objectIDs, e.objectID)
+	}
+	for _, objectID := range objectIDs {
 		packet, err := raknet.MarshalApplication(raknet.ObjectDeleteMessage{ObjectID: []uint32{objectID}})
 		if err != nil {
 			return nil, fmt.Errorf("turretDelete: %w", err)

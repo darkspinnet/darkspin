@@ -110,7 +110,7 @@ func (e gameplayPendingRuntime) pollCampaignTriggers(packet raknet.Packet) ([][]
 	peerSession.tutorialActivationRuntime = &runtime
 	peerSession.tutorialActivationSourceTime = packet.SourceTime
 	encounter, err := runtime.acceptTriggerPublicationsLocked(packet, &peerSession,
-		campaignEncounterAdvance{current: position, publications: publications})
+		campaignEncounterAdvance{current: position, publications: publications}, now)
 	e.registry.sessions[sessionKey] = peerSession
 	e.registry.mutex.Unlock()
 	if err != nil {
