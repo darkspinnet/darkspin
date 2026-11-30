@@ -2,6 +2,9 @@
 
 ### 2026-11-29
 
+- #223 Retain live mission membership when clients close during reconnect loading so later login attempts resume instead of falling into initial mission voting.
+- #223 Let movement cancel an expired held basic-attack sequence when no attack resumes, preventing an indefinite movement lock.
+- #223 Expire unused campaign launch handoffs once gameplay starts so a later Abort request leaves the mission instead of being ignored.
 - #222 Commit elapsed party movement before raising horde fences so newly enabled collision cannot trap heroes at stale positions outside the arena.
 - #222 Keep Core Extractor fire vents as indestructible passive hazards instead of damageable fixtures that display destroyed lids.
 - #222 Stop Arcturus's turret controller from deleting turrets already retired by their death or the boss's death.

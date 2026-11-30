@@ -3083,7 +3083,11 @@ func (e gameplaySessionLifecycle) disconnectMember(
 		delete(e.registry.memberTransports, key)
 		delete(e.registry.memberEndpoints, key)
 	}
-	isRetainable := peerSession.zone != nil && peerSession.stage.IsDungeon()
+	// A replacement client can close while loading its reconnect baseline.
+	// Its semantic membership still belongs to the retained mission even
+	// though the connection-local stage has not entered the dungeon again.
+	isRetainable := peerSession.zone != nil &&
+		(peerSession.stage.IsDungeon() || peerSession.isRejoinPending)
 	var retainedBeast retainedBeastPassive
 	if isRetainable {
 		var beastErr error
@@ -3129,6 +3133,21 @@ func (e gameplaySessionLifecycle) disconnectMember(
 	_, isDisconnected := peerSession.zone.Disconnect(
 		peerSession.binding.UserID, peerSession.generation,
 	)
+	if !isDisconnected && peerSession.isRejoinPending {
+		reconnectErr := peerSession.zone.ValidateReconnect(
+			peerSession.binding.UserID, peerSession.generation,
+		)
+		if reconnectErr == nil {
+			// Loading has not committed a reconnect baseline yet, so the
+			// original disconnect already detached this semantic member.
+			isDisconnected = true
+		} else if e.registry.logger != nil {
+			e.registry.logger.Printf(
+				"RakNet loading rejoin retention rejected game=%d user=%d generation=%d: %v",
+				key.gameID, key.userID, peerSession.generation, reconnectErr,
+			)
+		}
+	}
 	if !isDisconnected {
 		e.registry.mutex.Lock()
 		e.registry.restoreBeastPassiveLocked(&peerSession, retainedBeast)

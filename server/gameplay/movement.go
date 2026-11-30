@@ -598,7 +598,11 @@ func (e campaignActionAuthority) interruptMovement(
 		e.registry.sessions[sessionKey] = peerSession
 		return interruption
 	}
+	// A held repeat owns movement only until its next attack is due. If no
+	// attack or pursuit resumed by then, movement must be able to retire the
+	// held generation instead of leaving the hero stopped indefinitely.
 	isBasicHeld := peerSession.basicSequenceSession().IsHeld() &&
+		!peerSession.basicSequenceSession().IsReady(now) &&
 		!peerSession.campaignPlayerPursuitSession().Snapshot().IsActive
 	if !peerSession.isAbilityReleaseReady(now) || isBasicHeld {
 		attackPose := peerSession.attackPose

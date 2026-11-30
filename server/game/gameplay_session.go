@@ -221,6 +221,19 @@ func (o *GameplayJoin) ReserveCampaignLaunchHandoff(gameID uint32) error {
 	return nil
 }
 
+// ExpireCampaignLaunchHandoff retires an unused shell-removal allowance once
+// this player has entered gameplay. A later Abort must leave the mission.
+func (e *GameplayJoin) ExpireCampaignLaunchHandoff(gameID uint32, userID uint64) bool {
+	if e == nil || e.gameManager == nil {
+		return false
+	}
+	instance := e.gameManager.Game(gameID)
+	if instance == nil {
+		return false
+	}
+	return instance.ConsumeLaunchHandoffRemoval(int64(userID))
+}
+
 func (o *GameplayJoin) GenerateCampaignPart(
 	creature GameplayCreature, difficulty uint32, campaignStage uint32, choice uint32, isBoss bool,
 ) (sporenet.Part, error) {

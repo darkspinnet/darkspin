@@ -371,6 +371,13 @@ func (r gameplayStatusRuntime) startCampaign(
 	peerSession.stage.EnterDungeon()
 	r.registry.sessions[packet.Address.String()] = peerSession
 	r.registry.mutex.Unlock()
+	if peerSession.binding.Mode == game.ModeChain {
+		isHandoffExpired := r.gameplayJoin.ExpireCampaignLaunchHandoff(peerSession.binding.GameID, peerSession.binding.UserID)
+		if isHandoffExpired {
+			r.logger.Printf("RakNet campaign launch handoff expired game=%d user=%d; gameplay started",
+				peerSession.binding.GameID, peerSession.binding.UserID)
+		}
+	}
 	statusRecipients := r.queueMemberStatus(
 		packet.Address.String(), peerSession, playerPacket,
 	)

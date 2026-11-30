@@ -2,6 +2,11 @@
 
 ### 2026-11-29
 
+- [#222](https://github.com/darkspinnet/darkspin/issues/222) Commit elapsed party movement before raising horde fences so newly enabled collision cannot trap heroes at stale positions outside the arena.
+- [#222](https://github.com/darkspinnet/darkspin/issues/222) Keep Core Extractor fire vents as indestructible passive hazards instead of damageable fixtures that display destroyed lids.
+- [#222](https://github.com/darkspinnet/darkspin/issues/222) Stop Arcturus's turret controller from deleting turrets already retired by their death or the boss's death.
+- [#222](https://github.com/darkspinnet/darkspin/issues/222) Apply Cryos charging enemies' authored movement multiplier and collision state, preserve mover progress, and restore normal movement when charges end.
+- [#222](https://github.com/darkspinnet/darkspin/issues/222) Process Suppression Mechanoid homing rockets through the existing projectile collision and range checks.
 - Preserve valid vanilla DNA rewards and use difficulty-based amounts only for missing/zero source challenge or failed calculations, halving the fallback baseline for destructibles and favoring lower rolls with rare large bonuses.
 - Include the last four observed boss/captain fights in bug reports after leaving a mission, retaining bounded HP samples, scaling context, affixes and damage observations.
 - [#221](https://github.com/darkspinnet/darkspin/issues/221) Record editor DNA charges, refunds, rejected saves and rollbacks in bug-report server logs, including balances and creature revisions.
