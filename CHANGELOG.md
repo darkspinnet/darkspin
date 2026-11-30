@@ -2,6 +2,7 @@
 
 ### 2026-11-29
 
+- #221 Record editor DNA charges, refunds, rejected saves and rollbacks in bug-report server logs, including balances and creature revisions.
 - #226 Include web-map navigation components and approximate route-area keys such as A.1 in bug reports to identify locations for population tuning.
 - #226 Increase mission 18-3's population target from 25 to 38 enemies per section for campaign and replay maps (50% rounded up).
 - #226 Increase mission 18-4's population target from 25 to 38 enemies per section for campaign and replay maps (50% rounded up).

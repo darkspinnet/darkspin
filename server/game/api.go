@@ -512,6 +512,7 @@ func (a *API) game(writer http.ResponseWriter, request *http.Request, uri *recap
 	case "api.creature.updateCreature":
 		a.updateCreature(writer, request, user, values)
 	case "api.creature.resetCreature":
+		a.logEditorRequest("api.creature.resetCreature", "compatibility_only", user, values)
 		if a.logger != nil {
 			account := ""
 			if user != nil {
@@ -638,6 +639,7 @@ func userLoginName(user *sporenet.User) string {
 }
 
 func (a *API) updateCreature(writer http.ResponseWriter, request *http.Request, user *sporenet.User, values url.Values) {
+	a.logEditorRequest("api.creature.updateCreature", "received", user, values)
 	if user == nil {
 		writeXML(writer, http.StatusOK, xmlResponse(false))
 		return
@@ -651,6 +653,9 @@ func (a *API) updateCreature(writer http.ResponseWriter, request *http.Request, 
 		}
 	}
 	if savedCreature == nil {
+		if a.logger != nil {
+			a.logger.Printf("creature_update rejected creature_id=%d reason=creature_not_found", creatureID)
+		}
 		writeXML(writer, http.StatusOK, xmlResponse(false))
 		return
 	}
@@ -727,6 +732,9 @@ func (a *API) updateCreature(writer http.ResponseWriter, request *http.Request, 
 		return
 	}
 	if !values.Has("cost") {
+		if a.logger != nil {
+			a.logger.Printf("creature_update rejected account=%q creature_id=%d reason=missing_cost", userLoginName(user), creatureID)
+		}
 		writeXML(writer, http.StatusOK, xmlResponse(false))
 		return
 	}

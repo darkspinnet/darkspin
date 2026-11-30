@@ -701,6 +701,7 @@ func New(options Options) (*Server, error) {
 	}
 	activityService := activity.NewService(activityProvider.ActivityStore())
 	userManager.SetGameplayActivityObserver(activityService, logger)
+	userManager.SetEditorLogger(logger)
 	var loginHistoryReviewer controlpanel.LoginHistoryReviewer
 	if config.Bool(game.ConfigServerIsDedicated) {
 		loginHistoryStore, historyErr := installLoginIPRecorder(context.Background(), userRepository, userManager)
