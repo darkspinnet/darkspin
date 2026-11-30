@@ -1666,9 +1666,9 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("campaignShockwaveReleaseResponse: %w", marshalErr)
 		}
-		// Spend presentation does not start an animation. Shockwave needs the
-		// same server start time as its hit; the scheduled reset and release
-		// response below terminate that animation's authority at release.
+		// Spend presentation does not start an animation. Each of these
+		// abilities needs its authored animation at the server start time;
+		// the scheduled reset and release response end its authority.
 		startPackets, marshalErr := abilityraknet.SpendPresentation(
 			command.Common.ObjectID, plan.AbilityID, plan.Definition.Cooldown,
 			packet.SourceTime, remainingManaPoint,
@@ -1677,16 +1677,14 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("campaignShockwaveStart: %w", marshalErr)
 		}
-		if isShockwaveRequest || isZetawattRequest {
-			animationPacket, animationErr := abilityraknet.Animation(
-				command.Common.ObjectID, plan.Definition.AnimationName, packet.SourceTime,
-			)
-			if animationErr != nil {
-				r.registry.mutex.Unlock()
-				return nil, fmt.Errorf("shockwaveAnimation: %w", animationErr)
-			}
-			startPackets = append(startPackets, animationPacket)
+		animationPacket, animationErr := abilityraknet.Animation(
+			command.Common.ObjectID, plan.Definition.AnimationName, packet.SourceTime,
+		)
+		if animationErr != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("areaAnimation: %w", animationErr)
 		}
+		startPackets = append(startPackets, animationPacket)
 		releaseAnimationPacket, marshalErr := abilityraknet.AnimationReset(
 			command.Common.ObjectID,
 			packet.SourceTime+uint64(plan.Definition.ReleaseDelay/time.Millisecond),

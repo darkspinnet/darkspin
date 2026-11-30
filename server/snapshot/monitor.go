@@ -1,6 +1,7 @@
 package snapshot
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -125,91 +126,98 @@ func (e *clientTraceSource) poll(path string) ([]clientObjectProbe, error) {
 	if err != nil {
 		return nil, fmt.Errorf("probeOpen: %w", err)
 	}
-	_, err = r.Seek(e.offset, io.SeekStart)
-	if err != nil {
-		closeErr := r.Close()
-		if closeErr != nil {
-			return nil, fmt.Errorf("probeSeek: %w; close: %v", err, closeErr)
+	isPreviouslyInitialized := e.isInitialized
+	// Freeze this poll's boundary while the client continues appending. Keep
+	// only one record in memory, rather than copying the entire unread trace.
+	reader := bufio.NewReader(io.NewSectionReader(r, e.offset, fi.Size()-e.offset))
+	// Drift detection consumes only the newest probe for each object. Reduce
+	// here too so a delayed poll cannot retain every historical probe.
+	latestProbesByObjectID := make(map[uint32]clientObjectProbe)
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		e.offset += int64(len(line))
+		if len(e.pending) > 0 {
+			e.pending = append(e.pending, line...)
+			line = e.pending
 		}
-		return nil, fmt.Errorf("probeSeek: %w", err)
-	}
-	contents, err := io.ReadAll(r)
-	if err != nil {
-		closeErr := r.Close()
-		if closeErr != nil {
-			return nil, fmt.Errorf("probeRead: %w; close: %v", err, closeErr)
+		if readErr != nil {
+			e.pending = line
+			closeErr := r.Close()
+			if !errors.Is(readErr, io.EOF) {
+				return nil, fmt.Errorf("probeRead: %w", errors.Join(readErr, closeErr))
+			}
+			if closeErr != nil {
+				return nil, fmt.Errorf("probeClose: %w", closeErr)
+			}
+			break
 		}
-		return nil, fmt.Errorf("probeRead: %w", err)
+		e.pending = nil
+		probe, isProbe := e.readProbeLine(path, line, isPreviouslyInitialized)
+		if !isProbe {
+			continue
+		}
+		current, isFound := latestProbesByObjectID[probe.networkObjectID]
+		if isFound && current.timeMS > probe.timeMS {
+			continue
+		}
+		latestProbesByObjectID[probe.networkObjectID] = probe
 	}
-	err = r.Close()
-	if err != nil {
-		return nil, fmt.Errorf("probeClose: %w", err)
-	}
-	e.offset += int64(len(contents))
-	wasInitialized := e.isInitialized
 	e.isInitialized = true
-	if len(contents) == 0 {
-		return nil, nil
-	}
-	combined := make([]byte, 0, len(e.pending)+len(contents))
-	combined = append(combined, e.pending...)
-	combined = append(combined, contents...)
-	lastNewline := bytes.LastIndexByte(combined, '\n')
-	if lastNewline < 0 {
-		e.pending = combined
-		return nil, nil
-	}
-	e.pending = append(e.pending[:0], combined[lastNewline+1:]...)
-	lines := bytes.Split(combined[:lastNewline], []byte{'\n'})
-	probes := make([]clientObjectProbe, 0)
-	for _, line := range lines {
-		e.lineCount++
-		line = bytes.TrimSpace(line)
-		if len(line) == 0 {
-			continue
-		}
-		event := clientTraceEvent{}
-		err = json.Unmarshal(line, &event)
-		if err != nil || event.Kind == "" {
-			continue
-		}
-		packetID, payloadObjectID := clientApplicationIdentity(event)
-		networkObjectID := e.objectMapper.mapEvent(event, packetID, payloadObjectID)
-		if !wasInitialized || event.Kind != "object_probe" ||
-			networkObjectID == 0 || event.ObjectID == 0 || len(event.PositionBits) != 3 {
-			continue
-		}
-		position, isValid := decodePosition(event.PositionBits)
-		if !isValid {
-			continue
-		}
-		probe := clientObjectProbe{
-			source:          filepath.Base(path),
-			networkObjectID: networkObjectID,
-			clientObjectID:  event.ObjectID,
-			position:        position,
-			timeMS:          event.TimeMS,
-			line:            e.lineCount, flags: event.LocomotionFlags,
-			targetHandle: event.TargetObjectID,
-		}
-		if event.SampleUnixNano > 0 {
-			probe.sampleAt = time.Unix(0, event.SampleUnixNano).UTC()
-		}
-		goal, isGoalValid := decodePosition(event.GoalBits)
-		if isGoalValid {
-			probe.goal = &goal
-		}
-		partialGoal, isPartialGoalValid := decodePosition(event.PartialGoalBits)
-		if isPartialGoalValid {
-			probe.partialGoal = &partialGoal
-		}
-		stop, isStopValid := decodePosition([]uint32{event.DesiredStopBits, 0, 0})
-		if isStopValid {
-			probe.desiredStop = stop[0]
-		}
+	probes := make([]clientObjectProbe, 0, len(latestProbesByObjectID))
+	for _, probe := range latestProbesByObjectID {
 		probes = append(probes, probe)
 	}
 	return probes, nil
+}
+
+func (e *clientTraceSource) readProbeLine(
+	path string, line []byte, isInitialized bool,
+) (clientObjectProbe, bool) {
+	e.lineCount++
+	line = bytes.TrimSpace(line)
+	if len(line) == 0 {
+		return clientObjectProbe{}, false
+	}
+	event := clientTraceEvent{}
+	err := json.Unmarshal(line, &event)
+	if err != nil || event.Kind == "" {
+		return clientObjectProbe{}, false
+	}
+	packetID, payloadObjectID := clientApplicationIdentity(event)
+	networkObjectID := e.objectMapper.mapEvent(event, packetID, payloadObjectID)
+	if !isInitialized || event.Kind != "object_probe" ||
+		networkObjectID == 0 || event.ObjectID == 0 || len(event.PositionBits) != 3 {
+		return clientObjectProbe{}, false
+	}
+	position, isValid := decodePosition(event.PositionBits)
+	if !isValid {
+		return clientObjectProbe{}, false
+	}
+	probe := clientObjectProbe{
+		source:          filepath.Base(path),
+		networkObjectID: networkObjectID,
+		clientObjectID:  event.ObjectID,
+		position:        position,
+		timeMS:          event.TimeMS,
+		line:            e.lineCount, flags: event.LocomotionFlags,
+		targetHandle: event.TargetObjectID,
+	}
+	if event.SampleUnixNano > 0 {
+		probe.sampleAt = time.Unix(0, event.SampleUnixNano).UTC()
+	}
+	goal, isGoalValid := decodePosition(event.GoalBits)
+	if isGoalValid {
+		probe.goal = &goal
+	}
+	partialGoal, isPartialGoalValid := decodePosition(event.PartialGoalBits)
+	if isPartialGoalValid {
+		probe.partialGoal = &partialGoal
+	}
+	stop, isStopValid := decodePosition([]uint32{event.DesiredStopBits, 0, 0})
+	if isStopValid {
+		probe.desiredStop = stop[0]
+	}
+	return probe, true
 }
 
 func (e *Service) pollClientObjectDrift() {

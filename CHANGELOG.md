@@ -2,6 +2,8 @@
 
 ### 2026-11-29
 
+- #227 Stream snapshot trace history and retain only the requested capture window instead of allocating session-sized copies, reducing memory pressure in 32-bit launchers.
+- #227 Start Arc Weld's authored animation instead of sending only its animation reset at release.
 - #225 Restore Botanical Tunnelers' separate Burrow action so distant targets are approached with the authored digging, underground movement and emergence sequence instead of ordinary pursuit.
 - #225 Give Gravity Storm its authored lift-and-slam control instead of conventional stun immunity and shortened captain durations.
 - #223 Retain live mission membership when clients close during reconnect loading so later login attempts resume instead of falling into initial mission voting.

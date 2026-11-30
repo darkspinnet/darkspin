@@ -787,11 +787,6 @@ func readClientTail(traceDirectory string, duration time.Duration) (clientTail, 
 	return tail, nil
 }
 
-type timedClientLine struct {
-	timeMS uint64
-	line   []byte
-}
-
 func readClientFileTail(path string, duration time.Duration) ([][]byte, error) {
 	r, err := os.Open(path)
 	if err != nil {
@@ -803,17 +798,20 @@ func readClientFileTail(path string, duration time.Duration) ([][]byte, error) {
 			// The scanner has already consumed the immutable diagnostic source.
 		}
 	}()
-	scanner := bufio.NewScanner(r)
+	fi, err := r.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("clientStat: %w", err)
+	}
+	// Determine the window without retaining the session's entire trace.
+	// Both passes use the same boundary even while Fang appends new records.
+	scanner := bufio.NewScanner(io.NewSectionReader(r, 0, fi.Size()))
 	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
-	lines := make([]timedClientLine, 0, 1024)
 	latestTimeMS := uint64(0)
 	for scanner.Scan() {
-		line := append([]byte(nil), scanner.Bytes()...)
-		timeMS, isFound := clientTimeMS(line)
+		timeMS, isFound := clientTimeMS(scanner.Bytes())
 		if !isFound {
 			continue
 		}
-		lines = append(lines, timedClientLine{timeMS: timeMS, line: line})
 		if timeMS > latestTimeMS {
 			latestTimeMS = timeMS
 		}
@@ -827,12 +825,19 @@ func readClientFileTail(path string, duration time.Duration) ([][]byte, error) {
 	if latestTimeMS > durationMS {
 		cutoff = latestTimeMS - durationMS
 	}
-	selected := make([][]byte, 0, len(lines))
-	for _, line := range lines {
-		if line.timeMS < cutoff {
+	selected := make([][]byte, 0, 1024)
+	scanner = bufio.NewScanner(io.NewSectionReader(r, 0, fi.Size()))
+	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
+	for scanner.Scan() {
+		timeMS, isFound := clientTimeMS(scanner.Bytes())
+		if !isFound || timeMS < cutoff {
 			continue
 		}
-		selected = append(selected, line.line)
+		selected = append(selected, append([]byte(nil), scanner.Bytes()...))
+	}
+	err = scanner.Err()
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("clientWindowScan: %w", err)
 	}
 	return selected, nil
 }
