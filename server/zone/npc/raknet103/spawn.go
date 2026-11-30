@@ -291,6 +291,9 @@ func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant bool, reflection rakne
 		}
 		messages = append(messages, message)
 	}
+	if !isRemnant && plan.HasAffixModifier("ResurrectModifier") {
+		messages = append(messages, resurrectionAuraEffect(plan.ObjectID, false))
+	}
 	if plan.HasAffixModifier("Ghostly_NPCAffixModifier") {
 		messages = append(messages, ghostlyShader(plan.ObjectID, false))
 	}

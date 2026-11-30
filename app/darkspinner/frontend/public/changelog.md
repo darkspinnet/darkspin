@@ -1,7 +1,20 @@
 # Changelog
 
+### 2026-11-29
+
+- [#226](https://github.com/darkspinnet/darkspin/issues/226) Include web-map navigation components and approximate route-area keys such as A.1 in bug reports to identify locations for population tuning.
+- [#226](https://github.com/darkspinnet/darkspin/issues/226) Increase mission 18-3's population target from 25 to 38 enemies per section for campaign and replay maps (50% rounded up).
+- [#226](https://github.com/darkspinnet/darkspin/issues/226) Increase mission 18-4's population target from 25 to 38 enemies per section for campaign and replay maps (50% rounded up).
+- [#226](https://github.com/darkspinnet/darkspin/issues/226) Restore Sabre Mantis's revival-ready effect on nearby recipients, including cleanup when the aura ends and restoration when rejoining.
+- [#226](https://github.com/darkspinnet/darkspin/issues/226) Limit obstacle searches for fear and short NPC movement so a difficult flee destination cannot monopolize the shared gameplay lock.
+
 ### 2026-11-24
 
+- [#219](https://github.com/darkspinnet/darkspin/issues/219) Keep co-op player records registered during Continue so the next mission's heroes retain their native owner.
+- [#219](https://github.com/darkspinnet/darkspin/issues/219) Let Enrage target co-op allies and their pets, including its friendly cursor search, healing credit, and buff cleanup.
+- [#219](https://github.com/darkspinnet/darkspin/issues/219) Give voluntarily dropped equipment to its collector instead of returning it to the original owner or rolling it across the party.
+- [#219](https://github.com/darkspinnet/darkspin/issues/219) Apply the Mutation Agent progression gate to optional mission 1-1 hordes and fences while preserving the separate boss encounter.
+- [#219](https://github.com/darkspinnet/darkspin/issues/219) Steer Affliction Bolt without repeatedly snapping its native position at each movement sample.
 - [#218](https://github.com/darkspinnet/darkspin/issues/218) Restore Wraith's Desecrated Visage aura on its caster and remove it on death or hero changes.
 - [#218](https://github.com/darkspinnet/darkspin/issues/218) Enable ambient elite spawning at the authored stage-dependent chances in default and existing campaign zone rules.
 

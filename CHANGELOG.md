@@ -1,5 +1,13 @@
 # Changelog
 
+### 2026-11-29
+
+- #226 Include web-map navigation components and approximate route-area keys such as A.1 in bug reports to identify locations for population tuning.
+- #226 Increase mission 18-3's population target from 25 to 38 enemies per section for campaign and replay maps (50% rounded up).
+- #226 Increase mission 18-4's population target from 25 to 38 enemies per section for campaign and replay maps (50% rounded up).
+- #226 Restore Sabre Mantis's revival-ready effect on nearby recipients, including cleanup when the aura ends and restoration when rejoining.
+- #226 Limit obstacle searches for fear and short NPC movement so a difficult flee destination cannot monopolize the shared gameplay lock.
+
 ### 2026-11-24
 
 - #219 Keep co-op player records registered during Continue so the next mission's heroes retain their native owner.

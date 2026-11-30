@@ -101,6 +101,9 @@ func NPCDirectMovementDestination(
 				PlanLayer: planLayer, MaxDistance: pursuitProjectionDistance,
 			},
 			MaxVisitedPolygon: maximumVisitedPolygon,
+			// Fear and short behavior moves run under the gameplay lock. Bound
+			// obstacle detours just like other behavior movement probes.
+			MaxObstacleEdges: behaviorObstacleEdgeLimit,
 		},
 	)
 	if err != nil || len(path.Points) < 2 {

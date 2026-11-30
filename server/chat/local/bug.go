@@ -212,6 +212,14 @@ func addBugText(archive *zip.Writer, req chat.BugCommand) error {
 	if err != nil {
 		return fmt.Errorf("contextWrite: %w", err)
 	}
+	if gameplay.Location.NavigationComponentID != 0 {
+		_, err = fmt.Fprintf(w, "Map area: %s; route section: %s; navigation component: %d; anchor: %s (approximate route color)\n",
+			gameplay.Location.MapAreaID, gameplay.Location.RouteSection,
+			gameplay.Location.NavigationComponentID, gameplay.Location.MapAreaMarkerSet)
+		if err != nil {
+			return fmt.Errorf("mapAreaWrite: %w", err)
+		}
+	}
 	for _, bot := range gameplay.CampaignAIBots {
 		_, err = fmt.Fprintf(w, "Campaign AI bot: slot=%d object=%d noun=%#x health=%.3f spawned=%t\n",
 			bot.Slot, bot.ObjectID, bot.NounID, bot.HitPoint, bot.IsSpawned)
