@@ -442,7 +442,7 @@ func runWithSnapshotControl(ctx context.Context, arguments []string, connection 
 	}()
 	fangPath, err := materializeFang(configuration.fangDLL, pathSet.fangPath, embeddedFang)
 	if err != nil {
-		return fmt.Errorf("fangPrepare: %w", err)
+		return fmt.Errorf("fangPrepare: %w", &fangLaunchError{cause: err})
 	}
 	wineLaunch, err := resolveWineLaunch(pathSet)
 	if err != nil {
@@ -771,7 +771,7 @@ func ensureFang(path string, payload []byte) (string, error) {
 		return "", fmt.Errorf("fangStat: %w", err)
 	}
 	if len(payload) == 0 {
-		return "", errors.New("fang.dll is missing and this development build has no embedded Fang payload")
+		return "", fmt.Errorf("fangPayload: no embedded Fang payload: %w", os.ErrNotExist)
 	}
 	err = os.WriteFile(path, payload, 0o644)
 	if err != nil {

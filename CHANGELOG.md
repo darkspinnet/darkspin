@@ -2,6 +2,7 @@
 
 ### 2026-12-01
 
+- Explain Fang launch failures with a troubleshooting link, and stop before starting the game and open the guide when Fang remains missing.
 - Compact the installer to fit the launcher window, hide runtime verification status during installation, enable Steam Play integration by default and simplify shortcut descriptions.
 - Defer launcher configuration, saves and runtime initialization until DarkSpinner is copied beside the game; carry administrator acknowledgement through a one-time relocation flag and save it only at the destination.
 - #230 Stop Botanical Tunneler profile lookup from recursively reentering itself and stalling the local server during mission startup.

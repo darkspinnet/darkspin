@@ -207,6 +207,8 @@ export namespace main {
 	    profileError: string;
 	    contentError: string;
 	    lastRun: string;
+	    launchHelpUrl: string;
+	    isLaunchHelpRequested: boolean;
 	    clientLoginFailure: string;
 	    clientLoginFailureId: string;
 	    launcherNotice: string;
@@ -266,6 +268,8 @@ export namespace main {
 	        this.profileError = source["profileError"];
 	        this.contentError = source["contentError"];
 	        this.lastRun = source["lastRun"];
+	        this.launchHelpUrl = source["launchHelpUrl"];
+	        this.isLaunchHelpRequested = source["isLaunchHelpRequested"];
 	        this.clientLoginFailure = source["clientLoginFailure"];
 	        this.clientLoginFailureId = source["clientLoginFailureId"];
 	        this.launcherNotice = source["launcherNotice"];

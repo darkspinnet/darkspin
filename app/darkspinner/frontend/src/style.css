@@ -215,7 +215,10 @@ body:has(.mod-accent) {
 #lua-scenario-picker { width:100%; }
 .launcher-progress-status { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; color: var(--muted-foreground); font-size: 11px; }
 .launcher-failure { display: flex; align-items: center; gap: 12px; padding: 10px 12px; color: var(--destructive); background: #f8717114; border: 1px solid #f8717140; border-radius: var(--radius); }
-.launcher-failure p { flex: 1; max-height: 48px; overflow: auto; overflow-wrap: anywhere; font-size: 11px; }
+.launcher-failure-message { flex: 1; min-width: 0; }
+.launcher-failure p { max-height: 64px; overflow: auto; overflow-wrap: anywhere; font-size: 12px; }
+.launcher-support-link { display: inline-block; margin-top: 6px; color: var(--foreground); font-size: 12px; text-decoration: underline; overflow-wrap: anywhere; }
+.launcher-support-link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 .launcher-failure-copy { width: 30px; height: 30px; padding: 6px; }
 .launcher-failure-copy svg { width: 14px; height: 14px; fill: currentColor; }
 .footer-status { display: flex; flex-direction: column; gap: 4px; font-size: 11px; }

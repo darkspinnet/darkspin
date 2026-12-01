@@ -341,6 +341,8 @@ func (a *App) presentClientFailure(
 	)
 	a.mu.Lock()
 	a.status.LastRun = message
+	a.status.LaunchHelpURL = ""
+	a.status.IsLaunchHelpRequested = false
 	a.status.IsLastRunFailure = true
 	if failureRecord.Stage == "login" || failureRecord.Stage == "account-profile" {
 		a.status.ClientLoginFailure = strings.TrimSpace(failureRecord.Message)
@@ -375,6 +377,8 @@ func formatClientRun(record clientProcessRecord) string {
 func (a *App) setClientLastRun(message string, isFailure bool) {
 	a.mu.Lock()
 	a.status.LastRun = message
+	a.status.LaunchHelpURL = ""
+	a.status.IsLaunchHelpRequested = false
 	a.status.IsLastRunFailure = isFailure
 	a.emitStatusLocked()
 	a.mu.Unlock()

@@ -1,6 +1,9 @@
 {
   "locale": "fr-fr",
   "messages": {
+    "Darkspinner could not load Fang, the helper needed to start the game. Check the Fang troubleshooting guide for help.": "",
+    "Fang, the helper needed to start the game, is missing. The game was not started. Follow the Fang troubleshooting guide, then try again.": "",
+    "Fang troubleshooting guide": "",
     "Add Darkspinner to the desktop.": "",
     "Add Darkspinner to the Start menu": "",
     "Make Steam's demo Play button open Darkspinner": "",

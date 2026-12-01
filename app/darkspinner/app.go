@@ -88,6 +88,8 @@ type LauncherStatus struct {
 	ProfileError              string `json:"profileError"`
 	ContentError              string `json:"contentError"`
 	LastRun                   string `json:"lastRun"`
+	LaunchHelpURL             string `json:"launchHelpUrl"`
+	IsLaunchHelpRequested     bool   `json:"isLaunchHelpRequested"`
 	ClientLoginFailure        string `json:"clientLoginFailure"`
 	LoginFailureID            string `json:"clientLoginFailureId"`
 	LauncherNotice            string `json:"launcherNotice"`
@@ -643,6 +645,8 @@ func (a *App) runGameLaunch(ctx context.Context, req gameLaunchRequest) {
 }
 
 func (a *App) beginGameLaunchLocked() (context.Context, chan struct{}, context.CancelFunc) {
+	a.status.LaunchHelpURL = ""
+	a.status.IsLaunchHelpRequested = false
 	lifecycleCtx := a.lifecycleCtx
 	if lifecycleCtx == nil {
 		lifecycleCtx = context.TODO()
@@ -700,11 +704,24 @@ func (a *App) isAttachedGameLaunch(done <-chan struct{}) bool {
 func (a *App) finishGameLaunchFailure(err error) {
 	message := fmt.Sprintf("Launch failed: %v", err)
 	a.log(message)
+	helpURL := ""
+	isHelpRequested := false
+	var fangError *fangLaunchError
+	if errors.As(err, &fangError) {
+		message = "Darkspinner could not load Fang, the helper needed to start the game. Check the Fang troubleshooting guide for help."
+		helpURL = fangSupportURL
+		isHelpRequested = errors.Is(err, os.ErrNotExist)
+		if isHelpRequested {
+			message = "Fang, the helper needed to start the game, is missing. The game was not started. Follow the Fang troubleshooting guide, then try again."
+		}
+	}
 	a.mu.Lock()
 	a.status.Game = "Ready to retry"
 	a.status.GameError = ""
 	a.status.IsGameReady = true
 	a.status.LastRun = message
+	a.status.LaunchHelpURL = helpURL
+	a.status.IsLaunchHelpRequested = isHelpRequested
 	a.status.IsLastRunFailure = true
 	a.mu.Unlock()
 	a.finish("error", message)

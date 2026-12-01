@@ -331,6 +331,16 @@ const launcherFailure = computed(() => {
   if (status.value.state === 'error') return status.value.message || 'Darkspinner could not finish preparing.'
   return ''
 })
+const launcherHelpURL = computed(() => status.value.state === 'error' &&
+  launcherFailure.value === status.value.lastRun ? status.value.launchHelpUrl || '' : '')
+watch(() => status.value.isLaunchHelpRequested && launcherHelpURL.value, url => {
+  if (url) void openLaunchHelp()
+})
+async function openLaunchHelp() {
+  if (!launcherHelpURL.value) return
+  try { await BrowserOpenURL(launcherHelpURL.value) }
+  catch (error) { console.error('Unable to open Fang support guide', error) }
+}
 const isPreparationActive = computed(() => !launcherProgressFailureLabel.value &&
   !statusRows.value.every(row => row.ready) &&
   // An available update leaves verification pending after initialization finishes.
@@ -1727,7 +1737,7 @@ async function saveElevationPreference(isAllowed) {
   }
 }
 function recordError(error) {
-  status.value = { ...status.value, lastRun:visibleLauncherText(error), isLastRunFailure:true }
+  status.value = { ...status.value, lastRun:visibleLauncherText(error), isLastRunFailure:true, launchHelpUrl:'', isLaunchHelpRequested:false }
 }
 async function copyLauncherFailure() {
   if (!launcherFailure.value) return
@@ -1970,7 +1980,7 @@ async function copyLauncherFailure() {
     <footer v-if="!status.isStartupBlocked && !isInstallationRequired" class="launch-footer">
       <div class="launcher-dock">
         <div v-if="launcherFailure" class="launcher-failure" role="alert">
-          <p>{{ $t(launcherFailure) }}</p>
+          <div class="launcher-failure-message"><p>{{ $t(launcherFailure) }}</p><a v-if="launcherHelpURL" class="launcher-support-link" :href="launcherHelpURL" target="_blank" rel="noopener noreferrer" @click.prevent="openLaunchHelp">{{ $t('Fang troubleshooting guide') }} · darkspin.net/support/fang/</a></div>
           <Button variant="outline" class="launcher-failure-copy" type="button" :class="{ copied:isLauncherFailureCopied }" :title="$t(isLauncherFailureCopied ? 'Status copied' : 'Copy status')" :aria-label="$t(isLauncherFailureCopied ? 'Status copied' : 'Copy status to clipboard')" @click="copyLauncherFailure">
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 4V2.75C5 1.78 5.78 1 6.75 1h5.5C13.22 1 14 1.78 14 2.75v7.5c0 .97-.78 1.75-1.75 1.75H11V6.75C11 5.23 9.77 4 8.25 4H5Zm-3 2.75C2 5.78 2.78 5 3.75 5h4.5C9.22 5 10 5.78 10 6.75v6.5c0 .97-.78 1.75-1.75 1.75h-4.5C2.78 15 2 14.22 2 13.25v-6.5Z"/></svg>
           </Button>
