@@ -30,15 +30,17 @@ func compileNativeFang(compiler, directory string, arguments, sources []string) 
 	if err != nil {
 		return nil, fmt.Errorf("compilerPath: %w", err)
 	}
-	fi, err := os.Stat(compilerPath)
+	compilerPayload, err := os.ReadFile(compilerPath)
 	if err != nil {
-		return nil, fmt.Errorf("compilerStat: %w", err)
+		return nil, fmt.Errorf("compilerRead: %w", err)
 	}
 	version, err := exec.Command(compilerPath, "--version").Output()
 	if err != nil {
 		return nil, fmt.Errorf("compilerVersion: %w", err)
 	}
-	signature := fmt.Sprintf("%s\n%d\n%s\n%s\n%s", compilerPath, fi.Size(), fi.ModTime(), version, strings.Join(arguments, "\x00"))
+	// Hosted runners reinstall toolchains with fresh timestamps. Identify the
+	// compiler by its contents so restored objects survive an equivalent install.
+	signature := fmt.Sprintf("%s\n%x\n%s\n%s", compilerPath, sha256.Sum256(compilerPayload), version, strings.Join(arguments, "\x00"))
 	digest := sha256.Sum256([]byte(signature))
 	objectDirectory := filepath.Join(directory, fmt.Sprintf("%x", digest))
 	objects := make([]string, 0, len(sources))
