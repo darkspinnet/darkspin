@@ -1254,12 +1254,12 @@ func (a *API) creatureResponse(ctx context.Context, writer http.ResponseWriter, 
 		}
 	}
 	if a.logger != nil {
-		a.logger.Printf("creature_profile account=%q creature_id=%d include_parts=%t equipped=%d", view.LoginName, creature.ID, queryBool(values, "include_parts", "includeParts"), len(equippedPart))
+		a.logger.Printf("creature_profile account=%q creature_id=%d unlock_stats=%d include_parts=%t equipped=%d", view.LoginName, creature.ID, view.Account.UnlockStats, queryBool(values, "include_parts", "includeParts"), len(equippedPart))
 	}
 	imageURL := fmt.Sprintf("http://%s:%d/template_png/%d_thumb.png", a.host, a.httpPort, creature.Noun())
 	partImageBaseURL := fmt.Sprintf("http://%s:%d/assets/images/loot/", a.host, a.httpPort)
 	profileXML := profileCreatureNode(creature, equippedPart, imageURL, partImageBaseURL, a.partCatalog,
-		queryBool(values, "include_parts", "includeParts"))
+		queryBool(values, "include_parts", "includeParts"), view.Account.UnlockStats)
 	writeXML(writer, http.StatusOK, xmlResponse(true, profileXML))
 }
 
@@ -1594,15 +1594,15 @@ func creatureNodeWithImages(creature *sporenet.Creature, largeImageURL, thumbIma
 	)
 }
 
-func profileCreatureNode(creature *sporenet.Creature, parts []sporenet.Part, fallbackImageURL, partImageBaseURL string, partCatalog *PartCatalog, isPartsIncluded bool) string {
-	return profileNode("creature", creature, parts, fallbackImageURL, partImageBaseURL, partCatalog, isPartsIncluded)
+func profileCreatureNode(creature *sporenet.Creature, parts []sporenet.Part, fallbackImageURL, partImageBaseURL string, partCatalog *PartCatalog, isPartsIncluded bool, unlockRanks ...uint32) string {
+	return profileNode("creature", creature, parts, fallbackImageURL, partImageBaseURL, partCatalog, isPartsIncluded, unlockRanks...)
 }
 
 func profileTemplateNode(creature *sporenet.Creature, fallbackImageURL string, partCatalog *PartCatalog) string {
 	return profileNode("template", creature, nil, fallbackImageURL, "", partCatalog, true)
 }
 
-func profileNode(nodeName string, creature *sporenet.Creature, parts []sporenet.Part, fallbackImageURL, partImageBaseURL string, partCatalog *PartCatalog, isPartsIncluded bool) string {
+func profileNode(nodeName string, creature *sporenet.Creature, parts []sporenet.Part, fallbackImageURL, partImageBaseURL string, partCatalog *PartCatalog, isPartsIncluded bool, unlockRanks ...uint32) string {
 	if creature == nil || creature.Template == nil {
 		return ""
 	}
@@ -1615,7 +1615,7 @@ func profileNode(nodeName string, creature *sporenet.Creature, parts []sporenet.
 		// The same functional-item limit owns profile and mission statistics.
 		_ = ignoredPartCount
 		attributes = profilePartAttributes(functionalParts, partCatalog)
-		stats = gameplayCreatureStats(creature, attributes)
+		stats = gameplayCreatureStats(creature, attributes, unlockRanks...)
 	}
 	profileStatAttributes := attributes
 	if len(template.Stats) == 0 {

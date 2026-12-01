@@ -1210,6 +1210,10 @@ func loadCreatureTemplates(store *contentsqlite.Store, database *sporenet.Templa
 	if len(records) == 0 {
 		return errors.New("creatureRead: no creature templates")
 	}
+	statCapScales, err := store.StatCapScales(loadCtx)
+	if err != nil {
+		return fmt.Errorf("creatureCaps: %w", err)
+	}
 	templates := make([]*sporenet.TemplateCreature, 0, len(records))
 	for _, record := range records {
 		abilityPassive := runtimeAbilityID(record.AbilityPassiveAsset, record.AbilityPassive)
@@ -1264,6 +1268,8 @@ func loadCreatureTemplates(store *contentsqlite.Store, database *sporenet.Templa
 			ClassType:            record.ClassType,
 			UnlockLevel:          record.UnlockLevel,
 			StatsTemplate:        record.StatTemplate,
+			StatCaps:             record.StatCaps,
+			StatCapScales:        statCapScales,
 			AbilityPassive:       abilityPassive,
 			AbilityBasic:         abilityBasic,
 			AbilityRandom:        abilityRandom,

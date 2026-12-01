@@ -2,6 +2,7 @@
 
 ### 2026-12-01
 
+- Enforce purchased Hero Genetic Upgrade stat caps in gameplay and hero profiles using build-103 class limits and rank scaling, including capped core attributes when deriving health, power and ratings.
 - #229 Let Gravity Well pull captains according to their native NPC type instead of treating every encounter leader as an immovable boss.
 - #229 Restore Grendel's attached charge dust through the charge and outro, removing it on interruption or death without changing authored movement speed.
 - #229 Replace repeated Mark of Zelem instances according to its native unique modifier rule and retain reticle effect slots until removal commits.

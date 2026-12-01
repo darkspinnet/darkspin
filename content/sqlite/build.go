@@ -20,7 +20,7 @@ import (
 const (
 	SourceVersion  = "5.3.0.103"
 	SourceBuild    = 103
-	RecipeVersion  = 96
+	RecipeVersion  = 97
 	ContentRelease = "build-103-content"
 	RuntimeRole    = "runtime-content"
 )
@@ -544,6 +544,10 @@ func Verify(ctx context.Context, path string) (*Verification, error) {
 	err = verifyDNARewardTuning(ctx, database)
 	if err != nil {
 		return nil, fmt.Errorf("dnaRewardVerify: %w", err)
+	}
+	err = verifyHeroStatTuning(ctx, database)
+	if err != nil {
+		return nil, fmt.Errorf("heroStatVerify: %w", err)
 	}
 	isCreatureStored, err := hasTable(ctx, database, "creature_template")
 	if err != nil {
@@ -1477,6 +1481,7 @@ func writeContentDatabase(
 			weapon_max_damage REAL NOT NULL,
 			gear_score REAL NOT NULL,
 			stat_template TEXT NOT NULL,
+			stat_cap BLOB NOT NULL CHECK (length(stat_cap)=32),
 			ability_passive INTEGER NOT NULL,
 			ability_basic INTEGER NOT NULL,
 			ability_random INTEGER NOT NULL,
@@ -1484,6 +1489,11 @@ func writeContentDatabase(
 			ability_special_2 INTEGER NOT NULL,
 			is_hand_present INTEGER NOT NULL CHECK (is_hand_present IN (0, 1)),
 			is_foot_present INTEGER NOT NULL CHECK (is_foot_present IN (0, 1))
+		);
+		CREATE TABLE hero_stat_tuning (
+			id INTEGER PRIMARY KEY CHECK (id=1),
+			content_source_resource_id INTEGER NOT NULL REFERENCES content_source_resource(id),
+			rank_scale BLOB NOT NULL CHECK (length(rank_scale)>0 AND length(rank_scale)%4=0)
 		);
 		CREATE TABLE loot_rigblock (
 			id INTEGER PRIMARY KEY,
@@ -2268,6 +2278,10 @@ func writeContentDatabase(
 	err = writeAttributeMirrorTuning(ctx, transaction, installPath)
 	if err != nil {
 		return fmt.Errorf("mirrorTuningWrite: %w", err)
+	}
+	err = writeHeroStatTuning(ctx, transaction, installPath)
+	if err != nil {
+		return fmt.Errorf("heroStatWrite: %w", err)
 	}
 	progress.next("Importing object physics", 16, 20)
 	err = writeNounPhysics(ctx, transaction, installPath)

@@ -105,6 +105,8 @@ type TemplateCreature struct {
 	Class                CreatureClass
 	EquipableParts       CreatureParts
 	Stats                []Stat
+	StatCaps             [8]float32 `json:"-"`
+	StatCapScales        []float32  `json:"-"`
 }
 
 // TemplateDatabase indexes creature definitions by name and noun ID.

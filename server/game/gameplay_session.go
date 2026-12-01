@@ -715,7 +715,7 @@ func gameplayCreature(
 		selected.MinimumWeaponDamage, selected.MaximumWeaponDamage,
 		weaponDamageModifier, partAttribute,
 	)
-	stats := gameplayCreatureStats(creature, partAttribute)
+	stats := gameplayCreatureStats(creature, partAttribute, view.Account.UnlockStats)
 	for _, stat := range stats {
 		switch stat.Name {
 		case "STR":
@@ -825,14 +825,30 @@ func gameplayEquippedParts(
 // change.
 func gameplayCreatureStats(
 	creature *sporenet.Creature, partAttributes [partAttributeCount]float32,
+	unlockRanks ...uint32,
 ) []sporenet.Stat {
 	if creature == nil {
 		return nil
 	}
-	if creature.Template == nil || len(creature.Template.Stats) == 0 {
-		return creature.Stats
+	unlockRank := uint32(0)
+	if len(unlockRanks) > 0 {
+		unlockRank = unlockRanks[0]
 	}
-	// Native 103 sub_9E2580 / 127 sub_9E7360 derives health, energy,
+	if creature.Template == nil || len(creature.Template.Stats) == 0 {
+		return cappedHeroStats(creature.Stats, creature.Template, unlockRank)
+	}
+	// Native 103 derives secondary attributes from the capped core attributes,
+	// so excess equipment strength must not still grant uncapped health.
+	for _, stat := range creature.Template.Stats {
+		attributeIndex, isFound := gameplayCorePartAttribute(stat.Name)
+		if !isFound || attributeIndex > 2 {
+			continue
+		}
+		base := float32(stat.Maximum)
+		amount := limitHeroStat(base+partAttributes[attributeIndex], creature.Template, stat.Name, unlockRank)
+		partAttributes[attributeIndex] = amount - base
+	}
+	// Native 103 sub_9E2580 derives health, energy,
 	// defenses and critical rating from core attributes. MagicNumbers supplies
 	// coefficients 5/6/4/6/1 at offsets 12/16/20/24/28. Template stats already
 	// include base attributes, so convert only equipment deltas here.
@@ -847,7 +863,7 @@ func gameplayCreatureStats(
 		if !isFound {
 			continue
 		}
-		maximum := max(float32(0), float32(stats[index].Maximum)+partAttributes[attributeIndex])
+		maximum := limitHeroStat(float32(stats[index].Maximum)+partAttributes[attributeIndex], creature.Template, stats[index].Name, unlockRank)
 		stats[index].Maximum = uint32(maximum)
 		// The legacy Stat field names describe neither health nor resources:
 		// build 103 serializes this pair as base plus bonus. This total already
