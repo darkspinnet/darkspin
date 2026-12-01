@@ -4958,7 +4958,8 @@ func marshalZonePlayerAttackPose(
 	// Native TurnToFace (103 A15610) uses a captured point and clears the
 	// locomotion target object. Keeping an object ID here makes the mover
 	// pursue that object instead of remaining in place during the attack.
-	// The fixed 0x91 receiver (5393D0) skips the locally controlled hero.
+	// The fixed 0x91 receiver (5393D0) conditionally skips the owner according
+	// to its local action state (4DFA10); it is not an unconditional owner skip.
 	// The reflected receiver (539900) applies the same captured turn to both
 	// the owner and observers, including clearing a previous pursuit target.
 	goalFlags := uint32(0x42)

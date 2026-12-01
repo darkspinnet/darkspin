@@ -58,6 +58,8 @@ type heroBurstSchedule struct {
 	shotTargetPositions        map[int]raknet.Vector3
 	shotTravelDistances        map[int]float32
 	shotGeometries             map[int]zonenpc.ProjectileGeometry
+	homingFlights              map[int]*sim.ProjectileFlight
+	startedAt                  time.Time
 }
 
 type heroBurstStep struct {
@@ -292,6 +294,9 @@ func (e heroBurstStep) produceImpact() ([][]byte, error) {
 		schedule.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
+	if schedule.definition.IsHoming {
+		return e.produceHomingImpactLocked(peerSession)
+	}
 	remaining := schedule.run.RemainingFlightDelay(e.index, schedule.runtime.now(), e.deadline)
 	if remaining > abilityraknet.ProjectileCollisionTick {
 		schedule.runtime.registry.mutex.Unlock()
@@ -388,6 +393,19 @@ func (e heroBurstStep) produceImpact() ([][]byte, error) {
 		)
 		return packets, nil
 	}
+	return e.finishTargetedImpactLocked(peerSession, enemies, livePlan, liveNPC,
+		random, collision, shotSourcePosition, shotTargetPosition)
+}
+
+// The registry is held; both sampled homing flight and fixed-ray bursts commit
+// through the same damage, life-steal, statistics and retirement path.
+func (e heroBurstStep) finishTargetedImpactLocked(
+	peerSession gameplayPeerSession, enemies zoneability.DamageTargets,
+	livePlan zoneability.BasicPlan, liveNPC zonenpc.Snapshot,
+	random *sim.SimulatorRandom, collision sim.ProjectileBoxCollision,
+	shotSourcePosition game.Vec3, shotTargetPosition raknet.Vector3,
+) ([][]byte, error) {
+	schedule := e.schedule
 	result, err := zoneability.CommitBasic(
 		random, enemies,
 		livePlan, schedule.creature, peerSession.binding.Difficulty,
@@ -1324,20 +1342,16 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileBurst(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("heroBurstRun: %w", err)
 	}
-	commitTimestamp := packet.SourceTime
-	if definition.Name == "MissileTempestActive" ||
-		definition.Name == "LightningTempest_Active" {
-		// Build 103 uses start/commit as the channel HUD interval and the
-		// window during which releasing the button cancels the cast.
-		commitTimestamp += uint64(definition.ReleaseDelay / time.Millisecond)
-	}
+	// Accepted +24 owns native action occupancy through release, including
+	// non-channel bursts; projectile impact timing remains independently owned.
+	commitTimestamp := packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond)
 	ackPacket, err := abilityraknet.Acknowledge(abilityraknet.AcknowledgeRequest{
 		SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 		ObjectID: activeAbilityID, AbilityIndex: command.Ability.Index,
 		SourceStartMilliseconds:  packet.SourceTime,
 		SourceCommitMilliseconds: commitTimestamp,
 		SourceEndMilliseconds: packet.SourceTime +
-			uint64(definition.ReleaseDelay/time.Millisecond),
+			uint64(definition.Cooldown/time.Millisecond),
 	})
 	if err != nil {
 		run.Stop()
@@ -1454,9 +1468,11 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileBurst(
 	r.registry.mutex.Unlock()
 
 	schedule := heroBurstSchedule{
-		scenarioCast: scenarioCast,
-		channel:      channel,
-		runtime:      r, packet: packet, sessionKey: sessionKey,
+		scenarioCast:  scenarioCast,
+		channel:       channel,
+		startedAt:     abilityStartTime,
+		homingFlights: make(map[int]*sim.ProjectileFlight),
+		runtime:       r, packet: packet, sessionKey: sessionKey,
 		generation: generation, sourceObjectID: command.Common.ObjectID,
 		targetObjectID:             targetObjectID,
 		targetPosition:             targetPosition,
@@ -1480,6 +1496,9 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileBurst(
 	producers := make([]raknet.ScheduledPacketProducer, 0, len(definition.HitDelays)*2+2)
 	for index, launchDelay := range definition.HitDelays {
 		impactDelay := launchDelay + travelDelay
+		if definition.IsHoming {
+			impactDelay = launchDelay + abilityraknet.ProjectileCollisionTick
+		}
 		producers = append(producers,
 			schedule.producer(index, launchDelay, true),
 			schedule.producer(index, impactDelay, false),

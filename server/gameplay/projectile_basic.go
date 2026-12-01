@@ -327,6 +327,9 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("campaignProjectileStopMarshal: %w", marshalErr)
 	}
+	// The attack pose already mirrors native TurnToFace (0x42), including
+	// stopping motion. A following Stop (0x20) replaces its facing mode;
+	// keep the existing Blitz basic correction scoped to that observed case.
 	if !isActiveRequest && definition.Name == "LightningTempest_Basic" && isMoving {
 		stopPacket, stopErr := marshalReflectedPlayerStop(command.Common.ObjectID, peerSession.playerPosition)
 		if stopErr != nil {
@@ -343,9 +346,9 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 			ObjectID:     plan.AbilityID, AbilityIndex: command.Ability.Index,
 			SourceStartMilliseconds: packet.SourceTime,
 			SourceCommitMilliseconds: packet.SourceTime +
-				uint64(projectileDefinition.HitDelay/time.Millisecond),
-			SourceEndMilliseconds: packet.SourceTime +
 				uint64(projectileDefinition.ReleaseDelay/time.Millisecond),
+			SourceEndMilliseconds: packet.SourceTime +
+				uint64(projectileDefinition.Cooldown/time.Millisecond),
 		},
 	)
 	if marshalErr != nil {

@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-01
+
+- #228 Change accepted-action deadlines from hit time to release time so held movement cannot resume early during attacks, and report cooldown end separately.
+- #228 Restore Essence Volley's homing projectile presentation and swept flight collision, preserving traveled distance and life steal as targets move.
+
 ### 2026-11-29
 
 - #227 Stream snapshot trace history and retain only the requested capture window instead of allocating session-sized copies, reducing memory pressure in 32-bit launchers.

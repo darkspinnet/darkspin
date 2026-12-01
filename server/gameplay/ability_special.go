@@ -1403,9 +1403,9 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 		ackPacket, marshalErr := abilityraknet.Acknowledge(abilityraknet.AcknowledgeRequest{
 			SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 			ObjectID: util.HashID(definition.Name), AbilityIndex: command.Ability.Index,
-			SourceStartMilliseconds: packet.SourceTime,
-			SourceEndMilliseconds: packet.SourceTime +
-				uint64(definition.ReleaseDelay/time.Millisecond),
+			SourceStartMilliseconds:  packet.SourceTime,
+			SourceCommitMilliseconds: packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
+			SourceEndMilliseconds:    packet.SourceTime + uint64(definition.Cooldown/time.Millisecond),
 		})
 		if marshalErr != nil {
 			run.Abort()
@@ -1651,8 +1651,8 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 			ObjectID: plan.AbilityID, AbilityIndex: command.Ability.Index,
 			SourceStartMilliseconds:  packet.SourceTime,
-			SourceCommitMilliseconds: packet.SourceTime + uint64(plan.Definition.HitDelay/time.Millisecond),
-			SourceEndMilliseconds:    packet.SourceTime + uint64(plan.Definition.ReleaseDelay/time.Millisecond),
+			SourceCommitMilliseconds: packet.SourceTime + uint64(plan.Definition.ReleaseDelay/time.Millisecond),
+			SourceEndMilliseconds:    packet.SourceTime + uint64(plan.Definition.Cooldown/time.Millisecond),
 		})
 		if marshalErr != nil {
 			r.registry.mutex.Unlock()
@@ -1833,8 +1833,8 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 			ObjectID: plan.AbilityID, AbilityIndex: command.Ability.Index,
 			SourceStartMilliseconds:  packet.SourceTime,
-			SourceCommitMilliseconds: packet.SourceTime + uint64(plan.Definition.HitDelay/time.Millisecond),
-			SourceEndMilliseconds:    packet.SourceTime + uint64(plan.Definition.ReleaseDelay/time.Millisecond),
+			SourceCommitMilliseconds: packet.SourceTime + uint64(plan.Definition.ReleaseDelay/time.Millisecond),
+			SourceEndMilliseconds:    packet.SourceTime + uint64(plan.Definition.Cooldown/time.Millisecond),
 		})
 		if marshalErr != nil {
 			r.registry.mutex.Unlock()
@@ -2022,8 +2022,8 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 			ObjectID: util.HashID(definition.Name), AbilityIndex: command.Ability.Index,
 			SourceStartMilliseconds:  packet.SourceTime,
-			SourceCommitMilliseconds: packet.SourceTime + uint64(definition.HitDelay/time.Millisecond),
-			SourceEndMilliseconds:    packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
+			SourceCommitMilliseconds: packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
+			SourceEndMilliseconds:    packet.SourceTime + uint64(definition.Cooldown/time.Millisecond),
 		})
 		if marshalErr != nil {
 			treeRun.Stop()
@@ -2201,8 +2201,8 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 			ObjectID: util.HashID(definition.Name), AbilityIndex: command.Ability.Index,
 			SourceStartMilliseconds:  packet.SourceTime,
-			SourceCommitMilliseconds: packet.SourceTime + uint64(definition.HitDelay/time.Millisecond),
-			SourceEndMilliseconds:    packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
+			SourceCommitMilliseconds: packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
+			SourceEndMilliseconds:    packet.SourceTime + uint64(definition.Cooldown/time.Millisecond),
 		})
 		if marshalErr != nil {
 			_ = r.modifierPool.Release(instanceID)
@@ -2565,11 +2565,9 @@ func (r campaignAbilityCommandRuntime) handleSquad(
 		ackPacket, marshalErr := abilityraknet.Acknowledge(abilityraknet.AcknowledgeRequest{
 			SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 			ObjectID: util.HashID(definition.Name), AbilityIndex: command.Ability.Index,
-			SourceStartMilliseconds: packet.SourceTime,
-			SourceCommitMilliseconds: packet.SourceTime +
-				uint64(definition.HitDelay/time.Millisecond),
-			SourceEndMilliseconds: packet.SourceTime +
-				uint64(definition.ReleaseDelay/time.Millisecond),
+			SourceStartMilliseconds:  packet.SourceTime,
+			SourceCommitMilliseconds: packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
+			SourceEndMilliseconds:    packet.SourceTime + uint64(definition.Cooldown/time.Millisecond),
 		})
 		if marshalErr != nil {
 			run.ReleaseEffect()
@@ -2773,8 +2771,8 @@ func (r campaignAbilityCommandRuntime) handleSquad(
 		SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 		ObjectID: util.HashID(definition.Name), AbilityIndex: command.Ability.Index,
 		SourceStartMilliseconds:  packet.SourceTime,
-		SourceCommitMilliseconds: packet.SourceTime + uint64(definition.HitDelay/time.Millisecond),
-		SourceEndMilliseconds:    packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
+		SourceCommitMilliseconds: packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
+		SourceEndMilliseconds:    packet.SourceTime + uint64(definition.Cooldown/time.Millisecond),
 	})
 	if marshalErr != nil {
 		run.Stop()

@@ -1,6 +1,38 @@
 package raknet103
 
-import "time"
+import (
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/darkspinnet/darkspin/server/sim"
+)
+
+// SampleHomingShot returns swept travel before steering toward the next target sample.
+func (e *BurstRun) SampleHomingShot(index int, now time.Time, target sim.Position, isTargetValid bool) (ProjectileSnapshot, []sim.ProjectileMotionSegment, error) {
+	if e == nil || e.behavior == nil || now.IsZero() || now.Before(e.startedAt) {
+		return ProjectileSnapshot{}, nil, errors.New("invalid homing burst clock")
+	}
+	shot, segments, err := e.behavior.SampleHomingShot(index, now.Sub(e.startedAt), target, isTargetValid)
+	if err != nil {
+		return ProjectileSnapshot{}, nil, fmt.Errorf("homingSample: %w", err)
+	}
+	duration := time.Duration(0)
+	speed := e.ability.Speed * shot.SpeedScale
+	if speed > 0 && shot.RemainingDistance > 0 {
+		duration = time.Duration(float64(shot.RemainingDistance) / float64(speed) * float64(time.Second))
+	}
+	targetObjectID := uint32(0)
+	if shot.IsTargetValid {
+		targetObjectID = e.targetObjectIDs[index]
+	}
+	return ProjectileSnapshot{
+		ObjectID: e.projectileObjectIDs[index], SourceObjectID: e.sourceObjectID, TargetObjectID: targetObjectID,
+		AbilityName: e.ability.Name, ProjectileNoun: e.ability.ProjectileNoun,
+		Position: shot.Position, Direction: shot.Direction, TargetPosition: shot.TargetPosition,
+		Speed: speed, RemainingDistance: shot.RemainingDistance, RemainingFlightDuration: duration, IsActive: shot.IsActive,
+	}, segments, nil
+}
 
 func (e *BurstRun) SetSpeedScale(objectID uint32, now time.Time, scale float32) bool {
 	if e == nil || e.behavior == nil {

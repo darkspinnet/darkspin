@@ -1275,12 +1275,14 @@ const (
 )
 
 type ActionCommandResponseMessage struct {
-	SyncStamp                  uint8
-	ResponseType               ActionResponseType
-	ObjectID                   uint32
-	AbilityIndex               uint32
-	SourceStartMilliseconds    uint64
-	SourceCommitMilliseconds   uint64
+	SyncStamp               uint8
+	ResponseType            ActionResponseType
+	ObjectID                uint32
+	AbilityIndex            uint32
+	SourceStartMilliseconds uint64
+	// Wire +24: build 103's accepted-action release deadline, not its hit time.
+	SourceCommitMilliseconds uint64
+	// Wire +32: build 103's ability cooldown end, not its release deadline.
 	SourceEndMilliseconds      uint64
 	GlobalCooldownMilliseconds uint64
 	UserData                   uint32

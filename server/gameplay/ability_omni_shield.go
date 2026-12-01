@@ -116,7 +116,7 @@ func (e *omniShieldRun) admissionPackets(req campaignCharacterAbilityRequest, ab
 	ack, err := abilityraknet.Acknowledge(abilityraknet.AcknowledgeRequest{
 		SyncStamp: req.command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 		ObjectID: abilityID, AbilityIndex: req.command.Ability.Index,
-		SourceStartMilliseconds: e.timestamp, SourceCommitMilliseconds: e.timestamp + uint64(e.definition.HitDelay/time.Millisecond),
+		SourceStartMilliseconds: e.timestamp, SourceCommitMilliseconds: e.timestamp + uint64(e.definition.ReleaseDelay/time.Millisecond),
 		SourceEndMilliseconds: e.timestamp + uint64(e.definition.ReleaseDelay/time.Millisecond),
 	})
 	if err != nil {

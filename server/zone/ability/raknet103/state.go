@@ -18,13 +18,15 @@ type CooldownRequest struct {
 }
 
 type AcknowledgeRequest struct {
-	SyncStamp                uint8
-	ResponseType             raknet.ActionResponseType
-	ObjectID                 uint32
-	AbilityIndex             uint32
-	SourceStartMilliseconds  uint64
+	SyncStamp               uint8
+	ResponseType            raknet.ActionResponseType
+	ObjectID                uint32
+	AbilityIndex            uint32
+	SourceStartMilliseconds uint64
+	// Accepted responses use wire +24 for the native release deadline, not hit time.
 	SourceCommitMilliseconds uint64
-	SourceEndMilliseconds    uint64
+	// Accepted responses use wire +32 for the native ability cooldown end.
+	SourceEndMilliseconds uint64
 }
 
 func Acknowledge(req AcknowledgeRequest) ([]byte, error) {

@@ -391,7 +391,7 @@ func (r campaignAbilityCommandRuntime) handlePlasmaSentinelActive(
 		ObjectID: ability.ID, AbilityIndex: req.command.Ability.Index,
 		SourceStartMilliseconds:  req.packet.SourceTime,
 		SourceCommitMilliseconds: req.packet.SourceTime,
-		SourceEndMilliseconds:    req.packet.SourceTime,
+		SourceEndMilliseconds:    req.packet.SourceTime + uint64(definition.Cooldown/time.Millisecond),
 	})
 	if err != nil {
 		r.effectPool.Release(req.command.Common.ObjectID, effectSlot)

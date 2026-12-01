@@ -540,11 +540,9 @@ func (r campaignAbilityCommandRuntime) handleHeroQuantumBlink(
 	ackPacket, err := abilityraknet.Acknowledge(abilityraknet.AcknowledgeRequest{
 		SyncStamp: req.command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 		ObjectID: activeAbilityID, AbilityIndex: req.command.Ability.Index,
-		SourceStartMilliseconds: req.packet.SourceTime,
-		SourceCommitMilliseconds: req.packet.SourceTime +
-			uint64(slideDelay/time.Millisecond),
-		SourceEndMilliseconds: req.packet.SourceTime +
-			uint64(releaseDelay/time.Millisecond),
+		SourceStartMilliseconds:  req.packet.SourceTime,
+		SourceCommitMilliseconds: req.packet.SourceTime + uint64(releaseDelay/time.Millisecond),
+		SourceEndMilliseconds:    req.packet.SourceTime + uint64(cooldown/time.Millisecond),
 	})
 	if err != nil {
 		r.registry.mutex.Unlock()

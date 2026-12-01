@@ -672,6 +672,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			TrailEffectName:     "shadow_soul_rapid_fire_projectile.ServerEventDef",
 			ImpactEffectName:    "shadow_soul_homing_bullet_impact_effect.ServerEventDef",
 			Speed:               12, Distance: 25,
+			IsHoming:       true,
 			BurstTargeting: sim.ProjectileBurstTargetingRetargetChannel,
 		},
 		"Terrify": {

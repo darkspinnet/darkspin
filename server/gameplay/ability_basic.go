@@ -3653,9 +3653,9 @@ func (r campaignAbilityCommandRuntime) handleMeleeBasic(
 			ObjectID:     plan.AbilityID, AbilityIndex: command.Ability.Index,
 			SourceStartMilliseconds: packet.SourceTime,
 			SourceCommitMilliseconds: packet.SourceTime +
-				uint64(selection.HitDelay/time.Millisecond),
-			SourceEndMilliseconds: packet.SourceTime +
 				uint64(selection.ReleaseDelay/time.Millisecond),
+			SourceEndMilliseconds: packet.SourceTime +
+				uint64(selectedDefinition.Cooldown/time.Millisecond),
 		},
 	)
 	if marshalErr != nil {
@@ -3966,9 +3966,9 @@ func (r campaignAbilityCommandRuntime) handleTossBasic(
 			ObjectID:     tossPlan.AbilityID, AbilityIndex: command.Ability.Index,
 			SourceStartMilliseconds: packet.SourceTime,
 			SourceCommitMilliseconds: packet.SourceTime +
-				uint64(selection.HitDelay/time.Millisecond),
-			SourceEndMilliseconds: packet.SourceTime +
 				uint64(selection.ReleaseDelay/time.Millisecond),
+			SourceEndMilliseconds: packet.SourceTime +
+				uint64(tossPlan.Definition.Cooldown/time.Millisecond),
 		},
 	)
 	if marshalErr != nil {
@@ -4175,9 +4175,9 @@ func (r campaignAbilityCommandRuntime) handleCloudLobBasic(
 			ObjectID:     cloudPlan.AbilityID, AbilityIndex: command.Ability.Index,
 			SourceStartMilliseconds: packet.SourceTime,
 			SourceCommitMilliseconds: packet.SourceTime +
-				uint64(selection.HitDelay/time.Millisecond),
-			SourceEndMilliseconds: packet.SourceTime +
 				uint64(selection.ReleaseDelay/time.Millisecond),
+			SourceEndMilliseconds: packet.SourceTime +
+				uint64(cloudPlan.Definition.Cooldown/time.Millisecond),
 		},
 	)
 	if marshalErr != nil {
