@@ -1380,7 +1380,7 @@ func ChargeStart(
 			Timestamp: timestamp, Scale: 1,
 		},
 	}
-	if plan.Profile.TrailEffectName != "" {
+	if plan.Profile.TrailEffectName != "" && plan.Profile.AbilityName != "CryosBasicCharge" {
 		messages = append(messages, raknet.ObjectEffectMessage{
 			Asset:    util.HashID(plan.Profile.TrailEffectName),
 			ObjectID: plan.SourceObjectID, AttackerID: plan.SourceObjectID,

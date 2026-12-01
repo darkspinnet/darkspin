@@ -2,6 +2,9 @@
 
 ### 2026-12-01
 
+- #229 Let Gravity Well pull captains according to their native NPC type instead of treating every encounter leader as an immovable boss.
+- #229 Restore Grendel's attached charge dust through the charge and outro, removing it on interruption or death without changing authored movement speed.
+- #229 Replace repeated Mark of Zelem instances according to its native unique modifier rule and retain reticle effect slots until removal commits.
 - #228 Change accepted-action deadlines from hit time to release time so held movement cannot resume early during attacks, and report cooldown end separately.
 - #228 Restore Essence Volley's homing projectile presentation and swept flight collision, preserving traveled distance and life steal as targets move.
 

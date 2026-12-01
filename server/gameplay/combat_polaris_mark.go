@@ -6,18 +6,13 @@ import (
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
-	"github.com/darkspinnet/darkspin/server/zone"
+	"github.com/darkspinnet/darkspin/server/util"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
 // stop is called under the registry lock by expiry and death/disconnect cleanup.
 type polarisMarkPresentation struct {
-	registry  *gameplaySessionRegistry
-	zone      *zone.Zone
-	pool      *attachedEffectPool
-	objectID  uint32
-	slot      uint8
-	packets   [][]byte
+	effects   *channelEffects
 	cancel    raknet.CancelSchedule
 	isStopped bool
 }
@@ -30,35 +25,44 @@ func (e *polarisMarkPresentation) stop() {
 	if e.cancel != nil {
 		e.cancel()
 	}
-	e.pool.Release(e.objectID, e.slot)
-	for key, member := range e.registry.sessions {
-		if member.zone != e.zone {
-			continue
-		}
-		member.queueCampaignPackets(e.packets)
-		e.registry.sessions[key] = member
-	}
+	e.effects.Retire()
 }
 
 func (e campaignNPCActionRuntime) attachPolarisMark(
 	sessionKey string, generation uint64, run *campaignNPCModifierRun, effectName string,
 ) ([][]byte, error) {
-	startPacket, stopPackets, slot, err := preparePhantomChargeEffect(e.effectPool, run.record.TargetObjectID, effectName)
-	if err != nil {
-		return nil, fmt.Errorf("reticlePrepare: %w", err)
+	if effectName == "" {
+		return nil, errors.New("mark reticle effect unavailable")
 	}
 	e.registry.mutex.Lock()
 	defer e.registry.mutex.Unlock()
 	member, isFound := e.registry.sessions[sessionKey]
 	if !isFound || member.generation != generation || member.campaignNPCModifiers[run.instanceID] != run || !run.isActive() {
-		e.effectPool.Release(run.record.TargetObjectID, slot)
 		return nil, nil
 	}
-	presentation := &polarisMarkPresentation{registry: e.registry, zone: member.zone,
-		pool: e.effectPool, objectID: run.record.TargetObjectID, slot: slot,
-		packets: stopPackets, cancel: run.cancel}
+	effects, err := e.registry.allocateChannelEffectsLocked(member.zone, e.effectPool, []uint32{run.record.TargetObjectID})
+	if err != nil {
+		return nil, fmt.Errorf("reticleAllocate: %w", err)
+	}
+	slots := effects.Slots()
+	startPacket, err := raknet.MarshalApplication(raknet.AttachedEffectMessage{
+		ObjectID: run.record.TargetObjectID, Slot: slots[0].slot + 1,
+		IsForceAttached: true, Asset: util.HashID(effectName),
+	})
+	if err != nil {
+		effects.Retire()
+		e.registry.commitChannelRemovalsLocked()
+		return nil, fmt.Errorf("reticleMarshal: %w", err)
+	}
+	err = e.registry.publishChannelEffectsLocked(effects, [][]byte{startPacket})
+	if err != nil {
+		effects.Retire()
+		e.registry.commitChannelRemovalsLocked()
+		return nil, fmt.Errorf("reticlePublish: %w", err)
+	}
+	presentation := &polarisMarkPresentation{effects: effects, cancel: run.cancel}
 	run.cancel = presentation.stop
-	return [][]byte{startPacket}, nil
+	return nil, nil
 }
 
 type campaignPolarisMarkStep struct {

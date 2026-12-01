@@ -145,7 +145,9 @@ func (e campaignDamageRuntime) applyHeroPull(
 	destination := game.Vec3{}
 	isMoving := false
 	isRooted := originalZone.NPCs().RootRemaining(target.Plan.ObjectID, e.npc.now()) > 0
-	if target.Plan.IsBoss {
+	// Build-103 BinarySentinelActive selects the stationary boss modifier by
+	// native NPC type. Encounter leaders include captains in IsBoss as well.
+	if target.Plan.NPCProfile.NPCType == 2 {
 		modifierID = util.HashID("PushPullBossModifier")
 		duration = binarySentinelBossPullDuration
 	} else if !isRooted {
