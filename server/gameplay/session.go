@@ -564,6 +564,7 @@ type controlledHeroPresentation struct {
 	basicAttackSyncStamp         uint8
 	pendingBasic                 *campaignPendingBasic
 	sageAttacks                  map[uint32]*abilityraknet.ProjectileRun
+	basicProjectileRegistry      *gameplaySessionRegistry
 	heroBurstAttacks             map[uint32]*abilityraknet.BurstRun
 	rocketBarrage                *rocketBarrageChannel
 	heroTraps                    map[uint32]*heroTrapRun
@@ -1974,6 +1975,9 @@ func (s *gameplayPeerSession) resetAbilityAdmissionForSwitch() *abilityraknet.Me
 	run := s.resetInterruptibleActionAdmission()
 	s.retireChargeRunsLocked()
 	s.retireBeastChargePets(time.Time{})
+	if s.basicProjectileRegistry != nil {
+		s.basicProjectileRegistry.retireHeroBasicProjectilesLocked(s)
+	}
 	for _, attack := range s.sageAttacks {
 		attack.Stop()
 	}
@@ -2019,6 +2023,7 @@ func (e *gameplayPeerSession) resetRejectedActionAdmission(
 	auraAreas := e.heroAuraAreas
 	infections := e.heroInfections
 	bursts := e.heroBurstAttacks
+	projectiles := e.sageAttacks
 	beastObjectID := e.beastPetObjectID
 	summons := e.heroSummons
 	timedArea := e.heroTimedArea
@@ -2042,6 +2047,7 @@ func (e *gameplayPeerSession) resetRejectedActionAdmission(
 	e.heroAuraAreas = nil
 	e.heroInfections = nil
 	e.heroBurstAttacks = nil
+	e.sageAttacks = nil
 	// Rejection is not an owner switch, death, or summon expiry. Preserve the
 	// accepted pets and their follow, healing, resurrection, and expiry jobs.
 	e.beastPetObjectID = 0
@@ -2054,6 +2060,7 @@ func (e *gameplayPeerSession) resetRejectedActionAdmission(
 	e.heroAuraAreas = auraAreas
 	e.heroInfections = infections
 	e.heroBurstAttacks = bursts
+	e.sageAttacks = projectiles
 	e.beastPetObjectID = beastObjectID
 	e.heroSummons = summons
 	e.heroTimedArea = timedArea

@@ -618,10 +618,31 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		if maximumLeadAngle <= 0 {
 			maximumLeadAngle = 180
 		}
-		targetPosition = zonenpc.PredictProjectileTarget(
-			sourcePosition, targetPosition, aimTarget.LinearVelocity,
-			profile.ProjectileSpeed, maximumLeadAngle,
-		)
+		if profile.AbilityName == "CryosBasicFireWave" {
+			// The accepted cast owns the source heading. Native prediction
+			// clamps around that heading using actor roots, then launches from
+			// the center; a muzzle-to-target ray is a different reference axis.
+			sourceFacing := enemy.Facing
+			if plan.IsFacingTarget() {
+				sourceFacing = plan.TargetPosition.Sub(plan.SourcePosition)
+			}
+			predicted := zonenpc.PredictFacingProjectileTarget(
+				enemy.Plan.Position, sourceFacing, aimTarget.Position, aimTarget.LinearVelocity,
+				profile.ProjectileSpeed, maximumLeadAngle,
+			)
+			targetPosition = sourcePosition.Add(predicted.Sub(enemy.Plan.Position))
+		} else {
+			targetPosition = zonenpc.PredictProjectileTarget(
+				sourcePosition, targetPosition, aimTarget.LinearVelocity,
+				profile.ProjectileSpeed, maximumLeadAngle,
+			)
+		}
+	}
+	if profile.AbilityName == "CryosBasicFireWave" && !profile.IsProjectileLeadingTarget &&
+		profile.ProjectileMaximumLeadAngle <= 0 {
+		// The non-leading first rank also aims between actor roots,
+		// independently of the query-box centers used for collision.
+		targetPosition = sourcePosition.Add(aimTarget.Position.Sub(enemy.Plan.Position))
 	}
 	if profile.IsProjectilePiercing {
 		targetPosition = campaignNPCProjectileRangeEndpoint(
@@ -629,6 +650,10 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		)
 	}
 	sourceFootprint := enemy.Plan.NPCProfile.FootprintRadius
+	if profile.AbilityName == "CryosBasicFireWave" {
+		// Chunk 367 authors launchFromCenter for every rank.
+		sourceFootprint = 0
+	}
 	if isThornNova {
 		// Build 103 SpawnThorn starts at the caster center. GetFixedDir
 		// spaces the one-based shot indices around the world XY plane.

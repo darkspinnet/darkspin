@@ -36,10 +36,12 @@ func AdditionalKitProfile(nounName string) (ActionProfile, bool) {
 		profile.PassivePhysicalDamageReduction, profile.PassiveMeleeDamageReflection = 0.2, 0.5
 	case "stagnant.noun":
 		profile = SlowNovaProfile()
-	case "verdanthspecialone.noun", "verdanthspecialone_captain.noun",
-		"verdanthspecialone_2.noun", "verdanthspecialone_captain_2.noun",
-		"verdanthspecialone_3.noun", "verdanthspecialone_captain_3.noun":
-		return ActionProfileForNoun(nounName)
+	case "verdanthspecialone.noun", "verdanthspecialone_captain.noun":
+		profile = stagnantNovaAboveProfile(4 * time.Second)
+	case "verdanthspecialone_2.noun", "verdanthspecialone_captain_2.noun":
+		profile = stagnantNovaAboveProfile(3 * time.Second)
+	case "verdanthspecialone_3.noun", "verdanthspecialone_captain_3.noun":
+		profile = stagnantNovaAboveProfile(2 * time.Second)
 	case "verdanthbosstest.noun":
 		var isFound bool
 		profile, isFound = OrcusDiseaseConeProfile("VerdanthBoss.Noun")

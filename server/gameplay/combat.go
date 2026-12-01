@@ -2554,7 +2554,7 @@ type campaignDamageTransition struct {
 
 const (
 	campaignSelfResurrectionAnimation  = "gen_death_resurrected"
-	campaignSelfResurrectionDuration   = time.Duration(62) * time.Second / 30
+	campaignSelfResurrectionDuration   = zonenpc.StalkerResurrectionDuration
 	campaignAffixResurrectionDuration  = 2030 * time.Millisecond
 	campaignCorruptorStageTwoAnimation = "sca_boss_blink_in"
 	campaignCorruptorStageTwoNounName  = "ScaldronBoss_Stage2.Noun"
@@ -2849,7 +2849,6 @@ func (s *gameplayPeerSession) applyCampaignDamageTransitionWithKill(
 	if result.IsSelfResurrectionStarted {
 		fraction := result.AffixResurrectionFraction
 		if fraction <= 0 {
-			fraction = 0.4 // Nomad Bio's authored self resurrection.
 			passiveEffectRemove, marshalErr := raknet.MarshalApplication(
 				raknet.AttachedEffectMessage{
 					Slot: 16, IsRemovalRequested: true, ObjectID: result.ObjectID,
@@ -2863,7 +2862,13 @@ func (s *gameplayPeerSession) applyCampaignDamageTransitionWithKill(
 				transition.immediatePackets, passiveEffectRemove,
 			)
 		}
-		revived, resurrectErr := s.zone.NPCs().ResurrectWithoutLoot(result.ObjectID, fraction)
+		var revived zonenpc.Snapshot
+		var resurrectErr error
+		if fraction > 0 {
+			revived, resurrectErr = s.zone.NPCs().ResurrectWithoutLoot(result.ObjectID, fraction)
+		} else {
+			revived, resurrectErr = s.zone.NPCs().ResurrectStalker(result.ObjectID)
+		}
 		if resurrectErr != nil {
 			return campaignDamageTransition{},
 				fmt.Errorf("selfResurrectApply: %w", resurrectErr)

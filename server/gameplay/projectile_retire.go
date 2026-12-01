@@ -30,6 +30,40 @@ type campaignProjectileRetirement struct {
 	controlPacketBatches []timeBubbleControlBatch
 }
 
+// Called under the registry lock before a switch, death, or failed action
+// discards its accepted basic shots. Keep reliable deletion in the same realm
+// and preserve the caller's working session, including queued cleanup packets.
+func (e *gameplaySessionRegistry) retireHeroBasicProjectilesLocked(member *gameplayPeerSession) {
+	if len(member.sageAttacks) == 0 {
+		return
+	}
+	ownerSessionKey := ""
+	for sessionKey, current := range e.sessions {
+		if current.binding.UserID == member.binding.UserID && current.generation == member.generation &&
+			current.zone == member.zone && current.binding.GameID == member.binding.GameID {
+			ownerSessionKey = sessionKey
+			e.sessions[sessionKey] = *member
+			break
+		}
+	}
+	if ownerSessionKey == "" {
+		// Detached copies cannot overwrite a replacement session or append
+		// cleanup to a different world. Departure owns their retirement.
+		return
+	}
+	for objectID, run := range member.sageAttacks {
+		retirement := e.projectileRetirements[run]
+		if retirement == nil || retirement.objectID != objectID || !retirement.isMemberRealm(*member) {
+			continue
+		}
+		err := e.retireCampaignProjectileLocked(retirement)
+		if err != nil && e.logger != nil {
+			e.logger.Printf("RakNet basic projectile owner retirement failed projectile=%d: %v", objectID, err)
+		}
+	}
+	*member = e.sessions[ownerSessionKey]
+}
+
 // retireCampaignProjectileLocked queues reliable cleanup before retiring the
 // identity. The scheduler may discard every returned packet when a producer
 // fails, so cleanup never depends on that producer's output.

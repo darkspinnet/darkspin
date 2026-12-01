@@ -1270,7 +1270,7 @@ func (s *Session) damage(
 	// into a field. Preserve their frontal interception even in area plans.
 	isFieldDamage := isAreaAttack && meta.DescriptorMask&(1<<1|1<<7) == 0
 	now := time.Now()
-	if !meta.isForcedDefeat && (npc.Plan.IsIntroductionHidden || now.Before(npc.status.intangibleExpiresAt) || now.Before(npc.cinematic.intangibleUntil) ||
+	if !meta.isForcedDefeat && (npc.Plan.IsIntroductionHidden || now.Before(npc.status.intangibleExpiresAt) || now.Before(npc.status.damageImmunityEnd) || now.Before(npc.cinematic.intangibleUntil) ||
 		now.Before(npc.status.banishEnd()) || now.Before(npc.status.chargeProtectionEnd) ||
 		(npc.IsTurtleActive && (len(damageSource) == 0 || damageSource[0] == 0)) ||
 		(npc.IsShieldActive && isShieldDamageImmune(npc, sourcePosition, isFieldDamage, isDamageOverTime))) {
@@ -1640,7 +1640,7 @@ func (s *Session) IncreaseMana(
 
 // Resurrect retains both per-instance reward gates (including Repair and boss transitions).
 func (e *Session) Resurrect(objectID uint32, hitPointFraction float32) (Snapshot, error) {
-	npc, err := e.resurrect(objectID, hitPointFraction, false)
+	npc, err := e.resurrect(objectID, hitPointFraction, false, 0)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("resurrectApply: %w", err)
 	}
@@ -1650,7 +1650,7 @@ func (e *Session) Resurrect(objectID uint32, hitPointFraction float32) (Snapshot
 // ResurrectWithoutLoot implements the five indexed resurrection Lua callers'
 // MarkCantDropLoot without inferring MarkNotWorthXP.
 func (e *Session) ResurrectWithoutLoot(objectID uint32, hitPointFraction float32) (Snapshot, error) {
-	npc, err := e.resurrect(objectID, hitPointFraction, true)
+	npc, err := e.resurrect(objectID, hitPointFraction, true, 0)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("resurrectLootApply: %w", err)
 	}
@@ -1658,7 +1658,7 @@ func (e *Session) ResurrectWithoutLoot(objectID uint32, hitPointFraction float32
 }
 
 func (s *Session) resurrect(
-	objectID uint32, hitPointFraction float32, isLootSuppressed bool,
+	objectID uint32, hitPointFraction float32, isLootSuppressed bool, damageImmunityDuration time.Duration,
 ) (Snapshot, error) {
 	if s == nil || objectID == 0 || hitPointFraction <= 0 ||
 		hitPointFraction > 1 || math.IsNaN(float64(hitPointFraction)) ||
@@ -1690,6 +1690,9 @@ func (s *Session) resurrect(
 		npc.ActionGeneration = 1
 	}
 	npc.status = status{}
+	if damageImmunityDuration > 0 {
+		npc.status.damageImmunityEnd = time.Now().Add(damageImmunityDuration)
+	}
 	npc.Plan.SupportIdleMovementBuff = 0
 	npc.combatIdle = combatIdleState{}
 	npc.targetTooFar = targetTooFarState{}

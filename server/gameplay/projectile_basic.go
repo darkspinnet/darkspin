@@ -414,6 +414,7 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 	if peerSession.sageAttacks == nil {
 		peerSession.sageAttacks = make(map[uint32]*abilityraknet.ProjectileRun)
 	}
+	peerSession.basicProjectileRegistry = r.registry
 	for index, projectileObjectID := range projectileObjectIDs {
 		peerSession.sageAttacks[projectileObjectID] = projectileRuns[index]
 	}

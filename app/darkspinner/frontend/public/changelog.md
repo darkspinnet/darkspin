@@ -1,7 +1,23 @@
 # Changelog
 
+### 2026-12-01
+
+- Enforce purchased Hero Genetic Upgrade stat caps in gameplay and hero profiles using build-103 class limits and rank scaling, including capped core attributes when deriving health, power and ratings.
+- [#229](https://github.com/darkspinnet/darkspin/issues/229) Let Gravity Well pull captains according to their native NPC type instead of treating every encounter leader as an immovable boss.
+- [#229](https://github.com/darkspinnet/darkspin/issues/229) Restore Grendel's attached charge dust through the charge and outro, removing it on interruption or death without changing authored movement speed.
+- [#229](https://github.com/darkspinnet/darkspin/issues/229) Replace repeated Mark of Zelem instances according to its native unique modifier rule and retain reticle effect slots until removal commits.
+- [#228](https://github.com/darkspinnet/darkspin/issues/228) Change accepted-action deadlines from hit time to release time so held movement cannot resume early during attacks, and report cooldown end separately.
+- [#228](https://github.com/darkspinnet/darkspin/issues/228) Restore Essence Volley's homing projectile presentation and swept flight collision, preserving traveled distance and life steal as targets move.
+
 ### 2026-11-29
 
+- [#227](https://github.com/darkspinnet/darkspin/issues/227) Stream snapshot trace history and retain only the requested capture window instead of allocating session-sized copies, reducing memory pressure in 32-bit launchers.
+- [#227](https://github.com/darkspinnet/darkspin/issues/227) Start Arc Weld's authored animation instead of sending only its animation reset at release.
+- [#225](https://github.com/darkspinnet/darkspin/issues/225) Restore Botanical Tunnelers' separate Burrow action so distant targets are approached with the authored digging, underground movement and emergence sequence instead of ordinary pursuit.
+- [#225](https://github.com/darkspinnet/darkspin/issues/225) Give Gravity Storm its authored lift-and-slam control instead of conventional stun immunity and shortened captain durations.
+- [#223](https://github.com/darkspinnet/darkspin/issues/223) Retain live mission membership when clients close during reconnect loading so later login attempts resume instead of falling into initial mission voting.
+- [#223](https://github.com/darkspinnet/darkspin/issues/223) Let movement cancel an expired held basic-attack sequence when no attack resumes, preventing an indefinite movement lock.
+- [#223](https://github.com/darkspinnet/darkspin/issues/223) Expire unused campaign launch handoffs once gameplay starts so a later Abort request leaves the mission instead of being ignored.
 - [#222](https://github.com/darkspinnet/darkspin/issues/222) Commit elapsed party movement before raising horde fences so newly enabled collision cannot trap heroes at stale positions outside the arena.
 - [#222](https://github.com/darkspinnet/darkspin/issues/222) Keep Core Extractor fire vents as indestructible passive hazards instead of damageable fixtures that display destroyed lids.
 - [#222](https://github.com/darkspinnet/darkspin/issues/222) Stop Arcturus's turret controller from deleting turrets already retired by their death or the boss's death.
