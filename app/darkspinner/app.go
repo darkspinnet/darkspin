@@ -178,35 +178,12 @@ func (a *App) startLauncher(ctx context.Context) {
 	a.serviceSet.cancel = lifecycleCancel
 	a.serviceSet.initializeDone = initializeDone
 	a.mu.Unlock()
-	integrationErr := completePendingInstallation(a.installationArguments)
-	if integrationErr != nil {
-		writeStartupDiagnostic("DarkSpinner integration setup failed", integrationErr)
-		a.mu.Lock()
-		a.status.LauncherNotice = "Integration setup failed: " + integrationErr.Error()
-		a.emitStatusLocked()
-		a.mu.Unlock()
-	}
 	basePath, err := executableDirectory()
 	if err != nil {
 		close(initializeDone)
 		a.failSubsystem("Game", fmt.Errorf("executableDirectory: %w", err))
 		return
 	}
-	err = a.restoreMoviePreferences(basePath)
-	if err != nil {
-		close(initializeDone)
-		a.failSubsystem("Game", fmt.Errorf("movieConfig: %w", err))
-		return
-	}
-	if a.startLauncherLua(lifecycleCtx) {
-		close(initializeDone)
-		return
-	}
-	clientFailuresDone := make(chan struct{})
-	a.mu.Lock()
-	a.clientFailuresDone = clientFailuresDone
-	a.mu.Unlock()
-	go a.watchClientFailures(lifecycleCtx, basePath, clientFailuresDone)
 	installation, gameRoot := inspectInstallation(basePath)
 	a.mu.Lock()
 	a.installation = installation
@@ -223,6 +200,29 @@ func (a *App) startLauncher(ctx context.Context) {
 		a.mu.Unlock()
 		return
 	}
+	integrationErr := completePendingInstallation(a.installationArguments)
+	if integrationErr != nil {
+		writeStartupDiagnostic("DarkSpinner integration setup failed", integrationErr)
+		a.mu.Lock()
+		a.status.LauncherNotice = "Integration setup failed: " + integrationErr.Error()
+		a.emitStatusLocked()
+		a.mu.Unlock()
+	}
+	err = a.restoreMoviePreferences(basePath)
+	if err != nil {
+		close(initializeDone)
+		a.failSubsystem("Game", fmt.Errorf("movieConfig: %w", err))
+		return
+	}
+	if a.startLauncherLua(lifecycleCtx) {
+		close(initializeDone)
+		return
+	}
+	clientFailuresDone := make(chan struct{})
+	a.mu.Lock()
+	a.clientFailuresDone = clientFailuresDone
+	a.mu.Unlock()
+	go a.watchClientFailures(lifecycleCtx, basePath, clientFailuresDone)
 	gamePath := defaultGameExecutable(basePath)
 	_, gameWorkingPath, resolveErr := resolveGameExecutable(gamePath, basePath)
 	if resolveErr == nil {

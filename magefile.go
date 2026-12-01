@@ -649,6 +649,7 @@ func (Darkspinner) Build() error {
 
 // BuildRun closes running Darkspinner instances, builds, and launches the runtime.
 func (e Darkspinner) BuildRun() error {
+	fmt.Println("Darkspinner: checking running instances before building...")
 	err := stopDarkSpinnerInstances()
 	if err != nil {
 		return fmt.Errorf("darkSpinnerStop: %w", err)

@@ -81,13 +81,13 @@ func startLauncherBootstrap(handler http.Handler, token string) (string, *http.S
 	if err != nil {
 		return "", nil, nil, fmt.Errorf("executableDirectory: %w", err)
 	}
-	pathSet, err := resolveSpinnerPaths(basePath)
+	pathSet, err := resolveSpinnerBasePaths(basePath)
 	if err != nil {
 		return "", nil, nil, fmt.Errorf("runtimePath: %w", err)
 	}
 	port := defaultRemoteServerPort
 	_, err = os.Stat(pathSet.configPath)
-	if err == nil {
+	if err == nil && isLocalGameRoot(basePath) {
 		config, _, loadErr := server.LoadLocalConfiguration(pathSet.configPath)
 		if loadErr != nil {
 			return "", nil, nil, fmt.Errorf("configLoad: %w", loadErr)
@@ -96,7 +96,7 @@ func startLauncherBootstrap(handler http.Handler, token string) (string, *http.S
 		if err != nil {
 			return "", nil, nil, fmt.Errorf("portLoad: %w", err)
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", nil, nil, fmt.Errorf("configStat: %w", err)
 	}
 	listenerAddress := net.JoinHostPort("127.0.0.1", fmt.Sprintf("%d", port))

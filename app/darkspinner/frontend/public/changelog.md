@@ -2,6 +2,12 @@
 
 ### 2026-12-01
 
+- Compact the installer to fit the launcher window, hide runtime verification status during installation, enable Steam Play integration by default and simplify shortcut descriptions.
+- Defer launcher configuration, saves and runtime initialization until DarkSpinner is copied beside the game; carry administrator acknowledgement through a one-time relocation flag and save it only at the destination.
+- [#230](https://github.com/darkspinnet/darkspin/issues/230) Stop Botanical Tunneler profile lookup from recursively reentering itself and stalling the local server during mission startup.
+- [#230](https://github.com/darkspinnet/darkspin/issues/230) Protect Pouncing Stalkers from damage throughout their native resurrection animation and restore the authored 60% health recovery.
+- [#230](https://github.com/darkspinnet/darkspin/issues/230) Use Pyramander's native facing-relative projectile lead limit, root-based aim and center launch.
+- [#229](https://github.com/darkspinnet/darkspin/issues/229) Preserve accepted basic projectiles when a later action is rejected and reliably delete their client objects when hero switching or teardown stops their flight.
 - Enforce purchased Hero Genetic Upgrade stat caps in gameplay and hero profiles using build-103 class limits and rank scaling, including capped core attributes when deriving health, power and ratings.
 - [#229](https://github.com/darkspinnet/darkspin/issues/229) Let Gravity Well pull captains according to their native NPC type instead of treating every encounter leader as an immovable boss.
 - [#229](https://github.com/darkspinnet/darkspin/issues/229) Restore Grendel's attached charge dust through the charge and outro, removing it on interruption or death without changing authored movement speed.

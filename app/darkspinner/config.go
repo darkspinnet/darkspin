@@ -336,6 +336,9 @@ func (e *App) spinnerPaths() (*spinnerPathSet, error) {
 	if err != nil {
 		return nil, fmt.Errorf("baseResolve: %w", err)
 	}
+	if !isLocalGameRoot(basePath) {
+		return nil, errors.New("DarkSpinner must be installed beside the game before accessing configuration")
+	}
 	pathSet, err := resolveSpinnerBasePaths(basePath)
 	if err != nil {
 		return nil, fmt.Errorf("pathResolve: %w", err)

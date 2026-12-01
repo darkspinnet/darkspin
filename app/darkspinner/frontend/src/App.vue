@@ -42,7 +42,7 @@ const isInstallationLoaded = ref(false)
 const isInstallationBusy = ref(false)
 const isStartMenuShortcut = ref(true)
 const isDesktopShortcut = ref(false)
-const isSteamLaunch = ref(false)
+const isSteamLaunch = ref(true)
 const profilePendingDelete = ref(null)
 const profilePendingDisplayReset = ref(null)
 const remoteProfilePendingDelete = ref(null)
@@ -520,18 +520,6 @@ const readinessSummary = computed(() => {
   if (!status.value.isPlayReady) return { level:'waiting', label:'Play unavailable', message:status.value.message || 'Launcher readiness has not completed.' }
   return { level:'ready', label:'Ready to launch', message:'Verification, authentication, and the local server are online.' }
 })
-const footerStatus = computed(() => {
-  if (isAutoLaunchCounting.value) return { level:'waiting', label:`AUTO-LAUNCH IN ${autoLaunchCountdown.value}`, message:'Press Play to cancel the countdown.' }
-  if (isInstallationBusy.value) return { level:'waiting', label:'INSTALLATION', message:installation.value.message || 'Preparing the local installation.' }
-  if (isProfileCreationBusy.value) return { level:'waiting', label:'CROGENITOR', message:'Creating the new Crogenitor.' }
-  if (isManagementBusy.value) return { level:'waiting', label:'CONFIG', message:'Applying the requested launcher change.' }
-  if (isReportBusy.value) return { level:'waiting', label:'REPORT', message:'Preparing diagnostic files.' }
-  if (isAdditionalLaunchBusy.value) return { level:'waiting', label:'ADDITIONAL INSTANCE', message:'Starting the selected Crogenitor client.' }
-  if (status.value.state === 'running') return { level:'ready', label:'CLIENT ACTIVE', message:'The game client is running.' }
-  const summary = readinessSummary.value
-  if (summary.level !== 'ready') return summary
-  return null
-})
 
 function markProfilePlayed(loginName) {
   const connectionDT = new Date().toISOString()
@@ -575,7 +563,6 @@ onMounted(async () => {
 async function initializeLauncherView() {
   if (isLauncherViewInitialized) return
   isLauncherViewInitialized = true
-  await refreshRemoteProfiles()
   luaConsole.value = await GetLuaConsole()
   if (luaConsole.value.isSelected) {
     activePage.value = 'lua'
@@ -587,6 +574,7 @@ async function initializeLauncherView() {
   integrationStatus.value = await GetLauncherIntegrationStatus()
   isInstallationLoaded.value = true
   if (isInstallationRequired.value) return
+  await refreshRemoteProfiles()
   await refreshAutomationConfiguration()
   if (activePage.value === 'remote' && !selectedRemoteProfile.value) showPage('play')
   isServiceSelectionReady.value = true
@@ -1763,7 +1751,6 @@ async function copyLauncherFailure() {
 
       <section v-if="isInstallationRequired" class="onboarding-frame install-frame">
       <Card class="onboarding-card install-card">
-        <div class="onboarding-index">00</div>
         <p class="eyebrow">{{ $t("INSTALLATION CHECK") }}</p>
         <template v-if="!installation.isSteamInstalled">
           <h2>{{ $t("STEAM REQUIRED") }}</h2>
@@ -1781,9 +1768,9 @@ async function copyLauncherFailure() {
           <p v-else class="onboarding-copy">{{ $t("DarkSpinner found the game, but automatic relocation is unavailable on this platform. Move this launcher beside the detected game folders, then restart it.") }}</p>
           <div class="install-state ready-state"><span></span><strong>{{ $t("INSTALLATION READY") }}</strong><small>{{ $t("No shipped game file will be replaced.") }}</small></div>
           <div v-if="installation.canRelocate" class="integration-options">
-            <label><Checkbox v-model="isStartMenuShortcut" /><span><strong>{{ $t("START MENU SHORTCUT") }}</strong><small>{{ $t("Add Darkspinner to your personal Start menu.") }}</small></span></label>
-            <label><Checkbox v-model="isDesktopShortcut" /><span><strong>{{ $t("DESKTOP SHORTCUT") }}</strong><small>{{ $t("Add Darkspinner to your personal desktop.") }}</small></span></label>
-            <label><Checkbox v-model="isSteamLaunch" /><span><strong>{{ $t("STEAM PLAY INTEGRATION") }}</strong><small>{{ $t("Make Steam's Play button open Darkspinner using an additive compatibility DLL.") }}</small></span></label>
+            <label><Checkbox v-model="isStartMenuShortcut" /><span><strong>{{ $t("START MENU SHORTCUT") }}</strong><small>{{ $t("Add Darkspinner to the Start menu") }}</small></span></label>
+            <label><Checkbox v-model="isDesktopShortcut" /><span><strong>{{ $t("DESKTOP SHORTCUT") }}</strong><small>{{ $t("Add Darkspinner to the desktop.") }}</small></span></label>
+            <label><Checkbox v-model="isSteamLaunch" /><span><strong>{{ $t("STEAM PLAY INTEGRATION") }}</strong><small>{{ $t("Make Steam's demo Play button open Darkspinner") }}</small></span></label>
           </div>
         </template>
         <p class="install-message">{{ $t(installation.message) }}</p>
@@ -1980,8 +1967,8 @@ async function copyLauncherFailure() {
     <TabsContent v-if="!isInstallationRequired && !luaConsole.isSelected" v-show="activePage === 'mod'" value="mod" force-mount as-child><ModPage ref="modPage" :status="status" :is-active="activePage === 'mod'" @configure="configTab = 'general'; showPage('config')" @profiles="modProfiles = $event" @selection="selectedModProfile = $event" @busy="isModBusy = $event" @readiness="isModPlayReady = $event" @launch="activeClientRoute = 'mod'"><template #picker><LaunchCrogenitorPicker :is-shift-held="isShiftHeld" :profiles="launchProfiles" :selected-key="selectedLaunchKey" :is-creation-disabled="isBusy" :is-disabled="isRemoteBusy || (activePage === 'mod' && isModBusy)" :is-action-disabled="isProfileActionDisabled" :is-mod="activePage === 'mod'" @select="chooseLaunchProfile" @create="createLaunchProfile" @control-panel="activePage === 'remote' ? controlPanel?.open() : localControlPanel?.open()" @edit="modPage?.editProfile()" @reset-display="requestResetProfileDisplay(activePage === 'remote' ? selectedRemoteProfile : selectedProfileRecord)" @delete="activePage === 'remote' ? requestRemoteProfileDelete($event) : requestDeleteProfile()" /></template></ModPage></TabsContent>
     </Tabs>
 
-    <footer v-if="!status.isStartupBlocked" :class="{ 'launch-footer':!isInstallationRequired }">
-      <div v-if="!isInstallationRequired" class="launcher-dock">
+    <footer v-if="!status.isStartupBlocked && !isInstallationRequired" class="launch-footer">
+      <div class="launcher-dock">
         <div v-if="launcherFailure" class="launcher-failure" role="alert">
           <p>{{ $t(launcherFailure) }}</p>
           <Button variant="outline" class="launcher-failure-copy" type="button" :class="{ copied:isLauncherFailureCopied }" :title="$t(isLauncherFailureCopied ? 'Status copied' : 'Copy status')" :aria-label="$t(isLauncherFailureCopied ? 'Status copied' : 'Copy status to clipboard')" @click="copyLauncherFailure">
@@ -2013,11 +2000,6 @@ async function copyLauncherFailure() {
             </template>
           </div>
         </div>
-      </div>
-      <Button variant="ghost" v-else class="footer-build" type="button" :title='$t("View changelog")' :aria-label='$t("View build changelog")' aria-haspopup="dialog" @click="openChangelog">{{ $t(status.version || '—') }}</Button>
-      <div v-if="isInstallationRequired && footerStatus" class="footer-status" :class="footerStatus.level" role="status" aria-live="polite" :title="$t(footerStatus.message)">
-        <span>{{ $t(footerStatus.label) }}</span>
-        <small>{{ $t(footerStatus.message) }}</small>
       </div>
     </footer>
 

@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 
 	"github.com/BurntSushi/toml"
+	"github.com/darkspinnet/darkspin/server/game"
 )
 
 type LauncherLanguageConfiguration struct {
@@ -23,11 +25,16 @@ func launcherLocales() []ClientLocale {
 }
 
 func (e *App) GetLauncherLanguageConfiguration() (LauncherLanguageConfiguration, error) {
-	paths, err := e.spinnerPaths()
+	basePath, err := executableDirectory()
 	if err != nil {
 		return LauncherLanguageConfiguration{}, fmt.Errorf("languagePath: %w", err)
 	}
-	settings, err := readLauncherSettings(paths.configPath)
+	configPath := filepath.Join(basePath, game.DefaultConfigFilename)
+	isInstalled := isLocalGameRoot(basePath)
+	settings, err := readLauncherSettingsReadOnly(configPath)
+	if err == nil && isInstalled {
+		settings, err = readLauncherSettings(configPath)
+	}
 	if err != nil {
 		return LauncherLanguageConfiguration{}, fmt.Errorf("languageRead: %w", err)
 	}
@@ -37,7 +44,7 @@ func (e *App) GetLauncherLanguageConfiguration() (LauncherLanguageConfiguration,
 	if isMigrationNeeded {
 		// Preserve the previously shared explicit choice once. Future game
 		// language changes must never alter the launcher's independent setting.
-		code, err = previousSharedLocale(paths.configPath)
+		code, err = previousSharedLocale(configPath)
 		if err != nil {
 			return LauncherLanguageConfiguration{}, fmt.Errorf("languagePrevious: %w", err)
 		}
@@ -49,7 +56,7 @@ func (e *App) GetLauncherLanguageConfiguration() (LauncherLanguageConfiguration,
 	if err != nil {
 		return LauncherLanguageConfiguration{}, fmt.Errorf("languageResolve: %w", err)
 	}
-	if isMigrationNeeded {
+	if isMigrationNeeded && isInstalled {
 		err = e.SetLauncherLocale(code)
 		if err != nil {
 			return LauncherLanguageConfiguration{}, fmt.Errorf("languageMigrate: %w", err)

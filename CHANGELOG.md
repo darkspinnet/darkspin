@@ -2,6 +2,8 @@
 
 ### 2026-12-01
 
+- Compact the installer to fit the launcher window, hide runtime verification status during installation, enable Steam Play integration by default and simplify shortcut descriptions.
+- Defer launcher configuration, saves and runtime initialization until DarkSpinner is copied beside the game; carry administrator acknowledgement through a one-time relocation flag and save it only at the destination.
 - #230 Stop Botanical Tunneler profile lookup from recursively reentering itself and stalling the local server during mission startup.
 - #230 Protect Pouncing Stalkers from damage throughout their native resurrection animation and restore the authored 60% health recovery.
 - #230 Use Pyramander's native facing-relative projectile lead limit, root-based aim and center launch.

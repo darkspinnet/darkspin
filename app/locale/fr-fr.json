@@ -1,6 +1,11 @@
 {
   "locale": "fr-fr",
   "messages": {
+    "Add Darkspinner to the desktop.": "",
+    "Add Darkspinner to the Start menu": "",
+    "Make Steam's demo Play button open Darkspinner": "",
+    "DarkSpinner must be installed beside the game before initializing runtime files": "",
+    "DarkSpinner must be installed beside the game before accessing configuration": "",
     "ACCEPT RISK AND CONTINUE": "",
     "ALLOW ADMINISTRATOR MODE": "",
     "Could not save the administrator launch preference.": "",

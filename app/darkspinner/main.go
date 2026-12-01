@@ -160,7 +160,7 @@ func main() {
 	app.installationArguments = os.Args[1:]
 	app.configureElevatedLaunch()
 	basePath, cleanupErr := executableDirectory()
-	if cleanupErr == nil {
+	if cleanupErr == nil && isLocalGameRoot(basePath) {
 		cleanupErr = cleanupDetachedLogs(basePath)
 	}
 	if cleanupErr != nil {
