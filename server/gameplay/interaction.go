@@ -687,7 +687,8 @@ func (r campaignInteractionRuntime) handlePickup(
 			currentSession.campaignPickupSurfaceDistance(distance),
 			campaignPickupAbilityRange, campaignPickupPoseTolerance,
 		)
-		return append([][]byte{acceptPacket}, movementPackets...), nil
+		responsePackets := append([][]byte{acceptPacket}, movementPackets...)
+		return append(responsePackets, animationPacket), nil
 	}
 	r.registry.mutex.Unlock()
 	return nil, errCampaignPickupNotFound

@@ -686,6 +686,7 @@ func (r campaignDamageRuntime) publishAreaResults(
 		if err != nil {
 			return nil, fmt.Errorf("areaDeathDefinition: %w", err)
 		}
+		definition = withCriticalDeathAnimation(definition, physics, result.Definition, result.IsCritical)
 		publication := zoneNPCDamagePublication{}
 		if result.Damage.IsDefeated {
 			objectiveErr := r.projection.recordEnemyDamageObjective(

@@ -456,9 +456,12 @@ func (e heroChargeSchedule) commitBeastPetTerminal(
 		return zoneability.AreaResult{}, campaignDamageTransition{}, false,
 			fmt.Errorf("transition: %w", err)
 	}
+	definition := e.definition
+	definition.DamageSource = uint32(physicalDamageSource)
+	definition.IsDamageSourceFound = true
 	result := zoneability.AreaResult{
 		Snapshot: target, Damage: damage, IsCritical: critical.IsCritical,
-		Definition: e.definition,
+		Definition: definition,
 	}
 	return result, transition, true, nil
 }

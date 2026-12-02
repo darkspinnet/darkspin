@@ -20,7 +20,7 @@ import (
 const (
 	SourceVersion  = "5.3.0.103"
 	SourceBuild    = 103
-	RecipeVersion  = 97
+	RecipeVersion  = 98
 	ContentRelease = "build-103-content"
 	RuntimeRole    = "runtime-content"
 )
@@ -1736,7 +1736,8 @@ func writeContentDatabase(
 		);
 		CREATE TABLE npc_death_animation (
 			noun_name TEXT PRIMARY KEY COLLATE NOCASE,
-			animation_name TEXT NOT NULL
+			animation_name TEXT NOT NULL,
+			critical_animation_names TEXT NOT NULL DEFAULT '[]'
 		);
 		CREATE TABLE noun_navigation (
 			content_source_resource_id INTEGER PRIMARY KEY REFERENCES content_source_resource(id) ON DELETE CASCADE,

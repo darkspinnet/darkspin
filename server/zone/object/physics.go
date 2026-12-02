@@ -16,7 +16,10 @@ type NounPhysics struct {
 	CreatureType              uint32
 	IsCreatureTypeKnown       bool
 	OrdinaryDeathAnimation    string
-	DanceAnimation            string
-	Lifetime                  time.Duration
-	PickupTriggerHalfExtent   sim.Position
+	// Critical entries are physical, technology, spacetime, life, elements,
+	// and supernatural, resolved from this noun's installed animation rig.
+	CriticalDeathAnimations [6]string
+	DanceAnimation          string
+	Lifetime                time.Duration
+	PickupTriggerHalfExtent sim.Position
 }

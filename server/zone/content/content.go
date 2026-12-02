@@ -64,6 +64,7 @@ type Programs struct {
 	NavigationFootprintsByNoun   map[uint32]game.NavigationFootprint
 	SpawnExtentsByNoun           map[string]game.Vec3
 	NPCDeathAnimations           map[string]string
+	NPCCriticalDeathAnimations   map[string][6]string
 	ProjectileHalfExtent         sim.Position
 	QuadraFirstAggro             sim.Program
 	LightningBasic               sim.AbilityDefinition
@@ -175,6 +176,11 @@ func (e Programs) NPCDeathPhysics(nounName string) NounPhysics {
 	if animationName != "" {
 		physics.OrdinaryDeathAnimation = animationName
 	}
+	criticalAnimations := e.NPCCriticalDeathAnimations[nounKey]
+	if criticalAnimations == [6]string{} {
+		criticalAnimations = e.NPCCriticalDeathAnimations[strings.ReplaceAll(nounKey, "_captain", "")]
+	}
+	physics.CriticalDeathAnimations = criticalAnimations
 	return physics
 }
 

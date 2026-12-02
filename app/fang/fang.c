@@ -206,6 +206,10 @@ typedef struct movement_trace_context {
 #define SHOW_DAMAGE_DONE_BY_ALLIES_RVA 0x1038C10u
 #define SHOW_DAMAGE_DONE_TO_ME_RVA 0x1038C14u
 #define SHOW_DAMAGE_DONE_TO_ALLIES_RVA 0x1038C18u
+#define SHOW_HEALING_DONE_TO_ME_RVA 0x1038C1Cu
+#define SHOW_HEALING_DONE_TO_ALLIES_RVA 0x1038C20u
+#define SHOW_HEALING_DONE_TO_ENEMIES_RVA 0x1038C24u
+#define OPTION_NO_BLOOD_RVA 0x10396F4u
 
 #define PENDING_MOVEMENT_ACTIVE_RVA 0x1038A0Cu
 #define PENDING_ABILITY_ACTIVE_RVA 0x1038A4Cu
@@ -1947,12 +1951,20 @@ static void trace_combat_text_preferences(void) {
         SHOW_DAMAGE_DONE_BY_ALLIES_RVA,
         SHOW_DAMAGE_DONE_TO_ME_RVA,
         SHOW_DAMAGE_DONE_TO_ALLIES_RVA,
+        SHOW_HEALING_DONE_TO_ME_RVA,
+        SHOW_HEALING_DONE_TO_ALLIES_RVA,
+        SHOW_HEALING_DONE_TO_ENEMIES_RVA,
+        OPTION_NO_BLOOD_RVA,
     };
     const char* preference_kind[] = {
         "combat_text_damage_done_by_me",
         "combat_text_damage_done_by_allies",
         "combat_text_damage_done_to_me",
         "combat_text_damage_done_to_allies",
+        "combat_text_healing_done_to_me",
+        "combat_text_healing_done_to_allies",
+        "combat_text_healing_done_to_enemies",
+        "combat_text_option_no_blood",
     };
     void* manager;
     void** virtual_table;
@@ -1981,6 +1993,13 @@ static void trace_combat_text_preferences(void) {
         const BYTE* key_address = (const BYTE*)executable_module + preference_rva[index];
         if (!readable_range(key_address, sizeof(unsigned int))) {
             trace_client_state(preference_kind[index], 0);
+            continue;
+        }
+        // Build 103 507FE0 initializes this key only on the first blood notify.
+        // Do not query key zero or report an uninitialized preference as off.
+        if (preference_rva[index] == OPTION_NO_BLOOD_RVA &&
+            *(const unsigned int*)key_address == 0) {
+            trace_client_state("combat_text_option_no_blood_key_uninitialized", 1);
             continue;
         }
         trace_client_state(

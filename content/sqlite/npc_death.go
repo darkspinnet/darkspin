@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -48,6 +50,7 @@ func writeNPCDeathAnimations(ctx context.Context, transaction *sql.Tx, installPa
 		return fmt.Errorf("deathPackageRead: %w", err)
 	}
 	animations := make(map[uint32]string)
+	criticalAnimations := make(map[uint32][6]string)
 	for index, entry := range pkg.Entries {
 		if entry.Type != characterAnimationAssetType || entry.Group != nounAssetGroup {
 			continue
@@ -60,6 +63,7 @@ func writeNPCDeathAnimations(ctx context.Context, transaction *sql.Tx, installPa
 		if readErr != nil {
 			return fmt.Errorf("deathAnimationRead[%d]: %w", index, readErr)
 		}
+		criticalAnimations[uint32(entry.Instance)] = decodeCriticalDeathAnimations(payload)
 		for _, field := range bytes.Split(payload, []byte{0}) {
 			animationName := string(field)
 			if !strings.Contains(animationName, "_death") ||
@@ -96,9 +100,14 @@ func writeNPCDeathAnimations(ctx context.Context, transaction *sql.Tx, installPa
 		if animationName == "" {
 			continue
 		}
+		criticalNames := criticalAnimations[hashID(strings.TrimSuffix(rigName, ".CharacterAnimation"))]
+		encodedNames, marshalErr := json.Marshal(criticalNames)
+		if marshalErr != nil {
+			return fmt.Errorf("deathCriticalMarshal[%d]: %w", index, marshalErr)
+		}
 		result, insertErr := transaction.ExecContext(ctx,
-			"INSERT INTO npc_death_animation (noun_name, animation_name) VALUES (?, ?)",
-			nounName, animationName)
+			"INSERT INTO npc_death_animation (noun_name, animation_name, critical_animation_names) VALUES (?, ?, ?)",
+			nounName, animationName, string(encodedNames))
 		if insertErr != nil {
 			return fmt.Errorf("deathInsert[%d]: %w", index, insertErr)
 		}
@@ -111,6 +120,64 @@ func writeNPCDeathAnimations(ctx context.Context, transaction *sql.Tx, installPa
 		}
 	}
 	return nil
+}
+
+// Build 103 A018D0 selects these exact CharacterAnimation fields for physical,
+// technology, spacetime, life, elements and supernatural critical deaths.
+// Resolve each stored state hash only against its own installed rig's names.
+func decodeCriticalDeathAnimations(payload []byte) [6]string {
+	var names [6]string
+	if len(payload) < 0x208 {
+		return names
+	}
+	namesByID := make(map[uint32]string)
+	for _, field := range bytes.Split(payload, []byte{0}) {
+		name := string(field)
+		if name == "" || strings.IndexFunc(name, isInvalidDeathStateRune) >= 0 {
+			continue
+		}
+		namesByID[hashID(name)] = name
+	}
+	for index, offset := range [...]int{0x164, 0x184, 0x204, 0x1c4, 0x1a4, 0x1e4} {
+		stateID := binary.LittleEndian.Uint32(payload[offset : offset+4])
+		if stateID != 0 {
+			names[index] = namesByID[stateID]
+		}
+	}
+	return names
+}
+
+func (e *Store) NPCCriticalDeathAnimations(ctx context.Context) (map[string][6]string, error) {
+	if e == nil || e.database == nil || ctx == nil {
+		return nil, errors.New("critical death catalog unavailable")
+	}
+	rows, err := e.database.QueryContext(ctx,
+		"SELECT noun_name, critical_animation_names FROM npc_death_animation ORDER BY noun_name")
+	if err != nil {
+		return nil, fmt.Errorf("criticalQuery: %w", err)
+	}
+	animations := make(map[string][6]string)
+	for rows.Next() {
+		var nounName, encodedNames string
+		err = rows.Scan(&nounName, &encodedNames)
+		if err != nil {
+			closeErr := rows.Close()
+			return nil, fmt.Errorf("criticalScan: %w", errors.Join(err, closeErr))
+		}
+		var names [6]string
+		err = json.Unmarshal([]byte(encodedNames), &names)
+		if err != nil {
+			closeErr := rows.Close()
+			return nil, fmt.Errorf("criticalDecode: %w", errors.Join(err, closeErr))
+		}
+		animations[strings.ToLower(nounName)] = names
+	}
+	rowErr := rows.Err()
+	closeErr := rows.Close()
+	if rowErr != nil || closeErr != nil {
+		return nil, fmt.Errorf("criticalRows: %w", errors.Join(rowErr, closeErr))
+	}
+	return animations, nil
 }
 
 func isInvalidDeathStateRune(character rune) bool {

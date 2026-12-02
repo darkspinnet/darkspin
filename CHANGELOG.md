@@ -2,6 +2,10 @@
 
 ### 2026-12-01
 
+- #231 Vary seeded extra enemy science types on Invasion and Apocalypse replays instead of repeatedly using Cyber, preserving static campaign composition.
+- #231 Send the catalyst pickup animation to the collecting player after stopping movement, matching the animation already shown to other players.
+- #231 Select installed critical death animations from the killing attack's damage source and type so their native blood and elemental effects can play.
+- #231 Include native healing-number and blood display preferences in client diagnostics to distinguish hidden presentation from missing healing or effects.
 - Explain Fang launch failures with a troubleshooting link, and stop before starting the game and open the guide when Fang remains missing.
 - Compact the installer to fit the launcher window, hide runtime verification status during installation, enable Steam Play integration by default and simplify shortcut descriptions.
 - Defer launcher configuration, saves and runtime initialization until DarkSpinner is copied beside the game; carry administrator acknowledgement through a one-time relocation flag and save it only at the destination.

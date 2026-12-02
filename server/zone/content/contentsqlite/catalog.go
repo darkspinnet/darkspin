@@ -1179,6 +1179,10 @@ func Load(store *contentstore.Store) (zonecontent.Programs, error) {
 	if err != nil {
 		return zonecontent.Programs{}, fmt.Errorf("npcDeathAnimations: %w", err)
 	}
+	npcCriticalDeathAnimations, err := store.NPCCriticalDeathAnimations(ctx)
+	if err != nil {
+		return zonecontent.Programs{}, fmt.Errorf("npcCriticalDeaths: %w", err)
+	}
 	nounPhysics := make(map[string]zonecontent.NounPhysics, len(nounPhysicsCatalog))
 	nounPhysicsByID := make(map[uint32]zonecontent.NounPhysics, len(nounPhysicsCatalog))
 	for _, noun := range nounPhysicsCatalog {
@@ -1804,6 +1808,7 @@ func Load(store *contentstore.Store) (zonecontent.Programs, error) {
 		NavigationFootprintsByNoun:   navigationFootprintsByNoun,
 		SpawnExtentsByNoun:           spawnExtentsByNoun,
 		NPCDeathAnimations:           npcDeathAnimations,
+		NPCCriticalDeathAnimations:   npcCriticalDeathAnimations,
 		ProjectileHalfExtent:         projectileHalfExtent,
 		QuadraFirstAggro:             program,
 		LightningBasic:               lightningBasic,

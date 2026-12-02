@@ -489,6 +489,7 @@ func (e heroTrapSchedule) fireTurret() ([][]byte, error) {
 		e.packet.SourceTime, binding,
 		[]zoneability.AreaResult{{
 			Snapshot: target, Damage: result, IsCritical: critical.IsCritical,
+			Definition: e.definition,
 		}},
 		[]campaignDamageTransition{transition}, nil, false,
 	)
