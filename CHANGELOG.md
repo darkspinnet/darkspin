@@ -1,5 +1,9 @@
 # Changelog
 
+### 2026-12-03
+
+- #233 Apply Shooting Star's primary-stat and damage bonuses to its full speed-dependent damage range instead of adding an unscaled, prematurely rounded speed bonus afterward.
+
 ### 2026-12-01
 
 - #231 Vary seeded extra enemy science types on Invasion and Apocalypse replays instead of repeatedly using Cyber, preserving static campaign composition.

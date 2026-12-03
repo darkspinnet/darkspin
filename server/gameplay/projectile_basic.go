@@ -3,7 +3,6 @@ package gameplay
 import (
 	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
@@ -243,11 +242,17 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 				r.registry.mutex.Unlock()
 				return nil, fmt.Errorf("campaignProjectileImpactSpeed[%d]: %w", projectileIndex, speedErr)
 			}
-			bonusDamage := float32(math.Round(float64(
-				impactSpeed * projectileDefinition.DamagePerSpeedUnit,
-			)))
-			projectilePlan.Damage.Minimum += bonusDamage
-			projectilePlan.Damage.Maximum += bonusDamage
+			bonusDamage := impactSpeed * projectileDefinition.DamagePerSpeedUnit
+			projectilePlan.Damage, err = zoneability.ProjectDamage(
+				creature, projectileDefinition,
+				projectileDefinition.MinimumDamage+bonusDamage,
+				projectileDefinition.MaximumDamage+bonusDamage,
+			)
+			if err != nil {
+				stopProjectileRuns(projectileRuns)
+				r.registry.mutex.Unlock()
+				return nil, fmt.Errorf("projectileSpeedDamage[%d]: %w", projectileIndex, err)
+			}
 		}
 		projectileRun, launchPackets, runErr := abilityraknet.NewProjectileRun(
 			abilityraknet.ProjectileInput{
