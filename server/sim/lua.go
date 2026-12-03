@@ -1059,6 +1059,7 @@ func (c *luaCompiler) decodeBytecode(bytecode LuaBytecode) (*contentlua.Chunk, e
 }
 
 func (c *luaCompiler) registerGlobals() {
+	c.registerDebug()
 	c.global.set(stringLuaKey("kObjIDNone"), numberLuaValue(0))
 	c.global.set(stringLuaKey("kAllPlayers"), numberLuaValue(255))
 	c.global.set(stringLuaKey("kMaxNumPlayers"), numberLuaValue(4))
