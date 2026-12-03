@@ -130,17 +130,16 @@ func (e campaignDopplerCloneStep) spawn() ([][]byte, error) {
 	plan.NPCProfile = childProfile
 	plan.InitialHitPoint = source.HitPoint
 	plan.AffixAuras = nil
-	spawnPackets, err := npcraknet.TargetedSpawn(plan, source.TargetObjectID)
-	if err != nil {
-		e.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("dopplerCloneMarshal: %w", err)
-	}
-	err = peerSession.zone.NPCs().Add(
-		[]zonenpc.SpawnPlan{plan}, source.TargetObjectID,
-	)
+	plan, err := peerSession.zone.NPCs().AdmitOne(plan, source.TargetObjectID)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("dopplerCloneAdd: %w", err)
+	}
+	spawnPackets, err := npcraknet.TargetedSpawn(plan, source.TargetObjectID)
+	if err != nil {
+		rollbackErr := peerSession.zone.NPCs().RollbackAdd([]zonenpc.SpawnPlan{plan})
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("dopplerCloneMarshal: %w", errors.Join(err, rollbackErr))
 	}
 	if peerSession.campaignNPCDopplerFakeObjectIDs == nil {
 		peerSession.campaignNPCDopplerFakeObjectIDs = make(map[uint32]uint32)

@@ -20,7 +20,7 @@ import (
 const (
 	SourceVersion  = "5.3.0.103"
 	SourceBuild    = 103
-	RecipeVersion  = 98
+	RecipeVersion  = 100
 	ContentRelease = "build-103-content"
 	RuntimeRole    = "runtime-content"
 )
@@ -1743,6 +1743,8 @@ func writeContentDatabase(
 			content_source_resource_id INTEGER PRIMARY KEY REFERENCES content_source_resource(id) ON DELETE CASCADE,
 			noun_type INTEGER NOT NULL CHECK (noun_type BETWEEN 0 AND 4294967295),
 			is_fixed INTEGER NOT NULL CHECK (is_fixed IN (0, 1)),
+			movement_type INTEGER NOT NULL CHECK (movement_type BETWEEN 0 AND 255),
+			is_locomotion_component_present INTEGER NOT NULL CHECK (is_locomotion_component_present IN (0, 1)),
 			minimum_x REAL NOT NULL,
 			minimum_y REAL NOT NULL,
 			minimum_z REAL NOT NULL,
@@ -1773,6 +1775,12 @@ func writeContentDatabase(
 			    OR (is_door=1 AND is_click_to_open IS NOT NULL AND is_click_to_close IS NOT NULL AND door_initial_state IS NOT NULL)),
 			CHECK ((acceleration IS NULL AND deceleration IS NULL AND turn_rate IS NULL)
 			    OR (acceleration IS NOT NULL AND deceleration IS NOT NULL AND turn_rate IS NOT NULL))
+		);
+		CREATE TABLE noun_orbit_definition (
+			content_source_resource_id INTEGER PRIMARY KEY REFERENCES noun_navigation(content_source_resource_id) ON DELETE CASCADE,
+			height REAL NOT NULL,
+			radius REAL NOT NULL,
+			speed REAL NOT NULL
 		);
 		CREATE TABLE noun_crystal_definition (
 			content_source_resource_id INTEGER PRIMARY KEY REFERENCES noun_navigation(content_source_resource_id) ON DELETE CASCADE,

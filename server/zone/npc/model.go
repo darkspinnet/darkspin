@@ -189,6 +189,7 @@ type Snapshot struct {
 	GraphState                      GraphState
 	Navigation                      navigation.ActorNavigation
 	PerceptionOffset                game.Vec3
+	OrbitDirection                  game.Vec3
 	IsPerceptionOffsetCached        bool
 	threats                         []Threat
 	IsInitialAggroSet               bool

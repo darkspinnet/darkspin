@@ -9,6 +9,7 @@ import "C"
 
 import (
 	"math"
+	"strconv"
 	"time"
 )
 
@@ -19,18 +20,85 @@ type controlWorldPoint struct {
 }
 
 type controlGameplayState struct {
-	IsAvailable            bool                   `json:"is_available"`
-	IsWorldActive          bool                   `json:"is_world_active"`
-	IsRigObserved          bool                   `json:"is_rig_observed"`
-	IsRigReady             bool                   `json:"is_rig_ready"`
-	IsAbilityRankAvailable bool                   `json:"is_ability_rank_available"`
-	AbilityRanks           []uint32               `json:"ability_ranks,omitempty"`
-	ControlledHandle       *uint32                `json:"controlled_handle"`
-	PickedHandle           *uint32                `json:"picked_handle"`
-	Position               *controlWorldPoint     `json:"position"`
-	Camera                 *controlCameraSnapshot `json:"camera"`
-	FrameSequence          uint32                 `json:"frame_sequence"`
-	OwnerThreadID          uint32                 `json:"owner_thread_id"`
+	IsAvailable            bool                      `json:"is_available"`
+	IsWorldActive          bool                      `json:"is_world_active"`
+	IsRigObserved          bool                      `json:"is_rig_observed"`
+	IsRigReady             bool                      `json:"is_rig_ready"`
+	IsAbilityRankAvailable bool                      `json:"is_ability_rank_available"`
+	AbilityRanks           []uint32                  `json:"ability_ranks,omitempty"`
+	ControlledHandle       *uint32                   `json:"controlled_handle"`
+	PickedHandle           *uint32                   `json:"picked_handle"`
+	Position               *controlWorldPoint        `json:"position"`
+	Camera                 *controlCameraSnapshot    `json:"camera"`
+	FrameSequence          uint32                    `json:"frame_sequence"`
+	OwnerThreadID          uint32                    `json:"owner_thread_id"`
+	InputGate              *controlInputGateSnapshot `json:"input_gate,omitempty"`
+}
+
+// These are copied operands, not the result of native movement admission.
+type controlInputGateSnapshot struct {
+	IsAvailable                bool     `json:"is_available"`
+	ControlledHandle           uint32   `json:"controlled_handle"`
+	FrameSequence              uint32   `json:"frame_sequence"`
+	OwnerThreadID              uint32   `json:"owner_thread_id"`
+	SampledTickMS              uint64   `json:"sampled_tick_ms"`
+	ContextMode                *int32   `json:"context_mode,omitempty"`
+	IsClientAttributeCache     bool     `json:"is_client_attribute_cache"`
+	HitPoint                   *float64 `json:"hit_point,omitempty"`
+	Immobilized                *float64 `json:"immobilized,omitempty"`
+	Rooted                     *float64 `json:"rooted,omitempty"`
+	ActiveDefinition           *uint32  `json:"active_definition,omitempty"`
+	ResponseDefinition         *uint32  `json:"response_definition,omitempty"`
+	QueuedDefinition           *uint32  `json:"queued_definition,omitempty"`
+	ActiveDeadline             *string  `json:"active_deadline,omitempty"`
+	ResponseEnd                *string  `json:"response_end,omitempty"`
+	PendingMovementActive      *uint32  `json:"pending_movement_active,omitempty"`
+	PendingMovementSent        *uint32  `json:"pending_movement_sent,omitempty"`
+	IsModifierComponentPresent *bool    `json:"is_modifier_component_present,omitempty"`
+	IsHealthComponentPresent   *bool    `json:"is_health_component_present,omitempty"`
+}
+
+func controlInputGateReceipt(snapshot C.fang_control_input_gate) *controlInputGateSnapshot {
+	gate := &controlInputGateSnapshot{IsAvailable: snapshot.is_available != 0}
+	if !gate.IsAvailable {
+		return gate
+	}
+	gate.ControlledHandle = uint32(snapshot.controlled_handle)
+	gate.FrameSequence = uint32(snapshot.frame_sequence)
+	gate.OwnerThreadID = uint32(snapshot.owner_thread_id)
+	gate.SampledTickMS = uint64(snapshot.sampled_tick_ms)
+	fields := uint32(snapshot.fields)
+	if fields&32 != 0 {
+		mode := int32(snapshot.context_mode)
+		gate.ContextMode = &mode
+		gate.IsClientAttributeCache = mode != 0
+	}
+	if fields&1 != 0 {
+		gate.HitPoint = controlCameraNumber(snapshot.hit_point)
+	}
+	if fields&2 != 0 {
+		gate.Immobilized = controlCameraNumber(snapshot.immobilized)
+		gate.Rooted = controlCameraNumber(snapshot.rooted)
+	}
+	gate.ActiveDefinition = controlMapNumber(fields, 4, uint32(snapshot.active_definition))
+	gate.ResponseDefinition = controlMapNumber(fields, 4, uint32(snapshot.response_definition))
+	gate.QueuedDefinition = controlMapNumber(fields, 4, uint32(snapshot.queued_definition))
+	if fields&4 != 0 {
+		deadline := strconv.FormatUint(uint64(snapshot.active_deadline), 10)
+		end := strconv.FormatUint(uint64(snapshot.response_end), 10)
+		gate.ActiveDeadline, gate.ResponseEnd = &deadline, &end
+	}
+	gate.PendingMovementActive = controlMapNumber(fields, 8, uint32(snapshot.pending_movement_active))
+	gate.PendingMovementSent = controlMapNumber(fields, 8, uint32(snapshot.pending_movement_sent))
+	if fields&16 != 0 {
+		isPresent := snapshot.is_modifier_component_present != 0
+		gate.IsModifierComponentPresent = &isPresent
+	}
+	if fields&64 != 0 {
+		isPresent := snapshot.is_health_component_present != 0
+		gate.IsHealthComponentPresent = &isPresent
+	}
+	return gate
 }
 
 type controlCameraSnapshot struct {
@@ -297,6 +365,28 @@ func controlGameplayReceipt(response controlEnvelope, receipt C.fang_control_win
 		}
 	}
 	response.Result.GameplayState = state
+	if response.Operation == "gameplay.inspect" && receipt.status == 1 {
+		var inputGate C.fang_control_input_gate
+		isFound := C.fang_control_gameplay_input_gate_result(receipt.request_id, &inputGate)
+		if isFound < 0 {
+			response.Result.Status = "unavailable"
+			response.Result.IsProcessed = false
+			response.Failure = &controlCommandFailure{Code: "invalid_response", Message: "optional input observation transport or decode failed"}
+			return response
+		}
+		if isFound > 0 {
+			if inputGate.is_available != 0 && (inputGate.controlled_handle != snapshot.controlled_handle ||
+				inputGate.frame_sequence != snapshot.frame_sequence || inputGate.owner_thread_id != snapshot.owner_thread_id ||
+				inputGate.owner_thread_id != receipt.thread_id || inputGate.sampled_tick_ms == 0 ||
+				inputGate.sampled_tick_ms > receipt.completed_tick_ms) {
+				response.Result.Status = "unavailable"
+				response.Result.IsProcessed = false
+				response.Failure = &controlCommandFailure{Code: "invalid_response", Message: "optional input observation does not match the completed native hero frame"}
+				return response
+			}
+			state.InputGate = controlInputGateReceipt(inputGate)
+		}
+	}
 	if response.Operation == "gameplay.cancel_ability" {
 		isAttempted := receipt.status == 1
 		response.Result.IsInvocationAttempted = &isAttempted

@@ -687,7 +687,7 @@ func (r campaignNPCPursuitRuntime) produceStep(
 				stopPackets = [][]byte{stopPacket}
 			}
 		default:
-			stopPackets, stopErr = npcraknet.MovementStop(objectID, step.Position)
+			stopPackets, stopErr = npcraknet.ActionMovementStop(objectID, step.Position, profile)
 		}
 		if stopErr != nil {
 			npcSession.ReleaseActionGeneration(objectID, owner, actionGeneration)

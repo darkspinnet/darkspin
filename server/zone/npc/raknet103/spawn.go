@@ -62,6 +62,19 @@ func SpawnSnapshot(snapshot zonenpc.Snapshot, now time.Time, sourceTime uint64) 
 	if err != nil {
 		return nil, fmt.Errorf("snapshotSpawn: %w", err)
 	}
+	if snapshot.OrbitDirection.Length() > 0 && !snapshot.IsDefeated && snapshot.HitPoint > 0 {
+		// Native mode 5 otherwise normalizes (position-owner) again, adding
+		// OrbitDef.Height to the radial vector on every recreation. Offset16
+		// is the existing reflected member+312, restored after ordered birth.
+		direction := vector(snapshot.OrbitDirection)
+		packet, orbitErr := raknet.MarshalApplication(raknet.LocomotionUpdateContractMessage{
+			ObjectID: snapshot.Plan.ObjectID, Locomotion: raknet.LocomotionReflection{Offset: &direction},
+		})
+		if orbitErr != nil {
+			return nil, fmt.Errorf("snapshotOrbit: %w", orbitErr)
+		}
+		packets = append(packets, packet)
+	}
 	if zonenpc.IsArcturusTurret(snapshot.Plan) && snapshot.IsNavigationCollisionEnabled &&
 		!snapshot.IsDefeated && snapshot.HitPoint > 0 {
 		packet, collisionErr := raknet.MarshalApplication(raknet.ObjectCollisionUpdateMessage{
@@ -184,7 +197,10 @@ func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant, isLiving bool, reflec
 		},
 		Scale: runtimeScale, IsCollidable: isCollidable,
 	}
-	if plan.OwnerObjectID != 0 && plan.NounName != "NomadDrone.Noun" {
+	if plan.OwnerObjectID != 0 {
+		// Build 103's authored NomadDrone movement type 5 resolves its orbit
+		// owner from reflected OwnerID (native actor+80). Walking goals cannot
+		// move that actor when its birth omits the owner binding.
 		createMessage = raknet.ObjectCreateMessage{
 			IsInitiallyHidden: !isVisible,
 			ObjectID:          plan.ObjectID, Noun: util.HashID(plan.NounName),
@@ -203,6 +219,11 @@ func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant, isLiving bool, reflec
 		team := uint8(0)
 		isPlayerControlled := false
 		reflection.Position = &position
+		if plan.OwnerObjectID != 0 {
+			// Animation baselines replace the ordinary create message. Retain
+			// the same owner field so restored owned actors keep their binding.
+			reflection.OwnerID = &plan.OwnerObjectID
+		}
 		createMessage = raknet.ObjectCreateContractMessage{
 			ObjectID: plan.ObjectID, Noun: &nounID, Position: &position, Rotation: &rotation,
 			AssetID: &assetID, Scale: &runtimeScale, Team: &team,

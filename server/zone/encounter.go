@@ -288,32 +288,40 @@ func (e *Zone) PlanDeveloperBoss(
 	}, nil
 }
 
-func (e *Zone) AdmitDeveloperBoss(
+func (e *Zone) AdmitDeveloperBoss(publication game.CampaignDirectorPublication, targetObjectID uint32, plans []zonenpc.SpawnPlan) error {
+	plans, err := e.AdmitDeveloperBossPlans(publication, targetObjectID, plans)
+	if err != nil {
+		return fmt.Errorf("developerBossAdmit: %w", err)
+	}
+	return nil
+}
+
+func (e *Zone) AdmitDeveloperBossPlans(
 	publication game.CampaignDirectorPublication,
 	targetObjectID uint32,
 	plans []zonenpc.SpawnPlan,
-) error {
+) ([]zonenpc.SpawnPlan, error) {
 	if e == nil {
-		return errors.New("developer boss zone unavailable")
+		return nil, errors.New("developer boss zone unavailable")
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.state != StateActive || targetObjectID == 0 || len(plans) == 0 {
-		return errors.New("developer boss admission invalid")
+		return nil, errors.New("developer boss admission invalid")
 	}
 	if e.info.NPCs == nil || e.info.Boss == nil {
-		return errors.New("developer boss authority unavailable")
+		return nil, errors.New("developer boss authority unavailable")
 	}
 	err := e.info.Boss.CanArm(publication, plans)
 	if err == nil {
 		err = e.info.NPCs.CanAdd(plans, targetObjectID)
 	}
 	if err != nil {
-		return fmt.Errorf("developerBossCheck: %w", err)
+		return nil, fmt.Errorf("developerBossCheck: %w", err)
 	}
-	err = e.info.NPCs.Add(plans, targetObjectID)
+	plans, err = e.info.NPCs.Admit(plans, targetObjectID)
 	if err != nil {
-		return fmt.Errorf("developerBossNPCAdd: %w", err)
+		return nil, fmt.Errorf("developerBossNPCAdd: %w", err)
 	}
 	err = e.info.Boss.Arm(publication, plans)
 	if err == nil {
@@ -321,11 +329,11 @@ func (e *Zone) AdmitDeveloperBoss(
 	}
 	if err != nil {
 		rollbackErr := e.info.NPCs.RollbackAdd(plans)
-		return fmt.Errorf(
+		return nil, fmt.Errorf(
 			"developerBossCommit: %w", errors.Join(err, rollbackErr),
 		)
 	}
-	return nil
+	return plans, nil
 }
 
 // ArmBossEncounter commits an authored director publication and reserves its
@@ -383,60 +391,68 @@ func (e *Zone) ArmBossEncounter(
 // AdmitFirstHorde commits the director publication, live NPCs, and horde
 // state under one zone lock. Later authored triggers remain pending while an
 // earlier horde owns the route.
-func (e *Zone) AdmitFirstHorde(
+func (e *Zone) AdmitFirstHorde(publication game.CampaignDirectorPublication, targetObjectID uint32, plans []zonenpc.SpawnPlan) error {
+	plans, err := e.AdmitFirstHordePlans(publication, targetObjectID, plans)
+	if err != nil {
+		return fmt.Errorf("firstHordeAdmit: %w", err)
+	}
+	return nil
+}
+
+func (e *Zone) AdmitFirstHordePlans(
 	publication game.CampaignDirectorPublication,
 	targetObjectID uint32,
 	plans []zonenpc.SpawnPlan,
-) error {
+) ([]zonenpc.SpawnPlan, error) {
 	if e == nil {
-		return errors.New("horde encounter zone unavailable")
+		return nil, errors.New("horde encounter zone unavailable")
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.state != StateActive || targetObjectID == 0 || len(plans) == 0 {
-		return errors.New("horde encounter admission invalid")
+		return nil, errors.New("horde encounter admission invalid")
 	}
 	if e.info.Director == nil || e.info.Horde == nil || e.info.NPCs == nil {
-		return errors.New("horde encounter authority unavailable")
+		return nil, errors.New("horde encounter authority unavailable")
 	}
 	err := zonehorde.ValidateInitialOrder(publication, e.info.Horde)
 	if err != nil {
 		if zonehorde.IsInitialDeferred(publication, e.info.Horde) {
-			return ErrHordeDeferred
+			return nil, ErrHordeDeferred
 		}
-		return fmt.Errorf("hordeOrder: %w", err)
+		return nil, fmt.Errorf("hordeOrder: %w", err)
 	}
 	err = e.info.Director.CanAccept(publication)
 	if err != nil {
-		return fmt.Errorf("hordePublicationCheck: %w", err)
+		return nil, fmt.Errorf("hordePublicationCheck: %w", err)
 	}
 	err = e.info.NPCs.CanAdd(plans, targetObjectID)
 	if err != nil {
-		return fmt.Errorf("hordeNPCCheck: %w", err)
+		return nil, fmt.Errorf("hordeNPCCheck: %w", err)
 	}
 	err = e.info.Horde.CanAdmitFirstWave(publication, plans)
 	if err != nil {
-		return fmt.Errorf("hordeStateCheck: %w", err)
+		return nil, fmt.Errorf("hordeStateCheck: %w", err)
 	}
-	err = e.info.NPCs.Add(plans, targetObjectID)
+	plans, err = e.info.NPCs.Admit(plans, targetObjectID)
 	if err != nil {
-		return fmt.Errorf("hordeNPCAdd: %w", err)
+		return nil, fmt.Errorf("hordeNPCAdd: %w", err)
 	}
 	err = e.info.Director.Accept(publication)
 	if err != nil {
 		rollbackErr := e.info.NPCs.RollbackAdd(plans)
-		return fmt.Errorf(
+		return nil, fmt.Errorf(
 			"hordePublicationAccept: %w", errors.Join(err, rollbackErr),
 		)
 	}
 	err = e.info.Horde.AdmitFirstWave(publication, plans)
 	if err != nil {
 		rollbackErr := e.info.NPCs.RollbackAdd(plans)
-		return fmt.Errorf(
+		return nil, fmt.Errorf(
 			"hordeStateAdmit: %w", errors.Join(err, rollbackErr),
 		)
 	}
-	return nil
+	return plans, nil
 }
 
 func (e *Zone) CanAdmitBossAfterHorde(
@@ -670,10 +686,22 @@ func (e *Zone) AdmitNamedBossEncounter(
 	targetObjectID uint32,
 	plans []zonenpc.SpawnPlan,
 ) error {
-	return e.admitNamedBossEncounter(
+	plans, err := e.AdmitNamedBossPlans(namedPublication, publication, targetObjectID, plans)
+	if err != nil {
+		return fmt.Errorf("namedBossAdmit: %w", err)
+	}
+	return nil
+}
+
+func (e *Zone) AdmitNamedBossPlans(namedPublication game.CampaignDirectorNamedEventPublication, publication game.CampaignDirectorPublication, targetObjectID uint32, plans []zonenpc.SpawnPlan) ([]zonenpc.SpawnPlan, error) {
+	plans, err := e.admitNamedBossEncounter(
 		namedPublication, publication, game.CampaignDirectorPublication{},
 		targetObjectID, plans,
 	)
+	if err != nil {
+		return nil, fmt.Errorf("namedPlans: %w", err)
+	}
+	return plans, nil
 }
 
 func (e *Zone) AdmitTriggeredNamedBossEncounter(
@@ -682,12 +710,24 @@ func (e *Zone) AdmitTriggeredNamedBossEncounter(
 	trigger game.CampaignDirectorPublication,
 	targetObjectID uint32, plans []zonenpc.SpawnPlan,
 ) error {
-	if trigger.TriggerMarkerID == 0 || !zoneboss.IsNamedCallback(trigger.CallbackName) {
-		return errors.New("named boss trigger invalid")
+	plans, err := e.AdmitTriggeredNamedBossPlans(namedPublication, publication, trigger, targetObjectID, plans)
+	if err != nil {
+		return fmt.Errorf("triggeredBossAdmit: %w", err)
 	}
-	return e.admitNamedBossEncounter(
+	return nil
+}
+
+func (e *Zone) AdmitTriggeredNamedBossPlans(namedPublication game.CampaignDirectorNamedEventPublication, publication game.CampaignDirectorPublication, trigger game.CampaignDirectorPublication, targetObjectID uint32, plans []zonenpc.SpawnPlan) ([]zonenpc.SpawnPlan, error) {
+	if trigger.TriggerMarkerID == 0 || !zoneboss.IsNamedCallback(trigger.CallbackName) {
+		return nil, errors.New("named boss trigger invalid")
+	}
+	plans, err := e.admitNamedBossEncounter(
 		namedPublication, publication, trigger, targetObjectID, plans,
 	)
+	if err != nil {
+		return nil, fmt.Errorf("triggeredPlans: %w", err)
+	}
+	return plans, nil
 }
 
 func (e *Zone) admitNamedBossEncounter(
@@ -695,24 +735,24 @@ func (e *Zone) admitNamedBossEncounter(
 	publication game.CampaignDirectorPublication,
 	trigger game.CampaignDirectorPublication,
 	targetObjectID uint32, plans []zonenpc.SpawnPlan,
-) error {
+) ([]zonenpc.SpawnPlan, error) {
 	if e == nil {
-		return errors.New("named boss zone unavailable")
+		return nil, errors.New("named boss zone unavailable")
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.state != StateActive || targetObjectID == 0 || len(plans) == 0 {
-		return errors.New("named boss admission invalid")
+		return nil, errors.New("named boss admission invalid")
 	}
 	if e.info.Director == nil || e.info.NPCs == nil || e.info.Boss == nil {
-		return errors.New("named boss authority unavailable")
+		return nil, errors.New("named boss authority unavailable")
 	}
 	// Plans may wait for tutorial activation while another admission completes.
 	// Validate the live encounter under the zone lock before adding actors or
 	// accepting events; a fresh candidate alone always appears dormant.
 	err := e.info.Boss.CanArm(publication, plans)
 	if err != nil {
-		return fmt.Errorf("namedBossState: %w", err)
+		return nil, fmt.Errorf("namedBossState: %w", err)
 	}
 	candidateBoss := zoneboss.NewSession()
 	err = candidateBoss.Arm(publication, plans)
@@ -733,11 +773,23 @@ func (e *Zone) admitNamedBossEncounter(
 		err = e.info.Director.CanAccept(trigger)
 	}
 	if err != nil {
-		return fmt.Errorf("namedBossCheck: %w", err)
+		return nil, fmt.Errorf("namedBossCheck: %w", err)
 	}
-	err = e.info.NPCs.Add(livePlans, targetObjectID)
+	livePlans, err = e.info.NPCs.Admit(livePlans, targetObjectID)
 	if err != nil {
-		return fmt.Errorf("namedBossNPCAdd: %w", err)
+		return nil, fmt.Errorf("namedBossNPCAdd: %w", err)
+	}
+	canonicalPlans := append([]zonenpc.SpawnPlan(nil), plans...)
+	copy(canonicalPlans[len(plans)-len(livePlans):], livePlans)
+	plans = canonicalPlans
+	candidateBoss = zoneboss.NewSession()
+	err = candidateBoss.Arm(publication, plans)
+	if err == nil {
+		err = candidateBoss.Admit(plans)
+	}
+	if err != nil {
+		rollbackErr := e.info.NPCs.RollbackAdd(livePlans)
+		return nil, fmt.Errorf("namedBossCanonical: %w", errors.Join(err, rollbackErr))
 	}
 	playerCount := max(uint32(1), uint32(len(e.members)))
 	err = e.info.NPCs.ConfigureShieldedAffix(
@@ -745,21 +797,21 @@ func (e *Zone) admitNamedBossEncounter(
 	)
 	if err != nil {
 		rollbackErr := e.info.NPCs.RollbackAdd(livePlans)
-		return fmt.Errorf(
+		return nil, fmt.Errorf(
 			"namedBossShield: %w", errors.Join(err, rollbackErr),
 		)
 	}
 	err = e.info.NPCs.ConfigureCarapaceAffix(livePlans, e.info.Difficulty)
 	if err != nil {
 		rollbackErr := e.info.NPCs.RollbackAdd(livePlans)
-		return fmt.Errorf(
+		return nil, fmt.Errorf(
 			"namedBossCarapace: %w", errors.Join(err, rollbackErr),
 		)
 	}
 	err = e.info.Director.AcceptNamedEvent(namedPublication)
 	if err != nil {
 		rollbackErr := e.info.NPCs.RollbackAdd(livePlans)
-		return fmt.Errorf(
+		return nil, fmt.Errorf(
 			"namedBossPublication: %w", errors.Join(err, rollbackErr),
 		)
 	}
@@ -767,15 +819,15 @@ func (e *Zone) admitNamedBossEncounter(
 		err = e.info.Director.Accept(trigger)
 		if err != nil {
 			rollbackErr := e.info.NPCs.RollbackAdd(livePlans)
-			return fmt.Errorf("namedBossTrigger: %w", errors.Join(err, rollbackErr))
+			return nil, fmt.Errorf("namedBossTrigger: %w", errors.Join(err, rollbackErr))
 		}
 	}
 	err = e.info.Boss.Replace(candidateBoss)
 	if err != nil {
 		rollbackErr := e.info.NPCs.RollbackAdd(livePlans)
-		return fmt.Errorf(
+		return nil, fmt.Errorf(
 			"namedBossReplace: %w", errors.Join(err, rollbackErr),
 		)
 	}
-	return nil
+	return plans, nil
 }

@@ -51,6 +51,8 @@ type debugWorldHero struct {
 }
 type debugWorldNPC struct {
 	ObjectID             uint32             `json:"object_id"`
+	LocusID              uint32             `json:"locus_id"`
+	MarkerSetName        string             `json:"marker_set_name"`
 	Noun                 string             `json:"noun"`
 	Position             debugWorldPosition `json:"position"`
 	HitPoint             float32            `json:"hit_point"`
@@ -220,7 +222,7 @@ func observeDebugWorld(ctx context.Context, host *debugHost, clientManager *debu
 		debugWorldHeroMotionDTO(result.Hero, hero)
 	}
 	for _, npc := range world.NPCs {
-		result.NPCs = append(result.NPCs, debugWorldNPC{ObjectID: npc.ObjectID, Noun: npc.Noun, Position: debugWorldPositionDTO(npc.Position), HitPoint: npc.HitPoint, IsDead: npc.IsDead, IsPublished: npc.IsPublished, IsHostile: npc.IsHostile, IsHostilityAvailable: npc.IsHostilityAvailable, IsFixture: npc.IsFixture, IsBoss: npc.IsBoss, MutationPhase: npc.MutationPhase, DistanceSquared: npc.DistanceSquared})
+		result.NPCs = append(result.NPCs, debugWorldNPC{ObjectID: npc.ObjectID, LocusID: npc.LocusID, MarkerSetName: npc.MarkerSetName, Noun: npc.Noun, Position: debugWorldPositionDTO(npc.Position), HitPoint: npc.HitPoint, IsDead: npc.IsDead, IsPublished: npc.IsPublished, IsHostile: npc.IsHostile, IsHostilityAvailable: npc.IsHostilityAvailable, IsFixture: npc.IsFixture, IsBoss: npc.IsBoss, MutationPhase: npc.MutationPhase, DistanceSquared: npc.DistanceSquared})
 	}
 	for _, hazard := range world.SceneryHazards {
 		result.SceneryHazards = append(result.SceneryHazards, debugWorldSceneryHazard{

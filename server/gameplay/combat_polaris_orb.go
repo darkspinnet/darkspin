@@ -97,10 +97,14 @@ func (e campaignNPCGravityOrbSchedule) spawn() ([][]byte, error) {
 	for _, orb := range e.run.orbs {
 		plans = append(plans, orb.plan)
 	}
-	err := peerSession.zone.NPCs().Add(plans, source.TargetObjectID)
+	plans, err := peerSession.zone.NPCs().Admit(plans, source.TargetObjectID)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return e.fail("enemyGravityOrbAdd", err)
+	}
+	for index, plan := range plans {
+		e.run.orbs[index].plan = plan
+		e.run.orbs[index].position = plan.Position
 	}
 	err = peerSession.zone.PublishNPCSpawn(zoneprojection.NPCSpawn{
 		Plans: plans, TargetObjectID: source.TargetObjectID,

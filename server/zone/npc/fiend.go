@@ -17,17 +17,24 @@ func hasNashiraPassive(plan SpawnPlan) bool {
 // AddNashiraFiend admits and registers the modifier under the same lock as
 // actor creation. Registration also reserves capacity until spawn publication
 // succeeds; RollbackAdd removes the actor and its reservation together.
-func (e *Session) AddNashiraFiend(
+func (e *Session) AddNashiraFiend(plan SpawnPlan, casterObjectID, targetObjectID uint32) (bool, error) {
+	plan, isAdded, err := e.AdmitNashiraFiend(plan, casterObjectID, targetObjectID)
+	if err != nil {
+		return false, fmt.Errorf("fiendAdmit: %w", err)
+	}
+	return isAdded, nil
+}
+func (e *Session) AdmitNashiraFiend(
 	plan SpawnPlan, casterObjectID, targetObjectID uint32,
-) (bool, error) {
+) (SpawnPlan, bool, error) {
 	if e == nil || casterObjectID == 0 || targetObjectID == 0 {
-		return false, errors.New("fiend session unavailable")
+		return SpawnPlan{}, false, errors.New("fiend session unavailable")
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	caster, isFound := e.npcs[casterObjectID]
 	if !isFound || caster.IsDefeated {
-		return false, nil
+		return SpawnPlan{}, false, nil
 	}
 	ownerObjectID := caster.Plan.OwnerObjectID
 	if ownerObjectID == 0 {
@@ -35,7 +42,7 @@ func (e *Session) AddNashiraFiend(
 	}
 	owner, isOwnerFound := e.npcs[ownerObjectID]
 	if !isOwnerFound || owner.IsDefeated || !owner.IsNashiraPassiveActive {
-		return false, nil
+		return SpawnPlan{}, false, nil
 	}
 	count := 0
 	for _, actor := range e.npcs {
@@ -44,19 +51,20 @@ func (e *Session) AddNashiraFiend(
 		}
 	}
 	if count >= nashiraMaximumFiendCount {
-		return false, nil
+		return SpawnPlan{}, false, nil
 	}
 	if plan.OwnerObjectID != ownerObjectID {
-		return false, errors.New("fiend owner mismatch")
+		return SpawnPlan{}, false, errors.New("fiend owner mismatch")
 	}
 	profile, isFiend := NashiraFiendProfile(plan.NounName)
 	if !isFiend || profile.AbilityName != plan.ActionProfile.AbilityName {
-		return false, errors.New("fiend modifier unavailable")
+		return SpawnPlan{}, false, errors.New("fiend modifier unavailable")
 	}
-	err := e.add([]SpawnPlan{plan}, targetObjectID)
+	plans, err := e.admit([]SpawnPlan{plan}, targetObjectID)
 	if err != nil {
-		return false, fmt.Errorf("fiendCreate: %w", err)
+		return SpawnPlan{}, false, fmt.Errorf("fiendCreate: %w", err)
 	}
+	plan = plans[0]
 	fiend := e.npcs[plan.ObjectID]
 	fiend.NashiraFiendOwnerObjectID = ownerObjectID
 	fiend.NashiraFiendCasterObjectID = casterObjectID
@@ -64,7 +72,7 @@ func (e *Session) AddNashiraFiend(
 	// activate ShadowBossPassive on the minion.
 	fiend.IsNashiraPassiveActive = false
 	e.npcs[plan.ObjectID] = fiend
-	return true, nil
+	return plan, true, nil
 }
 
 // Membership is one scalar per minion, so repeated death/removal cannot

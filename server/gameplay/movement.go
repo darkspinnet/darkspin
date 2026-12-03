@@ -1865,11 +1865,12 @@ type campaignBossAdmissionStep struct {
 	markerSetName  string
 }
 
-func (s campaignBossAdmissionStep) admit() error {
-	err := s.zone.AdmitBoss(s.targetObjectID, s.plans)
+func (s *campaignBossAdmissionStep) admit() error {
+	plans, err := s.zone.AdmitBossPlans(s.targetObjectID, s.plans)
 	if err != nil {
 		return fmt.Errorf("campaignBossCommit: %w", err)
 	}
+	s.plans = plans
 	return nil
 }
 
@@ -2475,7 +2476,10 @@ func (s *gameplayPeerSession) admitCampaignGenericBossNow(
 	}
 	namedPublication := encounterPlan.NamedPublication
 	publication := encounterPlan.Publication
-	plans := encounterPlan.Actors
+	plans, err := s.zone.AdmitNamedBossPlans(namedPublication, publication, targetObjectID, encounterPlan.Actors)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("genericBossAdmit: %w", err)
+	}
 	livePlans := plans
 	isCaptainWave := len(plans) > 1 && plans[0].IsCaptain
 	if isCaptainWave {
@@ -2493,12 +2497,6 @@ func (s *gameplayPeerSession) admitCampaignGenericBossNow(
 			return nil, nil, false, fmt.Errorf("genericBossActive: %w", activeErr)
 		}
 		packets = append(packets, activePacket)
-	}
-	err = s.zone.AdmitNamedBossEncounter(
-		namedPublication, publication, targetObjectID, plans,
-	)
-	if err != nil {
-		return nil, nil, false, fmt.Errorf("genericBossAdmit: %w", err)
 	}
 	return livePlans, packets, true, nil
 }

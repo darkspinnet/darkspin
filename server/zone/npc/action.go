@@ -36,6 +36,9 @@ const (
 )
 
 type ActionProfile struct {
+	// Native mode-5 ownership is set only by the verified orbit controller.
+	// Presentation may turn/animate this actor without publishing its forecast pose.
+	IsNativeOrbitControlled bool
 	// IsRetainedVolumeDamage admits an already selected world-volume hit without
 	// requiring a current attack owner or treating it as damage over time.
 	IsRetainedVolumeDamage       bool

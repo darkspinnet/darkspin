@@ -42,6 +42,7 @@ func (e *Session) ScenarioNearby(ctx context.Context, center scenario.WorldPosit
 		position := actor.Plan.Position
 		dx, dy, dz := float64(position.X-center.X), float64(position.Y-center.Y), float64(position.Z-center.Z)
 		npc := scenario.WorldNPC{ObjectID: actor.Plan.ObjectID, Noun: actor.Plan.NounName,
+			LocusID: actor.Plan.LocusID, MarkerSetName: actor.Plan.MarkerSetName,
 			Position: scenario.WorldPosition{X: position.X, Y: position.Y, Z: position.Z},
 			HitPoint: actor.HitPoint, IsDead: actor.IsDefeated, IsPublished: actor.IsPublished,
 			IsHostile: actor.Faction == FactionNonPlayerAligned, IsFixture: actor.Plan.IsFixture, IsBoss: actor.Plan.IsBoss,

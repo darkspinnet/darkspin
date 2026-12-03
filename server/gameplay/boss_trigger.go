@@ -101,6 +101,13 @@ func (e campaignNamedBossTriggerStep) admit() error {
 			leader.NPCProfile.HitPoint, leader.NPCProfile.BaseHitPoint, leader.NPCProfile.NPCType,
 		)
 	}
+	encounter.Actors, err = e.zone.AdmitTriggeredNamedBossPlans(
+		encounter.NamedPublication, encounter.Publication, e.publication,
+		peerSession.deployedObjectID, encounter.Actors,
+	)
+	if err != nil {
+		return fmt.Errorf("bossTriggerCommit: %w", err)
+	}
 	livePlans := encounter.Actors
 	if encounter.Actors[0].IsCaptain && len(encounter.Actors) > 1 {
 		livePlans = encounter.Actors[1:]
@@ -124,13 +131,6 @@ func (e campaignNamedBossTriggerStep) admit() error {
 		if len(activePacket) == 0 {
 			return fmt.Errorf("bossTriggerActive: empty packet")
 		}
-	}
-	err = e.zone.AdmitTriggeredNamedBossEncounter(
-		encounter.NamedPublication, encounter.Publication, e.publication,
-		peerSession.deployedObjectID, encounter.Actors,
-	)
-	if err != nil {
-		return fmt.Errorf("bossTriggerCommit: %w", err)
 	}
 	if e.runtime.logger != nil {
 		e.runtime.logger.Printf(

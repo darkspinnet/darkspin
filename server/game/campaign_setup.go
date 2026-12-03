@@ -41,6 +41,7 @@ type CampaignNPCIdentity struct {
 // CampaignNPCProfile is the transport- and storage-neutral authored
 // baseline for one director noun.
 type CampaignNPCProfile struct {
+	NativeNavigationMode        NativeNavigationMode
 	ClassAttributeBases         [22]float32
 	AreClassAttributeBasesKnown bool
 	BaseHitPoint                float32

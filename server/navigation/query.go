@@ -51,6 +51,11 @@ func (m *Mesh) Project(point Vec3, options ProjectionOptions) (Projection, error
 	polygonIndexes := selected.spatial.candidatePolygonIndexes(
 		point, options.MaxDistance, len(selected.polygons),
 	)
+	return m.projectCandidates(point, options, polygonIndexes)
+}
+
+func (m *Mesh) projectCandidates(point Vec3, options ProjectionOptions, polygonIndexes []int) (Projection, error) {
+	selected := m.layers[options.PlanLayer]
 	projection, err := projectPolygonIndexes(selected, point, options, polygonIndexes)
 	if err != nil {
 		return Projection{}, fmt.Errorf("projectPolygon: %w", err)

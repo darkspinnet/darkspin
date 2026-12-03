@@ -2,6 +2,9 @@
 
 ### 2026-12-03
 
+- Keep gameplay polling outside the peer outbound lock so world scans cannot block combat acknowledgements and retire an otherwise live connection.
+- #190/#235 Resolve ground NPC births on their own navigation layer so invalid authored spawn points cannot leave server positions over 100 metres from the client.
+- #193/#235 Restore Invincitron drones' owner-bound native orbit and non-targetability, and forecast their installed orbit instead of a two-metre, six-second approximation.
 - #233 Restore Affliction Bolt's authored native homing, current owner targeting and installed center geometry, and integrate its curved trajectory before movement instead of turning only after each straight segment.
 - #233 Publish queued NPC projectiles promptly instead of waiting for the periodic 100 ms delivery sweep.
 - #233 Initialize living NPCs with a stationary native goal at birth instead of letting them wander toward a default goal before their first action.

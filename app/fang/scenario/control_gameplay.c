@@ -40,6 +40,8 @@ static uint64_t gameplay_deadline;
 static float gameplay_point[3];
 static fang_control_window_receipt gameplay_receipt;
 static fang_control_gameplay_state gameplay_state;
+static fang_control_input_gate gameplay_input_gate;
+static int is_input_gate_layout_valid;
 static fang_control_projection gameplay_projection;
 static fang_control_gameplay_click gameplay_click;
 static uint32_t gameplay_hold_ms;
@@ -95,6 +97,17 @@ int fang_control_gameplay_install(HMODULE executable) {
         base[0xE57B0] != 0x51 || base[0xE57B1] != 0xA1 ||
         *(void**)(base + 0xBDE474) != base + 0x10B340) return 0;
     gameplay_image = base;
+    {
+        static const BYTE health_layout[] = {0x8B,0x44,0x24,0x04,0x85,0xC0,0x74,0x0E,0x8B,0x80,0xCC,0x02,0x00,0x00,0x85,0xC0,0x74,0x04,0xD9,0x40,0x40,0xC3};
+        static const BYTE cache_layout[] = {0x8B,0x44,0x24,0x08,0xD9,0x84,0x86,0x68,0x02,0x00,0x00,0x5E,0xC2,0x08,0x00};
+        static const BYTE context_layout[] = {0xA1,0x5C,0xAB,0x5F,0x01,0x64,0x8B,0x0D,0x2C,0x00,0x00,0x00,0x8B,0x14,0x81,0x8B,0x82,0x08,0x00,0x00,0x00,0x8A,0x40,0x1B,0xC3};
+        static const BYTE action_layout[] = {0xA1,0xB0,0x8C,0x43,0x01,0x83,0xC0,0x50,0xC3};
+        is_input_gate_layout_valid =
+            !memcmp(base + 0x5D8F50, health_layout, sizeof(health_layout)) &&
+            !memcmp(base + 0x5E34EE, cache_layout, sizeof(cache_layout)) &&
+            !memcmp(base + 0x5BCF80, context_layout, sizeof(context_layout)) &&
+            !memcmp(base + 0xE4E00, action_layout, sizeof(action_layout));
+    }
     native_gameplay_mouse = (gameplay_mouse_fn)(base + 0x10B340);
     native_gameplay_player = (gameplay_lookup_fn)(base + 0xE57B0);
     native_gameplay_registry = (gameplay_lookup_fn)(base + 0x5BC740);
@@ -115,6 +128,92 @@ static int is_gameplay_float_finite(const float* scalar) {
     uint32_t bits;
     memcpy(&bits, scalar, sizeof(bits));
     return (bits & 0x7F800000u) != 0x7F800000u;
+}
+
+// Reads only: copies the sampling thread's build103 static-TLS mode byte.
+static int read_input_context_mode(void) {
+    const BYTE* const* slots;
+    const BYTE* storage;
+    const BYTE* context;
+    const uint32_t* index = (const uint32_t*)(gameplay_image + 0x11FAB5C);
+    uintptr_t address;
+    if (!readable_range(index, sizeof(*index))) return -1;
+#if defined(__GNUC__)
+    __asm__ __volatile__("movl %%fs:0x2c, %0" : "=r"(slots));
+#else
+    slots = (const BYTE* const*)(uintptr_t)__readfsdword(0x2c);
+#endif
+    if (*index > UINTPTR_MAX / sizeof(*slots) ||
+        (uintptr_t)slots > UINTPTR_MAX - (uintptr_t)*index * sizeof(*slots)) return -1;
+    address = (uintptr_t)slots + (uintptr_t)*index * sizeof(*slots);
+    if (!readable_range((const void*)address, sizeof(*slots))) return -1;
+    storage = *(const BYTE* const*)address;
+    if (!readable_range(storage, 12)) return -1;
+    context = *(const BYTE* const*)(storage + 8);
+    if (!readable_range(context, 28)) return -1;
+    return context[27];
+}
+
+// Reads only native operands; never calls 4DF140, attribute getters or action
+// housekeeping. Availability bits qualify each group; this is not admission.
+static void read_gameplay_input_gate(const BYTE* root, const BYTE* object,
+    uint32_t handle, uint32_t sequence) {
+    const BYTE* health;
+    const BYTE* attributes;
+    const BYTE* action;
+    const BYTE* pending;
+    DWORD last_error = GetLastError();
+    memset(&gameplay_input_gate, 0, sizeof(gameplay_input_gate));
+    if (!is_input_gate_layout_valid || gameplay_poll_thread != GetCurrentThreadId() ||
+        !readable_range(object, 720) || *(const uint32_t*)object != handle ||
+        (uintptr_t)root > UINTPTR_MAX - 144) goto done;
+    gameplay_input_gate.context_mode = read_input_context_mode();
+    if (gameplay_input_gate.context_mode >= 0) gameplay_input_gate.fields |= 32;
+    health = *(const BYTE* const*)(object + 716);
+    gameplay_input_gate.is_health_component_present = health != NULL;
+    gameplay_input_gate.fields |= 64;
+    if (readable_range(health, 68)) {
+        memcpy(&gameplay_input_gate.hit_point, health + 64, sizeof(float));
+        if (is_gameplay_float_finite(&gameplay_input_gate.hit_point) &&
+            *(const BYTE* const*)(object + 716) == health) gameplay_input_gate.fields |= 1;
+    }
+    attributes = *(const BYTE* const*)(object + 708);
+    if (readable_range(attributes, 848)) {
+        memcpy(&gameplay_input_gate.immobilized, attributes + (154 + 15) * 4, sizeof(float));
+        memcpy(&gameplay_input_gate.rooted, attributes + (154 + 57) * 4, sizeof(float));
+        if (is_gameplay_float_finite(&gameplay_input_gate.immobilized) &&
+            is_gameplay_float_finite(&gameplay_input_gate.rooted) &&
+            *(const BYTE* const*)(object + 708) == attributes) gameplay_input_gate.fields |= 2;
+    }
+    action = root + 80;
+    if (readable_range(action, 64)) {
+        memcpy(&gameplay_input_gate.active_definition, action + 4, 4);
+        memcpy(&gameplay_input_gate.active_deadline, action + 16, 8);
+        memcpy(&gameplay_input_gate.response_definition, action + 24, 4);
+        memcpy(&gameplay_input_gate.response_end, action + 40, 8);
+        memcpy(&gameplay_input_gate.queued_definition, action + 52, 4);
+        gameplay_input_gate.fields |= 4;
+    }
+    pending = gameplay_image + 0x1038A0C;
+    if (readable_range(pending, 2)) {
+        gameplay_input_gate.pending_movement_active = pending[0];
+        gameplay_input_gate.pending_movement_sent = pending[1];
+        gameplay_input_gate.fields |= 8;
+    }
+    gameplay_input_gate.is_modifier_component_present = *(const BYTE* const*)(object + 692) != NULL;
+    gameplay_input_gate.fields |= 16;
+    if (*(const uint32_t*)object != handle ||
+        *(const BYTE* const*)(gameplay_image + 0x1038CB0) != root) {
+        memset(&gameplay_input_gate, 0, sizeof(gameplay_input_gate));
+        goto done;
+    }
+    gameplay_input_gate.controlled_handle = handle;
+    gameplay_input_gate.frame_sequence = sequence;
+    gameplay_input_gate.owner_thread_id = GetCurrentThreadId();
+    gameplay_input_gate.sampled_tick_ms = GetTickCount64();
+    gameplay_input_gate.is_available = 1;
+done:
+    SetLastError(last_error);
 }
 
 /* Build 103's sub_4F3DB0 selects the final type-3 graphics part. Bone
@@ -218,6 +317,7 @@ static void read_gameplay_state(uint32_t sequence, const fang_control_snapshot* 
     void* registry;
     uint32_t handle;
     memset(&gameplay_state, 0, sizeof(gameplay_state));
+    memset(&gameplay_input_gate, 0, sizeof(gameplay_input_gate));
     gameplay_state.is_available = 1;
     gameplay_state.frame_sequence = sequence;
     gameplay_state.owner_thread_id = GetCurrentThreadId();
@@ -243,6 +343,7 @@ static void read_gameplay_state(uint32_t sequence, const fang_control_snapshot* 
     }
     read_gameplay_rig(object, &gameplay_state.is_rig_observed, &gameplay_state.is_rig_ready);
     read_gameplay_ability_ranks(player);
+    read_gameplay_input_gate(root, object, handle, sequence);
     /* Double-check identity after copying. Handles retain their generation;
      * none of these pointers or server-ID assumptions leave this callback. */
     if (*(const uint32_t*)object != handle || *(const uint32_t*)(player + 4664) != handle) {
@@ -251,6 +352,7 @@ static void read_gameplay_state(uint32_t sequence, const fang_control_snapshot* 
         gameplay_state.is_rig_ready = 0;
         gameplay_state.is_ability_rank_available = 0;
         memset(gameplay_state.ability_ranks, 0, sizeof(gameplay_state.ability_ranks));
+        memset(&gameplay_input_gate, 0, sizeof(gameplay_input_gate));
         return;
     }
     gameplay_state.is_world_active = 1;
@@ -392,6 +494,7 @@ int fang_control_gameplay_submit(uint32_t request_id, uint32_t kind, float x, fl
         gameplay_deadline = GetTickCount64() + timeout_ms;
         memset(&gameplay_receipt, 0, sizeof(gameplay_receipt));
         memset(&gameplay_state, 0, sizeof(gameplay_state));
+        memset(&gameplay_input_gate, 0, sizeof(gameplay_input_gate));
         memset(&gameplay_projection, 0, sizeof(gameplay_projection));
         memset(&gameplay_click, 0, sizeof(gameplay_click));
         memset(&gameplay_hero, 0, sizeof(gameplay_hero));
@@ -415,6 +518,17 @@ int fang_control_gameplay_result(uint32_t request_id, fang_control_window_receip
     AcquireSRWLockShared(&gameplay_lock);
     is_found = request_id && gameplay_request == request_id;
     if (is_found) { *receipt = gameplay_receipt; *snapshot = gameplay_state; *projection = gameplay_projection; *click = gameplay_click; *selection = gameplay_hero; *cast = gameplay_cast; }
+    ReleaseSRWLockShared(&gameplay_lock);
+    return is_found;
+}
+
+// Reads Fang-owned copied state only; RPC threads never sample native objects.
+int fang_control_gameplay_input_gate_result(uint32_t request_id, fang_control_input_gate* snapshot) {
+    int is_found;
+    if (!snapshot) return 0;
+    AcquireSRWLockShared(&gameplay_lock);
+    is_found = request_id && gameplay_request == request_id && gameplay_receipt.status != 0;
+    if (is_found) *snapshot = gameplay_input_gate;
     ReleaseSRWLockShared(&gameplay_lock);
     return is_found;
 }

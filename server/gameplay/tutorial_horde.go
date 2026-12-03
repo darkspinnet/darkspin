@@ -188,15 +188,16 @@ func (s tutorialHordeWaveStep) produce() ([][]byte, error) {
 		s.registry.mutex.Unlock()
 		return nil, nil
 	}
-	packets, err := npcraknet.TargetedSpawns(plans, peerSession.deployedObjectID)
-	if err != nil {
-		s.registry.mutex.Unlock()
-		return nil, fmt.Errorf("tutorialHordeMarshal: %w", err)
-	}
-	err = peerSession.zone.NPCs().Add(plans, peerSession.deployedObjectID)
+	plans, err := peerSession.zone.NPCs().Admit(plans, peerSession.deployedObjectID)
 	if err != nil {
 		s.registry.mutex.Unlock()
 		return nil, fmt.Errorf("tutorialHordeAdd: %w", err)
+	}
+	packets, err := npcraknet.TargetedSpawns(plans, peerSession.deployedObjectID)
+	if err != nil {
+		rollbackErr := peerSession.zone.NPCs().RollbackAdd(plans)
+		s.registry.mutex.Unlock()
+		return nil, fmt.Errorf("tutorialHordeMarshal: %w", errors.Join(err, rollbackErr))
 	}
 	peerSession.tutorialHorde.activate(plans)
 	s.registry.sessions[s.sessionKey] = peerSession

@@ -90,6 +90,14 @@ func (e campaignEncounterRuntime) acceptTriggerPublicationsLocked(
 		}
 		if len(encounterPlan.Boss) == 1 && zoneboss.IsFinalBossNoun(encounterPlan.Boss[0].NounName) {
 			plans := encounterPlan.Boss
+			err := peerSession.zone.ArmBossEncounter(publication, peerSession.deployedObjectID, plans)
+			if err != nil {
+				return result, fmt.Errorf("destructorArm: %w", err)
+			}
+			plans, err = peerSession.zone.AdmitBossPlans(peerSession.deployedObjectID, plans)
+			if err != nil {
+				return result, fmt.Errorf("destructorAdmit: %w", err)
+			}
 			packets, err := npcraknet.TargetedSpawns(plans, peerSession.deployedObjectID)
 			if err != nil {
 				return result, fmt.Errorf("destructorSpawn: %w", err)
@@ -100,14 +108,6 @@ func (e campaignEncounterRuntime) acceptTriggerPublicationsLocked(
 					return result, fmt.Errorf("destructorActive: %w", activeErr)
 				}
 				packets = append(packets, activePacket)
-			}
-			err = peerSession.zone.ArmBossEncounter(publication, peerSession.deployedObjectID, plans)
-			if err != nil {
-				return result, fmt.Errorf("destructorArm: %w", err)
-			}
-			err = peerSession.zone.AdmitBoss(peerSession.deployedObjectID, plans)
-			if err != nil {
-				return result, fmt.Errorf("destructorAdmit: %w", err)
 			}
 			result.namedBossPlans = append(result.namedBossPlans, plans...)
 			result.namedBossPackets = append(result.namedBossPackets, packets...)
@@ -258,33 +258,25 @@ func (e campaignEncounterRuntime) acceptTriggerPublicationsLocked(
 			}
 			continue
 		}
-		plannedPackets, marshalErr := npcraknet.TargetedSpawns(
-			plannedHorde, peerSession.deployedObjectID,
-		)
-		if marshalErr != nil {
-			return result, fmt.Errorf("moveCampaignHordeMarshal: %w", marshalErr)
-		}
 		barrierPlans := peerSession.zone.HordeBarrierPlans(publication.MarkerSetName)
 		barrierPackets := make([][]byte, 0)
 		if len(barrierPlans) != 0 {
+			var marshalErr error
 			barrierPackets, marshalErr = barrierraknet.Create(barrierPlans)
 			if marshalErr != nil {
 				return result, fmt.Errorf("moveCampaignHordeBarrierMarshal: %w", marshalErr)
 			}
 		}
-		plannedPackets = append(barrierPackets, plannedPackets...)
 		hordeStatePacket, stateErr := raknet.MarshalApplication(raknet.DirectorStateMessage{
 			IsHordeSpawned: true, IsHordeSpawnedPresent: true,
 		})
 		if stateErr != nil {
 			return result, fmt.Errorf("hordeState: %w", stateErr)
 		}
-		plannedPackets = append(plannedPackets, hordeStatePacket)
 		alertPacket, alertErr := marshalCampaignHordeAlert(tutorialHordeIncomingClientEventID)
 		if alertErr != nil {
 			return result, fmt.Errorf("hordeIncoming: %w", alertErr)
 		}
-		plannedPackets = append([][]byte{alertPacket}, plannedPackets...)
 		if len(barrierPlans) > 0 {
 			advanceErr := e.advanceHordeParticipantsLocked(peerSession, now)
 			if advanceErr != nil {
@@ -292,7 +284,7 @@ func (e campaignEncounterRuntime) acceptTriggerPublicationsLocked(
 			}
 			result.current = game.Vec3(peerSession.playerPosition)
 		}
-		hordeErr := peerSession.zone.AdmitFirstHorde(
+		plannedHorde, hordeErr := peerSession.zone.AdmitFirstHordePlans(
 			publication, peerSession.deployedObjectID, plannedHorde,
 		)
 		if hordeErr != nil {
@@ -301,6 +293,13 @@ func (e campaignEncounterRuntime) acceptTriggerPublicationsLocked(
 			}
 			return result, fmt.Errorf("moveCampaignHordeAdmit: %w", hordeErr)
 		}
+		plannedPackets, marshalErr := npcraknet.TargetedSpawns(plannedHorde, peerSession.deployedObjectID)
+		if marshalErr != nil {
+			return result, fmt.Errorf("moveCampaignHordeMarshal: %w", marshalErr)
+		}
+		plannedPackets = append(barrierPackets, plannedPackets...)
+		plannedPackets = append(plannedPackets, hordeStatePacket)
+		plannedPackets = append([][]byte{alertPacket}, plannedPackets...)
 		result.hordePlans = append(result.hordePlans, plannedHorde...)
 		result.hordePackets = append(result.hordePackets, plannedPackets...)
 	}

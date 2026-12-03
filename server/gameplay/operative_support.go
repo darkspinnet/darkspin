@@ -203,9 +203,13 @@ func (e *agentSupportState) tick() ([][]byte, error) {
 			targetObjectID = 0
 		}
 		if e.isDrone {
-			err = member.zone.NPCs().AddDormant([]zonenpc.SpawnPlan{plan})
+			plans, admissionErr := member.zone.NPCs().AdmitDormant([]zonenpc.SpawnPlan{plan})
+			err = admissionErr
+			if err == nil {
+				plan = plans[0]
+			}
 		} else {
-			err = member.zone.NPCs().Add([]zonenpc.SpawnPlan{plan}, targetObjectID)
+			plan, err = member.zone.NPCs().AdmitOne(plan, targetObjectID)
 		}
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()

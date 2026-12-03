@@ -10,6 +10,7 @@ import (
 // InvincitronRage is the timed additive attribute contribution from build-103
 // NomadDroneRage (chunk258), independent of class, affix and other buff owners.
 type InvincitronRage struct {
+	StartedAt    time.Time
 	ExpiresAt    time.Time
 	MovementBuff float32
 	AttackBonus  float32
@@ -36,7 +37,7 @@ func (e *Session) StartInvincitronRage(ownerObjectID uint32, at time.Time) ([]In
 		if actor.Plan.OwnerObjectID != ownerObjectID || actor.IsDefeated || !actor.IsPublished || !strings.EqualFold(actor.Plan.NounName, "NomadDrone.Noun") {
 			continue
 		}
-		actor.Plan.InvincitronRage = InvincitronRage{ExpiresAt: at.Add(duration), MovementBuff: [...]float32{1, 1.5, 2}[rank-1], AttackBonus: 0.5}
+		actor.Plan.InvincitronRage = InvincitronRage{StartedAt: at, ExpiresAt: at.Add(duration), MovementBuff: [...]float32{1, 1.5, 2}[rank-1], AttackBonus: 0.5}
 		e.npcs[objectID] = actor
 		starts = append(starts, InvincitronRageStart{Actor: actor, Rank: rank, Duration: duration})
 	}

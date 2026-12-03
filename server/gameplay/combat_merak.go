@@ -109,7 +109,6 @@ func (s *gameplayPeerSession) planCampaignMerakAdds(
 		return nil, nil, errors.New("Merak add target unavailable")
 	}
 	plans := make([]zonenpc.SpawnPlan, 0, requestedCount)
-	packets := make([][]byte, 0, requestedCount*4)
 	for addIndex := 0; addIndex < requestedCount; addIndex++ {
 		objectID, err := s.reserveCampaignObjectID()
 		if err != nil {
@@ -127,16 +126,16 @@ func (s *gameplayPeerSession) planCampaignMerakAdds(
 			IsEncounterAuxiliary: true, NPCProfile: npcProfile,
 			ActionProfile: actionProfile, IsActionKnown: true,
 		}
-		spawnPackets, err := npcraknet.TargetedSpawn(plan, targetObjectID)
-		if err != nil {
-			return nil, nil, fmt.Errorf("merakAddMarshal[%d]: %w", addIndex, err)
-		}
 		plans = append(plans, plan)
-		packets = append(packets, spawnPackets...)
 	}
-	err := s.zone.NPCs().Add(plans, targetObjectID)
+	plans, err := s.zone.NPCs().Admit(plans, targetObjectID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("merakAdd: %w", err)
+	}
+	packets, err := npcraknet.TargetedSpawns(plans, targetObjectID)
+	if err != nil {
+		rollbackErr := s.zone.NPCs().RollbackAdd(plans)
+		return nil, nil, fmt.Errorf("merakAddMarshal: %w", errors.Join(err, rollbackErr))
 	}
 	err = s.zone.PublishNPCSpawn(zoneprojection.NPCSpawn{
 		Plans: plans, TargetObjectID: targetObjectID,

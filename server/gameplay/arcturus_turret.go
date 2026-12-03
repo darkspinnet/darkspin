@@ -102,10 +102,7 @@ func (e campaignArcturusSpawnStep) startTurret(current *gameplayPeerSession, bos
 		NounName: nounName, Position: e.state.center, NPCProfile: profile,
 		ActionProfile: action, IsActionKnown: true, IsEncounterAuxiliary: true,
 		LocusID: boss.Plan.LocusID, MarkerSetName: boss.Plan.MarkerSetName}}
-	packets, err := npcraknet.TargetedSpawn(plans[0], boss.TargetObjectID)
-	if err != nil {
-		return nil, fmt.Errorf("turretMarshal: %w", err)
-	}
+	packets := make([][]byte, 0)
 	for _, markerID := range run.markerIDs {
 		packet, marshalErr := raknet.MarshalApplication(raknet.ObjectCreateMessage{
 			ObjectID: markerID, Noun: util.HashID("SweepingBeamMarker.Noun"), OwnerID: objectID,
@@ -133,10 +130,16 @@ func (e campaignArcturusSpawnStep) startTurret(current *gameplayPeerSession, bos
 		}
 		packets = append(packets, packet)
 	}
-	err = current.zone.NPCs().Add(plans, boss.TargetObjectID)
+	plans, err = current.zone.NPCs().Admit(plans, boss.TargetObjectID)
 	if err != nil {
 		return nil, fmt.Errorf("turretAdd: %w", err)
 	}
+	spawnPackets, err := npcraknet.TargetedSpawn(plans[0], boss.TargetObjectID)
+	if err != nil {
+		rollbackErr := current.zone.NPCs().RollbackAdd(plans)
+		return nil, fmt.Errorf("turretMarshal: %w", errors.Join(err, rollbackErr))
+	}
+	packets = append(spawnPackets, packets...)
 	run.protectedUntil = run.startedAt.Add(time.Second)
 	err = current.zone.NPCs().SetArcturusTurretExposed(objectID, false, run.protectedUntil)
 	if err != nil {

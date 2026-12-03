@@ -1587,6 +1587,10 @@ func (s *gameplayPeerSession) applyDeveloperEventCommand(
 		}
 		publication := bossPlan.Publication
 		plans := bossPlan.Actors
+		plans, err = s.zone.AdmitDeveloperBossPlans(publication, s.deployedObjectID, plans)
+		if err != nil {
+			return nil, fmt.Errorf("eventBossCommit: %w", err)
+		}
 		bossPosition := campaignBossDeveloperPosition
 		if bossPlan.IsPositionAuthored {
 			bossPosition = raknet.Vector3{
@@ -1611,12 +1615,6 @@ func (s *gameplayPeerSession) applyDeveloperEventCommand(
 		)
 		if err != nil {
 			return nil, fmt.Errorf("eventBossTeleportMarshal: %w", err)
-		}
-		err = s.zone.AdmitDeveloperBoss(
-			publication, s.deployedObjectID, plans,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("eventBossCommit: %w", err)
 		}
 		err = s.teleportPlayer(now, bossPosition)
 		if err != nil {

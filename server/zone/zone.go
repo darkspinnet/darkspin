@@ -990,66 +990,96 @@ func (e *Zone) Discard() bool {
 }
 
 func (e *Zone) AdmitHordeWave(
+	targetObjectID uint32, markerSetName string, plans []zonenpc.SpawnPlan,
+) error {
+	plans, err := e.AdmitHordeWavePlans(targetObjectID, markerSetName, plans)
+	if err != nil {
+		return fmt.Errorf("hordePlans: %w", err)
+	}
+	return nil
+}
+
+func (e *Zone) AdmitHordeWavePlans(
 	targetObjectID uint32, markerSetName string,
 	plans []zonenpc.SpawnPlan,
-) error {
+) ([]zonenpc.SpawnPlan, error) {
 	if e == nil {
-		return errors.New("nil campaign zone")
+		return nil, errors.New("nil campaign zone")
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.state != StateActive {
-		return errors.New("campaign zone not active")
+		return nil, errors.New("campaign zone not active")
 	}
-	err := zoneencounter.AdmitHordeWave(
+	plans, err := zoneencounter.AdmitHordeWavePlans(
 		e.info.NPCs, e.info.Horde,
 		targetObjectID, markerSetName, plans,
 	)
 	if err != nil {
-		return fmt.Errorf("instanceHordeAdmit: %w", err)
+		return nil, fmt.Errorf("instanceHordeAdmit: %w", err)
 	}
-	return nil
+	return plans, nil
 }
 
 func (e *Zone) AdmitBossSecondWave(
 	targetObjectID uint32, plans []zonenpc.SpawnPlan,
 ) error {
+	plans, err := e.AdmitBossSecondWavePlans(targetObjectID, plans)
+	if err != nil {
+		return fmt.Errorf("secondWavePlans: %w", err)
+	}
+	return nil
+}
+
+func (e *Zone) AdmitBossSecondWavePlans(
+	targetObjectID uint32, plans []zonenpc.SpawnPlan,
+) ([]zonenpc.SpawnPlan, error) {
 	if e == nil {
-		return errors.New("nil campaign zone")
+		return nil, errors.New("nil campaign zone")
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.state != StateActive {
-		return errors.New("campaign zone not active")
+		return nil, errors.New("campaign zone not active")
 	}
-	err := zoneencounter.AdmitBossSecondWave(
+	plans, err := zoneencounter.AdmitBossSecondWavePlans(
 		e.info.NPCs, e.info.Boss, targetObjectID, plans,
 		e.info.Difficulty, max(uint32(1), uint32(len(e.members))),
 	)
 	if err != nil {
-		return fmt.Errorf("instanceBossAdmit: %w", err)
+		return nil, fmt.Errorf("instanceBossAdmit: %w", err)
 	}
-	return nil
+	return plans, nil
 }
 
 func (e *Zone) AdmitBoss(
 	targetObjectID uint32, plans []zonenpc.SpawnPlan,
 ) error {
+	plans, err := e.AdmitBossPlans(targetObjectID, plans)
+	if err != nil {
+		return fmt.Errorf("bossPlans: %w", err)
+	}
+	return nil
+}
+
+func (e *Zone) AdmitBossPlans(
+	targetObjectID uint32, plans []zonenpc.SpawnPlan,
+) ([]zonenpc.SpawnPlan, error) {
 	if e == nil {
-		return errors.New("nil campaign zone")
+		return nil, errors.New("nil campaign zone")
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.state != StateActive {
-		return errors.New("campaign zone not active")
+		return nil, errors.New("campaign zone not active")
 	}
-	err := zoneencounter.AdmitBoss(
+	plans, err := zoneencounter.AdmitBossPlans(
 		e.info.NPCs, e.info.Boss, targetObjectID, plans,
 	)
 	if err != nil {
-		return fmt.Errorf("instanceBossAdmit: %w", err)
+		return nil, fmt.Errorf("instanceBossAdmit: %w", err)
 	}
-	return nil
+	return plans, nil
 }
 
 func (e *Zone) ObserveNPCDamage(

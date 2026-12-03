@@ -52,7 +52,7 @@ func marshalNPCAttack(
 	if err != nil {
 		return nil, fmt.Errorf("npcAttackMarshal: %w", err)
 	}
-	if plan.Profile.AbilityName != "StealthAttack" {
+	if plan.Profile.AbilityName != "StealthAttack" && !plan.Profile.IsNativeOrbitControlled {
 		// A stop/turn changes the client goal, not necessarily its physics root.
 		// Repair arrival drift before the cast without overriding facing policy.
 		posePacket, poseErr := npcraknet.RestorePose(

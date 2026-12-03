@@ -46,13 +46,14 @@ static DWORD WINAPI release_pending(LPVOID parameter) {
     return 0;
 }
 
-int fang_proxy_call(fang_rpc_header* request) {
+int fang_proxy_call_status(fang_rpc_header* request, uint32_t* native_status) {
     fang_proxy_target* target=current_target;
     SIZE_T count=0;
     DWORD status, code=1;
     int is_ok=0;
     pending_call* pending;
     HANDLE reaper;
+    if (native_status) *native_status=UINT32_MAX;
     if (!target || request->size < sizeof(*request) || request->size > 256*1024) return 0;
     if (!request->deadline_tick_ms) request->deadline_tick_ms=GetTickCount64()+2000;
     pending=calloc(1,sizeof(*pending));
@@ -72,11 +73,16 @@ int fang_proxy_call(fang_rpc_header* request) {
         else OutputDebugStringA("Darkspinner: pending scenario call retained until process exit\n");
         return 0;
     }
-    if (!GetExitCodeThread(pending->thread,&code) || code != 0) goto cleanup;
+    if (!GetExitCodeThread(pending->thread,&code)) goto cleanup;
+    if (native_status) *native_status=code;
+    if (code != 0) goto cleanup;
     is_ok=ReadProcessMemory(pending->process,pending->address,request,request->size,&count) && count==request->size;
 cleanup:
     if (pending->thread) CloseHandle(pending->thread);
     if (pending->address) VirtualFreeEx(pending->process,pending->address,0,MEM_RELEASE);
     CloseHandle(pending->process); free(pending);
     return is_ok;
+}
+int fang_proxy_call(fang_rpc_header* request) {
+    return fang_proxy_call_status(request, NULL);
 }

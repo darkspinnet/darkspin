@@ -9,8 +9,12 @@ const SwiftModifierName = "Swift_NPCAffixModifier"
 const swiftAuraModifierName = "Aura_Swift_NPCAffixModifier"
 
 func EffectiveMovementSpeedBuff(plan SpawnPlan) float32 {
+	return EffectiveMovementSpeedBuffAt(plan, time.Now())
+}
+
+func EffectiveMovementSpeedBuffAt(plan SpawnPlan, at time.Time) float32 {
 	bonus := plan.MovementSpeedBuff + plan.AffixMovementSpeedBuff + plan.AttributeMirror.MovementSpeedBuff + plan.SupportIdleMovementBuff
-	if plan.InvincitronRage.IsActive(time.Now()) {
+	if plan.InvincitronRage.IsActive(at) {
 		bonus += plan.InvincitronRage.MovementBuff
 	}
 	if plan.BossIdentity.HasModifier(SwiftModifierName) || plan.SwiftAuraSourceObjectID != 0 {

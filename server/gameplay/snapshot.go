@@ -290,6 +290,7 @@ func snapshotSession(
 	for _, npc := range npcs {
 		object := snapshot.ObjectState{
 			Kind: "npc", ObjectID: npc.Plan.ObjectID,
+			LocusID: npc.Plan.LocusID, MarkerSetName: npc.Plan.MarkerSetName,
 			OwnerObjectID: npc.Plan.OwnerObjectID, NounName: npc.Plan.NounName,
 			Position: vec3(npc.Plan.Position), Rotation: vec3(npc.Plan.Rotation),
 			Facing: vec3(npc.Facing), HitPoint: npc.HitPoint, ManaPoint: npc.ManaPoint,

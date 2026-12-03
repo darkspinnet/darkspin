@@ -1163,6 +1163,16 @@ func Load(store *contentstore.Store) (zonecontent.Programs, error) {
 	if footprintErr != nil {
 		return zonecontent.Programs{}, fmt.Errorf("navigationFootprints: %w", footprintErr)
 	}
+	orbits, orbitErr := store.NounOrbitDefinitions(ctx)
+	if orbitErr != nil {
+		return zonecontent.Programs{}, fmt.Errorf("nounOrbits: %w", orbitErr)
+	}
+	orbitDefinitionsByNoun := make(map[uint32]zonecontent.OrbitDefinition, len(orbits))
+	for _, orbit := range orbits {
+		orbitDefinitionsByNoun[util.HashID(orbit.NounName)] = zonecontent.OrbitDefinition{
+			Height: orbit.Height, Radius: orbit.Radius, Speed: orbit.Speed,
+		}
+	}
 	navigationFootprintsByNoun := make(map[uint32]game.NavigationFootprint, len(footprints))
 	for _, footprint := range footprints {
 		if footprint.NounName == "" {
@@ -1806,6 +1816,7 @@ func Load(store *contentstore.Store) (zonecontent.Programs, error) {
 		NounPhysics:                  nounPhysics,
 		NounPhysicsByID:              nounPhysicsByID,
 		NavigationFootprintsByNoun:   navigationFootprintsByNoun,
+		OrbitDefinitionsByNoun:       orbitDefinitionsByNoun,
 		SpawnExtentsByNoun:           spawnExtentsByNoun,
 		NPCDeathAnimations:           npcDeathAnimations,
 		NPCCriticalDeathAnimations:   npcCriticalDeathAnimations,

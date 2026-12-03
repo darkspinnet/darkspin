@@ -350,12 +350,6 @@ func (s *Server) pollAndWriteConnected(
 		return nil
 	}
 	defer candidate.peer.applicationResponseMu.Unlock()
-	if !candidate.peer.outboundMu.TryLock() {
-		return nil
-	}
-	defer candidate.peer.outboundMu.Unlock()
-	s.outboundMu.RLock()
-	defer s.outboundMu.RUnlock()
 	s.mu.Lock()
 	isCurrent := s.conn == conn && s.connGeneration == generation &&
 		s.peers[candidate.address.String()] == candidate.peer &&
@@ -365,20 +359,52 @@ func (s *Server) pollAndWriteConnected(
 		return nil
 	}
 	commitCollector := newResponseCommitCollector()
+	transport := &responseTransport{
+		peer: candidate.peer, ready: make(chan struct{}),
+	}
+	defer transport.unlock()
+	defer transport.release()
 	pollContext := context.WithValue(
 		ctx, responseCommitContextKey{}, commitCollector,
 	)
+	pollContext = context.WithValue(
+		pollContext, responseTransportContextKey{}, transport,
+	)
+	// Gameplay polling may scan the world. Collect its application payloads
+	// without blocking ACKs or scheduled publications on the outbound lock.
 	responses, err := s.pollConnected(pollContext, candidate.address)
 	if err != nil {
 		return fmt.Errorf("pollHandle: %w", err)
 	}
+	err = s.lockResponseTransport(pollContext, candidate.address)
+	if err != nil {
+		return fmt.Errorf("pollOutbound: %w", err)
+	}
+	s.outboundMu.RLock()
+	s.mu.Lock()
+	isCurrent = s.conn == conn && s.connGeneration == generation &&
+		s.peers[candidate.address.String()] == candidate.peer &&
+		candidate.peer.isConnected
+	s.mu.Unlock()
+	if !isCurrent {
+		s.outboundMu.RUnlock()
+		return errors.New("pollEpoch: changed")
+	}
+	encoded, err := s.encodeResponsePayloads(candidate.address, transport.payloads)
+	if err != nil {
+		s.outboundMu.RUnlock()
+		return fmt.Errorf("pollEncode: %w", err)
+	}
+	responses = append(responses, encoded...)
 	for index, response := range responses {
 		_, err = conn.WriteToUDP(response, candidate.address)
 		if err != nil {
+			s.outboundMu.RUnlock()
 			return fmt.Errorf("pollWrite[%d]: %w", index, err)
 		}
 		s.observeDatagram(pollContext, ObservationServerToClient, ObservationDatagram, candidate.address, response)
 	}
+	s.outboundMu.RUnlock()
 	err = commitCollector.commit()
 	if err != nil {
 		return fmt.Errorf("pollCommit: %w", err)

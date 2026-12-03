@@ -9,6 +9,7 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	zonecallback "github.com/darkspinnet/darkspin/server/zone/callback"
+	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
@@ -153,6 +154,16 @@ func (s *Session) canArm(
 }
 
 func (s *Session) Admit(plans []zonenpc.SpawnPlan) error {
+	err := s.AdmitPlans(plans, plans)
+	if err != nil {
+		return fmt.Errorf("bossPlans: %w", err)
+	}
+	return nil
+}
+
+// AdmitPlans checks the armed request before accepting the canonical plans
+// returned by NPC admission. Normalized poses must not replace armed identity.
+func (s *Session) AdmitPlans(plans, admittedPlans []zonenpc.SpawnPlan) error {
 	if s == nil {
 		return errors.New("boss admit: nil session")
 	}
@@ -160,7 +171,15 @@ func (s *Session) Admit(plans []zonenpc.SpawnPlan) error {
 	defer s.mu.Unlock()
 	err := s.canAdmit(plans)
 	if err != nil {
-		return err
+		return fmt.Errorf("armedCheck: %w", err)
+	}
+	err = validateCanonicalPlans(plans, admittedPlans)
+	if err != nil {
+		return fmt.Errorf("admittedCheck: %w", err)
+	}
+	s.plans = make([]zonenpc.SpawnPlan, len(admittedPlans))
+	for index, plan := range admittedPlans {
+		s.plans[index] = plan.Clone()
 	}
 	s.phase = PhaseActive
 	firstLiveIndex := 0
@@ -169,7 +188,7 @@ func (s *Session) Admit(plans []zonenpc.SpawnPlan) error {
 	}
 	s.liveObjectIDs = make(map[uint32]bool, len(plans)-firstLiveIndex)
 	s.firstWaveAddObjectIDs = make(map[uint32]bool, len(plans)-1)
-	for index, plan := range plans {
+	for index, plan := range admittedPlans {
 		if index < firstLiveIndex {
 			continue
 		}
@@ -314,6 +333,14 @@ func (s *Session) canAdmitSecondWave(plans []zonenpc.SpawnPlan) error {
 }
 
 func (s *Session) AdmitSecondWave(plans []zonenpc.SpawnPlan) error {
+	err := s.AdmitSecondWavePlans(plans, plans)
+	if err != nil {
+		return fmt.Errorf("secondWavePlans: %w", err)
+	}
+	return nil
+}
+
+func (s *Session) AdmitSecondWavePlans(plans, admittedPlans []zonenpc.SpawnPlan) error {
 	if s == nil {
 		return errors.New("boss second wave: nil session")
 	}
@@ -321,20 +348,43 @@ func (s *Session) AdmitSecondWave(plans []zonenpc.SpawnPlan) error {
 	defer s.mu.Unlock()
 	err := s.canAdmitSecondWave(plans)
 	if err != nil {
-		return err
+		return fmt.Errorf("waveArmedCheck: %w", err)
 	}
-	existingObjectIDs := make(map[uint32]bool, len(s.plans))
-	for _, plan := range s.plans {
-		existingObjectIDs[plan.ObjectID] = true
+	err = validateCanonicalPlans(plans, admittedPlans)
+	if err != nil {
+		return fmt.Errorf("waveAdmittedCheck: %w", err)
 	}
-	for _, plan := range plans {
+	planIndexesByObjectID := make(map[uint32]int, len(s.plans))
+	for index, plan := range s.plans {
+		planIndexesByObjectID[plan.ObjectID] = index
+	}
+	for _, plan := range admittedPlans {
 		s.liveObjectIDs[plan.ObjectID] = true
-		if !existingObjectIDs[plan.ObjectID] {
-			s.plans = append(s.plans, plan)
+		index, isExisting := planIndexesByObjectID[plan.ObjectID]
+		if isExisting {
+			s.plans[index] = plan.Clone()
+		} else {
+			s.plans = append(s.plans, plan.Clone())
 		}
 	}
 	s.isSecondWaveAdmitted = true
 	s.phase = PhaseActive
+	return nil
+}
+
+func validateCanonicalPlans(plans, admittedPlans []zonenpc.SpawnPlan) error {
+	if len(plans) != len(admittedPlans) {
+		return errors.New("admitted actor count changed")
+	}
+	for index, plan := range plans {
+		admitted := admittedPlans[index]
+		if admitted.ObjectID != plan.ObjectID || admitted.NounName != plan.NounName ||
+			admitted.OwnerObjectID != plan.OwnerObjectID || admitted.IsBoss != plan.IsBoss ||
+			admitted.IsCaptain != plan.IsCaptain || admitted.LocusID != plan.LocusID ||
+			admitted.MarkerSetName != plan.MarkerSetName || !zonegeometry.IsFinite(admitted.Position) {
+			return fmt.Errorf("admitted actor[%d] identity or position invalid", index)
+		}
+	}
 	return nil
 }
 

@@ -237,12 +237,19 @@ func (s *DirectorSource) LoadCampaignDirector(
 	nounProjectilesByInstance := make(map[uint32]bool, len(nouns))
 	staticBlockersByInstance := make(map[uint32]bool)
 	nounTypesByInstance := make(map[uint32]game.NounType, len(nouns))
+	nativeNavigationModesByInstance := make(map[uint32]game.NativeNavigationMode, len(nouns))
 	nounInteractablesByID := make(map[uint32]*game.CampaignInteractableDefinition, len(nouns))
 	for _, noun := range nouns {
 		if noun.InstanceID > uint64(^uint32(0)) {
 			return game.CampaignDirector{}, fmt.Errorf("nounTypeID[%d]: out of range", noun.ResourceID)
 		}
 		nounID := uint32(noun.InstanceID)
+		nativeNavigationModesByInstance[nounID] = game.NativeNavigationNone
+		// Build 103 ctor9D1DF0 creates actor+664 only for noun byte219;
+		// 9E7620 creates its ground mover only when byte220 is also zero.
+		if noun.IsLocomotionComponentPresent && noun.MovementType == 0 {
+			nativeNavigationModesByInstance[nounID] = game.NativeNavigationGround
+		}
 		// Build 103 sub_9E7620 admits fixed nonzero-physics objects with
 		// collision enabled. isDynamicWall changes its blockage mask; it does
 		// not exclude the object. Authored PHYS design boxes use this flag.
@@ -370,7 +377,8 @@ func (s *DirectorSource) LoadCampaignDirector(
 			result.AmbientEliteAffixes = append(result.AmbientEliteAffixes, candidate)
 		}
 		result.NPCProfilesByNoun[nounName] = game.CampaignNPCProfile{
-			NPCClassInstanceID: profile.NPCClassInstanceID, ClassAttributeBases: profile.ClassAttributeBases, AreClassAttributeBasesKnown: profile.IsClassKnown,
+			NativeNavigationMode: campaignNativeNavigationMode(nounName, nativeNavigationModesByInstance),
+			NPCClassInstanceID:   profile.NPCClassInstanceID, ClassAttributeBases: profile.ClassAttributeBases, AreClassAttributeBasesKnown: profile.IsClassKnown,
 			ActorFootprint: result.ActorFootprintForAsset(nounName),
 			AIGraph:        campaignAIGraph(profile.AIDefinitionInstanceID, graphsByID),
 			NounType:       result.NounTypeForAsset(nounName),
@@ -450,7 +458,8 @@ func (s *DirectorSource) LoadCampaignDirector(
 				NounName: entry.NounName, MinimumDifficulty: entry.MinimumDifficulty,
 				MaximumDifficulty: entry.MaximumDifficulty, IsHordeLegal: entry.IsHordeLegal,
 				NPCProfile: game.CampaignNPCProfile{
-					NPCClassInstanceID: profile.NPCClassInstanceID, ClassAttributeBases: profile.ClassAttributeBases, AreClassAttributeBasesKnown: profile.IsClassKnown,
+					NativeNavigationMode: campaignNativeNavigationMode(entry.NounName, nativeNavigationModesByInstance),
+					NPCClassInstanceID:   profile.NPCClassInstanceID, ClassAttributeBases: profile.ClassAttributeBases, AreClassAttributeBasesKnown: profile.IsClassKnown,
 					ActorFootprint: result.ActorFootprintForAsset(entry.NounName),
 					AIGraph:        campaignAIGraph(profile.AIDefinitionInstanceID, graphsByID),
 					NounType:       result.NounTypeForAsset(entry.NounName),
@@ -542,11 +551,12 @@ func (s *DirectorSource) LoadCampaignDirector(
 				}
 			}
 			mappedMarker.NPCProfile = game.CampaignNPCProfile{
-				ActorFootprint: result.ActorFootprintForAsset(marker.NounName),
-				AIGraph:        campaignAIGraph(profile.AIDefinitionInstanceID, graphsByID),
-				NounType:       mappedMarker.NounType,
-				AggroType:      profile.AggroType,
-				ChallengeValue: profile.ChallengeValue, NPCRank: profile.NPCRank,
+				NativeNavigationMode: campaignNativeNavigationMode(marker.NounName, nativeNavigationModesByInstance),
+				ActorFootprint:       result.ActorFootprintForAsset(marker.NounName),
+				AIGraph:              campaignAIGraph(profile.AIDefinitionInstanceID, graphsByID),
+				NounType:             mappedMarker.NounType,
+				AggroType:            profile.AggroType,
+				ChallengeValue:       profile.ChallengeValue, NPCRank: profile.NPCRank,
 				NPCType: profile.NPCType, CreatureType: profile.CreatureType,
 				DropTypes:    profile.DropTypes,
 				IsTargetable: profile.IsTargetable, IsPlayerPet: profile.IsPlayerPet, IsClassKnown: profile.IsClassKnown,

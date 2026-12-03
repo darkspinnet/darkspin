@@ -365,6 +365,7 @@ func standaloneBossClassProfile(rank uint32) game.CampaignNPCProfile {
 func retainBossClassMetadata(
 	profile game.CampaignNPCProfile, authored game.CampaignNPCProfile,
 ) game.CampaignNPCProfile {
+	profile.NativeNavigationMode = authored.NativeNavigationMode
 	profile.ActorFootprint = authored.ActorFootprint
 	profile.AIGraph = authored.AIGraph
 	profile.NounType = authored.NounType

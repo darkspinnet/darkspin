@@ -1054,14 +1054,13 @@ func (f campaignOverdriveUnlockFailure) handle(_ error) {
 }
 
 type campaignBossFollowupStep struct {
-	runtime       campaignDamageRuntime
-	packet        raknet.Packet
-	sessionKey    string
-	generation    uint64
-	plans         []zonenpc.SpawnPlan
-	outputPackets [][]byte
-	timestamp     uint64
-	delay         time.Duration
+	runtime    campaignDamageRuntime
+	packet     raknet.Packet
+	sessionKey string
+	generation uint64
+	plans      []zonenpc.SpawnPlan
+	timestamp  uint64
+	delay      time.Duration
 }
 
 func (s campaignBossFollowupStep) produce() ([][]byte, error) {
@@ -1071,7 +1070,10 @@ func (s campaignBossFollowupStep) produce() ([][]byte, error) {
 		s.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	err := peerSession.admitReservedCampaignBoss(s.plans)
+	plans, err := peerSession.zone.AdmitBossSecondWavePlans(peerSession.deployedObjectID, s.plans)
+	if err == nil {
+		s.plans = plans
+	}
 	var publishErr error
 	if err == nil {
 		publishErr = peerSession.zone.PublishNPCSpawn(zoneprojection.NPCSpawn{
@@ -1102,6 +1104,17 @@ func (s campaignBossFollowupStep) produce() ([][]byte, error) {
 			s.plans[0].ObjectID, len(s.plans),
 		)
 	}
+	packets, err := npcraknet.TargetedSpawns(s.plans, peerSession.deployedObjectID)
+	if err != nil {
+		return nil, fmt.Errorf("transitionBossBirth: %w", err)
+	}
+	if !isCampaignBossIntroDelayed(s.plans[0]) {
+		activePacket, activeErr := bossraknet.Active(s.plans[0].ObjectID, zoneboss.IsFinalBossNoun(s.plans[0].NounName))
+		if activeErr != nil {
+			return nil, fmt.Errorf("transitionBossActive: %w", activeErr)
+		}
+		packets = append(packets, activePacket)
+	}
 	actionPacket, err := s.runtime.npc.scheduleFirstActions(
 		s.packet, s.sessionKey, s.generation, s.plans,
 		s.timestamp+uint64(s.delay/time.Millisecond),
@@ -1109,7 +1122,6 @@ func (s campaignBossFollowupStep) produce() ([][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("transitionBossAction: %w", err)
 	}
-	packets := append([][]byte(nil), s.outputPackets...)
 	return append(packets, actionPacket...), nil
 }
 
@@ -2322,8 +2334,8 @@ func (r campaignDamageRuntime) publishTransition(
 		step := campaignBossFollowupStep{
 			runtime: r, packet: packet, sessionKey: sessionKey,
 			generation: generation, plans: transition.bossPlans,
-			outputPackets: transition.bossPackets, timestamp: timestamp,
-			delay: delay,
+			timestamp: timestamp,
+			delay:     delay,
 		}
 		producer := raknet.ScheduledPacketProducer{
 			Delay:   delay,
@@ -5649,8 +5661,8 @@ func (e campaignNPCFirstActionStep) produce() ([][]byte, error) {
 			e.releaseAction(latest)
 			return nil, fmt.Errorf("enemyFirstArrival: %w", arrivalErr)
 		}
-		stopPackets, stopErr := npcraknet.MovementStop(
-			e.objectID, action.SourcePosition,
+		stopPackets, stopErr := npcraknet.ActionMovementStop(
+			e.objectID, action.SourcePosition, action.Profile,
 		)
 		if stopErr != nil {
 			e.releaseAction(latest)

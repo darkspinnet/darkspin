@@ -1,6 +1,23 @@
 #include "proxy.h"
 #include <stdlib.h>
 #include <string.h>
+/* 1 copied, 0 old-DLL unsupported, -1 transport/decode/stale error. */
+int fang_control_gameplay_input_gate_result(uint32_t request_id, fang_control_input_gate* snapshot) {
+ fang_rpc_control_gameplay_input_gate_result* req = calloc(1,sizeof(*req));
+ uint32_t native_status=UINT32_MAX;
+ int is_ok, result;
+ if (!req || !snapshot) { free(req); return -1; }
+ req->header.version=1; req->header.size=sizeof(*req); req->header.operation=30;
+ req->request_id=request_id;
+ is_ok=fang_proxy_call_status(&req->header, &native_status);
+ if (!is_ok) { free(req); return native_status==4 ? 0 : -1; }
+ if (req->header.version!=1 || req->header.size!=sizeof(*req) || req->header.operation!=30 || req->request_id!=request_id ||
+     (req->header.result!=0 && req->header.result!=1)) { free(req); return -1; }
+ result=req->header.result ? 1 : -1;
+ if (result > 0) *snapshot=req->snapshot;
+ free(req);
+ return result;
+}
 int fang_cinematic_configure(uint32_t mask, uint32_t flags, fang_cinematic_setting* setting) {
  fang_rpc_cinematic_configure* req = calloc(1,sizeof(*req));
  if (!req) return 0;

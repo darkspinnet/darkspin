@@ -57,6 +57,8 @@ type ObjectState struct {
 	SubType                      uint32     `json:"sub_type,omitempty"`
 	ObjectID                     uint32     `json:"object_id"`
 	OwnerObjectID                uint32     `json:"owner_object_id,omitempty"`
+	LocusID                      uint32     `json:"locus_id,omitempty"`
+	MarkerSetName                string     `json:"marker_set_name,omitempty"`
 	UserID                       uint64     `json:"user_id,omitempty"`
 	PeerGeneration               uint64     `json:"peer_generation,omitempty"`
 	NounName                     string     `json:"noun_name,omitempty"`

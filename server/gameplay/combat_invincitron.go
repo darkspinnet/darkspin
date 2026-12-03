@@ -8,6 +8,8 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/util"
+	zonecontent "github.com/darkspinnet/darkspin/server/zone/content"
 	zonedifficulty "github.com/darkspinnet/darkspin/server/zone/difficulty"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
@@ -86,15 +88,15 @@ func (r campaignNPCActionRuntime) ensureInvincitronDrone(
 	authoredProfile.IdleMovementSpeed = invincitronDroneOrbitSpeed
 	plan := zonenpc.SpawnPlan{
 		ObjectID: objectID, OwnerObjectID: ownerObjectID,
-		NounName: "NomadDrone.Noun", Position: campaignDroneOrbitPosition(owner.Plan.Position, 0, invincitronDroneOrbitDuration),
+		// Build 103 passive chunk301 calls CreateCreature(noun,"0",0,0,0)
+		// before assigning the owner. These are absolute birth coordinates.
+		NounName: "NomadDrone.Noun", Position: game.Vec3{},
 		LocusID: owner.Plan.LocusID, MarkerSetName: owner.Plan.MarkerSetName,
 		IsEncounterAuxiliary: true,
 		NPCProfile:           authoredProfile,
 		ActionProfile:        profile, IsActionKnown: true,
 	}
-	err = peerSession.zone.NPCs().Add(
-		[]zonenpc.SpawnPlan{plan}, owner.TargetObjectID,
-	)
+	plan, err = peerSession.zone.NPCs().AdmitOne(plan, owner.TargetObjectID)
 	if err != nil {
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("invincitronDroneAdd: %w", err)
@@ -115,6 +117,8 @@ func (r campaignNPCActionRuntime) ensureInvincitronDrone(
 	if err != nil {
 		return nil, fmt.Errorf("invincitronDroneMarshal: %w", err)
 	}
+	// Encode the authored birth before the action scheduler initializes the
+	// server-only orbit projection; native mode 5 initializes itself from birth.
 	actionPackets, err := r.scheduleFirstActions(
 		packet, sessionKey, generation, []zonenpc.SpawnPlan{plan}, timestamp,
 	)
@@ -186,6 +190,35 @@ func (r campaignNPCActionRuntime) startCampaignDroneFollow(
 		orbitElapsed: time.Duration(angle / (2 * math.Pi) * float64(period)),
 		orbitPeriod:  period,
 	}
+	if isInvincitronDrone {
+		definition, isOrbitFound := r.program.OrbitDefinitionsByNoun[util.HashID(drone.Plan.NounName)]
+		if !isOrbitFound {
+			r.registry.mutex.Unlock()
+			return fmt.Errorf("droneOrbitDefinition: missing %s", drone.Plan.NounName)
+		}
+		follow.orbitDefinition = &definition
+		follow.orbitDirection = drone.OrbitDirection
+		if follow.orbitDirection.Length() == 0 {
+			// Build 103 A2F2F0 initializes member+312 from the full birth
+			// offset, including Z. Do not flatten it or include OrbitDef.Height.
+			follow.orbitDirection = drone.Plan.Position.Sub(owner.Plan.Position)
+			direction := follow.orbitDirection
+			// Native A2F2F0's squared near-coincident threshold selects
+			// the resolved owner's forward, not an invented planar offset.
+			if direction.X*direction.X+direction.Y*direction.Y+direction.Z*direction.Z <= 0.000015258789 {
+				follow.orbitDirection = owner.FacingSpawnPlan().InitialFacing()
+			}
+			follow.orbitDirection = follow.orbitDirection.Scale(1 / follow.orbitDirection.Length())
+		}
+		follow.orbitRage = drone.Plan.InvincitronRage
+		// Project immediately at dt=0 so server AI never spends the first
+		// 100ms at world origin. The encoded native birth remains unchanged.
+		err := follow.advanceNativeOrbit(member.zone.NPCs(), owner, drone, follow.advancedAt)
+		if err != nil {
+			r.registry.mutex.Unlock()
+			return fmt.Errorf("droneOrbitInitial: %w", err)
+		}
+	}
 	if member.droneFollows == nil {
 		member.droneFollows = make(map[uint32]*campaignDroneFollowStep)
 	}
@@ -207,16 +240,19 @@ func (r campaignNPCActionRuntime) startCampaignDroneFollow(
 }
 
 type campaignDroneFollowStep struct {
-	runtime       campaignNPCActionRuntime
-	packet        raknet.Packet
-	sessionKey    string
-	generation    uint64
-	objectID      uint32
-	ownerObjectID uint32
-	advancedAt    time.Time
-	orbitElapsed  time.Duration
-	orbitPeriod   time.Duration
-	isMoveStarted bool
+	runtime         campaignNPCActionRuntime
+	packet          raknet.Packet
+	sessionKey      string
+	generation      uint64
+	objectID        uint32
+	ownerObjectID   uint32
+	advancedAt      time.Time
+	orbitElapsed    time.Duration
+	orbitPeriod     time.Duration
+	orbitDefinition *zonecontent.OrbitDefinition
+	orbitDirection  game.Vec3
+	orbitRage       zonenpc.InvincitronRage
+	isMoveStarted   bool
 }
 
 func (e *campaignDroneFollowStep) release() {
@@ -230,8 +266,8 @@ func (e *campaignDroneFollowStep) release() {
 	e.runtime.registry.sessions[e.sessionKey] = member
 }
 
-// These drone trajectories are server approximations. Keep visual movement
-// and the authoritative pose on the same circle.
+// This is the retained Omicron trajectory. Invincitron's native mode-5
+// continuation uses the installed OrbitDef instead.
 func campaignDroneOrbitPosition(owner game.Vec3, elapsed, period time.Duration) game.Vec3 {
 	angle := (elapsed % period).Seconds() * 2 * math.Pi / period.Seconds()
 	return owner.Add(game.Vec3{
@@ -294,6 +330,21 @@ func (e *campaignDroneFollowStep) produce() ([][]byte, error) {
 		return nil, nil
 	}
 	now := e.runtime.now()
+	if e.orbitDefinition != nil {
+		err := e.advanceNativeOrbit(peerSession.zone.NPCs(), owner, drone, now)
+		e.runtime.registry.mutex.RUnlock()
+		if err != nil {
+			return nil, fmt.Errorf("droneOrbitAdvance: %w", err)
+		}
+		// Native mode 5 owns its physical orbit through OwnerID and
+		// OrbitDef; walking goals and discontinuity pose writes do not drive it.
+		err = e.schedule()
+		if err != nil {
+			e.release()
+			return nil, fmt.Errorf("droneOrbitNext: %w", err)
+		}
+		return nil, nil
+	}
 	interval := max(time.Duration(0), now.Sub(e.advancedAt))
 	e.orbitElapsed += interval
 	// Integrate the active interval so rage expiry cannot jump the orbit phase.

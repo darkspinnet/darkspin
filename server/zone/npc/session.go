@@ -98,33 +98,36 @@ func IsInPerceptionCircle(
 }
 
 func (s *Session) Add(plans []SpawnPlan, targetObjectID uint32) error {
-	if s == nil || targetObjectID == 0 {
-		return errors.New("zero target object")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	err := s.add(plans, targetObjectID)
+	plans, err := s.Admit(plans, targetObjectID)
 	if err != nil {
-		return fmt.Errorf("addCreate: %w", err)
+		return fmt.Errorf("addAdmit: %w", err)
 	}
 	return nil
 }
 
-func (s *Session) add(plans []SpawnPlan, targetObjectID uint32) error {
-	plans = rewardSpawnPlans(plans)
-	err := s.canAdd(plans)
-	if err != nil {
-		return fmt.Errorf("addValidate: %w", err)
+// Admit returns the canonical birth plans used by both authoritative state
+// and client publication. The supplied plans remain unchanged.
+func (s *Session) Admit(plans []SpawnPlan, targetObjectID uint32) ([]SpawnPlan, error) {
+	if s == nil || targetObjectID == 0 {
+		return nil, errors.New("zero target object")
 	}
-	for _, plan := range plans {
-		plan = WithPendingIntroduction(plan)
-		plan = s.prepareAffixPlan(plan)
-		plan = s.attachActorFootprint(plan).Clone()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	plans, err := s.admit(plans, targetObjectID)
+	if err != nil {
+		return nil, fmt.Errorf("addCreate: %w", err)
+	}
+	return plans, nil
+}
+
+func (s *Session) admit(plans []SpawnPlan, targetObjectID uint32) ([]SpawnPlan, error) {
+	plans, actorNavigations, err := s.prepareBirthPlans(plans, false)
+	if err != nil {
+		return nil, fmt.Errorf("admitPrepare: %w", err)
+	}
+	for index, plan := range plans {
 		s.indexAttributeMirrorLocked(plan)
-		actorNavigation, navigationErr := s.navigationForPlan(plan)
-		if navigationErr != nil {
-			return fmt.Errorf("addNavigation: %w", navigationErr)
-		}
+		actorNavigation := actorNavigations[index]
 		s.objectIDs = append(s.objectIDs, plan.ObjectID)
 		s.npcs[plan.ObjectID] = Snapshot{
 			Mutation:               MutationState{Generation: 1},
@@ -142,7 +145,7 @@ func (s *Session) add(plans []SpawnPlan, targetObjectID uint32) error {
 			status:                       s.initialStatus(plan),
 		}
 	}
-	return nil
+	return plans, nil
 }
 
 func (s *Session) CanAdd(plans []SpawnPlan, targetObjectID uint32) error {
@@ -176,25 +179,27 @@ func (s *Session) OwnedActiveCount(ownerObjectID uint32) int {
 }
 
 func (s *Session) AddDormant(plans []SpawnPlan) error {
+	plans, err := s.AdmitDormant(plans)
+	if err != nil {
+		return fmt.Errorf("dormantAdmit: %w", err)
+	}
+	return nil
+}
+
+// AdmitDormant returns canonical published births without acquiring a target.
+func (s *Session) AdmitDormant(plans []SpawnPlan) ([]SpawnPlan, error) {
 	if s == nil {
-		return errors.New("nil npc session")
+		return nil, errors.New("nil npc session")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	plans = rewardSpawnPlans(plans)
-	err := s.canAdd(plans)
+	plans, actorNavigations, err := s.prepareBirthPlans(plans, true)
 	if err != nil {
-		return fmt.Errorf("dormantValidate: %w", err)
+		return nil, fmt.Errorf("dormantPrepare: %w", err)
 	}
-	for _, plan := range plans {
-		plan = s.prepareIntroduction(plan)
-		plan = s.prepareAffixPlan(plan)
-		plan = s.attachActorFootprint(plan).Clone()
+	for index, plan := range plans {
 		s.objectIDs = append(s.objectIDs, plan.ObjectID)
-		actorNavigation, navigationErr := s.navigationForPlan(plan)
-		if navigationErr != nil {
-			return fmt.Errorf("dormantNavigation: %w", navigationErr)
-		}
+		actorNavigation := actorNavigations[index]
 		s.npcs[plan.ObjectID] = Snapshot{
 			Mutation:               MutationState{Generation: 1},
 			IsNashiraPassiveActive: hasNashiraPassive(plan),
@@ -212,7 +217,7 @@ func (s *Session) AddDormant(plans []SpawnPlan) error {
 		}
 		s.recordScenarioFixtureAdmission(plan)
 	}
-	return nil
+	return plans, nil
 }
 
 // AddStaged records director-planned actors without exposing them to the
@@ -220,25 +225,27 @@ func (s *Session) AddDormant(plans []SpawnPlan) error {
 // the ordinary aggro boundary, preventing client-owned idle movement from
 // separating an actor's presentation from its authoritative position.
 func (s *Session) AddStaged(plans []SpawnPlan) error {
+	plans, err := s.AdmitStaged(plans)
+	if err != nil {
+		return fmt.Errorf("stagedAdmit: %w", err)
+	}
+	return nil
+}
+
+// AdmitStaged returns canonical births retained until ordinary acquisition.
+func (s *Session) AdmitStaged(plans []SpawnPlan) ([]SpawnPlan, error) {
 	if s == nil {
-		return errors.New("nil npc session")
+		return nil, errors.New("nil npc session")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	plans = rewardSpawnPlans(plans)
-	err := s.canAdd(plans)
+	plans, actorNavigations, err := s.prepareBirthPlans(plans, true)
 	if err != nil {
-		return fmt.Errorf("stagedValidate: %w", err)
+		return nil, fmt.Errorf("stagedPrepare: %w", err)
 	}
-	for _, plan := range plans {
-		plan = s.prepareIntroduction(plan)
-		plan = s.prepareAffixPlan(plan)
-		plan = s.attachActorFootprint(plan).Clone()
+	for index, plan := range plans {
 		s.objectIDs = append(s.objectIDs, plan.ObjectID)
-		actorNavigation, navigationErr := s.navigationForPlan(plan)
-		if navigationErr != nil {
-			return fmt.Errorf("stagedNavigation: %w", navigationErr)
-		}
+		actorNavigation := actorNavigations[index]
 		s.npcs[plan.ObjectID] = Snapshot{
 			Mutation:               MutationState{Generation: 1},
 			IsNashiraPassiveActive: hasNashiraPassive(plan),
@@ -254,7 +261,7 @@ func (s *Session) AddStaged(plans []SpawnPlan) error {
 			status:                          s.initialStatus(plan),
 		}
 	}
-	return nil
+	return plans, nil
 }
 
 // Restore replaces the session with normalized checkpoint actors. In-flight
@@ -307,6 +314,9 @@ func (s *Session) Restore(snapshots []Snapshot) error {
 		if snapshot.IsPerceptionOffsetCached && !zonegeometry.IsFinite(snapshot.PerceptionOffset) {
 			return fmt.Errorf("restorePerception[%d]: invalid", plan.ObjectID)
 		}
+		if !zonegeometry.IsFinite(snapshot.OrbitDirection) {
+			return fmt.Errorf("restoreOrbit[%d]: invalid", plan.ObjectID)
+		}
 		if !zonegeometry.IsFiniteScalar(snapshot.Navigation.Radius) || snapshot.Navigation.Radius < 0 {
 			return fmt.Errorf("restoreNavigation[%d]: invalid radius", plan.ObjectID)
 		}
@@ -343,6 +353,7 @@ func (s *Session) Restore(snapshots []Snapshot) error {
 			GraphState:                   snapshot.GraphState,
 			Navigation:                   snapshot.Navigation,
 			PerceptionOffset:             snapshot.PerceptionOffset,
+			OrbitDirection:               snapshot.OrbitDirection,
 			IsPerceptionOffsetCached:     snapshot.IsPerceptionOffsetCached,
 			threats:                      slices.Clone(snapshot.threats),
 			IsInitialAggroSet:            snapshot.IsInitialAggroSet,

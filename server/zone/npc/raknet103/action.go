@@ -522,14 +522,14 @@ func firstAggro(plan zonenpc.FirstActionPlan, timestamp uint64, cameraDuration t
 		attackerCount = 0
 	}
 	messages = append(messages,
-		raknet.ObjectUpdateMessage{
-			ObjectID: plan.ObjectID, PositionX: source.X,
-			PositionY: source.Y, PositionZ: source.Z,
-			IsVisible: plan.Profile.FirstAggroRevealDelay <= 0 || !isRevealPending,
-		},
+		actionVisibility(plan.ObjectID, source, plan.Profile.FirstAggroRevealDelay <= 0 || !isRevealPending,
+			plan.Profile.IsNativeOrbitControlled),
 		raknet.AgentBlackboardUpdateMessage{
 			ObjectID: plan.ObjectID, TargetID: targetObjectID,
-			IsInCombat: !isDelayedReveal && !isCinematic, IsTargetable: !isDelayedReveal && !isCinematic,
+			IsInCombat: !isDelayedReveal && !isCinematic,
+			// Chunk301 makes the owned mode-5 drone non-targetable;
+			// entering combat must not reverse that authored state.
+			IsTargetable:  !isDelayedReveal && !isCinematic && !plan.Profile.IsNativeOrbitControlled,
 			AttackerCount: attackerCount,
 		},
 	)
@@ -580,14 +580,8 @@ func FirstAggroReveal(plan zonenpc.FirstActionPlan, timestamp uint64) ([][]byte,
 	}
 	source := vector(plan.SourcePosition)
 	return marshalMessages([]raknet.ApplicationMessage{
-		raknet.ObjectUpdateMessage{
-			ObjectID: plan.ObjectID, PositionX: source.X,
-			PositionY: source.Y, PositionZ: source.Z, IsVisible: true,
-		},
-		raknet.ObjectUpdateMessage{
-			ObjectID: plan.ObjectID, PositionX: source.X,
-			PositionY: source.Y, PositionZ: source.Z, IsVisible: true,
-		},
+		actionVisibility(plan.ObjectID, source, true, plan.Profile.IsNativeOrbitControlled),
+		actionVisibility(plan.ObjectID, source, true, plan.Profile.IsNativeOrbitControlled),
 		raknet.SetAnimationStateMessage{
 			ObjectID:  plan.ObjectID,
 			State:     util.HashID(plan.Profile.FirstAggroAnimationName),
@@ -607,11 +601,12 @@ func FirstAggroActivate(plan zonenpc.FirstActionPlan) ([][]byte, error) {
 		return nil, errors.New("npc first aggro activation invalid")
 	}
 	source := vector(plan.SourcePosition)
-	return marshalMessages([]raknet.ApplicationMessage{
-		raknet.ObjectPositionUpdateMessage{
-			ObjectID: plan.ObjectID, PositionX: source.X,
-			PositionY: source.Y, PositionZ: source.Z,
-		},
+	messages := make([]raknet.ApplicationMessage, 0, 4)
+	if !plan.Profile.IsNativeOrbitControlled {
+		messages = append(messages, raknet.ObjectPositionUpdateMessage{
+			ObjectID: plan.ObjectID, PositionX: source.X, PositionY: source.Y, PositionZ: source.Z})
+	}
+	messages = append(messages,
 		raknet.ObjectPlayerMoveMessage{
 			ObjectID: plan.ObjectID, GoalFlags: 0x20, GoalPosition: source,
 		},
@@ -620,9 +615,10 @@ func FirstAggroActivate(plan zonenpc.FirstActionPlan) ([][]byte, error) {
 		},
 		raknet.AgentBlackboardUpdateMessage{
 			ObjectID: plan.ObjectID, TargetID: plan.TargetObjectID,
-			IsInCombat: true, IsTargetable: true, AttackerCount: 1,
+			IsInCombat: true, IsTargetable: !plan.Profile.IsNativeOrbitControlled, AttackerCount: 1,
 		},
-	}, "firstAggroActivate")
+	)
+	return marshalMessages(messages, "firstAggroActivate")
 }
 
 func AttackStart(plan zonenpc.AttackPlan, timestamp uint64) ([][]byte, error) {
@@ -631,17 +627,20 @@ func AttackStart(plan zonenpc.AttackPlan, timestamp uint64) ([][]byte, error) {
 		return nil, errors.New("npc attack start invalid")
 	}
 	source := vector(plan.SourcePosition)
-	messages := []raknet.ApplicationMessage{
-		raknet.ObjectPositionUpdateMessage{
+	messages := make([]raknet.ApplicationMessage, 0, 3)
+	if !plan.Profile.IsNativeOrbitControlled {
+		messages = append(messages, raknet.ObjectPositionUpdateMessage{
 			ObjectID: plan.SourceObjectID, PositionX: source.X,
 			PositionY: source.Y, PositionZ: source.Z,
-		},
+		})
+	}
+	messages = append(messages,
 		attackTurn(plan),
 		raknet.SetAnimationStateMessage{
 			ObjectID: plan.SourceObjectID, State: util.HashID(plan.Profile.AnimationName),
 			Timestamp: timestamp, Scale: 1,
 		},
-	}
+	)
 	if plan.Profile.AbilityName == "CitadelBasicRanged_Bolt" ||
 		plan.Profile.AbilityName == "CitadelSpecificFour_Bolt" {
 		// These profiles have no separate first-aggro presentation. Their

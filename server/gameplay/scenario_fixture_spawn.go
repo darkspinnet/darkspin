@@ -57,15 +57,16 @@ func (e gameplayPendingRuntime) spawnScenarioFixture(packet raknet.Packet, queue
 		e.registry.mutex.Unlock()
 		return nil, true, fmt.Errorf("fixtureSpawnControl: %w", err)
 	}
-	packets, err := npcraknet.DormantSpawns(plans)
-	if err != nil {
-		e.registry.mutex.Unlock()
-		return nil, true, fmt.Errorf("fixtureSpawnMarshal: %w", err)
-	}
-	err = member.zone.NPCs().AddDormant(plans)
+	plans, err = member.zone.NPCs().AdmitDormant(plans)
 	if err != nil {
 		e.registry.mutex.Unlock()
 		return nil, true, fmt.Errorf("fixtureSpawnAdd: %w", err)
+	}
+	packets, err := npcraknet.DormantSpawns(plans)
+	if err != nil {
+		rollbackErr := member.zone.NPCs().RollbackAdd(plans)
+		e.registry.mutex.Unlock()
+		return nil, true, fmt.Errorf("fixtureSpawnMarshal: %w", errors.Join(err, rollbackErr))
 	}
 	err = member.zone.PublishNPCSpawn(zoneprojection.NPCSpawn{Plans: plans, IsDormant: true}, member.binding.UserID, member.generation)
 	if err != nil {

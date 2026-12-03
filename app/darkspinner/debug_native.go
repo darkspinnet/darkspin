@@ -17,18 +17,42 @@ type controlWorldPoint struct {
 }
 
 type controlGameplayState struct {
-	IsAvailable            bool                   `json:"is_available"`
-	IsWorldActive          bool                   `json:"is_world_active"`
-	IsRigObserved          bool                   `json:"is_rig_observed"`
-	IsRigReady             bool                   `json:"is_rig_ready"`
-	IsAbilityRankAvailable bool                   `json:"is_ability_rank_available"`
-	AbilityRanks           []uint32               `json:"ability_ranks,omitempty"`
-	ControlledHandle       *uint32                `json:"controlled_handle"`
-	PickedHandle           *uint32                `json:"picked_handle"`
-	Position               *controlWorldPoint     `json:"position"`
-	Camera                 *controlCameraSnapshot `json:"camera"`
-	FrameSequence          uint32                 `json:"frame_sequence"`
-	OwnerThreadID          uint32                 `json:"owner_thread_id"`
+	InputGate              *controlInputGateSnapshot `json:"input_gate,omitempty"`
+	IsAvailable            bool                      `json:"is_available"`
+	IsWorldActive          bool                      `json:"is_world_active"`
+	IsRigObserved          bool                      `json:"is_rig_observed"`
+	IsRigReady             bool                      `json:"is_rig_ready"`
+	IsAbilityRankAvailable bool                      `json:"is_ability_rank_available"`
+	AbilityRanks           []uint32                  `json:"ability_ranks,omitempty"`
+	ControlledHandle       *uint32                   `json:"controlled_handle"`
+	PickedHandle           *uint32                   `json:"picked_handle"`
+	Position               *controlWorldPoint        `json:"position"`
+	Camera                 *controlCameraSnapshot    `json:"camera"`
+	FrameSequence          uint32                    `json:"frame_sequence"`
+	OwnerThreadID          uint32                    `json:"owner_thread_id"`
+}
+
+// These are copied operands, not the result of native movement admission.
+type controlInputGateSnapshot struct {
+	IsAvailable                bool     `json:"is_available"`
+	ControlledHandle           uint32   `json:"controlled_handle"`
+	FrameSequence              uint32   `json:"frame_sequence"`
+	OwnerThreadID              uint32   `json:"owner_thread_id"`
+	SampledTickMS              uint64   `json:"sampled_tick_ms"`
+	ContextMode                *int32   `json:"context_mode,omitempty"`
+	IsClientAttributeCache     bool     `json:"is_client_attribute_cache"`
+	HitPoint                   *float64 `json:"hit_point,omitempty"`
+	Immobilized                *float64 `json:"immobilized,omitempty"`
+	Rooted                     *float64 `json:"rooted,omitempty"`
+	ActiveDefinition           *uint32  `json:"active_definition,omitempty"`
+	ResponseDefinition         *uint32  `json:"response_definition,omitempty"`
+	QueuedDefinition           *uint32  `json:"queued_definition,omitempty"`
+	ActiveDeadline             *string  `json:"active_deadline,omitempty"`
+	ResponseEnd                *string  `json:"response_end,omitempty"`
+	PendingMovementActive      *uint32  `json:"pending_movement_active,omitempty"`
+	PendingMovementSent        *uint32  `json:"pending_movement_sent,omitempty"`
+	IsModifierComponentPresent *bool    `json:"is_modifier_component_present,omitempty"`
+	IsHealthComponentPresent   *bool    `json:"is_health_component_present,omitempty"`
 }
 
 type controlCameraSnapshot struct {
