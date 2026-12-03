@@ -17,6 +17,13 @@ type enrageRecipient struct {
 	generation uint64
 }
 
+// Native Unique admission belongs to each recipient's modifier owner, so
+// another allied target keeps its independent Enrage lifetime.
+type enrageTargetRun struct {
+	run       *abilityraknet.EnrageRun
+	recipient *enrageRecipient
+}
+
 type sharedEnrageState struct {
 	source           *gameplayPeerSession
 	recipient        *enrageRecipient
@@ -30,11 +37,11 @@ type enrageMember struct {
 	retained   *gameplayRetainedSession
 }
 
-func campaignEnrageAdapter(source *gameplayPeerSession, isRegistryLocked bool) abilityraknet.EnrageState {
-	if source.enrageRecipient == nil {
+func campaignEnrageAdapter(source *gameplayPeerSession, recipient *enrageRecipient, isRegistryLocked bool) abilityraknet.EnrageState {
+	if recipient == nil {
 		return campaignEnrageState{session: source}
 	}
-	return sharedEnrageState{source: source, recipient: source.enrageRecipient, isRegistryLocked: isRegistryLocked}
+	return sharedEnrageState{source: source, recipient: recipient, isRegistryLocked: isRegistryLocked}
 }
 
 // Resolve the live or retained recipient on every operation; endpoint changes
@@ -200,16 +207,23 @@ func (e campaignAbilityCommandRuntime) nearestEnrageTargetLocked(source gameplay
 }
 
 func (e *gameplayPeerSession) retireSharedEnrage(isRegistryLocked bool) {
-	if e.enrageRecipient == nil || e.enrageRun == nil {
-		return
+	for objectID, targetRun := range e.enrageRuns {
+		if targetRun.recipient == nil {
+			continue
+		}
+		e.retireSharedEnrageTarget(targetRun, isRegistryLocked)
+		targetRun.recipient = nil
+		e.enrageRuns[objectID] = targetRun
 	}
-	registry := e.enrageRecipient.registry
-	packets, err := e.enrageRun.Expire(campaignEnrageAdapter(e, isRegistryLocked))
+}
+
+func (e *gameplayPeerSession) retireSharedEnrageTarget(targetRun enrageTargetRun, isRegistryLocked bool) {
+	registry := targetRun.recipient.registry
+	packets, err := targetRun.run.Expire(campaignEnrageAdapter(e, targetRun.recipient, isRegistryLocked))
 	if err != nil {
-		e.enrageRun.ReleaseEffect()
+		targetRun.run.ReleaseEffect()
 		log.Printf("RakNet shared Enrage cleanup user=%d: %v", e.binding.UserID, err)
 	}
-	e.enrageRecipient = nil
 	if !isRegistryLocked {
 		registry.mutex.Lock()
 	}

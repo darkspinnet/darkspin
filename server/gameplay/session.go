@@ -549,8 +549,7 @@ type controlledHeroPresentation struct {
 	plasmaWreathState            plasmaWreathState
 	plasmaWreathRestoreObjectID  uint32
 	plasmaWreathStoppedRuns      []*abilityraknet.PlasmaWreathRun
-	enrageRun                    *abilityraknet.EnrageRun
-	enrageRecipient              *enrageRecipient
+	enrageRuns                   map[uint32]enrageTargetRun
 	ghostFormRun                 *abilityraknet.GhostFormRun
 	heroModifierRuns             map[heroModifierKey]*heroModifierRun
 	omniShields                  map[uint32]*omniShieldRun
@@ -2140,28 +2139,30 @@ func (e *gameplayPeerSession) resetFailedActionAdmission(
 	// Tree of Life owns its independent healing and expiry jobs. Its own failure
 	// callback and world teardown retire it; an unrelated action reset does not.
 	_, _ = e.stopTrapperStealth()
-	if e.enrageRun != nil {
-		e.enrageRun.Cancel()
+	for objectID, targetRun := range e.enrageRuns {
+		targetRun.run.Cancel()
 		// Recovery cancels the expiry timer, so perform the modifier's full
 		// deactivation now, including its damage bonus and client presentation.
 		var enragePackets [][]byte
 		var enrageErr error
-		if e.enrageRecipient != nil {
-			e.retireSharedEnrage(true)
+		if targetRun.recipient != nil {
+			e.retireSharedEnrageTarget(targetRun, true)
 		} else {
-			enragePackets, enrageErr = e.enrageRun.Expire(campaignEnrageAdapter(e, true))
+			enragePackets, enrageErr = targetRun.run.Expire(campaignEnrageAdapter(e, nil, true))
 		}
 		if enrageErr != nil {
 			// A missing target can prevent Expire from reaching attachment cleanup.
-			e.enrageRun.ReleaseEffect()
+			targetRun.run.ReleaseEffect()
 			log.Printf("RakNet Enrage action reset cleanup failed user=%d: %v", e.binding.UserID, enrageErr)
 		}
 		e.queueCampaignPackets(enragePackets)
 		if modifierInstancePool != nil {
-			_ = modifierInstancePool.Release(e.enrageRun.InstanceID())
+			releaseErr := modifierInstancePool.Release(targetRun.run.InstanceID())
+			if releaseErr != nil {
+				log.Printf("RakNet Enrage reset instance release failed user=%d target=%d: %v", e.binding.UserID, objectID, releaseErr)
+			}
 		}
-		e.enrageRun = nil
-		e.enrageRecipient = nil
+		delete(e.enrageRuns, objectID)
 	}
 	e.retireGhostForm(modifierInstancePool)
 	for _, modifierRun := range e.heroModifierRuns {

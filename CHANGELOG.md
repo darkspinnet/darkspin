@@ -2,6 +2,13 @@
 
 ### 2026-12-03
 
+- #234 Limit ambient Exploding Scarabs to nearby pairs using their aggro and alert ranges, and cap ordinary horde waves at two independently of ambient Scarabs; replace excess selections with eligible minions where possible while preserving boss summons.
+- #234 Preserve the killer's identity in HP-zero death events so the installed collectible-crystal objective can admit its authored drops.
+- #234 Let Enrage remain active on different allies independently instead of rejecting another recipient while a previous buff exists.
+- #234 Let Kinetic Wave knock back captains according to their native NPC type while retaining authored boss and status immunities.
+- #234 Complete Kinetic Wave and Gravitic Well landing-animation cleanup when AI reserves another action during the forced-movement hold.
+- #234 Attach Death Nova's countdown flash to its caster instead of emitting the shader at a world position.
+- #234 Allow the Corruptor's existing seeded replay chance on every Scaldron map at campaign finales instead of restricting it to scaldron_4.
 - #233 Apply Shooting Star's primary-stat and damage bonuses to its full speed-dependent damage range instead of adding an unscaled, prematurely rounded speed bonus afterward.
 
 ### 2026-12-01

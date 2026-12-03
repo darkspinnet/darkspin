@@ -110,6 +110,18 @@ func PlanWaveWithPolicy(
 	firstObjectID uint32, gameID uint32, actorCount int, waveOrdinal int,
 	sections []zonepopulation.SectionRoster, policy Policy,
 ) ([]zonenpc.SpawnPlan, uint32, error) {
+	plans, nextObjectID, err := planWaveWithPolicy(director, publication, firstObjectID, gameID, actorCount, waveOrdinal, sections, policy)
+	if err != nil {
+		return nil, firstObjectID, fmt.Errorf("waveCompose: %w", err)
+	}
+	return zonepopulation.LimitWaveScarabs(director, plans), nextObjectID, nil
+}
+
+func planWaveWithPolicy(
+	director game.CampaignDirector, publication game.CampaignDirectorPublication,
+	firstObjectID uint32, gameID uint32, actorCount int, waveOrdinal int,
+	sections []zonepopulation.SectionRoster, policy Policy,
+) ([]zonenpc.SpawnPlan, uint32, error) {
 	listenerCount, isHorde := ListenerCount(publication)
 	if !isHorde || actorCount <= 0 || waveOrdinal <= 0 {
 		return nil, firstObjectID, errors.New("hordePlanWave: invalid")

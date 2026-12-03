@@ -853,6 +853,7 @@ type enrageSchedule struct {
 	definition          sim.AbilityDefinition
 	binding             game.GameplayBinding
 	run                 *abilityraknet.EnrageRun
+	recipient           *enrageRecipient
 	previousRun         *abilityraknet.EnrageRun
 	previousRecipient   *enrageRecipient
 	cooldownReservation zoneability.CooldownReservation
@@ -871,7 +872,7 @@ func (e enrageSchedule) isCurrent(
 	peerSession gameplayPeerSession, isFound bool,
 ) bool {
 	return isFound && peerSession.generation == e.generation &&
-		peerSession.enrageRun == e.run &&
+		peerSession.enrageRuns[e.run.TargetObjectID()].run == e.run &&
 		(peerSession.binding.Mode != game.ModeArena || peerSession.isArenaCombatActive)
 }
 
@@ -907,13 +908,13 @@ func (e enrageTickStep) produce() ([][]byte, error) {
 		return nil, nil
 	}
 	packets, healedAmount, err := schedule.run.Apply(
-		campaignEnrageAdapter(&peerSession, true),
+		campaignEnrageAdapter(&peerSession, schedule.recipient, true),
 		schedule.definition,
 		schedule.packet.SourceTime+uint64(e.deadline/time.Millisecond),
 	)
 	recipientSession := peerSession
-	if peerSession.enrageRecipient != nil {
-		state := sharedEnrageState{source: &peerSession, recipient: peerSession.enrageRecipient, isRegistryLocked: true}
+	if schedule.recipient != nil {
+		state := sharedEnrageState{source: &peerSession, recipient: schedule.recipient, isRegistryLocked: true}
 		member, isRecipientFound := state.open()
 		if isRecipientFound {
 			recipientSession = member.session
@@ -978,17 +979,19 @@ func (e enrageSchedule) produceExpiry() ([][]byte, error) {
 		return nil, nil
 	}
 	expiryPackets, err := e.run.Expire(
-		campaignEnrageAdapter(&peerSession, true),
+		campaignEnrageAdapter(&peerSession, e.recipient, true),
 	)
 	if err != nil {
 		e.run.ReleaseEffect()
 	}
-	peerSession.enrageRun = nil
-	peerSession.enrageRecipient = nil
+	delete(peerSession.enrageRuns, e.run.TargetObjectID())
 	e.run.ClearCancel()
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
-	_ = e.runtime.modifierPool.Release(e.instanceID)
+	releaseErr := e.runtime.modifierPool.Release(e.instanceID)
+	if releaseErr != nil {
+		e.runtime.logger.Printf("RakNet Enrage expiry instance release failed instance=%d: %v", e.instanceID, releaseErr)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("campaignEnrageExpire: %w", err)
 	}
@@ -1000,20 +1003,29 @@ func (e enrageSchedule) fail(scheduleErr error) {
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := e.isCurrent(peerSession, isFound)
 	if isCurrent {
+		var expiryPackets [][]byte
 		if e.isReplacingApplied {
 			e.run.ReleaseEffect()
-			peerSession.enrageRun = e.previousRun
-			peerSession.enrageRecipient = e.previousRecipient
+			peerSession.enrageRuns[e.run.TargetObjectID()] = enrageTargetRun{
+				run: e.previousRun, recipient: e.previousRecipient,
+			}
 		} else {
-			_, _ = e.run.Expire(
-				campaignEnrageAdapter(&peerSession, true),
+			var expiryErr error
+			expiryPackets, expiryErr = e.run.Expire(
+				campaignEnrageAdapter(&peerSession, e.recipient, true),
 			)
-			peerSession.enrageRun = nil
-			peerSession.enrageRecipient = nil
+			if expiryErr != nil {
+				e.run.ReleaseEffect()
+				e.runtime.logger.Printf("RakNet Enrage failure cleanup failed target=%d: %v", e.run.TargetObjectID(), expiryErr)
+			}
+			delete(peerSession.enrageRuns, e.run.TargetObjectID())
 		}
-		_ = peerSession.setCampaignCharacterManaPoints(
+		manaErr := peerSession.setCampaignCharacterManaPoints(
 			e.creatureIndex, e.previousManaPoint,
 		)
+		if manaErr != nil {
+			e.runtime.logger.Printf("RakNet Enrage failure mana restore failed user=%d: %v", peerSession.binding.UserID, manaErr)
+		}
 		peerSession.abilityCooldownSession().Rollback(
 			e.cooldownReservation,
 		)
@@ -1021,10 +1033,14 @@ func (e enrageSchedule) fail(scheduleErr error) {
 			e.releaseReservation,
 		)
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
+		e.runtime.registry.queueChannelReleaseLocked(peerSession.zone, e.sessionKey, e.generation, expiryPackets)
 	}
 	e.runtime.registry.mutex.Unlock()
 	if isCurrent {
-		_ = e.runtime.modifierPool.Release(e.instanceID)
+		releaseErr := e.runtime.modifierPool.Release(e.instanceID)
+		if releaseErr != nil {
+			e.runtime.logger.Printf("RakNet Enrage failure instance release failed instance=%d: %v", e.instanceID, releaseErr)
+		}
 		e.runtime.logger.Printf(
 			"RakNet campaign Enrage stopped after schedule failure for %s: %v",
 			e.sessionKey, scheduleErr,
@@ -2160,13 +2176,9 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			return request.reject("living allied Enrage target unavailable")
 		}
 		targetCreature := target.Creature
-		previousRecipient := peerSession.enrageRecipient
-		previousEnrageRun := peerSession.enrageRun
-		if previousEnrageRun != nil &&
-			previousEnrageRun.TargetObjectID() != targetObjectID {
-			r.registry.mutex.Unlock()
-			return request.reject("Enrage already active on another ally")
-		}
+		previous := peerSession.enrageRuns[targetObjectID]
+		previousRecipient := previous.recipient
+		previousEnrageRun := previous.run
 		definition := randomAbility.Definition
 		manaCost, manaErr := game.ResolveAbilityManaCost(
 			definition.ManaCost, creature.DamageProfile.PrimaryAttribute, definition.ManaCoefficient,
@@ -2269,8 +2281,10 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			r.registry.mutex.Unlock()
 			return request.reject("Enrage release unavailable")
 		}
-		peerSession.enrageRun = run
-		peerSession.enrageRecipient = recipient
+		if peerSession.enrageRuns == nil {
+			peerSession.enrageRuns = make(map[uint32]enrageTargetRun)
+		}
+		peerSession.enrageRuns[targetObjectID] = enrageTargetRun{run: run, recipient: recipient}
 		generation := peerSession.generation
 		binding := peerSession.binding
 		r.registry.sessions[sessionKey] = peerSession
@@ -2280,7 +2294,7 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			runtime: r, packet: packet, sessionKey: sessionKey,
 			generation: generation, instanceID: instanceID,
 			creatureIndex: creatureIndex, previousManaPoint: previousManaPoint,
-			definition: definition, binding: binding, run: run,
+			definition: definition, binding: binding, run: run, recipient: recipient,
 			previousRun:         previousEnrageRun,
 			previousRecipient:   previousRecipient,
 			cooldownReservation: cooldownReservation,

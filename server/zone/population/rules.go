@@ -42,6 +42,11 @@ func (e *Session) ApplyRules(director game.CampaignDirector, plans []zonenpc.Spa
 			countsBySection[section]++
 		}
 	}
+	var err error
+	plans, err = e.limitAmbientScarabs(director, plans, snapshots)
+	if err != nil {
+		return nil, fmt.Errorf("ambientScarabs: %w", err)
+	}
 	if !rules.IsAmbientEliteEnabled {
 		return plans, nil
 	}

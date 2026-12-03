@@ -457,7 +457,7 @@ func (o *enemyDeathOutbox) SetHitPoints(_ context.Context, _ sim.EventMeta, inte
 	}
 	o.packets = append(o.packets, packet)
 	o.projections = append(o.projections, zonenpc.DeathEvent{
-		Kind: zonenpc.DeathHitPoint, TargetObjectID: o.target.ObjectID,
+		Kind: zonenpc.DeathHitPoint, SourceObjectID: o.actorObjectID, TargetObjectID: o.target.ObjectID,
 		HitPoint: intent.HitPoints,
 	})
 	return nil

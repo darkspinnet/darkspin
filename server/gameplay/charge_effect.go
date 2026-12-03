@@ -34,7 +34,16 @@ func (e campaignChargeEffectTick) produce() {
 }
 
 func (e campaignChargeSchedule) startEffect() (*campaignChargeEffect, error) {
-	if e.plan.Profile.AbilityName != "CryosBasicCharge" {
+	effectName := e.plan.Profile.TrailEffectName
+	duration := e.plan.Profile.HitDelay + e.plan.Profile.ReleaseDelay + e.plan.Profile.EndAnimationDelay
+	switch e.plan.Profile.AbilityName {
+	case "CryosBasicCharge":
+	case "ScaldronBasicMonk_Firebomb":
+		// Build-103 chunk 917 attaches the countdown shader to the caster,
+		// retaining it through the fuse until the caster explodes/deletes.
+		effectName = e.plan.Profile.TargetEffectName
+		duration = e.plan.Profile.EmergeDelay + e.plan.Profile.HitDelay
+	default:
 		return nil, nil
 	}
 	e.runtime.registry.mutex.Lock()
@@ -52,12 +61,12 @@ func (e campaignChargeSchedule) startEffect() (*campaignChargeEffect, error) {
 	if err != nil {
 		return nil, fmt.Errorf("chargeEffectSlot: %w", err)
 	}
-	// Bound abandoned work by the existing charge release window; arrival
-	// replaces this with the exact end-animation deadline.
+	// Bound abandoned work by its authored presentation window. Charge arrival
+	// replaces this with the exact outro deadline; Firebomb retains its fuse.
 	run := &campaignChargeEffect{schedule: e, world: member.zone, transportGeneration: member.transportGeneration, effects: effects,
-		deadline: e.runtime.now().Add(e.plan.Profile.HitDelay + e.plan.Profile.ReleaseDelay + e.plan.Profile.EndAnimationDelay)}
+		deadline: e.runtime.now().Add(duration)}
 	slots := effects.Slots()
-	packet, err := npcraknet.ForcedMovementEffect(e.objectID, slots[0].slot, e.plan.Profile.TrailEffectName, false)
+	packet, err := npcraknet.ForcedMovementEffect(e.objectID, slots[0].slot, effectName, false)
 	if err != nil {
 		run.stopLocked()
 		return nil, fmt.Errorf("chargeEffectMarshal: %w", err)

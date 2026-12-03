@@ -4738,12 +4738,16 @@ func stopGameplayPeerRuntime(
 		log.Printf("RakNet Tree of Life runtime cleanup failed user=%d: %v", peerSession.binding.UserID, treeErr)
 	}
 	peerSession.queueCampaignPackets(treePackets)
-	if peerSession.enrageRun != nil {
-		peerSession.enrageRun.Cancel()
-		peerSession.enrageRun.ReleaseEffect()
+	for objectID, targetRun := range peerSession.enrageRuns {
+		targetRun.run.Cancel()
+		targetRun.run.ReleaseEffect()
 		if modifierInstancePool != nil {
-			_ = modifierInstancePool.Release(peerSession.enrageRun.InstanceID())
+			releaseErr := modifierInstancePool.Release(targetRun.run.InstanceID())
+			if releaseErr != nil {
+				log.Printf("RakNet Enrage teardown instance release failed user=%d target=%d: %v", peerSession.binding.UserID, objectID, releaseErr)
+			}
 		}
+		delete(peerSession.enrageRuns, objectID)
 	}
 	if peerSession.ghostFormRun != nil {
 		peerSession.ghostFormRun.Cancel()

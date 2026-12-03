@@ -1,7 +1,22 @@
 # Changelog
 
+### 2026-12-03
+
+- [#234](https://github.com/darkspinnet/darkspin/issues/234) Limit ambient Exploding Scarabs to nearby pairs using their aggro and alert ranges, and cap ordinary horde waves at two independently of ambient Scarabs; replace excess selections with eligible minions where possible while preserving boss summons.
+- [#234](https://github.com/darkspinnet/darkspin/issues/234) Preserve the killer's identity in HP-zero death events so the installed collectible-crystal objective can admit its authored drops.
+- [#234](https://github.com/darkspinnet/darkspin/issues/234) Let Enrage remain active on different allies independently instead of rejecting another recipient while a previous buff exists.
+- [#234](https://github.com/darkspinnet/darkspin/issues/234) Let Kinetic Wave knock back captains according to their native NPC type while retaining authored boss and status immunities.
+- [#234](https://github.com/darkspinnet/darkspin/issues/234) Complete Kinetic Wave and Gravitic Well landing-animation cleanup when AI reserves another action during the forced-movement hold.
+- [#234](https://github.com/darkspinnet/darkspin/issues/234) Attach Death Nova's countdown flash to its caster instead of emitting the shader at a world position.
+- [#234](https://github.com/darkspinnet/darkspin/issues/234) Allow the Corruptor's existing seeded replay chance on every Scaldron map at campaign finales instead of restricting it to scaldron_4.
+- [#233](https://github.com/darkspinnet/darkspin/issues/233) Apply Shooting Star's primary-stat and damage bonuses to its full speed-dependent damage range instead of adding an unscaled, prematurely rounded speed bonus afterward.
+
 ### 2026-12-01
 
+- [#231](https://github.com/darkspinnet/darkspin/issues/231) Vary seeded extra enemy science types on Invasion and Apocalypse replays instead of repeatedly using Cyber, preserving static campaign composition.
+- [#231](https://github.com/darkspinnet/darkspin/issues/231) Send the catalyst pickup animation to the collecting player after stopping movement, matching the animation already shown to other players.
+- [#231](https://github.com/darkspinnet/darkspin/issues/231) Select installed critical death animations from the killing attack's damage source and type so their native blood and elemental effects can play.
+- [#231](https://github.com/darkspinnet/darkspin/issues/231) Include native healing-number and blood display preferences in client diagnostics to distinguish hidden presentation from missing healing or effects.
 - Explain Fang launch failures with a troubleshooting link, and stop before starting the game and open the guide when Fang remains missing.
 - Compact the installer to fit the launcher window, hide runtime verification status during installation, enable Steam Play integration by default and simplify shortcut descriptions.
 - Defer launcher configuration, saves and runtime initialization until DarkSpinner is copied beside the game; carry administrator acknowledgement through a one-time relocation flag and save it only at the destination.
