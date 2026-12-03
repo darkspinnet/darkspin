@@ -94,12 +94,12 @@
 ---@field state AbilityState
 
 ---@class AbilityDispatch
----@field revision integer Monotonic within the admitted peer, including earlier hero replacements.
+---@field revision integer Monotonic within the admitted peer, including earlier hero replacements. One native hold may advance several revisions through ordinary pursuit and attack commands.
 ---@field actor_object_id integer
 ---@field ability_id integer
 ---@field ability_asset string
 ---@field slot 'basic'|'special_one'|'special_two'|'random'
----@field target_object_id integer
+---@field target_object_id integer Raw request target; zero may be resolved later by ordinary targeting. This field does not identify the actual damaged victim.
 ---@field at string
 
 ---@class AbilityCastResult

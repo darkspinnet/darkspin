@@ -2,6 +2,7 @@
 
 ### 2026-12-03
 
+- Make Laser Tanks and other cone attackers pursue moving heroes using current path positions, and check persistent laser hits against those positions instead of stale command-start poses.
 - Keep gameplay polling outside the peer outbound lock so world scans cannot block combat acknowledgements and retire an otherwise live connection.
 - #190/#235 Resolve ground NPC births on their own navigation layer so invalid authored spawn points cannot leave server positions over 100 metres from the client.
 - #193/#235 Restore Invincitron drones' owner-bound native orbit and non-targetability, and forecast their installed orbit instead of a two-metre, six-second approximation.

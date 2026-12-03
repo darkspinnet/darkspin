@@ -31,11 +31,22 @@ func (e *campaignLaserController) finish() ([][]byte, error) {
 
 func (e campaignConeSchedule) startPersistentLaserZone() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
+	now := e.runtime.now()
 	member, isFound := e.runtime.registry.sessions[e.sessionKey]
 	if !isFound || !member.isCampaignNPCAttackGenerationActiveAt(e.generation,
-		e.objectID, e.plan.TargetObjectID, e.actionGeneration, e.runtime.now()) {
+		e.objectID, e.plan.TargetObjectID, e.actionGeneration, now) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
+	}
+	primary, isPrimaryFound := member.campaignNPCTarget(e.generation, e.plan.TargetObjectID)
+	if !isPrimaryFound {
+		e.runtime.registry.mutex.Unlock()
+		return nil, nil
+	}
+	primary, sampleErr := e.runtime.registry.sampleNPCTargetLocked(member.zone, primary, now)
+	if sampleErr != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("laserPrimarySample: %w", sampleErr)
 	}
 	controller := member.campaignNPCLaserZones[e.objectID]
 	if controller == nil {
@@ -58,11 +69,6 @@ func (e campaignConeSchedule) startPersistentLaserZone() ([][]byte, error) {
 	}
 	if controller == nil {
 		controller = &campaignLaserController{origin: e.plan.SourcePosition}
-	}
-	primary, isPrimaryFound := member.campaignNPCTarget(e.generation, e.plan.TargetObjectID)
-	if !isPrimaryFound {
-		e.runtime.registry.mutex.Unlock()
-		return nil, nil
 	}
 	for _, beam := range controller.zones {
 		if beam.isActive && isCampaignConeTarget(beam.origin, beam.endpoint.Sub(beam.origin), primary, 50, 35) {
@@ -139,7 +145,14 @@ func (e campaignLaserPulse) produce() ([][]byte, error) {
 	}
 	packets := make([][]byte, 0)
 	if !now.Before(e.readyAt) {
-		for _, target := range member.zone.LiveNPCTargets() {
+		// Retained laser volumes query the live path sample, not the last
+		// command-start pose, without consuming command-driven movement.
+		targets, sampleErr := registry.sampleNPCTargetsLocked(member.zone, member.zone.LiveNPCTargets(), now)
+		if sampleErr != nil {
+			registry.mutex.Unlock()
+			return nil, fmt.Errorf("laserTargetsSample: %w", sampleErr)
+		}
+		for _, target := range targets {
 			if !isCampaignLaserZoneTarget(cast.plan.SourcePosition, cast.laserEndpoints[0], target) {
 				continue
 			}

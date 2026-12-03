@@ -2077,6 +2077,10 @@ static void trace_native_mover_snapshot(const char* phase,
     FILETIME sample_time;
     ULARGE_INTEGER sample_ticks;
     int length;
+    length = fang_scenario_actor_health_line(header, sizeof(header),
+        executable_module, object, object_id, mapped_network_object_id(object_id), phase,
+        (unsigned long)InterlockedCompareExchange(&snapshot_frame_sequence, 0, 0));
+    if (length > 0) snapshot_ring_append(header, (unsigned int)length);
     if (!readable_range(object, 708) || *(const unsigned int*)object != object_id) {
         return;
     }

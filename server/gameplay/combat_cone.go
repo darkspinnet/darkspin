@@ -694,6 +694,16 @@ func (r campaignNPCActionRuntime) produceEnemyCone(
 	}
 	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(objectID)
 	target, isTargetFound := peerSession.campaignNPCTarget(generation, enemy.TargetObjectID)
+	if isTargetFound {
+		// Commands retain their start pose until the next owner update. Cone
+		// admission must use current motion before deciding to attack or pursue.
+		sampledTarget, sampleErr := r.registry.sampleNPCTargetLocked(peerSession.zone, target, r.now())
+		if sampleErr != nil {
+			r.registry.mutex.RUnlock()
+			return nil, fmt.Errorf("coneTargetSample: %w", sampleErr)
+		}
+		target = sampledTarget
+	}
 	profile, isProfileFound := campaignNPCActionProfile(
 		enemy.Plan, target.Position, target.ActorFootprintRadius,
 	)
