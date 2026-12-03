@@ -282,6 +282,13 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 	profile, isProfileFound := campaignNPCActionProfile(
 		enemy.Plan, target.Position, target.ActorFootprintRadius,
 	)
+	if profile.AbilityName == "CitadelSpecialTwo_HomingStun" &&
+		peerSession.campaignNPCNextHomingStuns[objectID] > timestamp {
+		meleeProfile, isMeleeFound := zonenpc.CitadelSpecialTwoMeleeProfile(enemy.Plan.NounName)
+		if isMeleeFound {
+			profile, isProfileFound = campaignAffixActionProfile(enemy.Plan, meleeProfile, true)
+		}
+	}
 	if profile.AbilityName == "StealthAttack" && !enemy.IsStealthReady(r.now()) {
 		profile, isProfileFound = zonenpc.ActionProfileForPlan(enemy.Plan)
 	}
@@ -336,7 +343,8 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 		}
 	}
 	if isEnemyFound && isTargetFound && isProfileFound &&
-		profile.AbilityName == "NocturnaSpecialHomer" {
+		(profile.AbilityName == "NocturnaSpecialHomer" ||
+			profile.AbilityName == "CitadelSpecialTwo_HomingStun") {
 		return r.produceZelemShot(
 			packet, sessionKey, generation, objectID, timestamp,
 		)

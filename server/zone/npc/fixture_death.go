@@ -10,6 +10,17 @@ func IsMutationEgg(nounName string) bool {
 	return strings.EqualFold(nounName, "DEST_mutationagent.Noun")
 }
 
+func IsPlasmaticSeed(nounName string) bool {
+	return strings.EqualFold(nounName, "DEST_nocturna_plant_expl.Noun")
+}
+
+// The installed seed AI requests build-103 NocturnaEggDeath (chunk 906).
+func PlasmaticSeedDeathProfile() ActionProfile {
+	profile := MutationEggDeathProfile()
+	profile.MinimumDamage = 5
+	return profile
+}
+
 // Build 103 chunk906 is distinct from the Horde MutationAgent callback393.
 func MutationEggDeathProfile() ActionProfile {
 	return ActionProfile{Family: ActionRetainedArea, AbilityName: "NocturnaEggDeath",
@@ -19,7 +30,7 @@ func MutationEggDeathProfile() ActionProfile {
 }
 
 func (e *Session) FinishMutationEggDeath(source Snapshot) bool {
-	if e == nil || (!IsMutationEgg(source.Plan.NounName) && !IsPoisonEgg(source.Plan.NounName)) {
+	if e == nil || (!IsMutationEgg(source.Plan.NounName) && !IsPoisonEgg(source.Plan.NounName) && !IsPlasmaticSeed(source.Plan.NounName)) {
 		return false
 	}
 	e.mu.Lock()

@@ -127,7 +127,8 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 				peekNPC.Plan, peekTarget.Position, peekTarget.FootprintRadius,
 			)
 			isSpecialTwoMelee = isSelectedFound &&
-				selectedProfile.AbilityName == "CitadelSpecialTwo_Melee"
+				(selectedProfile.AbilityName == "CitadelSpecialTwo_Melee" ||
+					peekSession.campaignNPCNextHomingStuns[objectID] > timestamp)
 		}
 		_, isNashiraFamily := zonenpc.NashiraSwipeProfile(peekNPC.Plan.NounName)
 		if isPeekNPCFound && isPeekTargetFound && isNashiraFamily {
@@ -788,6 +789,12 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		projectileRun.AddDeadline(impactDeadline)
 	}
 	lastDeadline := projectileRun.LastDeadline()
+	if profile.AbilityName == "CitadelSpecialTwo_HomingStun" {
+		if peerSession.campaignNPCNextHomingStuns == nil {
+			peerSession.campaignNPCNextHomingStuns = make(map[uint32]uint64)
+		}
+		peerSession.campaignNPCNextHomingStuns[objectID] = timestamp + uint64(profile.Cooldown/time.Millisecond)
+	}
 	if isControlProjectile {
 		if peerSession.campaignNPCPullReadiness == nil {
 			peerSession.campaignNPCPullReadiness = make(map[uint32]uint64)
@@ -858,6 +865,11 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		sortScheduledPacketProducersByDelay(producers)
 	} else if profile.ProjectileNoun != "" {
 		nextDelay := max(ability.Cooldown, ability.ReleaseDelay)
+		// Build 103 CitadelSpecialTwo.Phase falls through to pursuing melee
+		// while HomingStun is cooling down, rather than waiting idle for it.
+		if profile.AbilityName == "CitadelSpecialTwo_HomingStun" {
+			nextDelay = ability.ReleaseDelay
+		}
 		if isControlProjectile {
 			// Puller uses the projectile template's release wait. Its tracking
 			// thread and the target's pull modifier continue independently.

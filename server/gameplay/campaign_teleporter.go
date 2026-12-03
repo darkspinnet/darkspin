@@ -161,8 +161,8 @@ func (e *gameplayPeerSession) campaignTeleporterInitialState() ([][]byte, error)
 		if err != nil {
 			return nil, fmt.Errorf("campaignInitialOwner: %w", err)
 		}
-		anchorPacket, err := securityraknet.AnchorWithRotation(objectID, teleport,
-			raknet.Vector3{X: route.Rotation.X, Y: route.Rotation.Y, Z: route.Rotation.Z})
+		anchorPacket, err := securityraknet.AnchorWithTransform(objectID, teleport,
+			raknet.Vector3{X: route.Rotation.X, Y: route.Rotation.Y, Z: route.Rotation.Z}, route.Scale)
 		if err != nil {
 			return nil, fmt.Errorf("campaignInitialAnchor: %w", err)
 		}

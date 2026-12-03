@@ -1996,14 +1996,24 @@ func (r campaignResultRuntime) continueChain(
 	maximumHitPoints := peerSession.maximumHitPoints
 	maximumManaPoints := peerSession.maximumManaPoints
 	isSquadChanged := squadID != nextBinding.SquadID
-	if isSquadChanged {
+	// A deck keeps its ID when the player edits its members. Refresh the
+	// roster for a new Continue, while duplicate accepted requests retain the
+	// already committed destination roster.
+	if !snapshot.IsContinueReplay(squadID, snapshot.NextLevel) {
 		selectedBinding, err := r.gameplayJoin.SelectCampaignSquad(nextBinding, squadID)
 		if err != nil {
 			return nil, fmt.Errorf("continueSelection: %w", err)
 		}
+		for index, creature := range selectedBinding.Creatures {
+			if creature.ID != nextBinding.Creatures[index].ID {
+				isSquadChanged = true
+			}
+		}
 		nextBinding = selectedBinding
-		maximumHitPoints = [squad.Size]float32{}
-		maximumManaPoints = [squad.Size]float32{}
+		if isSquadChanged {
+			maximumHitPoints = [squad.Size]float32{}
+			maximumManaPoints = [squad.Size]float32{}
+		}
 	}
 	nextBinding.Level = snapshot.NextLevel
 	nextBinding.ChainLevelIndex = snapshot.CompletedIndex + 1

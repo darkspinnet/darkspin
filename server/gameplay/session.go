@@ -224,6 +224,7 @@ type zoneEffectPresentation struct {
 	campaignNPCDragShields              map[uint32]nomadDragShield
 	campaignNPCShielderNextGrenades     map[uint32]uint64
 	campaignNPCNextSleepMushrooms       map[uint32]uint64
+	campaignNPCNextHomingStuns          map[uint32]uint64
 	campaignNPCShielderShieldSetups     map[uint32]bool
 	campaignNPCShielderShields          map[uint32]*campaignNomadShielderShieldRun
 	campaignNPCGravityOrbs              map[uint32]*campaignNPCGravityOrbRun
@@ -1323,6 +1324,7 @@ func (s *gameplayPeerSession) stopCampaignNPCProjectiles() {
 	clear(s.campaignNPCRuptionNextMagmas)
 	clear(s.campaignNPCShielderNextGrenades)
 	clear(s.campaignNPCNextSleepMushrooms)
+	clear(s.campaignNPCNextHomingStuns)
 	clear(s.campaignNPCShielderShieldSetups)
 	clear(s.campaignNashiraSplitObjectIDs)
 	clear(s.campaignNashiraSplitPendingObjectIDs)

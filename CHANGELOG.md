@@ -2,6 +2,11 @@
 
 ### 2026-12-03
 
+- #235 Let Mechanoids pursue and use melee attacks while their ranked Homing Stun rocket cooldown runs, resuming action selection after the rocket release instead of waiting idle for the full cooldown.
+- #235 Make Plasmatic Seeds damage nearby enemies and destructibles after their explosion delay, allowing chain explosions, instead of applying fear.
+- #235 Bound ordinary NPC pursuit detour searches so unreachable targets near closed Horde gates cannot monopolize the gameplay lock through unlimited obstacle-edge searches.
+- #235 Preserve authored security-teleporter marker scales, including Glacial Rift's enlarged boss portal, instead of recreating every presentation anchor at scale 1.
+- #235 Refresh campaign Continue rosters when heroes are edited within the same deck, resetting carried resource maxima and catalyst bindings when membership changes.
 - #234 Limit ambient Exploding Scarabs to nearby pairs using their aggro and alert ranges, and cap ordinary horde waves at two independently of ambient Scarabs; replace excess selections with eligible minions where possible while preserving boss summons.
 - #234 Preserve the killer's identity in HP-zero death events so the installed collectible-crystal objective can admit its authored drops.
 - #234 Let Enrage remain active on different allies independently instead of rejecting another recipient while a previous buff exists.

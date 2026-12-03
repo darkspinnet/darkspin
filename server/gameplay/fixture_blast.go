@@ -17,6 +17,9 @@ func isFactoryPipe(nounName string) bool {
 }
 
 func fixtureBlastProfile(nounName string) (zonenpc.ActionProfile, bool) {
+	if zonenpc.IsPlasmaticSeed(nounName) {
+		return zonenpc.PlasmaticSeedDeathProfile(), true
+	}
 	if zonenpc.IsPoisonEgg(nounName) {
 		return zonenpc.PoisonEggDeathProfile(), true
 	}
@@ -135,7 +138,7 @@ func (e campaignFixtureBlastStep) produce() ([][]byte, error) {
 		if !isSurviving {
 			continue
 		}
-		if zonenpc.IsMutationEgg(e.source.Plan.NounName) {
+		if zonenpc.IsMutationEgg(e.source.Plan.NounName) || zonenpc.IsPlasmaticSeed(e.source.Plan.NounName) {
 			continue
 		}
 		if profile.AbilityName == "InstrumentDeath" || profile.AbilityName == "InstrumentDeath2" {
@@ -381,7 +384,7 @@ func (e campaignDamageRuntime) scheduleFixtureBlast(packet raknet.Packet, sessio
 	}
 	step := campaignFixtureBlastStep{runtime: e, packet: packet, sessionKey: sessionKey,
 		generation: generation, source: source, npc: member.zone.NPCs(), timestamp: timestamp}
-	if zonenpc.IsMutationEgg(source.Plan.NounName) || zonenpc.IsPoisonEgg(source.Plan.NounName) {
+	if zonenpc.IsMutationEgg(source.Plan.NounName) || zonenpc.IsPoisonEgg(source.Plan.NounName) || zonenpc.IsPlasmaticSeed(source.Plan.NounName) {
 		step.notBefore = e.npc.now().Add(mutationEggDelay)
 		step.timestamp += uint64(mutationEggDelay / time.Millisecond)
 	}
