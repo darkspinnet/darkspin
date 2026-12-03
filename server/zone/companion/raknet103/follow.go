@@ -10,7 +10,7 @@ import (
 )
 
 func Follow(plans []zonecompanion.Follow) ([][]byte, error) {
-	packets := make([][]byte, 0, len(plans)*2)
+	packets := make([][]byte, 0, len(plans)*3)
 	for index, current := range plans {
 		if current.ObjectID == 0 || current.OwnerObjectID == 0 ||
 			(!current.IsExact && current.DesiredStopDistance <= 0) {
@@ -47,6 +47,10 @@ func Follow(plans []zonecompanion.Follow) ([][]byte, error) {
 			goalFlags = 1
 			targetID = 0
 		}
+		baseline, baselineErr := followGoalBaseline(current)
+		if baselineErr != nil {
+			return nil, fmt.Errorf("followBaseline[%d]: %w", index, baselineErr)
+		}
 		movePacket, err := raknet.MarshalApplication(raknet.ObjectPlayerMoveMessage{
 			ObjectID: current.ObjectID, GoalFlags: goalFlags,
 			GoalPosition: raknet.Vector3{
@@ -81,12 +85,29 @@ func Follow(plans []zonecompanion.Follow) ([][]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("followCorrectionMarshal[%d]: %w", index, err)
 		}
-		packets = append(packets, movePacket, correctionPacket)
+		packets = append(packets, baseline, movePacket, correctionPacket)
 	}
 	return packets, nil
 }
 
-// FollowArrival fixes the final authoritative pose before retiring the goal.
+func followGoalBaseline(req zonecompanion.Follow) ([]byte, error) {
+	// Native 103's reflected GoalPosition callback A14700 also initializes
+	// component+352. Remote locomotion subtracts its distance to partial goal
+	// +340 from the stop tolerance. The fixed move and unreliable goal write
+	// +328/+340 directly; leaving +352 at zero reduces a valid tolerance to
+	// zero. Retain the full goal here, including when a mesh waypoint follows.
+	goal := raknet.Vector3(req.Goal)
+	packet, err := raknet.MarshalApplication(raknet.LocomotionUpdateContractMessage{
+		ObjectID: req.ObjectID, Locomotion: raknet.LocomotionReflection{GoalPosition: &goal},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("goalBaselineMarshal: %w", err)
+	}
+	return packet, nil
+}
+
+// FollowArrival publishes the server forecast position before retiring the goal.
+// Position reflection updates the actor field, not the native mover's pose.
 func FollowArrival(plan zonecompanion.Follow) ([][]byte, error) {
 	if plan.ObjectID == 0 || plan.Revision == 0 {
 		return nil, errors.New("companion follow arrival invalid")
@@ -107,4 +128,22 @@ func FollowArrival(plan zonecompanion.Follow) ([][]byte, error) {
 		return nil, fmt.Errorf("arrivalStop: %w", err)
 	}
 	return [][]byte{position, stop}, nil
+}
+
+// FollowStop retires a goal without briefly rewriting the actor position.
+// Build 103's mPosition reflection has no mover callback; 9EA1A0 restores the
+// mover's physical position on its next update. Stopping does not establish
+// agreement between that physical position and the server arrival forecast.
+func FollowStop(plan zonecompanion.Follow) ([][]byte, error) {
+	if plan.ObjectID == 0 || plan.Revision == 0 {
+		return nil, errors.New("companion follow stop invalid")
+	}
+	stop, err := raknet.MarshalApplication(raknet.ObjectPlayerMoveMessage{
+		ObjectID: plan.ObjectID, GoalFlags: 0x20,
+		GoalPosition: raknet.Vector3(plan.Destination),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("followStopMarshal: %w", err)
+	}
+	return [][]byte{stop}, nil
 }

@@ -2,6 +2,10 @@
 
 ### 2026-12-03
 
+- #233 Restore Affliction Bolt's authored native homing, current owner targeting and installed center geometry, and integrate its curved trajectory before movement instead of turning only after each straight segment.
+- #233 Publish queued NPC projectiles promptly instead of waiting for the periodic 100 ms delivery sweep.
+- #233 Initialize living NPCs with a stationary native goal at birth instead of letting them wander toward a default goal before their first action.
+- #233 Refresh companion follow goals throughout owner movement and initialize the native full-goal cache; stop Sage helpers without briefly rewriting their position.
 - #235 Let Mechanoids pursue and use melee attacks while their ranked Homing Stun rocket cooldown runs, resuming action selection after the rocket release instead of waiting idle for the full cooldown.
 - #235 Make Plasmatic Seeds damage nearby enemies and destructibles after their explosion delay, allowing chain explosions, instead of applying fear.
 - #235 Bound ordinary NPC pursuit detour searches so unreachable targets near closed Horde gates cannot monopolize the gameplay lock through unlimited obstacle-edge searches.

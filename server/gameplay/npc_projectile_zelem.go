@@ -910,7 +910,7 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		return nil, nil
 	}
 	r.logger.Printf(
-		"RakNet projectile trajectory launched kind=npc projectile=%d source=%d target=%d ability=%q volley_shot=%d/%d origin=(%.3f,%.3f,%.3f) launch=(%.3f,%.3f,%.3f) aim=(%.3f,%.3f,%.3f) target_velocity=(%.3f,%.3f,%.3f) travel=%.3f delay_ms=%d homing=%t piercing=%t",
+		"RakNet projectile trajectory launched kind=npc projectile=%d source=%d target=%d ability=%q volley_shot=%d/%d origin=(%.3f,%.3f,%.3f) launch=(%.3f,%.3f,%.3f) aim=(%.3f,%.3f,%.3f) target_velocity=(%.3f,%.3f,%.3f) travel=%.3f delay_ms=%d homing=%t piercing=%t event_unix_nano=%d motion_origin_unix_nano=%d motion_launch_unix_nano=%d",
 		projectileObjectID, objectID, target.ObjectID, profile.AbilityName,
 		volley.shotIndex+1, max(uint32(1), profile.ProjectileShotCount),
 		sourcePosition.X, sourcePosition.Y, sourcePosition.Z,
@@ -919,6 +919,7 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		aimTarget.LinearVelocity.X, aimTarget.LinearVelocity.Y,
 		aimTarget.LinearVelocity.Z, distance, collisionDelay.Milliseconds(),
 		profile.IsHomingProjectile(), profile.IsProjectilePiercing,
+		r.now().UnixNano(), startedAt.UnixNano(), startedAt.Add(ability.HitDelay).UnixNano(),
 	)
 	return nil, nil
 }

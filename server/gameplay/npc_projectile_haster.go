@@ -293,7 +293,7 @@ func (r campaignNPCActionRuntime) produceHasterProjectile(
 		return nil, nil
 	}
 	r.logger.Printf(
-		"RakNet projectile trajectory launched kind=npc projectile=%d source=%d target=%d ability=%q origin=(%.3f,%.3f,%.3f) launch=(%.3f,%.3f,%.3f) aim=(%.3f,%.3f,%.3f) target_velocity=(%.3f,%.3f,%.3f) travel=%.3f delay_ms=%d homing=%t piercing=%t",
+		"RakNet projectile trajectory launched kind=npc projectile=%d source=%d target=%d ability=%q origin=(%.3f,%.3f,%.3f) launch=(%.3f,%.3f,%.3f) aim=(%.3f,%.3f,%.3f) target_velocity=(%.3f,%.3f,%.3f) travel=%.3f delay_ms=%d homing=%t piercing=%t event_unix_nano=%d motion_origin_unix_nano=%d motion_launch_unix_nano=%d",
 		projectileObjectID, objectID, target.ObjectID, plan.Profile.AbilityName,
 		sourcePosition.X, sourcePosition.Y, sourcePosition.Z,
 		launchPosition.X, launchPosition.Y, launchPosition.Z,
@@ -301,6 +301,7 @@ func (r campaignNPCActionRuntime) produceHasterProjectile(
 		target.LinearVelocity.X, target.LinearVelocity.Y,
 		target.LinearVelocity.Z, distance, collisionDelay.Milliseconds(),
 		plan.Profile.HomingDelay > 0, plan.Profile.IsProjectilePiercing,
+		r.now().UnixNano(), startedAt.UnixNano(), startedAt.Add(ability.HitDelay).UnixNano(),
 	)
 	return nil, nil
 }

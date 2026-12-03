@@ -225,6 +225,12 @@ func (e campaignCompanionFollowStep) produce() ([][]byte, error) {
 		!actor.IsFollowing || actor.FollowRevision != e.plan.Revision {
 		return nil, nil
 	}
+	for _, member := range e.registry.sessions {
+		if member.zone == e.zone && member.binding.UserID == e.userID && member.generation == e.generation &&
+			member.companionOwnerFollow.ownsLocked(actor, e.plan) {
+			return nil, nil
+		}
+	}
 	remaining, isMotionCurrent := e.zone.Companion().FollowRemaining(e.plan.ObjectID, e.plan.Revision, time.Now())
 	if !isMotionCurrent {
 		return nil, nil
@@ -280,24 +286,27 @@ func (e campaignCompanionFollowStep) produce() ([][]byte, error) {
 
 func (r campaignMovementCommandRuntime) scheduleCompanionFollows(
 	packet raknet.Packet, sessionKey string, generation uint64,
-	plans []zonecompanion.Follow,
+	plans []zonecompanion.Follow, ownerFollow *campaignCompanionOwnerFollow,
 ) error {
-	if len(plans) == 0 {
+	if len(plans) == 0 && ownerFollow == nil {
 		return nil
 	}
 	r.registry.mutex.RLock()
 	peerSession, isFound := r.registry.sessions[sessionKey]
 	r.registry.mutex.RUnlock()
 	if !isFound || peerSession.generation != generation || peerSession.zone == nil {
+		if ownerFollow != nil {
+			ownerFollow.abandon()
+		}
 		return nil
-	}
-	if r.npc.timer == nil {
-		r.cancelCompanionFollows(sessionKey, generation, plans)
-		return errors.New("companion follow schedule unavailable")
 	}
 	admission := campaignCompanionFollowAdmission{
 		runtime: r, zone: peerSession.zone, userID: peerSession.binding.UserID,
-		generation: generation, plans: append([]zonecompanion.Follow(nil), plans...),
+		generation: generation, plans: append([]zonecompanion.Follow(nil), plans...), ownerFollow: ownerFollow,
+	}
+	if r.registry.timer == nil {
+		admission.cancel(false)
+		return errors.New("companion follow schedule unavailable")
 	}
 	// This callback is registered after the initial follow publication callback.
 	// Even an already elapsed deadline cannot queue arrival ahead of that goal.
@@ -310,11 +319,12 @@ func (r campaignMovementCommandRuntime) scheduleCompanionFollows(
 }
 
 type campaignCompanionFollowAdmission struct {
-	runtime    campaignMovementCommandRuntime
-	zone       *zone.Zone
-	userID     uint64
-	generation uint64
-	plans      []zonecompanion.Follow
+	runtime     campaignMovementCommandRuntime
+	zone        *zone.Zone
+	userID      uint64
+	generation  uint64
+	plans       []zonecompanion.Follow
+	ownerFollow *campaignCompanionOwnerFollow
 }
 
 func (e campaignCompanionFollowAdmission) commit() {
@@ -325,6 +335,13 @@ func (e campaignCompanionFollowAdmission) commit() {
 }
 
 func (e campaignCompanionFollowAdmission) arm() error {
+	if e.ownerFollow != nil {
+		err := e.ownerFollow.arm()
+		if err != nil {
+			e.cancel(true)
+			return fmt.Errorf("companionOwnerArm: %w", err)
+		}
+	}
 	for _, plan := range e.plans {
 		step := campaignCompanionFollowStep{
 			registry: e.runtime.registry, zone: e.zone, userID: e.userID,
@@ -374,6 +391,13 @@ func (e campaignCompanionFollowAdmission) cancel(isPublished bool) {
 		}
 		packets = append(packets, stopPackets...)
 	}
+	if e.ownerFollow != nil {
+		member, isFound := e.runtime.registry.sessions[e.ownerFollow.sessionKey]
+		if isFound && (member.companionOwnerFollow == e.ownerFollow || member.companionOwnerFollow == nil) {
+			e.ownerFollow.detachLocked(member)
+			e.ownerFollow.resumeArrivalsLocked()
+		}
+	}
 	if len(packets) == 0 {
 		return
 	}
@@ -393,21 +417,6 @@ func (e campaignCompanionFollowAdmission) cancel(isPublished bool) {
 		}
 		candidate.queueCampaignPackets(packets)
 		e.runtime.registry.sessions[sessionKey] = candidate
-	}
-}
-
-func (r campaignMovementCommandRuntime) cancelCompanionFollows(
-	sessionKey string, generation uint64, plans []zonecompanion.Follow,
-) {
-	r.registry.mutex.Lock()
-	defer r.registry.mutex.Unlock()
-	peerSession, isFound := r.registry.sessions[sessionKey]
-	if !isFound || peerSession.generation != generation ||
-		peerSession.zone == nil || peerSession.zone.Companion() == nil {
-		return
-	}
-	for _, plan := range plans {
-		peerSession.zone.Companion().CancelFollow(plan.ObjectID, plan.Revision, r.now())
 	}
 }
 
@@ -916,6 +925,7 @@ func (r campaignMovementCommandRuntime) handle(
 	var tutorialHordeWave *tutorialHordeWaveStep
 	companionFollowPackets := make([][]byte, 0)
 	companionFollows := make([]zonecompanion.Follow, 0)
+	var companionOwnerFollow *campaignCompanionOwnerFollow
 	var companionFollowErr error
 	playerFollowPublications := make([]playerFollowPublication, 0)
 	lavaPackets := make([][]byte, 0)
@@ -1264,6 +1274,7 @@ func (r campaignMovementCommandRuntime) handle(
 				return nil, fmt.Errorf("moveTutorialCreatureUnlockInstall: %w", installErr)
 			}
 		}
+		companionOwnerFollow = r.prepareCompanionOwnerFollowLocked(sessionKey, &peerSession, companionFollows)
 		r.registry.sessions[packet.Address.String()] = peerSession
 		playerFollowPublications = r.registry.updatePlayerFollowersLocked(
 			peerSession, movementNow, packet.SourceTime,
@@ -1509,7 +1520,7 @@ func (r campaignMovementCommandRuntime) handle(
 		)
 	}
 	err = r.scheduleCompanionFollows(
-		packet, sessionKey, commandSession.generation, companionFollows,
+		packet, sessionKey, commandSession.generation, companionFollows, companionOwnerFollow,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("moveCampaignCompanionFollowSchedule: %w", err)

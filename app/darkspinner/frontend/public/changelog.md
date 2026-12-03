@@ -2,6 +2,15 @@
 
 ### 2026-12-03
 
+- [#233](https://github.com/darkspinnet/darkspin/issues/233) Restore Affliction Bolt's authored native homing, current owner targeting and installed center geometry, and integrate its curved trajectory before movement instead of turning only after each straight segment.
+- [#233](https://github.com/darkspinnet/darkspin/issues/233) Publish queued NPC projectiles promptly instead of waiting for the periodic 100 ms delivery sweep.
+- [#233](https://github.com/darkspinnet/darkspin/issues/233) Initialize living NPCs with a stationary native goal at birth instead of letting them wander toward a default goal before their first action.
+- [#233](https://github.com/darkspinnet/darkspin/issues/233) Refresh companion follow goals throughout owner movement and initialize the native full-goal cache; stop Sage helpers without briefly rewriting their position.
+- [#235](https://github.com/darkspinnet/darkspin/issues/235) Let Mechanoids pursue and use melee attacks while their ranked Homing Stun rocket cooldown runs, resuming action selection after the rocket release instead of waiting idle for the full cooldown.
+- [#235](https://github.com/darkspinnet/darkspin/issues/235) Make Plasmatic Seeds damage nearby enemies and destructibles after their explosion delay, allowing chain explosions, instead of applying fear.
+- [#235](https://github.com/darkspinnet/darkspin/issues/235) Bound ordinary NPC pursuit detour searches so unreachable targets near closed Horde gates cannot monopolize the gameplay lock through unlimited obstacle-edge searches.
+- [#235](https://github.com/darkspinnet/darkspin/issues/235) Preserve authored security-teleporter marker scales, including Glacial Rift's enlarged boss portal, instead of recreating every presentation anchor at scale 1.
+- [#235](https://github.com/darkspinnet/darkspin/issues/235) Refresh campaign Continue rosters when heroes are edited within the same deck, resetting carried resource maxima and catalyst bindings when membership changes.
 - [#234](https://github.com/darkspinnet/darkspin/issues/234) Limit ambient Exploding Scarabs to nearby pairs using their aggro and alert ranges, and cap ordinary horde waves at two independently of ambient Scarabs; replace excess selections with eligible minions where possible while preserving boss summons.
 - [#234](https://github.com/darkspinnet/darkspin/issues/234) Preserve the killer's identity in HP-zero death events so the installed collectible-crystal objective can admit its authored drops.
 - [#234](https://github.com/darkspinnet/darkspin/issues/234) Let Enrage remain active on different allies independently instead of rejecting another recipient while a previous buff exists.

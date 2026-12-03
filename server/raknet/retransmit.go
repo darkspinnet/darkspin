@@ -210,6 +210,8 @@ func (s *Server) runRetransmission(
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.pollWake:
+			s.pollConnectedCandidates(ctx, conn, generation)
 		case now := <-ticker.C:
 			publications, expiryCandidate := s.collectDueRetransmissions(
 				now, conn, generation,
@@ -285,16 +287,36 @@ func (s *Server) runRetransmission(
 					})
 				}
 			}
-			for _, candidate := range s.connectedPollCandidates(conn, generation) {
-				err := s.pollAndWriteConnected(ctx, conn, generation, candidate)
-				if err != nil {
-					s.reportScheduleError(fmt.Errorf("connectedPoll: %w", err))
-				}
-			}
+			s.pollConnectedCandidates(ctx, conn, generation)
 			if len(expired) != 0 {
 				departures := append([]peerDeparture(nil), expired...)
 				go s.notifyExpiredPeers(departures)
 			}
+		}
+	}
+}
+
+// Coalesce scheduled completions without blocking producers. The connection
+// context owns the receiver; the channel is never closed or shared with a
+// different Server, and generation checks reject retired connection signals.
+func (e *Server) signalConnectedPoll(conn *net.UDPConn, generation uint64) {
+	e.mu.Lock()
+	isCurrent := e.conn == conn && e.connGeneration == generation && e.pollHandler != nil
+	e.mu.Unlock()
+	if !isCurrent {
+		return
+	}
+	select {
+	case e.pollWake <- struct{}{}:
+	default:
+	}
+}
+
+func (e *Server) pollConnectedCandidates(ctx context.Context, conn *net.UDPConn, generation uint64) {
+	for _, candidate := range e.connectedPollCandidates(conn, generation) {
+		err := e.pollAndWriteConnected(ctx, conn, generation, candidate)
+		if err != nil {
+			e.reportScheduleError(fmt.Errorf("connectedPoll: %w", err))
 		}
 	}
 }
@@ -355,6 +377,7 @@ func (s *Server) pollAndWriteConnected(
 		if err != nil {
 			return fmt.Errorf("pollWrite[%d]: %w", index, err)
 		}
+		s.observeDatagram(pollContext, ObservationServerToClient, ObservationDatagram, candidate.address, response)
 	}
 	err = commitCollector.commit()
 	if err != nil {

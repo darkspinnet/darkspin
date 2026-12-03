@@ -37,6 +37,17 @@ func (e *heroSummonRun) followOrSting(isSting bool) ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
+	ownerPosition := peerSession.playerPosition
+	if peerSession.playerMotion != nil {
+		// The flying producer runs between owner commands too. Sample its
+		// retained motion without consuming encounter/trigger intervals.
+		position, sampleErr := peerSession.playerMotion.SamplePosition(at)
+		if sampleErr != nil {
+			e.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("spriteOwnerSample: %w", sampleErr)
+		}
+		ownerPosition = toRakNetPosition(position)
+	}
 	isStingReleased := !isSting && !e.healUntil.IsZero()
 	e.healUntil = time.Time{}
 	companion, isFound := peerSession.zone.Companion().Snapshot(e.objectID)
@@ -48,7 +59,6 @@ func (e *heroSummonRun) followOrSting(isSting bool) ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, errors.New("sprite follow timer unavailable")
 	}
-	ownerPosition := peerSession.playerPosition
 	character, isCharacterFound := peerSession.squad.Character(peerSession.squad.DeployedIndex())
 	isHealing := isSting && companion.PositionAt(at).Sub(game.Vec3(ownerPosition)).Length() <= 20 &&
 		isCharacterFound && character.IsAvailable &&

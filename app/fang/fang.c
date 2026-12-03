@@ -2030,6 +2030,102 @@ static movement_trace_context* get_movement_trace_context(void) {
     return context;
 }
 
+#if FANG_SCENARIO
+// Reads: build 103 9BCF80 reads this sampling thread's static-TLS context byte.
+// This is not a substitute for observing the locomotion worker's executed branch.
+static int observed_native_context_mode(void) {
+    const BYTE* const* slots;
+    const BYTE* storage;
+    const BYTE* context;
+    const unsigned int* index;
+    uintptr_t slot_address;
+    if (executable_module == NULL) {
+        return -1;
+    }
+    index = (const unsigned int*)((const BYTE*)executable_module + 0x11FAB5Cu);
+    if (!readable_range(index, sizeof(*index))) {
+        return -1;
+    }
+    __asm__ __volatile__("movl %%fs:0x2c, %0" : "=r"(slots));
+    if (*index > UINTPTR_MAX / sizeof(*slots) ||
+        (uintptr_t)slots > UINTPTR_MAX - (uintptr_t)*index * sizeof(*slots)) {
+        return -1;
+    }
+    slot_address = (uintptr_t)slots + (uintptr_t)*index * sizeof(*slots);
+    if (!readable_range((const void*)slot_address, sizeof(*slots))) {
+        return -1;
+    }
+    storage = *(const BYTE* const*)slot_address;
+    if (!readable_range(storage, 12)) {
+        return -1;
+    }
+    context = *(const BYTE* const*)(storage + 8);
+    if (!readable_range(context, 28)) {
+        return -1;
+    }
+    return context[27];
+}
+
+// Reads/modifies: records the existing build-103 mover without invoking it.
+static void trace_native_mover_snapshot(const char* phase,
+    unsigned int object_id, const BYTE* object) {
+    const BYTE* mover;
+    unsigned int words[242];
+    const BYTE* bytes = (const BYTE*)words;
+    char header[1536];
+    const char suffix[] = "\"}\r\n";
+    FILETIME sample_time;
+    ULARGE_INTEGER sample_ticks;
+    int length;
+    if (!readable_range(object, 708) || *(const unsigned int*)object != object_id) {
+        return;
+    }
+    // 9EA1A0 reads object+704; A5AFF0 retains nav-local goal728, stop752/756
+    // and parameters760. 9F8C60 transforms the world goal before that store.
+    // A5B0E0/A59460 retain request state832; 9F84B0 exposes velocity956*scale616.
+    mover = *(const BYTE* const*)(object + 704);
+    if (!readable_range(mover, sizeof(words))) {
+        return;
+    }
+    memcpy(words, mover, sizeof(words));
+    if (!readable_range(object, 708) || *(const unsigned int*)object != object_id ||
+        *(const BYTE* const*)(object + 704) != mover) {
+        return;
+    }
+    GetSystemTimeAsFileTime(&sample_time);
+    sample_ticks.LowPart = sample_time.dwLowDateTime;
+    sample_ticks.HighPart = sample_time.dwHighDateTime;
+    length = snprintf(header, sizeof(header),
+        "{\"time_ms\":%llu,\"protocol\":\"client_state\","
+        "\"kind\":\"mover_snapshot\",\"phase\":\"%s\",\"thread\":%lu,"
+        "\"frame_sequence\":%lu,\"object_id\":%u,\"network_object_id\":%u,"
+        "\"sample_unix_nano\":%llu,\"sampling_thread_context_mode\":%d,"
+        "\"mover_pointer\":%u,\"mover_mode\":%u,\"request_state\":%u,"
+        "\"nav_position_bits\":[%u,%u,%u],\"nav_path_goal_bits\":[%u,%u,%u],"
+        "\"nav_goal_bits\":[%u,%u,%u],"
+        "\"nav_request_goal_bits\":[%u,%u,%u],"
+        "\"allowed_stop_bits\":%u,\"desired_stop_bits\":%u,"
+        "\"goal_parameter_bytes\":[%u,%u,%u],\"mover_flags\":%u,"
+        "\"velocity_bits\":[%u,%u,%u],\"velocity_scale_bits\":%u,"
+        "\"mover_window_offset\":616,\"mover_window_size\":352,\"mover_window_hex\":\"",
+        (unsigned long long)GetTickCount64(), phase,
+        (unsigned long)GetCurrentThreadId(),
+        (unsigned long)InterlockedCompareExchange(&snapshot_frame_sequence, 0, 0),
+        object_id, mapped_network_object_id(object_id),
+        (sample_ticks.QuadPart - 116444736000000000ULL) * 100ULL,
+        observed_native_context_mode(), (unsigned int)(uintptr_t)mover,
+        words[167], words[208], words[63], words[64], words[65],
+        words[179], words[180], words[181],
+        words[182], words[183], words[184], words[209], words[210], words[211],
+        words[188], words[189], bytes[760], bytes[761], bytes[762], bytes[780],
+        words[239], words[240], words[241], words[154]);
+    if (length <= 0 || (size_t)length >= sizeof(header)) {
+        return;
+    }
+    trace_hex_line(header, length, bytes + 616, 352, suffix);
+}
+#endif
+
 // Reads/modifies: observes locomotion fields and writes a movement snapshot.
 static void trace_locomotion_snapshot(const char* phase,
     unsigned int object_id, const BYTE* object, const BYTE* locomotion) {
@@ -2178,6 +2274,9 @@ static void trace_client_object_probe(
         LeaveCriticalSection(&trace_lock);
     }
     snapshot_ring_append(line, (unsigned int)length);
+#if FANG_SCENARIO
+    trace_native_mover_snapshot("automatic", object_id, object);
+#endif
 }
 
 // Reads/modifies: observes registered object probes and writes diagnostics.
@@ -2312,6 +2411,9 @@ static void trace_client_object_registry(void) {
             continue;
         }
         trace_client_object_memory(object_id, object);
+#if FANG_SCENARIO
+        trace_native_mover_snapshot("snapshot_boundary", object_id, object);
+#endif
         locomotion = *(const BYTE* const*)(object + 664);
         if (readable_range(locomotion, 440)) {
             trace_locomotion_snapshot(

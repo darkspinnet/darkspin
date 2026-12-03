@@ -846,6 +846,7 @@ void snapshot_ring_dump(
     const char* directory_name, unsigned int buffer_ms) {
     char output_path[MAX_PATH * 4];
     char temporary_path[MAX_PATH * 4];
+    char ready_path[MAX_PATH * 4];
     snapshot_line* line;
     char* contents = NULL;
     size_t total = 0;
@@ -868,6 +869,10 @@ void snapshot_ring_dump(
     temporary_length = snprintf(
         temporary_path, sizeof(temporary_path), "%s.tmp", output_path);
     if (temporary_length <= 0 || (size_t)temporary_length >= sizeof(temporary_path)) {
+        return;
+    }
+    temporary_length = snprintf(ready_path, sizeof(ready_path), "%s.ready", output_path);
+    if (temporary_length <= 0 || (size_t)temporary_length >= sizeof(ready_path)) {
         return;
     }
     AcquireSRWLockShared(&snapshot_ring_lock);
@@ -915,6 +920,17 @@ void snapshot_ring_dump(
         if (!MoveFileExA(temporary_path, output_path,
             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
             DeleteFileA(temporary_path);
+        } else {
+            // The final path may become visible before MoveFileExA returns.
+            // A separate acknowledgement tells readers publication completed;
+            // it is not a substitute for validating the snapshot boundary.
+            output = CreateFileA(ready_path, GENERIC_WRITE, FILE_SHARE_READ,
+                NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (output != INVALID_HANDLE_VALUE) {
+                if (!CloseHandle(output)) {
+                    DeleteFileA(ready_path);
+                }
+            }
         }
     } else {
         DeleteFileA(temporary_path);

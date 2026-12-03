@@ -72,6 +72,7 @@ type ProjectileRun struct {
 	distance           float32
 	retargetID         uint32
 	afflictionTurnAt   time.Time
+	afflictionMotion   *afflictionMotion
 	motionMutex        sync.Mutex
 	motionPosition     sim.Position
 	motionUpdated      time.Time
@@ -125,6 +126,7 @@ type ProjectileCollisionTrajectory struct {
 
 type poisonCloudOutbox struct {
 	*simraknet103.PacketOutbox
+	affliction *afflictionProjection
 }
 
 type poisonCloudObjectOutbox struct {
@@ -162,6 +164,11 @@ func NewProjectileRun(input ProjectileInput) (*ProjectileRun, [][]byte, error) {
 		return nil, nil, fmt.Errorf("outboxCreate: %w", err)
 	}
 	outbox := &poisonCloudOutbox{PacketOutbox: packetOutbox}
+	if input.Ability.Name == "AfflictionBolt" {
+		outbox.affliction = &afflictionProjection{
+			objectID: input.ProjectileObjectID, targetID: input.TargetObjectID,
+		}
+	}
 	director, err := sim.NewDirector([]sim.PhaseDefinition{{
 		Name: poisonCloudPhase,
 		ActiveRoles: []sim.Role{
@@ -351,6 +358,10 @@ func (r *ProjectileRun) advanceMotionLocked(now time.Time) {
 		r.motionRemaining <= 0 {
 		return
 	}
+	if r.afflictionMotion != nil && !r.isGravityDeflected {
+		r.advanceAfflictionMotionLocked(now)
+		return
+	}
 	startedAt := r.motionUpdated
 	if startedAt.Before(r.launchAt) {
 		startedAt = r.launchAt
@@ -426,6 +437,7 @@ func (e *ProjectileRun) CommitFreeze(reservation ProjectileFreezeReservation) bo
 		reservation.revision == 0 || reservation.revision != e.freezeRevision {
 		return false
 	}
+	e.checkpointAfflictionMotionLocked()
 	e.frozenUntil = reservation.frozenUntil
 	e.freezeRevision++
 	return true
@@ -440,6 +452,7 @@ func (e *ProjectileRun) RollbackFreeze(reservation ProjectileFreezeReservation) 
 	if e.isFinished || reservation.revision == 0 || reservation.revision != e.freezeRevision {
 		return false
 	}
+	e.checkpointAfflictionMotionLocked()
 	e.frozenUntil = reservation.previousFrozenUntil
 	e.freezeRevision++
 	return true
@@ -456,6 +469,7 @@ func (r *ProjectileRun) SetSpeedScale(now time.Time, scale float32) bool {
 	if r.motionRemaining <= 0 {
 		return false
 	}
+	r.checkpointAfflictionMotionLocked()
 	r.motionSpeedScale = scale
 	return true
 }
@@ -468,6 +482,10 @@ func (r *ProjectileRun) Thaw(now time.Time) {
 	defer r.motionMutex.Unlock()
 	if now.Before(r.frozenUntil) {
 		return
+	}
+	if r.afflictionMotion != nil {
+		r.advanceMotionLocked(now)
+		r.checkpointAfflictionMotionLocked()
 	}
 	if r.motionUpdated.Before(r.frozenUntil) {
 		r.motionUpdated = r.frozenUntil
@@ -658,6 +676,7 @@ func (r *ProjectileRun) ApplyGravity(
 	r.motionUpdated = now
 	r.motionRemaining = remainingDistance
 	r.isGravityDeflected = true
+	r.afflictionMotion = nil
 	// Retain the integrated velocity in both simulations. Keeping the old
 	// speed here discarded acceleration towards/away from the gravity source.
 	r.speed = velocityLength / r.effectiveSpeedScaleLocked()
@@ -871,12 +890,18 @@ func (o *poisonCloudOutbox) Stop(
 func (o *poisonCloudOutbox) Launch(
 	ctx context.Context, meta sim.EventMeta, intent sim.ProjectileLaunchIntent,
 ) error {
+	if o.affliction != nil {
+		return o.launchAffliction(ctx, meta, intent)
+	}
 	return o.Encode(ctx, meta, intent)
 }
 
 func (o *poisonCloudOutbox) Move(
 	ctx context.Context, meta sim.EventMeta, intent sim.ProjectileMotionIntent,
 ) error {
+	if o.affliction != nil {
+		return o.moveAffliction(ctx, meta, intent)
+	}
 	return o.Encode(ctx, meta, intent)
 }
 

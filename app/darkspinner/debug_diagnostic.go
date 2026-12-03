@@ -27,20 +27,21 @@ type debugDiagnosticRequest struct {
 // Explicit local diagnostic DTOs; never marshal credentials, process owners or
 // persisted user aggregates. Samples are sequential and are not an atomic dump.
 type debugDiagnostic struct {
-	Schema       int                    `json:"schema"`
-	Label        string                 `json:"label"`
-	IsComplete   bool                   `json:"is_complete"`
-	IsAtomic     bool                   `json:"is_atomic"`
-	StartedAt    time.Time              `json:"started_at"`
-	FinishedAt   time.Time              `json:"finished_at"`
-	ManifestPath string                 `json:"manifest_path"`
-	Client       debugOwnedClientDTO    `json:"client"`
-	Profile      *debugProfileState     `json:"profile"`
-	World        *debugWorldState       `json:"world"`
-	Window       any                    `json:"window"`
-	Screenshot   *debugScreenshot       `json:"screenshot"`
-	Traces       []debugDiagnosticTrace `json:"traces"`
-	Failures     map[string]*debugError `json:"failures"`
+	Schema       int                      `json:"schema"`
+	Label        string                   `json:"label"`
+	IsComplete   bool                     `json:"is_complete"`
+	IsAtomic     bool                     `json:"is_atomic"`
+	StartedAt    time.Time                `json:"started_at"`
+	FinishedAt   time.Time                `json:"finished_at"`
+	ManifestPath string                   `json:"manifest_path"`
+	Client       debugOwnedClientDTO      `json:"client"`
+	Profile      *debugProfileState       `json:"profile"`
+	World        *debugWorldState         `json:"world"`
+	Window       any                      `json:"window"`
+	Screenshot   *debugScreenshot         `json:"screenshot"`
+	Traces       []debugDiagnosticTrace   `json:"traces"`
+	Snapshot     *debugDiagnosticSnapshot `json:"snapshot,omitempty"`
+	Failures     map[string]*debugError   `json:"failures"`
 }
 
 type debugDiagnosticCapture struct {
@@ -149,6 +150,17 @@ func (e *debugSupervisor) captureDebugDiagnostic(ctx context.Context, host *debu
 	trace = captureDebugDiagnosticTrace(captureContext, directory, "server-log", serverLog)
 	capture.result.Traces = append(capture.result.Traces, trace.result)
 	capture.record("serverLog", trace.err)
+	// Preserve the existing inexpensive screenshot and tails first. A raw
+	// recorder timeout must not starve them or extend the total ten-second cap.
+	if client.IsRunning && host != nil && capture.result.Profile != nil &&
+		capture.result.World != nil && capture.result.World.IsAvailable {
+		snapshotContext, snapshotCancel := context.WithTimeout(captureContext, 6*time.Second)
+		snapshot, snapshotErr := captureDebugDiagnosticSnapshot(snapshotContext, host, clientManager,
+			client, *capture.result.Profile, *capture.result.World)
+		snapshotCancel()
+		capture.result.Snapshot = &snapshot
+		capture.record("snapshot", snapshotErr)
+	}
 	current, stateErr := clientManager.State(req.ClientID)
 	capture.record("clientRecheck", stateErr)
 	if stateErr == nil && (current.InstanceID != client.InstanceID || current.ProcessID != client.ProcessID || current.ProfileName != client.ProfileName || current.IsRunning != client.IsRunning) {

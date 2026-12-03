@@ -76,18 +76,32 @@ func (m *Motion) Position() sim.Position {
 // SamplePosition follows the retained path without consuming movement that
 // command-driven encounter observers still need to process.
 func (e *Motion) SamplePosition(now time.Time) (sim.Position, error) {
+	movement, err := e.SampleMovement(now)
+	if err != nil {
+		return sim.Position{}, fmt.Errorf("positionSample: %w", err)
+	}
+	return movement.Position, nil
+}
+
+// SampleMovement includes completion of the retained path without consuming
+// command-driven trigger intervals. A blocked projection is terminal for this
+// sample, even though the retained command is left untouched.
+func (e *Motion) SampleMovement(now time.Time) (sim.LinearMovementSnapshot, error) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	movement := e.movement.Clone()
 	at := max(now.Sub(e.startedAt), movement.Snapshot().At)
 	position, isBlocked, err := e.advanceClearPathLocked(movement, at)
 	if err != nil {
-		return sim.Position{}, fmt.Errorf("motionSample: %w", err)
+		return sim.LinearMovementSnapshot{}, fmt.Errorf("motionSample: %w", err)
 	}
+	snapshot := movement.Snapshot()
+	snapshot.Position = position
 	if isBlocked {
-		return position, nil
+		snapshot.IsMoving = false
+		snapshot.Velocity = sim.Position{}
 	}
-	return position, nil
+	return snapshot, nil
 }
 
 // SetSpeed retimes a retained path without consuming the position interval

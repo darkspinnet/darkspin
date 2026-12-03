@@ -25,6 +25,21 @@ type ScenarioCaptureResult struct {
 	IsInitialAuthenticationRevalidated bool
 }
 
+// ScenarioDiagnosticDump reuses the existing owned-user recorder without
+// requiring the legacy fixture-selection journal or running a comparison.
+func (e *Server) ScenarioDiagnosticDump(ctx context.Context, userID int64) (snapshot.ScenarioDump, error) {
+	if ctx == nil || userID <= 0 || e == nil || e.snapshot == nil {
+		return snapshot.ScenarioDump{}, errors.New("diagnostic dump requires context, owned user and snapshot service")
+	}
+	dump, err := e.snapshot.DumpScenario(ctx, snapshot.ScenarioDumpRequest{
+		UserID: userID, Boundary: string(scenario.FixtureComparison),
+	})
+	if err != nil {
+		return dump, fmt.Errorf("diagnosticDump: %w", err)
+	}
+	return dump, nil
+}
+
 func (e *Server) ScenarioConfigureCapture(ctx context.Context, req snapshot.ScenarioRecorderRequest) error {
 	if e == nil || e.snapshot == nil {
 		return errors.New("scenario snapshot service unavailable")

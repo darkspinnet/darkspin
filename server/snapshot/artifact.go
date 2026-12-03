@@ -513,6 +513,9 @@ func (e *Service) writeSnapshotArchive(
 	}
 	archive := zip.NewWriter(destination)
 	for index, entry := range entries {
+		if entry.Name() == "client-memory.jsonl.ready" {
+			continue
+		}
 		err = addSnapshotArchiveFile(
 			archive, bundleDirectory, bundleName, entry,
 		)
@@ -598,6 +601,13 @@ func (e *Service) requestClientMemory(
 	ctx context.Context, directoryName string, outputPath string,
 	bufferDuration time.Duration, mode Mode, userIDs ...int64,
 ) clientCapture {
+	return e.requestClientMemoryScoped(ctx, directoryName, outputPath, bufferDuration, mode, false, userIDs...)
+}
+
+func (e *Service) requestClientMemoryScoped(
+	ctx context.Context, directoryName string, outputPath string,
+	bufferDuration time.Duration, mode Mode, isStrict bool, userIDs ...int64,
+) clientCapture {
 	if e.controlBroker == nil || mode == ModeOff {
 		return clientCapture{Status: "unavailable"}
 	}
@@ -612,25 +622,29 @@ func (e *Service) requestClientMemory(
 	if len(userIDs) == 1 {
 		userID = userIDs[0]
 	}
-	if !e.controlBroker.publishCapture(control, userID) {
+	if !e.controlBroker.publishCaptureScoped(control, userID, isStrict) {
 		return clientCapture{Status: "unavailable", RequestedAt: requestedAt}
 	}
-	// Fang flushes and closes a temporary file before atomically publishing
-	// this path. Large captures can take longer than 750 ms to publish even
-	// when their frame-thread keyframe completed promptly. File-size stability
-	// neither proves a boundary nor needs to delay an atomically published file.
+	// Fang acknowledges only after flushing, closing and completing the final
+	// rename. Destination-path visibility alone can race the rename operation.
+	// The acknowledgement never substitutes for the exact boundary validation.
 	waitContext, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		fi, statErr := os.Stat(outputPath)
+		ready, statErr := os.Lstat(outputPath + ".ready")
 		if statErr == nil {
-			if fi.Mode().IsRegular() && fi.Size() > 0 {
-				return clientCapture{
-					IsCaptured: true, RequestedAt: requestedAt,
-					RespondedAt: time.Now().UTC(),
-				}
+			if !ready.Mode().IsRegular() || ready.Size() != 0 {
+				return clientCapture{Status: "response_failed", RequestedAt: requestedAt}
+			}
+			fi, evidenceErr := os.Lstat(outputPath)
+			if evidenceErr != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 {
+				return clientCapture{Status: "response_failed", RequestedAt: requestedAt}
+			}
+			return clientCapture{
+				IsCaptured: true, RequestedAt: requestedAt,
+				RespondedAt: time.Now().UTC(),
 			}
 		}
 		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {

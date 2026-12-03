@@ -309,6 +309,7 @@ type controlledHeroState struct {
 	playerPosition                raknet.Vector3
 	playerMovementGoal            raknet.Vector3
 	playerMotion                  *zoneaction.Motion
+	companionOwnerFollow          *campaignCompanionOwnerFollow
 	followTargetUserID            uint64
 	followUpdatedAt               time.Time
 	playerAI                      playerAIState

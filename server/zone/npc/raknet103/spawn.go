@@ -57,7 +57,8 @@ func SpawnSnapshot(snapshot zonenpc.Snapshot, now time.Time, sourceTime uint64) 
 			reflection.LastAnimationPlayMilliseconds = &animationTime
 		}
 	}
-	packets, err := spawnWithAnimation(snapshot.FacingSpawnPlan(), false, reflection)
+	packets, err := spawnWithAnimation(snapshot.FacingSpawnPlan(), false,
+		!snapshot.IsDefeated && snapshot.HitPoint > 0, reflection)
 	if err != nil {
 		return nil, fmt.Errorf("snapshotSpawn: %w", err)
 	}
@@ -102,14 +103,14 @@ func SpawnSnapshot(snapshot zonenpc.Snapshot, now time.Time, sourceTime uint64) 
 }
 
 func spawn(plan zonenpc.SpawnPlan, isRemnant bool) ([][]byte, error) {
-	packets, err := spawnWithAnimation(plan, isRemnant, raknet.ObjectReflection{})
+	packets, err := spawnWithAnimation(plan, isRemnant, !isRemnant, raknet.ObjectReflection{})
 	if err != nil {
 		return nil, fmt.Errorf("spawnAnimation: %w", err)
 	}
 	return packets, nil
 }
 
-func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant bool, reflection raknet.ObjectReflection) ([][]byte, error) {
+func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant, isLiving bool, reflection raknet.ObjectReflection) ([][]byte, error) {
 	if !isRemnant {
 		plan = zonenpc.WithPendingIntroduction(plan)
 	}
@@ -354,6 +355,20 @@ func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant bool, reflection rakne
 			return nil, fmt.Errorf("spawnMarshal[%d]: %w", index, err)
 		}
 		packets = append(packets, packet)
+	}
+	if isLiving && !isRemnant && !plan.IsFixture && plan.SpawnHitPoint() > 0 {
+		// Build-103 ordinary births retain flag 1 with zero goals before their
+		// first server action and move despite the stationary server actor.
+		// Initialize native locomotion in the birth batch; the normal action
+		// or follow producer owns every subsequent movement instruction.
+		// The birth publication above owns position and introduction visibility.
+		stopPacket, err := raknet.MarshalApplication(raknet.ObjectPlayerMoveMessage{
+			ObjectID: plan.ObjectID, GoalFlags: 0x20, GoalPosition: vector(plan.Position),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("spawnStop: %w", err)
+		}
+		packets = append(packets, stopPacket)
 	}
 	return packets, nil
 }
