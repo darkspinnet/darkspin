@@ -88,7 +88,11 @@ func (e *corruptorDeathRun) killLocked(target zonenpc.Snapshot, now time.Time) (
 		kill.sessionKey = ""
 	}
 	if recordErr != nil {
-		return kill, fmt.Errorf("deathTargetRecord: %w", recordErr)
+		// The kill and its queued packets are accepted independently of the
+		// retriable quest callback. Continue corpse scheduling and transitions.
+		if e.runtime.logger != nil {
+			e.runtime.logger.Printf("Corruptor target death objective deferred object=%d: %v", target.Plan.ObjectID, recordErr)
+		}
 	}
 	return kill, nil
 }

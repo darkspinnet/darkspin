@@ -2,6 +2,7 @@
 
 ### 2026-12-03
 
+- #236 Keep fixture, Drainer and Corruptor death publication and cleanup running when a retriable quest callback fails, extending the protection beyond ordinary attacks.
 - #236 Support the build-103 quest console-log callback and keep committed enemy death packets publishing when a quest callback fails, preventing dead enemies from remaining visible with stale health.
 - Make Laser Tanks and other cone attackers pursue moving heroes using current path positions, and check persistent laser hits against those positions instead of stale command-start poses.
 - Keep gameplay polling outside the peer outbound lock so world scans cannot block combat acknowledgements and retire an otherwise live connection.

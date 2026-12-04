@@ -53,7 +53,12 @@ func (e campaignFixtureBlastStep) recordOwnedDeath(deaths []zonenpc.DeathEvent) 
 	}
 	err := world.RecordNPCDeathObjectives(world.Context(), deaths)
 	if err != nil {
-		return fmt.Errorf("fixtureDeathObjectives: %w", err)
+		// State is already committed and the quest callback remains journaled.
+		// Preserve the explosion owner's death bytes and corpse scheduling.
+		if e.runtime.logger != nil {
+			e.runtime.logger.Printf("Fixture death objective deferred game=%d source=%d deaths=%d: %v",
+				member.binding.GameID, e.source.Plan.ObjectID, len(deaths), err)
+		}
 	}
 	return nil
 }
