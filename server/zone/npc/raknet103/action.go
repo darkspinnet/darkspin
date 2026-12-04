@@ -238,7 +238,13 @@ func pursuit(plan zonenpc.FirstActionPlan) ([][]byte, error) {
 	// Native A149C0 installs the target center and a separate stopping distance.
 	// Shortening the goal here applies that distance twice in client movement.
 	// Let 0x91 build its own path; 0x95 would overwrite its corridor waypoint.
+	// Reflected field 5 initializes full goal +352 before the partial +340
+	// publication. Remote 103 locomotion subtracts their gap from the stop.
 	return marshalMessages([]raknet.ApplicationMessage{
+		raknet.LocomotionUpdateContractMessage{
+			ObjectID:   plan.ObjectID,
+			Locomotion: raknet.LocomotionReflection{GoalPosition: &target},
+		},
 		raknet.ObjectPlayerMoveMessage{
 			ObjectID: plan.ObjectID, GoalFlags: 0x41, GoalPosition: target,
 			Facing:              direction(source, target),
@@ -421,6 +427,10 @@ func pursuitRedirect(
 		}, "projectilePursuitRedirect")
 	}
 	return marshalMessages([]raknet.ApplicationMessage{
+		raknet.LocomotionUpdateContractMessage{
+			ObjectID:   objectID,
+			Locomotion: raknet.LocomotionReflection{GoalPosition: &target},
+		},
 		raknet.ObjectPlayerMoveMessage{
 			ObjectID: objectID, GoalFlags: 0x41, GoalPosition: target,
 			Facing:              direction(source, target),

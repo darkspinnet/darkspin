@@ -2,6 +2,7 @@
 
 ### 2026-12-03
 
+- #190 Initialize NPC pursuit goals fully so Grappling Pulsar and other target-following NPCs retain their intended native stopping distance instead of reducing it to zero.
 - Defer passive-aura visuals when native attachment slots are full instead of letting their allocation failure disconnect the gameplay peer and freeze combat, companions, hero switching and teleporters.
 - #190 Reconcile the native mover when fear ends so Stealther melee no longer damages a hero left beyond its visible reach; use current hero positions when melee and idle recovery choose attack or pursuit.
 - Reconcile NPC movement stops through build-103 physics updates instead of teleport commands, preserving the final stop and facing.
