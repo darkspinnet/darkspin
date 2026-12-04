@@ -2,6 +2,10 @@
 
 ### 2026-12-03
 
+- Defer passive-aura visuals when native attachment slots are full instead of letting their allocation failure disconnect the gameplay peer and freeze combat, companions, hero switching and teleporters.
+- #190 Reconcile the native mover when fear ends so Stealther melee no longer damages a hero left beyond its visible reach; use current hero positions when melee and idle recovery choose attack or pursuit.
+- Reconcile NPC movement stops through build-103 physics updates instead of teleport commands, preserving the final stop and facing.
+- Reset Plasma Wall segment scale through object reflection instead of sending an unintended linear velocity.
 - #236 Keep fixture, Drainer and Corruptor death publication and cleanup running when a retriable quest callback fails, extending the protection beyond ordinary attacks.
 - #236 Support the build-103 quest console-log callback and keep committed enemy death packets publishing when a quest callback fails, preventing dead enemies from remaining visible with stale health.
 - Make Laser Tanks and other cone attackers pursue moving heroes using current path positions, and check persistent laser hits against those positions instead of stale command-start poses.

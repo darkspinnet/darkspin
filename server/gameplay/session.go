@@ -172,6 +172,7 @@ type zoneEffectPresentation struct {
 	heroHitPoisons                      map[heroHitPoisonKey]*heroHitPoisonRun
 	heroTimeRavagerSlows                map[uint32]*heroTimeRavagerSlowRun
 	passiveFieldEffects                 map[passiveFieldKey]*channelEffects
+	isPassiveFieldCapacityBlocked       bool
 	heroEnergyVulnerabilities           map[uint32]*heroEnergyVulnerabilityRun
 	heroHealingReductions               map[heroHealingReductionKey]*heroHealingReductionRun
 	heroTaunts                          map[uint32]*heroTauntRun
@@ -355,6 +356,7 @@ type controlledHeroState struct {
 	heroKnockbackLanding          heroKnockbackLanding
 	enemyFearExpiresAt            time.Time
 	enemyFearTargetObjectID       uint32
+	enemyFearMovementPose         heroFearMovementPose
 	graviticSlowObjectID          uint32
 	sinkholeWind                  sinkholeWind
 	sinkholeMovementBuff          float32
@@ -1594,6 +1596,10 @@ func (e *gameplayPeerSession) startEnemyFearMovement(
 	if err != nil {
 		return fmt.Errorf("fearPose: %w", err)
 	}
+	err = e.retainHeroFearMovementPose()
+	if err != nil {
+		return fmt.Errorf("fearPoseOwner: %w", err)
+	}
 	return nil
 }
 
@@ -1741,6 +1747,7 @@ func (s *gameplayPeerSession) clearEnemyHeroStatuses() {
 	s.enemyRootTargetObjectID = 0
 	s.enemyFearExpiresAt = time.Time{}
 	s.enemyFearTargetObjectID = 0
+	s.enemyFearMovementPose = heroFearMovementPose{}
 }
 
 // resetRetainedTransportState removes transient admission and presentation
@@ -1798,6 +1805,7 @@ func (s *gameplayPeerSession) resetRetainedTransportState() {
 	s.enemyRootTargetObjectID = 0
 	s.enemyFearExpiresAt = time.Time{}
 	s.enemyFearTargetObjectID = 0
+	s.enemyFearMovementPose = heroFearMovementPose{}
 	s.isHeroSelectionScheduled = false
 	s.resetTCShieldTransport()
 	s.lightspeedPassiveEpoch = 0
@@ -4119,6 +4127,7 @@ func (s *gameplayPeerSession) deployZoneCharacter(
 	}
 	s.deployedCreatureIndex = index
 	s.deployedObjectID = objectID
+	s.enemyFearMovementPose = heroFearMovementPose{}
 	s.resetTeleporterSample()
 	s.resetPickupContacts()
 	s.basicSequenceSession().ReleaseHeld()

@@ -1,6 +1,7 @@
 package gameplay
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/darkspinnet/darkspin/server/game"
@@ -71,12 +72,25 @@ func (e gameplayPendingRuntime) pollPassiveFieldsLocked(sessionKey string, membe
 			delete(member.passiveFieldEffects, key)
 		}
 	}
+	isCapacityBlocked := false
 	for key := range targets {
 		if member.passiveFieldEffects[key] != nil {
 			continue
 		}
 		effects, err := e.registry.allocateChannelEffectsLocked(member.zone, e.damage.effectPool, []uint32{key.objectID})
 		if err != nil {
+			if errors.Is(err, errChannelAttachmentCapacity) {
+				// A full native attachment array only defers this visual. Let
+				// polling reach the delivery drain so retired leases can commit
+				// their removals and free slots before the next attempt.
+				isCapacityBlocked = true
+				if !member.isPassiveFieldCapacityBlocked && e.logger != nil {
+					e.logger.Printf("Passive aura visual deferred game=%d user=%d object=%d asset=%#x slots=%d: %v",
+						member.binding.GameID, member.binding.UserID, key.objectID, key.assetID, attachedEffectSlotCount, err)
+				}
+				member.isPassiveFieldCapacityBlocked = true
+				continue
+			}
 			return fmt.Errorf("fieldAllocate: %w", err)
 		}
 		attachment := effects.Slots()[0]
@@ -101,6 +115,7 @@ func (e gameplayPendingRuntime) pollPassiveFieldsLocked(sessionKey string, membe
 			return fmt.Errorf("fieldPublish: %w", err)
 		}
 	}
+	member.isPassiveFieldCapacityBlocked = isCapacityBlocked
 	return nil
 }
 
@@ -108,6 +123,7 @@ func (e *gameplayPeerSession) retirePassiveFields() {
 	if e == nil {
 		return
 	}
+	e.isPassiveFieldCapacityBlocked = false
 	for key, effects := range e.passiveFieldEffects {
 		effects.Retire()
 		delete(e.passiveFieldEffects, key)

@@ -42,6 +42,7 @@ type ScenarioControlState struct {
 	IsPublished          bool
 	IsSelfDeathCompleted bool
 	Position             game.Vec3
+	Facing               game.Vec3
 	HitPoint             float32
 	DefaultAbility       string
 	SupportedAbilities   []string
@@ -193,7 +194,7 @@ func scenarioControlState(actor Snapshot) ScenarioControlState {
 		IsDefeated: actor.IsDefeated, IsPublished: actor.IsPublished,
 		IsSelfDeathCompleted: control.selfDeathGeneration != 0 &&
 			control.selfDeathGeneration == actor.ActionGeneration,
-		Position: actor.Plan.Position, HitPoint: actor.HitPoint,
+		Position: actor.Plan.Position, Facing: actor.Facing, HitPoint: actor.HitPoint,
 		LastCommand: control.lastCommand, LastCommandAt: control.lastCommandAt, NextActionAt: control.nextActionAt,
 		SupportedAbilities: []string{}}
 	if isKnown && !actor.Plan.IsFixture {

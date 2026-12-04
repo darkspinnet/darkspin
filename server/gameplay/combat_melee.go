@@ -279,6 +279,17 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 	target, isTargetFound := peerSession.campaignNPCTarget(
 		generation, enemy.TargetObjectID,
 	)
+	if isTargetFound {
+		// A moving hero retains its command-start pose in the world snapshot.
+		// Decide attack versus pursuit from its current accepted motion, just
+		// as the eventual melee hit already samples the target's current pose.
+		sampledTarget, sampleErr := r.registry.sampleNPCTargetLocked(peerSession.zone, target, r.now())
+		if sampleErr != nil {
+			r.registry.mutex.RUnlock()
+			return nil, fmt.Errorf("meleeTargetSample: %w", sampleErr)
+		}
+		target = sampledTarget
+	}
 	profile, isProfileFound := campaignNPCActionProfile(
 		enemy.Plan, target.Position, target.ActorFootprintRadius,
 	)

@@ -334,7 +334,7 @@ func (e *campaignNPCBehaviorRun) finishLocked(member *gameplayPeerSession) ([][]
 		}
 	}
 	if isStopAllowed && e.isMoving {
-		stopPackets, err := npcraknet.MovementStop(e.run.ObjectID, source.Plan.Position)
+		stopPackets, err := npcraknet.StopAtPose(e.run.ObjectID, source.Plan.Position, source.Facing)
 		if err != nil {
 			return nil, fmt.Errorf("behaviorStop: %w", err)
 		}

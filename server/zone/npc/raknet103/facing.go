@@ -10,10 +10,10 @@ import (
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
-// StopAtPose reconciles a failed path with the last accepted server pose before
+// StopAtPose reconciles a movement stop with the last accepted server pose before
 // clearing the client's movement goal. A goal-only stop does not undo drift.
 func StopAtPose(objectID uint32, position game.Vec3, facing game.Vec3) ([][]byte, error) {
-	posePacket, err := RestorePose(objectID, position, facing)
+	posePacket, err := reconcileStoppedPose(objectID, position, facing)
 	if err != nil {
 		return nil, fmt.Errorf("stopPose: %w", err)
 	}
@@ -27,7 +27,7 @@ func StopAtPose(objectID uint32, position game.Vec3, facing game.Vec3) ([][]byte
 // MovementPause clears an active pursuit without changing visibility or the
 // status animation. Preserve stealth and hidden presentation during a hold.
 func MovementPause(objectID uint32, position game.Vec3, facing game.Vec3) ([][]byte, error) {
-	posePacket, err := RestorePose(objectID, position, facing)
+	posePacket, err := reconcileStoppedPose(objectID, position, facing)
 	if err != nil {
 		return nil, fmt.Errorf("pausePose: %w", err)
 	}
@@ -38,6 +38,28 @@ func MovementPause(objectID uint32, position game.Vec3, facing game.Vec3) ([][]b
 		return nil, fmt.Errorf("pauseStop: %w", err)
 	}
 	return [][]byte{posePacket, stopPacket}, nil
+}
+
+// reconcileStoppedPose seeds the physical mover through native 103's
+// ForceClientUpdate callback. Ordinary position reflection is overwritten by
+// the mover; a teleport additionally resets command state. These callers own
+// the following stop command, so the accepted stopped velocity is zero.
+func reconcileStoppedPose(objectID uint32, position game.Vec3, facing game.Vec3) ([]byte, error) {
+	if objectID == 0 || !isFiniteVec3(position) || !isFiniteVec3(facing) || facing.Length() <= 0 {
+		return nil, errors.New("invalid stopped npc pose")
+	}
+	rotation := raknet.Vector3{
+		X: float32(math.Atan2(float64(facing.Z), math.Hypot(float64(facing.X), float64(facing.Y)))),
+		Z: float32(math.Atan2(-float64(facing.X), float64(facing.Y))),
+	}
+	packet, err := raknet.MarshalApplication(raknet.ForcePhysicsUpdateMessage{
+		ObjectID: objectID, Position: vector(position), Rotation: rotation,
+		LinearVelocity: raknet.Vector3{},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("stoppedPose: %w", err)
+	}
+	return packet, nil
 }
 
 // RestorePose relocates the rendered root, unlike a locomotion goal update.

@@ -83,14 +83,15 @@ func (e *plasmaWallSegment) createPackets() ([][]byte, error) {
 		return nil, fmt.Errorf("wallSpawn: %w", err)
 	}
 	// Chunk720 captures the creation scale for its box, then resets the
-	// runtime object scale to one. Preserve both sides of that transition.
-	transform, err := raknet.MarshalApplication(raknet.ForcePhysicsUpdateMessage{
-		ObjectID: e.objectID, Position: raknet.Vector3{X: center.X, Y: center.Y, Z: center.Z},
-		Rotation: rotation, Scale: raknet.Vector3{X: 1, Y: 1, Z: 1}})
+	// runtime object scale to one through cObject's scalar scale reflection.
+	// ForcePhysicsUpdate's final vector would impart linear velocity instead.
+	runtimeScale := float32(1)
+	scale, err := raknet.MarshalApplication(raknet.ObjectUpdateContractMessage{
+		ObjectID: e.objectID, Object: raknet.ObjectReflection{Scale: &runtimeScale}})
 	if err != nil {
 		return nil, fmt.Errorf("wallScale: %w", err)
 	}
-	return [][]byte{create, transform}, nil
+	return [][]byte{create, scale}, nil
 }
 
 func (e *plasmaWallSegment) schedule(delay time.Duration) error {

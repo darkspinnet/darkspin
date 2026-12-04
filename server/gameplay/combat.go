@@ -5550,6 +5550,18 @@ func (e campaignNPCFirstActionStep) produce() ([][]byte, error) {
 	target, isTargetFound := latest.campaignNPCTarget(
 		e.generation, npc.TargetObjectID,
 	)
+	if isTargetFound {
+		// Recovery can reserve a new first action while a hero's retained
+		// command is still advancing. Do not repeatedly admit the old start
+		// pose as in range before the current melee producer rejects it.
+		sampledTarget, sampleErr := e.runtime.registry.sampleNPCTargetLocked(latest.zone, target, e.runtime.now())
+		if sampleErr != nil {
+			e.runtime.registry.mutex.RUnlock()
+			e.releaseAction(latest)
+			return nil, fmt.Errorf("firstTargetSample: %w", sampleErr)
+		}
+		target = sampledTarget
+	}
 	graspingDeadSpeed := graspingDeadMovementSpeed(
 		latest, npc.Plan.Position, 1,
 	)
