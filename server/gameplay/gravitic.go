@@ -116,7 +116,8 @@ func (e gameplayPendingRuntime) updateGraviticContactLocked(
 		}
 	}
 	previousObjectID := member.graviticSlowObjectID
-	if previousObjectID == nextObjectID && member.isGraviticSpeedPresented {
+	if previousObjectID == nextObjectID && member.isGraviticSpeedPresented &&
+		(nextObjectID == 0 || member.isGraviticEffectAttached) {
 		return packets, nil
 	}
 	presentationPackets, err := e.updateGraviticPresentationLocked(member, nextObjectID)
@@ -189,25 +190,28 @@ func (e gameplayPendingRuntime) updateGraviticPresentationLocked(
 				return nil, fmt.Errorf("graviticHeroAllocate: %w", err)
 			}
 			member.graviticModifierID = instanceID
+			messages = append(messages, raknet.ModifierCreatedMessage{
+				TargetID: nextObjectID, ModifierGUID: util.HashID("ZelemSlow"),
+				InstanceID: member.graviticModifierID, StackCount: 1, StartMilliseconds: 1,
+			})
 		}
-		messages = append(messages, raknet.ModifierCreatedMessage{
-			TargetID: nextObjectID, ModifierGUID: util.HashID("ZelemSlow"),
-			InstanceID: member.graviticModifierID, StackCount: 1, StartMilliseconds: 1,
-		})
 		if !member.isGraviticEffectAttached {
 			slot, isAllocated := e.effectPool.Allocate(nextObjectID)
-			if !isAllocated {
-				return nil, fmt.Errorf("graviticEffectSlot: exhausted for %d", nextObjectID)
+			if isAllocated {
+				member.graviticEffectSlot = slot
+				member.isGraviticEffectAttached = true
 			}
-			member.graviticEffectSlot = slot
-			member.isGraviticEffectAttached = true
 		}
 		// ZelemSlow's authored statusFootEffect owns the entry and sustained
 		// snare presentation; removing the attachment stops its looping effect.
-		messages = append(messages, raknet.AttachedEffectMessage{
-			ObjectID: nextObjectID, Slot: member.graviticEffectSlot + 1,
-			Asset: util.HashID("status_snared.ServerEventDef"), IsForceAttached: true,
-		})
+		// Slot pressure may defer only the cosmetic attachment, never the
+		// modifier, authoritative slow or peer. A later poll retries it.
+		if member.isGraviticEffectAttached {
+			messages = append(messages, raknet.AttachedEffectMessage{
+				ObjectID: nextObjectID, Slot: member.graviticEffectSlot + 1,
+				Asset: util.HashID("status_snared.ServerEventDef"), IsForceAttached: true,
+			})
+		}
 	}
 	packets := make([][]byte, 0, len(messages))
 	for _, message := range messages {

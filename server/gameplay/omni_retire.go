@@ -146,6 +146,9 @@ func (e *gameplaySessionRegistry) retireOmniShieldRunLocked(member *gameplayPeer
 	}
 	removal := &omniShieldRemoval{world: run.world, run: run, packets: packets}
 	for _, actor := range run.world.Snapshot().Members {
+		if actor.IsServerBot {
+			continue
+		}
 		removal.deliveries = append(removal.deliveries, &omniShieldDelivery{userID: actor.UserID, generation: actor.PeerGeneration})
 	}
 	if member != nil {
@@ -196,7 +199,7 @@ func (e *gameplaySessionRegistry) commitOmniShieldRemovalsLocked() {
 				continue
 			}
 			for _, member := range removal.world.Snapshot().Members {
-				if member.UserID == delivery.userID && member.PeerGeneration == delivery.generation {
+				if !member.IsServerBot && member.UserID == delivery.userID && member.PeerGeneration == delivery.generation {
 					isPending = true
 					break
 				}

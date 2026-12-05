@@ -1934,9 +1934,11 @@ func profileAbilityCoefficient(properties []sporenet.AbilityProperty, sourceTabl
 }
 
 func profilePrimaryAttribute(template *sporenet.TemplateCreature, stats []sporenet.Stat) (float64, bool) {
+	// Build 103 A04220 reads the PlayerClass primary-attribute selector at
+	// +0x4c. All playable classes select STR/Sentinel, DEX/Ravager, MIND/Tempest.
 	statName := map[sporenet.CreatureClass]string{
-		sporenet.CreatureRavager:  "STR",
-		sporenet.CreatureSentinel: "DEX",
+		sporenet.CreatureRavager:  "DEX",
+		sporenet.CreatureSentinel: "STR",
 		sporenet.CreatureTempest:  "MIND",
 	}[template.Class]
 	if statName == "" {
