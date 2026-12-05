@@ -309,12 +309,14 @@ func (r gameplayActionRuntime) handleCommand(
 		if peerSession.campaignTunnelTransfer != nil {
 			if command.Common.Type == raknet.ActionMovement ||
 				command.Common.Type == raknet.ActionStopMovement {
-				// The tunnel transfer stopped the mover and owns its placement
-				// until relocation. Correcting every held poll replays teleports
-				// during the native PlayerEnteredTunnel fade.
+				// The transfer owns the stopped mover until its presentation
+				// finishes. Replaying corrections interrupts the portal animation
+				// or the tunnel's PlayerEnteredTunnel fade.
 				return nil, nil
 			}
-			return r.reject(packet, command, r.now().Sub(startedAt), errors.New("tunnel traversal in progress"))
+			if peerSession.campaignTunnelTransfer.route.IsTunnel {
+				return r.reject(packet, command, r.now().Sub(startedAt), errors.New("tunnel traversal in progress"))
+			}
 		}
 		inputLockRemaining := peerSession.heroInputLockRemaining(r.now())
 		if inputLockRemaining > 0 &&

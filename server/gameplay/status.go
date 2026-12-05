@@ -1714,12 +1714,19 @@ func (s *gameplayPeerSession) applyDeveloperResetCommand(
 	s.campaignScheduleSession().StopAll()
 	packets := make([][]byte, 0)
 	if s.campaignTunnelTransfer != nil {
-		exitPacket, exitErr := s.campaignTunnelEvent("PlayerExitedTunnel")
-		if exitErr != nil {
-			return nil, fmt.Errorf("resetTunnelExit: %w", exitErr)
+		if s.campaignTunnelTransfer.route.IsTunnel {
+			exitPacket, exitErr := s.campaignTunnelEvent("PlayerExitedTunnel")
+			if exitErr != nil {
+				return nil, fmt.Errorf("resetTunnelExit: %w", exitErr)
+			}
+			packets = append(packets, exitPacket)
 		}
-		packets = append(packets, exitPacket)
 		s.campaignTunnelTransfer = nil
+		controlPackets, controlErr := s.refreshEnemyImmobilizedAttributes(now)
+		if controlErr != nil {
+			return nil, fmt.Errorf("resetPortalControl: %w", controlErr)
+		}
+		packets = append(packets, controlPackets...)
 	}
 	summonPackets, summonErr := s.stopHeroSummons()
 	if summonErr == nil {

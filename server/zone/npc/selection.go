@@ -35,42 +35,52 @@ func (e *Session) SelectedSnapshots(selection SnapshotSelection) []Snapshot {
 	e.refreshAttributeMirrorsLocked()
 	var snapshots []Snapshot
 	for _, objectID := range e.objectIDs {
-		npc := e.npcs[objectID]
-		if !matchesSnapshotSelection(&npc, selection) {
+		if !e.matchesSnapshotSelection(objectID, selection) {
 			continue
 		}
-		snapshots = append(snapshots, npc)
+		snapshots = append(snapshots, e.npcs[objectID])
 	}
 	return snapshots
 }
 
-func matchesSnapshotSelection(npc *Snapshot, selection SnapshotSelection) bool {
+// Read scalar map fields before copying a Snapshot. In particular, fixture
+// polls reject ordinary actors without copying their combat state or profiles.
+// The caller holds e.mu throughout selection and the detached result copy.
+func (e *Session) matchesSnapshotSelection(objectID uint32, selection SnapshotSelection) bool {
 	switch selection {
 	case SelectFireVent:
-		return game.SceneryHazardAbility(npc.Plan.NounName) == "VentFlameCone"
+		return game.SceneryHazardAbility(e.npcs[objectID].Plan.NounName) == "VentFlameCone"
 	case SelectCryosGeyser:
-		return game.CryosGeyserHook(npc.Plan.NounName, npc.Plan.NPCProfile) != ""
+		return game.CryosGeyserHook(e.npcs[objectID].Plan.NounName, e.npcs[objectID].Plan.NPCProfile) != ""
 	case SelectCryosMalfunction:
-		return IsCryosMalfunction(npc.Plan)
+		return isCryosMalfunction(e.npcs[objectID].Plan.NounName, e.npcs[objectID].Plan.IsFixture)
 	case SelectCryosFungus:
-		return IsCryosFungus(npc.Plan)
+		return isCryosFungus(e.npcs[objectID].Plan.NounName, e.npcs[objectID].Plan.IsFixture)
 	case SelectWarpTotem:
-		return IsWarpTotem(npc.Plan)
+		return isWarpTotem(e.npcs[objectID].Plan.NounName, e.npcs[objectID].Plan.IsFixture)
 	case SelectTripMine:
-		return npc.Plan.IsFixture && strings.EqualFold(npc.Plan.NounName, "DEST_prefab_tnx_object_tripmine.Noun")
+		return e.npcs[objectID].Plan.IsFixture && strings.EqualFold(e.npcs[objectID].Plan.NounName, "DEST_prefab_tnx_object_tripmine.Noun")
 	case SelectSilenceField:
-		return npc.Plan.IsFixture && strings.EqualFold(npc.Plan.NounName, "DEST_prefab_tnx_object_silenceField.Noun")
+		return e.npcs[objectID].Plan.IsFixture && strings.EqualFold(e.npcs[objectID].Plan.NounName, "DEST_prefab_tnx_object_silenceField.Noun")
 	case SelectIdleAction:
-		return !npc.IsDefeated && npc.IsScenarioAIEnabled() && !npc.Plan.IsFixture &&
-			npc.TargetObjectID != 0 && !npc.IsActionStarted && !IsAgentHealingChild(npc.Plan) &&
+		if e.npcs[objectID].IsDefeated || e.npcs[objectID].Plan.IsFixture ||
+			e.npcs[objectID].TargetObjectID == 0 || e.npcs[objectID].IsActionStarted {
+			return false
+		}
+		npc := e.npcs[objectID]
+		return npc.IsScenarioAIEnabled() && !IsAgentHealingChild(npc.Plan) &&
 			!IsArcturusTurret(npc.Plan) &&
 			!time.Now().Before(npc.actionRetryAt)
 	case SelectScenarioFixture:
-		return npc.Plan.IsFixture && npc.IsScenarioControlled()
+		if !e.npcs[objectID].Plan.IsFixture {
+			return false
+		}
+		npc := e.npcs[objectID]
+		return npc.IsScenarioControlled()
 	case SelectNativeSilence:
-		return !npc.IsDefeated && !npc.IsBirthPending && NativePassiveAura(npc.Plan) == "CitadelSpecialTwo_SilenceAura"
+		return !e.npcs[objectID].IsDefeated && !e.npcs[objectID].IsBirthPending && NativePassiveAura(e.npcs[objectID].Plan) == "CitadelSpecialTwo_SilenceAura"
 	case SelectPlayerAligned:
-		return !npc.IsDefeated && !npc.IsBirthPending && npc.Faction == FactionPlayerAligned
+		return !e.npcs[objectID].IsDefeated && !e.npcs[objectID].IsBirthPending && e.npcs[objectID].Faction == FactionPlayerAligned
 	default:
 		return false
 	}
@@ -102,15 +112,14 @@ func (e *Session) LiveActorSnapshots() []ActorSnapshot {
 	e.refreshAttributeMirrorsLocked()
 	actors := make([]ActorSnapshot, 0, len(e.objectIDs))
 	for _, objectID := range e.objectIDs {
-		npc := e.npcs[objectID]
-		if npc.IsDefeated || npc.IsBirthPending {
+		if e.npcs[objectID].IsDefeated || e.npcs[objectID].IsBirthPending {
 			continue
 		}
 		actors = append(actors, ActorSnapshot{
-			ObjectID: objectID, Position: npc.Plan.Position, FootprintRadius: npc.Plan.NPCProfile.FootprintRadius,
-			HitPoint: npc.HitPoint, Faction: npc.Faction, TargetObjectID: npc.TargetObjectID,
-			IsPublished: npc.IsPublished, IsFixture: npc.Plan.IsFixture,
-			IsInvisibleToSecurityTeleporter: npc.IsInvisibleToSecurityTeleporter,
+			ObjectID: objectID, Position: e.npcs[objectID].Plan.Position, FootprintRadius: e.npcs[objectID].Plan.NPCProfile.FootprintRadius,
+			HitPoint: e.npcs[objectID].HitPoint, Faction: e.npcs[objectID].Faction, TargetObjectID: e.npcs[objectID].TargetObjectID,
+			IsPublished: e.npcs[objectID].IsPublished, IsFixture: e.npcs[objectID].Plan.IsFixture,
+			IsInvisibleToSecurityTeleporter: e.npcs[objectID].IsInvisibleToSecurityTeleporter,
 		})
 	}
 	return actors
@@ -137,11 +146,11 @@ func (e *Session) TargetSnapshots() []TargetSnapshot {
 	e.refreshAttributeMirrorsLocked()
 	var targets []TargetSnapshot
 	for _, objectID := range e.objectIDs {
-		npc := e.npcs[objectID]
-		if !npc.IsPublished || npc.IsDefeated || npc.HitPoint <= 0 ||
-			npc.Faction != FactionNonPlayerAligned || npc.IsSpawnStealthActive || !npc.Plan.NPCProfile.IsTargetable {
+		if !e.npcs[objectID].IsPublished || e.npcs[objectID].IsDefeated || e.npcs[objectID].HitPoint <= 0 ||
+			e.npcs[objectID].Faction != FactionNonPlayerAligned || e.npcs[objectID].IsSpawnStealthActive || !e.npcs[objectID].Plan.NPCProfile.IsTargetable {
 			continue
 		}
+		npc := e.npcs[objectID]
 		targets = append(targets, TargetSnapshot{ObjectID: npc.Plan.ObjectID, Position: npc.Plan.Position,
 			Radius: npc.Plan.ActorFootprintRadius(), TargetObjectID: npc.TargetObjectID,
 			HealthRatio:    npc.HitPoint / max(float32(1), npc.Plan.NPCProfile.HitPoint),

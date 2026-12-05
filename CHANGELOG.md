@@ -2,6 +2,8 @@
 
 ### 2026-12-05
 
+- #239 Restore ordinary campaign portals' authored half-second departure and arrival animations, holding movement through the transition without granting tunnel immunity.
+- #239 Reduce unnecessary NPC combat-record copies during world polling by filtering candidates before copying snapshots, addressing a hotspot captured in delayed-gameplay reports.
 - #238 Let Dendrone corpse cleanup own deletion when a pet dies during burrowing, preventing the old recall timer from deleting it early and sending a duplicate deletion later.
 - #238 Keep placed tutorial health and power capsules available until collected instead of deleting them after the dropped-orb 30-second lifetime.
 - #238 Restore Elemental Guardian's authored Fireball attack animation and facing in campaign and arena combat.

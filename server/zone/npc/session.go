@@ -2104,11 +2104,10 @@ func (s *Session) liveSnapshots(isPendingBirthIncluded bool) []Snapshot {
 	s.refreshAttributeMirrorsLocked()
 	snapshots := make([]Snapshot, 0, len(s.objectIDs))
 	for _, objectID := range s.objectIDs {
-		npc := s.npcs[objectID]
-		if npc.IsDefeated || (npc.IsBirthPending && !isPendingBirthIncluded) {
+		if s.npcs[objectID].IsDefeated || (s.npcs[objectID].IsBirthPending && !isPendingBirthIncluded) {
 			continue
 		}
-		snapshots = append(snapshots, npc)
+		snapshots = append(snapshots, s.npcs[objectID])
 	}
 	return snapshots
 }

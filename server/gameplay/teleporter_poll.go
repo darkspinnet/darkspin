@@ -17,6 +17,21 @@ func (e gameplayPendingRuntime) pollTeleporters(packet raknet.Packet) ([][]byte,
 	sessionKey := packet.Address.String()
 	e.registry.mutex.Lock()
 	peerSession, isFound := e.registry.sessions[sessionKey]
+	if isFound && peerSession.transportGeneration == packet.TransportGeneration &&
+		peerSession.isCampaignPortalTransferActive() &&
+		(peerSession.deployedObjectID != peerSession.campaignTunnelTransfer.objectID ||
+			peerSession.deployedHitPoint() <= 0 || peerSession.isZoneTerminal()) {
+		// Ordinary portals do not grant immunity. A death or replacement
+		// cancels the old entrant's animation hold instead of moving its heir.
+		peerSession.campaignTunnelTransfer = nil
+		controlPackets, controlErr := peerSession.refreshEnemyImmobilizedAttributes(e.now())
+		if controlErr != nil {
+			e.registry.mutex.Unlock()
+			return nil, fmt.Errorf("portalCancel: %w", controlErr)
+		}
+		peerSession.queueCampaignPackets(controlPackets)
+		e.registry.sessions[sessionKey] = peerSession
+	}
 	if !isFound || peerSession.transportGeneration != packet.TransportGeneration ||
 		peerSession.zone == nil || !peerSession.stage.IsDungeon() ||
 		!peerSession.dungeonSetup.IsCommitted() || peerSession.isRejoinPending ||

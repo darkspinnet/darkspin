@@ -15,8 +15,10 @@ import (
 // then emits PlayerExitedTunnel. Native 103 handles these events as one-second
 // fades (sub_4E17E0's event dispatch), independently of security-pad beam states.
 type campaignTunnelTransfer struct {
-	route   game.CampaignTeleportRoute
-	readyAt time.Time
+	route            game.CampaignTeleportRoute
+	readyAt          time.Time
+	isArrivalPending bool
+	objectID         uint32
 }
 
 func (e *gameplayPeerSession) campaignTunnelEvent(name string) ([]byte, error) {
