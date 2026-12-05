@@ -127,7 +127,7 @@ func (r campaignDamageRuntime) startArenaFireTempestPetAttack(
 		CollisionDelay: travelDuration, IsDirectHit: true, IsCollisionExternallyDriven: true,
 		Damage: damage, TargetHitPoint: plan.TargetHitPoint,
 		ActorTeam: uint8(member.binding.Team), SourceTime: sourceTime,
-		IsActivationSuppressed: true, IsCooldownSuppressed: true, IsReleaseSuppressed: true,
+		IsCooldownSuppressed: true, IsReleaseSuppressed: true,
 	})
 	if err != nil {
 		run.arenaWorld.companion.ReleaseAttack(plan.ObjectID, plan.TargetObjectID)

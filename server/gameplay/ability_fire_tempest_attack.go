@@ -178,8 +178,8 @@ func (r campaignDamageRuntime) startFireTempestPetAttack(
 			IsDirectHit: true, IsCollisionExternallyDriven: true,
 			Damage: damage, TargetHitPoint: plan.TargetHitPoint,
 			ActorTeam: 1, SourceTime: sourceTime,
-			IsActivationSuppressed: true, IsCooldownSuppressed: true,
-			IsReleaseSuppressed: true,
+			IsCooldownSuppressed: true,
+			IsReleaseSuppressed:  true,
 		},
 	)
 	if runErr != nil {

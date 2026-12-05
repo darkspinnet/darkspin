@@ -1,5 +1,13 @@
 # Changelog
 
+### 2026-12-05
+
+- #238 Let Dendrone corpse cleanup own deletion when a pet dies during burrowing, preventing the old recall timer from deleting it early and sending a duplicate deletion later.
+- #238 Keep placed tutorial health and power capsules available until collected instead of deleting them after the dropped-orb 30-second lifetime.
+- #238 Restore Elemental Guardian's authored Fireball attack animation and facing in campaign and arena combat.
+- #238 Retain the tutorial boss teleporter's Lua contact authority when committing dungeon setup, preventing failed portal entry from rejecting movement and interrupting tutorial completion.
+- #238 Align the tutorial boss teleporter's replacement anchor with its authored build-103 rotation instead of leaving it at zero rotation.
+
 ### 2026-12-04
 
 - #237 Apply catalyst primary-stat changes to Strength for Sentinels and Dexterity for Ravagers, and preserve Titan's authored per-target weapon-damage split through final damage projection.

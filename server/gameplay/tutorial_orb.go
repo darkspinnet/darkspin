@@ -78,9 +78,13 @@ func (s *gameplayPeerSession) unlockTutorialCapsules() ([][]byte, error) {
 			s.rollbackTutorialCapsules(registeredObjectIDs)
 			return nil, fmt.Errorf("tutorialCapsuleTrack[%d]: %w", index, err)
 		}
-		err = s.registerCampaignPickup(
-			zoneinteract.PickupOrb, plan.objectID, position, position,
-		)
+		// Build 103's placed capsule nouns have no lifetime. Ordinary dropped
+		// orbs expire after 30 seconds, before later tutorial areas are reached.
+		err = s.zone.Pickups().Register(zoneinteract.Pickup{
+			ObjectID: plan.objectID, Kind: zoneinteract.PickupOrb,
+			Position: plan.position, SourcePosition: plan.position,
+			IsSourcePositionKnown: true,
+		})
 		if err != nil {
 			s.zone.Orbs().Remove(plan.objectID)
 			s.rollbackTutorialCapsules(registeredObjectIDs)

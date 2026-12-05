@@ -5284,7 +5284,15 @@ func (r gameplaySetupRuntime) publishCampaign(
 		peerSession.pendingPacketBatches = currentSession.pendingPacketBatches
 		peerSession.nextPendingPacketID = currentSession.nextPendingPacketID
 		peerSession.isPendingPacketOverflow = currentSession.isPendingPacketOverflow
-		err = peerSession.syncZoneHero()
+		// Retain tutorial contact authority in the same session commit as the
+		// hero. Preparing it only in the later presentation copy loses it when
+		// opening activation reloads the authoritative session.
+		if peerSession.binding.Mode == game.ModeTutorial {
+			err = peerSession.prepareTutorialTeleporterModifier(r.program.BossTeleporter)
+		}
+		if err == nil {
+			err = peerSession.syncZoneHero()
+		}
 		if err == nil {
 			r.registry.sessions[packet.Address.String()] = peerSession
 		}
@@ -5390,12 +5398,6 @@ func (r gameplaySetupRuntime) publishCampaign(
 			return nil, false, fmt.Errorf("pingCampaignObjectiveMarshal[%d]: %w", index, marshalErr)
 		}
 		response = append(response, objectivePacket)
-	}
-	if peerSession.binding.Mode == game.ModeTutorial {
-		err = peerSession.prepareTutorialTeleporterModifier(r.program.BossTeleporter)
-		if err != nil {
-			return nil, false, fmt.Errorf("tutorialModifier: %w", err)
-		}
 	}
 	tutorialTeleporterPackets, err := peerSession.tutorialTeleporterInitialState()
 	if err != nil {
