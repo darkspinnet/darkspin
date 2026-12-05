@@ -2,6 +2,7 @@
 
 ### 2026-12-04
 
+- #237 Apply catalyst primary-stat changes to Strength for Sentinels and Dexterity for Ravagers, and preserve Titan's authored per-target weapon-damage split through final damage projection.
 - Exclude AI companions from attached-effect delivery acknowledgements so retired slots can be released, and let Gravitic Regulator slows continue when their cosmetic effect must wait for a free slot instead of disconnecting the gameplay peer.
 - #237 Correct Sentinel ability scaling from Dexterity to Strength and Ravager scaling from Strength to Dexterity, matching build-103 player classes in gameplay, healing and profile damage projections.
 

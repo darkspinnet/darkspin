@@ -745,9 +745,9 @@ func (s *gameplayPeerSession) setCrystalInventory(inventory sim.CrystalInventory
 		primaryDelta := float32(0)
 		switch creature.ClassType {
 		case "ravager":
-			primaryDelta = next[0] - previous[0]
-		case "sentinel":
 			primaryDelta = next[1] - previous[1]
+		case "sentinel":
+			primaryDelta = next[0] - previous[0]
 		case "tempest":
 			primaryDelta = next[2] - previous[2]
 		}
