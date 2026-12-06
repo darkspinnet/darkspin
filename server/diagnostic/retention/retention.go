@@ -11,9 +11,13 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/darkspinnet/darkspin/server/diagnostic/zippart"
 )
 
-const retentionAge = 7 * 24 * time.Hour
+// ArtifactAge is the retention window for diagnostics dated by modification
+// time. Daily logs instead retain the current UTC date and six preceding dates.
+const ArtifactAge = 7 * 24 * time.Hour
 
 type sweep struct {
 	cutoff         time.Time
@@ -58,7 +62,7 @@ func sweepTrees(ctx context.Context, runtimePath string, protectedPaths []string
 	now := time.Now().UTC()
 	today := now.Truncate(24 * time.Hour)
 	e := sweep{
-		cutoff:         now.Add(-retentionAge),
+		cutoff:         now.Add(-ArtifactAge),
 		today:          today,
 		firstDate:      today.AddDate(0, 0, -6),
 		protectedPaths: make(map[string]bool, len(protectedPaths)),
@@ -218,6 +222,12 @@ func (e *sweep) entry(ctx context.Context, root *os.Root, absPath, name string, 
 				err = archiveDailyLog(ctx, root, name, fi)
 				if err != nil {
 					return fmt.Errorf("dailyArchive: %w", err)
+				}
+			}
+			if filepath.Ext(name) == ".zip" && fi.Size() > zippart.MaximumSize && !strings.Contains(name, "-part-") {
+				err = splitDailyLogArchive(ctx, root, name)
+				if err != nil {
+					return fmt.Errorf("dailySplit: %w", err)
 				}
 			}
 			return nil

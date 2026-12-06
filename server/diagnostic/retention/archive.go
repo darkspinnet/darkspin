@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/diagnostic/dailylog"
+	"github.com/darkspinnet/darkspin/server/diagnostic/zippart"
 )
 
 const archiveTempPrefix = ".daily-log-"
@@ -88,6 +89,21 @@ func archiveDailyLog(ctx context.Context, root *os.Root, name string, fi os.File
 	err = root.Remove(name)
 	if err != nil {
 		return fmt.Errorf("archiveSourceRemove: %w", err)
+	}
+	err = splitDailyLogArchive(ctx, root, archiveName)
+	if err != nil {
+		return fmt.Errorf("archiveSplit: %w", err)
+	}
+	return nil
+}
+
+func splitDailyLogArchive(ctx context.Context, root *os.Root, name string) error {
+	parts, err := zippart.Segment(ctx, root, name)
+	if err != nil {
+		return fmt.Errorf("logSegment: %w", err)
+	}
+	if len(parts) == 0 {
+		return errors.New("log segmentation produced no archive")
 	}
 	return nil
 }

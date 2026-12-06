@@ -2,6 +2,8 @@
 
 ### 2026-12-05
 
+- Split oversized daily and migrated legacy log ZIPs into numbered ZIP parts capped at 25 MB for GitHub attachments, including existing archives, while retaining admin downloads and seven-day expiration.
+- Preserve recent detached-client, Lua console and legacy diagnostic logs across launcher restarts, expiring them after seven days instead of deleting them at every startup.
 - Exclude cosmetic details from server inventory capacity, matching build 103 and preventing false inventory-full warnings after converting equipment.
 - Stop charging DNA when converting inventory items into cosmetic details, matching build 103's conversion behavior and preventing the balance from dropping after reopening inventory.
 - Include the local server's startup, latest player mission entry and recent transition failures in bug and crash reports beyond the one-minute log window. Modded sessions use their own server evidence.
