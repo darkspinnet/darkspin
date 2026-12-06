@@ -64,7 +64,7 @@ func (e campaignProjectileStep) produceWaveFlight(
 		}
 		snapshot.Position = flight.Position
 	}
-	contacts, err := schedule.wave.contacts(schedule, peerSession, snapshot, segments)
+	contacts, err := schedule.wave.contacts(schedule, &peerSession, snapshot, segments)
 	if err != nil {
 		schedule.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("waveContacts: %w", err)
@@ -165,14 +165,14 @@ func (e campaignProjectileStep) produceWaveFlight(
 }
 
 func (e *campaignProjectileWave) contacts(
-	schedule campaignProjectileSchedule, peerSession gameplayPeerSession,
+	schedule campaignProjectileSchedule, peerSession *gameplayPeerSession,
 	snapshot abilityraknet.ProjectileSnapshot, segments []sim.ProjectileMotionSegment,
 ) ([]campaignWaveContact, error) {
 	if len(segments) == 0 {
 		segments = []sim.ProjectileMotionSegment{{Position: snapshot.Position, Direction: snapshot.Direction}}
 	}
 	contacts := make([]campaignWaveContact, 0)
-	enemies := schedule.runtime.registry.abilityTargetsLocked(schedule.runtime, peerSession, schedule.definition,
+	enemies := schedule.runtime.registry.abilityTargetsLocked(schedule.runtime, *peerSession, schedule.definition,
 		schedule.packet.SourceTime)
 	for _, target := range enemies.LiveSnapshots() {
 		if _, isAttempted := e.attemptedTargets[target.Plan.ObjectID]; isAttempted {
@@ -181,12 +181,13 @@ func (e *campaignProjectileWave) contacts(
 		if !target.IsPublished || target.IsDefeated || target.HitPoint <= 0 || !isSupportHealerBasicImpactTarget(target) {
 			continue
 		}
-		geometry, isFallback, err := abilityTargetProjectileGeometryLocked(schedule.runtime, peerSession, target)
+		geometry, isFallback, err := abilityTargetProjectileGeometryLocked(schedule.runtime, *peerSession, target)
 		if err != nil {
 			return nil, fmt.Errorf("targetGeometry: %w", err)
 		}
-		if isFallback && schedule.runtime.logger != nil {
-			schedule.runtime.logger.Printf("RakNet wave target geometry fallback projectile=%d target=%d", schedule.projectileObjectID, target.Plan.ObjectID)
+		if isFallback {
+			peerSession.logWaveGeometryFallback(schedule.runtime.logger, target.Plan.NounName,
+				schedule.projectileObjectID, target.Plan.ObjectID)
 		}
 		distance := float32(0)
 		for _, segment := range segments {

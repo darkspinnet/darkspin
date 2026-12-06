@@ -827,8 +827,8 @@ func (r campaignAbilityCommandRuntime) handleFireTempestActive(
 		SyncStamp: req.command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 		ObjectID: ability.ID, AbilityIndex: req.command.Ability.Index,
 		SourceStartMilliseconds:  req.packet.SourceTime,
-		SourceCommitMilliseconds: req.packet.SourceTime + uint64(definition.HitDelay/time.Millisecond),
-		SourceEndMilliseconds:    req.packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
+		SourceCommitMilliseconds: req.packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
+		SourceEndMilliseconds:    req.packet.SourceTime + uint64(definition.Cooldown/time.Millisecond),
 	})
 	if err != nil {
 		peerSession.abilityCooldownSession().Rollback(cooldownReservation)

@@ -512,6 +512,7 @@ func (a *API) game(writer http.ResponseWriter, request *http.Request, uri *recap
 	case "api.creature.updateCreature":
 		a.updateCreature(writer, request, user, values)
 	case "api.creature.resetCreature":
+		a.logEditorRequest("api.creature.resetCreature", "compatibility_only", user, values)
 		if a.logger != nil {
 			account := ""
 			if user != nil {
@@ -638,6 +639,7 @@ func userLoginName(user *sporenet.User) string {
 }
 
 func (a *API) updateCreature(writer http.ResponseWriter, request *http.Request, user *sporenet.User, values url.Values) {
+	a.logEditorRequest("api.creature.updateCreature", "received", user, values)
 	if user == nil {
 		writeXML(writer, http.StatusOK, xmlResponse(false))
 		return
@@ -651,6 +653,9 @@ func (a *API) updateCreature(writer http.ResponseWriter, request *http.Request, 
 		}
 	}
 	if savedCreature == nil {
+		if a.logger != nil {
+			a.logger.Printf("creature_update rejected creature_id=%d reason=creature_not_found", creatureID)
+		}
 		writeXML(writer, http.StatusOK, xmlResponse(false))
 		return
 	}
@@ -727,6 +732,9 @@ func (a *API) updateCreature(writer http.ResponseWriter, request *http.Request, 
 		return
 	}
 	if !values.Has("cost") {
+		if a.logger != nil {
+			a.logger.Printf("creature_update rejected account=%q creature_id=%d reason=missing_cost", userLoginName(user), creatureID)
+		}
 		writeXML(writer, http.StatusOK, xmlResponse(false))
 		return
 	}
@@ -1246,12 +1254,12 @@ func (a *API) creatureResponse(ctx context.Context, writer http.ResponseWriter, 
 		}
 	}
 	if a.logger != nil {
-		a.logger.Printf("creature_profile account=%q creature_id=%d include_parts=%t equipped=%d", view.LoginName, creature.ID, queryBool(values, "include_parts", "includeParts"), len(equippedPart))
+		a.logger.Printf("creature_profile account=%q creature_id=%d unlock_stats=%d include_parts=%t equipped=%d", view.LoginName, creature.ID, view.Account.UnlockStats, queryBool(values, "include_parts", "includeParts"), len(equippedPart))
 	}
 	imageURL := fmt.Sprintf("http://%s:%d/template_png/%d_thumb.png", a.host, a.httpPort, creature.Noun())
 	partImageBaseURL := fmt.Sprintf("http://%s:%d/assets/images/loot/", a.host, a.httpPort)
 	profileXML := profileCreatureNode(creature, equippedPart, imageURL, partImageBaseURL, a.partCatalog,
-		queryBool(values, "include_parts", "includeParts"))
+		queryBool(values, "include_parts", "includeParts"), view.Account.UnlockStats)
 	writeXML(writer, http.StatusOK, xmlResponse(true, profileXML))
 }
 
@@ -1586,15 +1594,15 @@ func creatureNodeWithImages(creature *sporenet.Creature, largeImageURL, thumbIma
 	)
 }
 
-func profileCreatureNode(creature *sporenet.Creature, parts []sporenet.Part, fallbackImageURL, partImageBaseURL string, partCatalog *PartCatalog, isPartsIncluded bool) string {
-	return profileNode("creature", creature, parts, fallbackImageURL, partImageBaseURL, partCatalog, isPartsIncluded)
+func profileCreatureNode(creature *sporenet.Creature, parts []sporenet.Part, fallbackImageURL, partImageBaseURL string, partCatalog *PartCatalog, isPartsIncluded bool, unlockRanks ...uint32) string {
+	return profileNode("creature", creature, parts, fallbackImageURL, partImageBaseURL, partCatalog, isPartsIncluded, unlockRanks...)
 }
 
 func profileTemplateNode(creature *sporenet.Creature, fallbackImageURL string, partCatalog *PartCatalog) string {
 	return profileNode("template", creature, nil, fallbackImageURL, "", partCatalog, true)
 }
 
-func profileNode(nodeName string, creature *sporenet.Creature, parts []sporenet.Part, fallbackImageURL, partImageBaseURL string, partCatalog *PartCatalog, isPartsIncluded bool) string {
+func profileNode(nodeName string, creature *sporenet.Creature, parts []sporenet.Part, fallbackImageURL, partImageBaseURL string, partCatalog *PartCatalog, isPartsIncluded bool, unlockRanks ...uint32) string {
 	if creature == nil || creature.Template == nil {
 		return ""
 	}
@@ -1607,7 +1615,7 @@ func profileNode(nodeName string, creature *sporenet.Creature, parts []sporenet.
 		// The same functional-item limit owns profile and mission statistics.
 		_ = ignoredPartCount
 		attributes = profilePartAttributes(functionalParts, partCatalog)
-		stats = gameplayCreatureStats(creature, attributes)
+		stats = gameplayCreatureStats(creature, attributes, unlockRanks...)
 	}
 	profileStatAttributes := attributes
 	if len(template.Stats) == 0 {
@@ -1926,9 +1934,11 @@ func profileAbilityCoefficient(properties []sporenet.AbilityProperty, sourceTabl
 }
 
 func profilePrimaryAttribute(template *sporenet.TemplateCreature, stats []sporenet.Stat) (float64, bool) {
+	// Build 103 A04220 reads the PlayerClass primary-attribute selector at
+	// +0x4c. All playable classes select STR/Sentinel, DEX/Ravager, MIND/Tempest.
 	statName := map[sporenet.CreatureClass]string{
-		sporenet.CreatureRavager:  "STR",
-		sporenet.CreatureSentinel: "DEX",
+		sporenet.CreatureRavager:  "DEX",
+		sporenet.CreatureSentinel: "STR",
 		sporenet.CreatureTempest:  "MIND",
 	}[template.Class]
 	if statName == "" {

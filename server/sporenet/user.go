@@ -286,6 +286,7 @@ type UserManager struct {
 	gameplayAdmissionGate *admission.Gate
 	activityObserver      GameplayActivityObserver
 	activityLogger        *log.Logger
+	editorLogger          *log.Logger
 	loginIPRecorder       GameplayLoginIPRecorder
 	roomManager           *RoomManager
 	mu                    sync.RWMutex

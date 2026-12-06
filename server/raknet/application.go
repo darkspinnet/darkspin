@@ -923,14 +923,14 @@ func (m ObjectJumpMessage) EncodePayload() []byte {
 	return payload
 }
 
-// ForcePhysicsUpdateMessage replaces the complete object transform. The
-// sender converts its quaternion to three Euler-angle floats on the wire; the
-// receiver reconstructs the quaternion before applying position and scale.
+// ForcePhysicsUpdateMessage applies position, orientation and linear velocity.
+// Build 103 transmits orientation as three Euler-angle floats and reconstructs
+// its quaternion on receipt. The final vector is velocity, not object scale.
 type ForcePhysicsUpdateMessage struct {
-	ObjectID uint32
-	Position Vector3
-	Rotation Vector3
-	Scale    Vector3
+	ObjectID       uint32
+	Position       Vector3
+	Rotation       Vector3
+	LinearVelocity Vector3
 }
 
 func (ForcePhysicsUpdateMessage) PacketID() PacketID { return ForcePhysicsUpdate }
@@ -938,7 +938,7 @@ func (m ForcePhysicsUpdateMessage) EncodePayload() []byte {
 	payload := binary.LittleEndian.AppendUint32(nil, m.ObjectID)
 	payload = appendVector3(payload, m.Position.X, m.Position.Y, m.Position.Z)
 	payload = appendVector3(payload, m.Rotation.X, m.Rotation.Y, m.Rotation.Z)
-	return appendVector3(payload, m.Scale.X, m.Scale.Y, m.Scale.Z)
+	return appendVector3(payload, m.LinearVelocity.X, m.LinearVelocity.Y, m.LinearVelocity.Z)
 }
 
 type ObjectPlayerMoveMessage struct {
@@ -1275,12 +1275,14 @@ const (
 )
 
 type ActionCommandResponseMessage struct {
-	SyncStamp                  uint8
-	ResponseType               ActionResponseType
-	ObjectID                   uint32
-	AbilityIndex               uint32
-	SourceStartMilliseconds    uint64
-	SourceCommitMilliseconds   uint64
+	SyncStamp               uint8
+	ResponseType            ActionResponseType
+	ObjectID                uint32
+	AbilityIndex            uint32
+	SourceStartMilliseconds uint64
+	// Wire +24: build 103's accepted-action release deadline, not its hit time.
+	SourceCommitMilliseconds uint64
+	// Wire +32: build 103's ability cooldown end, not its release deadline.
 	SourceEndMilliseconds      uint64
 	GlobalCooldownMilliseconds uint64
 	UserData                   uint32

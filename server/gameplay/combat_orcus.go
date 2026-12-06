@@ -227,9 +227,7 @@ func (e campaignOrcusServantStep) spawn() ([][]byte, error) {
 		IsEncounterAuxiliary: true, NPCProfile: e.definition.ServantProfile,
 		ActionProfile: e.definition.ServantAction, IsActionKnown: true,
 	}
-	err := peerSession.zone.NPCs().Add(
-		[]zonenpc.SpawnPlan{plan}, orcus.TargetObjectID,
-	)
+	plan, err := peerSession.zone.NPCs().AdmitOne(plan, orcus.TargetObjectID)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("orcusServantAdd: %w", err)

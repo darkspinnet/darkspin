@@ -17,39 +17,42 @@ import (
 // collision enablement and obstacle handles belong to the runtime object.
 type NounNavigation struct {
 	// audioTrigger is an import-only projection exposed through database inspection.
-	audioTrigger                *AudioTriggerDefinition
-	ResourceID                  int64
-	InstanceID                  uint64
-	NounType                    uint32
-	LifetimeSeconds             float32
-	IsFixed                     bool
-	MinimumX                    float32
-	MinimumY                    float32
-	MinimumZ                    float32
-	MaximumX                    float32
-	MaximumY                    float32
-	MaximumZ                    float32
-	PresetExtents               uint32
-	PhysicsType                 uint32
-	IsDynamicWall               bool
-	IsDoor                      bool
-	IsSwitch                    bool
-	IsPressureSwitch            bool
-	IsProjectilePresent         *bool
-	IsClickToOpen               *bool
-	IsClickToClose              *bool
-	DoorInitialState            *uint32
-	LocomotionTuning            *NounLocomotionTuning
-	TriggerVolume               *TriggerVolumeDefinition
-	EventListener               *EventListenerDefinition
-	Interactable                *InteractableDefinition
-	Combatant                   *CombatantDefinition
-	CrystalDefinition           *NounCrystalDefinition
-	IsCombatantComponentPresent bool
+	audioTrigger                 *AudioTriggerDefinition
+	ResourceID                   int64
+	InstanceID                   uint64
+	NounType                     uint32
+	MovementType                 uint8
+	IsLocomotionComponentPresent bool
+	LifetimeSeconds              float32
+	IsFixed                      bool
+	MinimumX                     float32
+	MinimumY                     float32
+	MinimumZ                     float32
+	MaximumX                     float32
+	MaximumY                     float32
+	MaximumZ                     float32
+	PresetExtents                uint32
+	PhysicsType                  uint32
+	IsDynamicWall                bool
+	IsDoor                       bool
+	IsSwitch                     bool
+	IsPressureSwitch             bool
+	IsProjectilePresent          *bool
+	IsClickToOpen                *bool
+	IsClickToClose               *bool
+	DoorInitialState             *uint32
+	LocomotionTuning             *NounLocomotionTuning
+	Orbit                        *NounOrbitDefinition
+	TriggerVolume                *TriggerVolumeDefinition
+	EventListener                *EventListenerDefinition
+	Interactable                 *InteractableDefinition
+	Combatant                    *CombatantDefinition
+	CrystalDefinition            *NounCrystalDefinition
+	IsCombatantComponentPresent  bool
 }
 
 func decodeNounNavigation(payload []byte) (NounNavigation, error) {
-	if len(payload) < 219 {
+	if len(payload) < 221 {
 		return NounNavigation{}, fmt.Errorf("nounHeaderSize: %d", len(payload))
 	}
 	noun := NounNavigation{
@@ -58,10 +61,12 @@ func decodeNounNavigation(payload []byte) (NounNavigation, error) {
 		MinimumX:        readFloat32(payload, 56), MinimumY: readFloat32(payload, 60),
 		MinimumZ: readFloat32(payload, 64), MaximumX: readFloat32(payload, 68),
 		MaximumY: readFloat32(payload, 72), MaximumZ: readFloat32(payload, 76),
-		PresetExtents:               binary.LittleEndian.Uint32(payload[80:]),
-		PhysicsType:                 binary.LittleEndian.Uint32(payload[184:]),
-		IsDynamicWall:               payload[209] != 0,
-		IsCombatantComponentPresent: payload[218] != 0,
+		PresetExtents:                binary.LittleEndian.Uint32(payload[80:]),
+		PhysicsType:                  binary.LittleEndian.Uint32(payload[184:]),
+		IsDynamicWall:                payload[209] != 0,
+		IsCombatantComponentPresent:  payload[218] != 0,
+		IsLocomotionComponentPresent: payload[219] != 0,
+		MovementType:                 payload[220],
 	}
 	if !isFinite(noun.LifetimeSeconds) || noun.LifetimeSeconds < 0 {
 		return NounNavigation{}, fmt.Errorf("nounLifetime: invalid %g", noun.LifetimeSeconds)
@@ -128,8 +133,9 @@ func writeNounNavigations(ctx context.Context, transaction *sql.Tx, pkg *dbpf.Re
 			 preset_extents, physics_type, is_dynamic_wall, is_door, is_switch, is_pressure_switch,
 			 is_click_to_open, is_click_to_close, door_initial_state, acceleration, deceleration, turn_rate,
 			 is_projectile_present, lifetime_seconds, trigger_definition, event_listener_definition,
-			 interactable_definition, combatant_definition, is_combatant_component_present, audio_definition)
-			SELECT resource.id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+			 interactable_definition, combatant_definition, is_combatant_component_present, audio_definition,
+			 movement_type, is_locomotion_component_present)
+			SELECT resource.id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 			FROM content_source_resource AS resource
 			JOIN content_source_package AS package ON package.id=resource.content_source_package_id
 			WHERE package.package_name=? AND resource.ordinal=?`,
@@ -139,7 +145,8 @@ func writeNounNavigations(ctx context.Context, transaction *sql.Tx, pkg *dbpf.Re
 			noun.IsDoor, noun.IsSwitch, noun.IsPressureSwitch, noun.IsClickToOpen, noun.IsClickToClose,
 			noun.DoorInitialState, acceleration, deceleration, turnRate, noun.IsProjectilePresent, noun.LifetimeSeconds,
 			triggerDefinition, listenerDefinition, interactableDefinition, combatantDefinition,
-			noun.IsCombatantComponentPresent, audioDefinition, lootAssetPackage, ordinal)
+			noun.IsCombatantComponentPresent, audioDefinition, noun.MovementType, noun.IsLocomotionComponentPresent,
+			lootAssetPackage, ordinal)
 		if err != nil {
 			return fmt.Errorf("nounNavigationInsert[%d]: %w", ordinal, err)
 		}
@@ -149,6 +156,24 @@ func writeNounNavigations(ctx context.Context, transaction *sql.Tx, pkg *dbpf.Re
 		}
 		if count != 1 {
 			return fmt.Errorf("nounNavigationCount[%d]: got %d", ordinal, count)
+		}
+		if noun.Orbit != nil {
+			result, err = transaction.ExecContext(ctx, `
+				INSERT INTO noun_orbit_definition (content_source_resource_id, height, radius, speed)
+				SELECT resource.id, ?, ?, ? FROM content_source_resource AS resource
+				JOIN content_source_package AS package ON package.id=resource.content_source_package_id
+				WHERE package.package_name=? AND resource.ordinal=?`,
+				noun.Orbit.Height, noun.Orbit.Radius, noun.Orbit.Speed, lootAssetPackage, ordinal)
+			if err != nil {
+				return fmt.Errorf("nounOrbitInsert[%d]: %w", ordinal, err)
+			}
+			count, err = result.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("nounOrbitCount[%d]: %w", ordinal, err)
+			}
+			if count != 1 {
+				return fmt.Errorf("nounOrbitCount[%d]: got %d", ordinal, count)
+			}
 		}
 		if noun.CrystalDefinition != nil {
 			crystal := noun.CrystalDefinition
@@ -275,7 +300,8 @@ func (e *Store) NounNavigationEntries(ctx context.Context) ([]NounNavigation, er
 		       noun.is_click_to_close, noun.door_initial_state, noun.acceleration, noun.deceleration, noun.turn_rate,
 		       noun.is_projectile_present, noun.lifetime_seconds, noun.trigger_definition, noun.event_listener_definition,
 		       noun.interactable_definition, noun.combatant_definition, noun.is_combatant_component_present,
-		       crystal.modifier_hash, crystal.modifier_name, crystal.color, crystal.rarity
+		       crystal.modifier_hash, crystal.modifier_name, crystal.color, crystal.rarity,
+		       noun.movement_type, noun.is_locomotion_component_present
 		FROM noun_navigation AS noun
 		JOIN content_source_resource AS resource ON resource.id=noun.content_source_resource_id
 		LEFT JOIN noun_crystal_definition AS crystal ON crystal.content_source_resource_id=noun.content_source_resource_id
@@ -300,7 +326,8 @@ func (e *Store) NounNavigationEntries(ctx context.Context) ([]NounNavigation, er
 			&noun.IsDoor, &noun.IsSwitch, &noun.IsPressureSwitch, &isClickToOpen, &isClickToClose,
 			&doorInitialState, &acceleration, &deceleration, &turnRate, &noun.IsProjectilePresent, &noun.LifetimeSeconds,
 			&triggerDefinition, &listenerDefinition, &interactableDefinition, &combatantDefinition,
-			&noun.IsCombatantComponentPresent, &modifierHash, &modifierName, &crystalColor, &crystalRarity)
+			&noun.IsCombatantComponentPresent, &modifierHash, &modifierName, &crystalColor, &crystalRarity,
+			&noun.MovementType, &noun.IsLocomotionComponentPresent)
 		if err != nil {
 			closeErr := rows.Close()
 			return nil, fmt.Errorf("nounNavigationScan: %w", errors.Join(err, closeErr))

@@ -30,6 +30,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/chat/textlog"
 	"github.com/darkspinnet/darkspin/server/controlpanel"
 	"github.com/darkspinnet/darkspin/server/diagnostic"
+	"github.com/darkspinnet/darkspin/server/diagnostic/evidence"
 	"github.com/darkspinnet/darkspin/server/diagnostic/localstore"
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/game/appearancefs"
@@ -286,6 +287,7 @@ type Server struct {
 	vendor                        *sporenet.Vendor
 	logger                        *log.Logger
 	traceRecorder                 *protocoltrace.JSONRecorder
+	evidenceRecorder              *evidence.Recorder
 	snapshot                      *snapshot.Service
 	networkCloseOnce              sync.Once
 	gameplayCloseOnce             sync.Once
@@ -487,7 +489,7 @@ func (s *Server) CompletePendingTutorialProfiles(ctx context.Context) (int, erro
 }
 
 // New initializes the process environment required by the server.
-func New(options Options) (*Server, error) {
+func New(options Options) (application *Server, resultErr error) {
 	var maintenanceSchedule *maintenance.ScheduleOptions
 	if options.MaintenanceSchedule != nil {
 		req := *options.MaintenanceSchedule
@@ -558,6 +560,31 @@ func New(options Options) (*Server, error) {
 			return nil, fmt.Errorf("runtimeMkdir[%d]: %w", index, err)
 		}
 	}
+	logger := options.Logger
+	if logger == nil {
+		logger = log.New(io.Discard, "", 0)
+	}
+	evidenceRecorder, evidenceErr := evidence.New(runtimePath)
+	if evidenceErr != nil {
+		logger.Printf("Retained evidence initialization failed: %v", evidenceErr)
+	} else {
+		logger = log.New(io.MultiWriter(evidenceRecorder, logger.Writer()), logger.Prefix(), logger.Flags())
+	}
+	isEvidenceTransferred := false
+	defer func() {
+		if isEvidenceTransferred || evidenceRecorder == nil {
+			return
+		}
+		logger.Printf("Diagnostic startup failed: %v", resultErr)
+		closeErr := evidenceRecorder.Close()
+		if closeErr != nil {
+			logger.Printf("Retained evidence close failed: %v", closeErr)
+		}
+		if retainEvidenceLease(evidenceRecorder, instanceLease, logger) {
+			isInstanceTransferred = true
+		}
+	}()
+	logger.Printf("Diagnostic startup begin version=%s runtime=%q", buildinfo.Version, runtimePath)
 
 	gamePath, err := detectGame(options.GamePath)
 	if err != nil {
@@ -589,10 +616,6 @@ func New(options Options) (*Server, error) {
 		return nil, fmt.Errorf("serverRulesLoad: %w", err)
 	}
 
-	logger := options.Logger
-	if logger == nil {
-		logger = log.New(io.Discard, "", 0)
-	}
 	ports, err := loadServicePorts(config)
 	if err != nil {
 		return nil, fmt.Errorf("portsLoad: %w", err)
@@ -701,6 +724,7 @@ func New(options Options) (*Server, error) {
 	}
 	activityService := activity.NewService(activityProvider.ActivityStore())
 	userManager.SetGameplayActivityObserver(activityService, logger)
+	userManager.SetEditorLogger(logger)
 	var loginHistoryReviewer controlpanel.LoginHistoryReviewer
 	if config.Bool(game.ConfigServerIsDedicated) {
 		loginHistoryStore, historyErr := installLoginIPRecorder(context.Background(), userRepository, userManager)
@@ -899,6 +923,9 @@ func New(options Options) (*Server, error) {
 	chatService.UseNPCSpawner(chatlocal.NewNPCSpawner(gameManager))
 	chatService.UseDNAGranter(chatlocal.NewDNAGranter(userManager, gameManager))
 	bugReporter := chatlocal.NewBugReporter(runtimePath)
+	if evidenceRecorder != nil {
+		bugReporter.SetEvidenceFlusher(evidenceRecorder)
+	}
 	bugReporter.UseSnapshotProvider(snapshotService)
 	chatService.UseBugReporter(bugReporter)
 	chatService.UseSnapshotManager(snapshotService)
@@ -1130,7 +1157,8 @@ func New(options Options) (*Server, error) {
 		},
 	)
 
-	application := &Server{
+	application = &Server{
+		evidenceRecorder:    evidenceRecorder,
 		instanceLease:       instanceLease,
 		maintenanceSchedule: maintenanceSchedule,
 		environment: Environment{
@@ -1186,6 +1214,8 @@ func New(options Options) (*Server, error) {
 	isCheckpointStoreTransferred = true
 	isSnapshotTransferred = true
 	isInstanceTransferred = true
+	isEvidenceTransferred = true
+	logger.Printf("Diagnostic startup initialized version=%s", buildinfo.Version)
 	return application, nil
 }
 
@@ -1208,6 +1238,10 @@ func loadCreatureTemplates(store *contentsqlite.Store, database *sporenet.Templa
 	}
 	if len(records) == 0 {
 		return errors.New("creatureRead: no creature templates")
+	}
+	statCapScales, err := store.StatCapScales(loadCtx)
+	if err != nil {
+		return fmt.Errorf("creatureCaps: %w", err)
 	}
 	templates := make([]*sporenet.TemplateCreature, 0, len(records))
 	for _, record := range records {
@@ -1263,6 +1297,8 @@ func loadCreatureTemplates(store *contentsqlite.Store, database *sporenet.Templa
 			ClassType:            record.ClassType,
 			UnlockLevel:          record.UnlockLevel,
 			StatsTemplate:        record.StatTemplate,
+			StatCaps:             record.StatCaps,
+			StatCapScales:        statCapScales,
 			AbilityPassive:       abilityPassive,
 			AbilityBasic:         abilityBasic,
 			AbilityRandom:        abilityRandom,
@@ -1371,6 +1407,7 @@ func (s *Server) Run(ctx context.Context) error {
 	control, err := maintenance.Start(s.environment.RuntimePath, s.broadcastMaintenance)
 	if err != nil {
 		s.lifecycleMu.Unlock()
+		s.logger.Printf("Diagnostic startup failed: maintenanceStart: %v", err)
 		s.Close()
 		return fmt.Errorf("maintenanceStart: %w", err)
 	}
@@ -1378,6 +1415,7 @@ func (s *Server) Run(ctx context.Context) error {
 	err = s.recoverRestoredMaintenance(control)
 	if err != nil {
 		s.lifecycleMu.Unlock()
+		s.logger.Printf("Diagnostic startup failed: maintenanceRestore: %v", err)
 		s.Close()
 		return fmt.Errorf("maintenanceRestore: %w", err)
 	}
@@ -1427,6 +1465,9 @@ func (s *Server) Run(ctx context.Context) error {
 			cancel()
 			s.closeNetworkServices()
 		}
+	}
+	if runErr != nil {
+		s.logger.Printf("Diagnostic startup failed: servicesRun: %v", runErr)
 	}
 	s.Close()
 	s.logger.Print("Stopping server")
@@ -1520,6 +1561,15 @@ func (s *Server) Close() {
 			if err != nil {
 				s.logger.Printf("Protocol trace close failed: %v", err)
 				s.closeErr = errors.Join(s.closeErr, fmt.Errorf("traceClose: %w", err))
+			}
+		}
+		if s.evidenceRecorder != nil {
+			err := s.evidenceRecorder.Close()
+			if err != nil {
+				s.closeErr = errors.Join(s.closeErr, fmt.Errorf("evidenceClose: %w", err))
+			}
+			if retainEvidenceLease(s.evidenceRecorder, s.instanceLease, s.logger) {
+				s.instanceLease = nil
 			}
 		}
 		if s.instanceLease != nil {

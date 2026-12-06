@@ -18,6 +18,12 @@ var tutorialBossTeleport = zonesecurity.Teleport{
 	IsBoss:      true,
 }
 
+// Build-103 Darkspore_Tutorial_cryos_1_design.Markerset, marker 495984414.
+// Keep the server-owned anchor aligned with the installed portal placement.
+var tutorialBossTeleporterRotation = raknet.Vector3{
+	X: -0.0000004281176, Y: -0.000001772168, Z: 35.049183,
+}
+
 func (e *gameplayPeerSession) tutorialTeleporterInitialState() ([][]byte, error) {
 	if e == nil || e.binding.Mode != game.ModeTutorial || e.zone == nil ||
 		e.zone.Security() == nil {
@@ -29,7 +35,7 @@ func (e *gameplayPeerSession) tutorialTeleporterInitialState() ([][]byte, error)
 	if err != nil {
 		return nil, fmt.Errorf("tutorialAnchorOwner: %w", err)
 	}
-	anchorPacket, err := securityraknet.Anchor(objectID, tutorialBossTeleport)
+	anchorPacket, err := securityraknet.AnchorWithRotation(objectID, tutorialBossTeleport, tutorialBossTeleporterRotation)
 	if err != nil {
 		return nil, fmt.Errorf("tutorialAnchor: %w", err)
 	}

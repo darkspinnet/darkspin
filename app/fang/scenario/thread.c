@@ -2,7 +2,7 @@
 
 #if FANG_SCENARIO
 #include <string.h>
-#include "fang_generated.h"
+#include "fang_capability.h"
 
 /* This thread only reports compiled metadata; it performs no client action. */
 // Modifies: validates the request and writes compiled capability metadata and required length into its output.

@@ -11,9 +11,13 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/darkspinnet/darkspin/server/diagnostic/zippart"
 )
 
-const retentionAge = 7 * 24 * time.Hour
+// ArtifactAge is the retention window for diagnostics dated by modification
+// time. Daily logs instead retain the current UTC date and six preceding dates.
+const ArtifactAge = 7 * 24 * time.Hour
 
 type sweep struct {
 	cutoff         time.Time
@@ -22,9 +26,10 @@ type sweep struct {
 	protectedPaths map[string]bool
 }
 
-// Sweep expires diagnostics below runtimePath/logs/logs, runtimePath/logs/traces,
-// and runtimePath/bugs. Daily logs retain the current UTC date and six preceding
-// dates; trace and bug files retain seven days by modification time. Absolute
+// Sweep expires dated logs in runtimePath/logs and runtimePath/logs/logs, traces
+// below runtimePath/logs/traces, and runtimePath/bugs. Daily logs retain the
+// current UTC date and six preceding dates; trace and bug files retain seven
+// days by modification time. Absolute
 // protectedPaths identify files currently owned by active writers.
 func Sweep(ctx context.Context, runtimePath string, protectedPaths []string) error {
 	err := sweepTrees(ctx, runtimePath, protectedPaths, true)
@@ -36,8 +41,9 @@ func Sweep(ctx context.Context, runtimePath string, protectedPaths []string) err
 
 // SweepLogs maintains only dated daily logs, allowing the bootstrap process to
 // retain logs without touching artifacts owned by its running server child.
-func SweepLogs(ctx context.Context, runtimePath string) error {
-	err := sweepTrees(ctx, runtimePath, nil, false)
+// Absolute protectedPaths keep recent or actively owned log tails readable.
+func SweepLogs(ctx context.Context, runtimePath string, protectedPaths ...string) error {
+	err := sweepTrees(ctx, runtimePath, protectedPaths, false)
 	if err != nil {
 		return fmt.Errorf("logSweep: %w", err)
 	}
@@ -56,7 +62,7 @@ func sweepTrees(ctx context.Context, runtimePath string, protectedPaths []string
 	now := time.Now().UTC()
 	today := now.Truncate(24 * time.Hour)
 	e := sweep{
-		cutoff:         now.Add(-retentionAge),
+		cutoff:         now.Add(-ArtifactAge),
 		today:          today,
 		firstDate:      today.AddDate(0, 0, -6),
 		protectedPaths: make(map[string]bool, len(protectedPaths)),
@@ -75,7 +81,7 @@ func sweepTrees(ctx context.Context, runtimePath string, protectedPaths []string
 		return fmt.Errorf("runtimeOpen: %w", err)
 	}
 	var errs []error
-	relPaths := []string{filepath.Join("logs", "logs")}
+	relPaths := []string{"logs", filepath.Join("logs", "logs")}
 	if isArtifactsIncluded {
 		relPaths = append(relPaths, filepath.Join("logs", "traces"), "bugs")
 	}
@@ -85,7 +91,8 @@ func sweepTrees(ctx context.Context, runtimePath string, protectedPaths []string
 			errs = append(errs, fmt.Errorf("treeContext: %w", err))
 			break
 		}
-		err = e.tree(ctx, root, absPath, relPath, relPath != filepath.Join("logs", "logs"))
+		isRecursive := relPath != "logs" && relPath != filepath.Join("logs", "logs")
+		err = e.tree(ctx, root, absPath, relPath, isRecursive)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("treeSweep[%s]: %w", relPath, err))
 		}
@@ -209,10 +216,18 @@ func (e *sweep) entry(ctx context.Context, root *os.Root, absPath, name string, 
 			return nil
 		}
 		if !date.Before(e.firstDate) {
-			if date.Before(e.today) && fi.ModTime().Before(e.today) && filepath.Ext(name) == ".txt" {
+			isClosedLegacy := strings.Contains(name, "-launcher-legacy-")
+			isRawLog := filepath.Ext(name) == ".txt" || filepath.Ext(name) == ".log"
+			if (date.Before(e.today) && fi.ModTime().Before(e.today) || isClosedLegacy) && isRawLog {
 				err = archiveDailyLog(ctx, root, name, fi)
 				if err != nil {
 					return fmt.Errorf("dailyArchive: %w", err)
+				}
+			}
+			if filepath.Ext(name) == ".zip" && fi.Size() > zippart.MaximumSize && !strings.Contains(name, "-part-") {
+				err = splitDailyLogArchive(ctx, root, name)
+				if err != nil {
+					return fmt.Errorf("dailySplit: %w", err)
 				}
 			}
 			return nil

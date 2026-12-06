@@ -48,6 +48,7 @@ type status struct {
 	energyDamageIncrease         float32
 	fearExpiresAt                time.Time
 	intangibleExpiresAt          time.Time
+	damageImmunityEnd            time.Time
 	chargeProtectionEnd          time.Time
 	munchExpiresAt               time.Time
 	munchDamageIncrease          float32

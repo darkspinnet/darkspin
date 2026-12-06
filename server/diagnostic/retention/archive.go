@@ -11,14 +11,17 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/darkspinnet/darkspin/server/diagnostic/dailylog"
+	"github.com/darkspinnet/darkspin/server/diagnostic/zippart"
 )
 
 const archiveTempPrefix = ".daily-log-"
 
 func dailyLogDate(name string) (time.Time, bool) {
 	switch filepath.Ext(name) {
-	case ".txt", ".zip":
-		name = strings.TrimSuffix(name, filepath.Ext(name))
+	case ".log", ".txt", ".zip":
+		return dailylog.FileDate(name)
 	case ".tmp":
 		// Interrupted archive attempts expire with the same date as their log.
 		if !strings.HasPrefix(name, archiveTempPrefix) || len(name) <= len(archiveTempPrefix)+len(time.DateOnly)+1 {
@@ -37,7 +40,7 @@ func dailyLogDate(name string) (time.Time, bool) {
 }
 
 func archiveDailyLog(ctx context.Context, root *os.Root, name string, fi os.FileInfo) (resultErr error) {
-	stem := strings.TrimSuffix(name, ".txt")
+	stem := strings.TrimSuffix(name, filepath.Ext(name))
 	archiveName := stem + ".zip"
 	_, err := root.Lstat(archiveName)
 	if err == nil {
@@ -86,6 +89,21 @@ func archiveDailyLog(ctx context.Context, root *os.Root, name string, fi os.File
 	err = root.Remove(name)
 	if err != nil {
 		return fmt.Errorf("archiveSourceRemove: %w", err)
+	}
+	err = splitDailyLogArchive(ctx, root, archiveName)
+	if err != nil {
+		return fmt.Errorf("archiveSplit: %w", err)
+	}
+	return nil
+}
+
+func splitDailyLogArchive(ctx context.Context, root *os.Root, name string) error {
+	parts, err := zippart.Segment(ctx, root, name)
+	if err != nil {
+		return fmt.Errorf("logSegment: %w", err)
+	}
+	if len(parts) == 0 {
+		return errors.New("log segmentation produced no archive")
 	}
 	return nil
 }

@@ -43,8 +43,9 @@ func isDestructorEnding(director game.CampaignDirector, stage uint32) bool {
 		return stage%4 == 0
 	}
 	if strings.EqualFold(director.PlanetConfigName, "scaldron.levelconfig") &&
-		(stage%24 != 0 || !strings.EqualFold(director.Level, "scaldron_4")) {
-		// Replay map selection does not carry the Corruptor's authored arena.
+		stage%24 != 0 {
+		// Keep Corruptor replays at campaign finales. Installed Scaldron maps
+		// share its planet boss pool; eligibility is not tied to scaldron_4.
 		return false
 	}
 	// Recreate a private stream so preparation, admission and rejoin agree

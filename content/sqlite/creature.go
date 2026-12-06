@@ -35,6 +35,7 @@ type creatureTemplate struct {
 	WeaponMinDamage float64
 	WeaponMaxDamage float64
 	StatTemplate    string
+	StatCaps        [8]float32
 	IsHandPresent   bool
 	IsFootPresent   bool
 	BasicAbilityID  uint32
@@ -82,6 +83,7 @@ func writeCreatureTemplates(ctx context.Context, transaction *sql.Tx, installPat
 	nouns := make([]nounIdentity, 0, 100)
 	classes := make(map[string]playerClassIdentity, 100)
 	statTemplates := make(map[uint32]string, 100)
+	statCapsByIDs := make(map[uint32][8]float32, 100)
 	for ordinal, entry := range pkg.Entries {
 		select {
 		case <-ctx.Done():
@@ -108,6 +110,11 @@ func writeCreatureTemplates(ctx context.Context, transaction *sql.Tx, installPat
 			statTemplate, isStatTemplate := decodePlayerClassStats(payload)
 			if isStatTemplate {
 				statTemplates[uint32(entry.Instance)] = statTemplate
+				statCaps, capErr := decodePlayerClassStatCaps(payload)
+				if capErr != nil {
+					return fmt.Errorf("classCap[%d]: %w", ordinal, capErr)
+				}
+				statCapsByIDs[uint32(entry.Instance)] = statCaps
 			}
 		}
 	}
@@ -138,6 +145,7 @@ func writeCreatureTemplates(ctx context.Context, transaction *sql.Tx, installPat
 			WeaponMinDamage: class.WeaponMinDamage,
 			WeaponMaxDamage: class.WeaponMaxDamage,
 			StatTemplate:    statTemplate,
+			StatCaps:        statCapsByIDs[hashID(noun.BaseName)],
 			IsHandPresent:   class.IsHandPresent,
 			IsFootPresent:   class.IsFootPresent,
 			BasicAbilityID:  class.BasicAbilityID,
@@ -287,10 +295,10 @@ func insertCreatureTemplates(ctx context.Context, transaction *sql.Tx, templates
 	templateStatement, err := transaction.PrepareContext(ctx, `
 		INSERT INTO creature_template
 		(id, name_locale_key, description_locale_key, name, element_type, class_type, unlock_level,
-		 weapon_min_damage, weapon_max_damage, gear_score, stat_template,
+		 weapon_min_damage, weapon_max_damage, gear_score, stat_template, stat_cap,
 		 ability_passive, ability_basic, ability_random, ability_special_1, ability_special_2,
 		 is_hand_present, is_foot_present)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return fmt.Errorf("templatePrepare: %w", err)
 	}
@@ -326,13 +334,20 @@ func insertCreatureTemplates(ctx context.Context, transaction *sql.Tx, templates
 		if abilityErr != nil {
 			return fmt.Errorf("abilitySpecial2[%d]: %w", template.ID, abilityErr)
 		}
-		_, err = templateStatement.ExecContext(ctx, template.ID, template.NameLocaleKey, descriptionLocaleKey, template.Name,
+		result, insertErr := templateStatement.ExecContext(ctx, template.ID, template.NameLocaleKey, descriptionLocaleKey, template.Name,
 			template.ElementType, template.ClassType, template.UnlockLevel, template.WeaponMinDamage, template.WeaponMaxDamage,
-			template.StatTemplate,
+			template.StatTemplate, encodeStatCaps(template.StatCaps),
 			abilityPassive, abilityBasic, abilityRandom, abilitySpecial1, abilitySpecial2,
 			template.IsHandPresent, template.IsFootPresent)
-		if err != nil {
-			return fmt.Errorf("templateRow[%d]: %w", template.ID, err)
+		if insertErr != nil {
+			return fmt.Errorf("templateRow[%d]: %w", template.ID, insertErr)
+		}
+		count, countErr := result.RowsAffected()
+		if countErr != nil {
+			return fmt.Errorf("templateRows[%d]: %w", template.ID, countErr)
+		}
+		if count != 1 {
+			return fmt.Errorf("templateCount[%d]: got %d, want 1", template.ID, count)
 		}
 		for _, slot := range creatureAbilitySlots {
 			abilityName := template.Ability[slot]

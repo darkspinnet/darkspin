@@ -140,6 +140,18 @@ typedef struct fang_control_gameplay_state {
     uint32_t is_rig_observed, is_rig_ready;
     uint32_t is_ability_rank_available, ability_ranks[9];
 } fang_control_gameplay_state;
+/* Optional operation30 result. The legacy gameplay_state/RPC3 layout stays fixed. */
+typedef struct fang_control_input_gate {
+    uint32_t is_available, fields, controlled_handle, frame_sequence, owner_thread_id;
+    uint64_t sampled_tick_ms;
+    int32_t context_mode;
+    float hit_point, immobilized, rooted;
+    uint32_t active_definition, response_definition, queued_definition;
+    uint64_t active_deadline, response_end;
+    uint32_t pending_movement_active, pending_movement_sent;
+    uint32_t is_modifier_component_present, is_health_component_present;
+} fang_control_input_gate;
+int fang_control_gameplay_input_gate_result(uint32_t request_id, fang_control_input_gate* snapshot);
 typedef struct fang_control_projection {
     uint32_t is_available, is_on_screen, client_width, client_height;
     float x, y;

@@ -41,6 +41,7 @@ type CampaignNPCIdentity struct {
 // CampaignNPCProfile is the transport- and storage-neutral authored
 // baseline for one director noun.
 type CampaignNPCProfile struct {
+	NativeNavigationMode        NativeNavigationMode
 	ClassAttributeBases         [22]float32
 	AreClassAttributeBasesKnown bool
 	BaseHitPoint                float32
@@ -162,6 +163,7 @@ type CampaignTeleportRoute struct {
 	Source              Vec3
 	Destination         Vec3
 	Rotation            Vec3
+	Scale               float32
 	TriggerVolume       *CampaignTriggerVolumeDefinition
 	TriggerRadius       float32
 	IsSecurity          bool
@@ -898,7 +900,7 @@ func (e CampaignDirector) TeleportRoutes() []CampaignTeleportRoute {
 			routes = append(routes, CampaignTeleportRoute{
 				MarkerID: marker.MarkerID, DestinationMarkerID: marker.Teleporter.DestinationMarkerID,
 				Source: marker.Position, Destination: destination,
-				Rotation: marker.Rotation, TriggerVolume: marker.Teleporter.TriggerVolume,
+				Rotation: marker.Rotation, Scale: marker.Scale, TriggerVolume: marker.Teleporter.TriggerVolume,
 				TriggerRadius: marker.TeleporterTriggerRadius, IsSecurity: isSecurity, IsBoss: isBoss,
 				IsTunnel: strings.EqualFold(marker.NounName, "TunnelTeleporter.Noun") ||
 					(marker.Teleporter.TriggerVolume != nil &&

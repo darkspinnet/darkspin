@@ -127,6 +127,8 @@ type WorldHero struct {
 
 type WorldNPC struct {
 	ObjectID             uint32
+	LocusID              uint32
+	MarkerSetName        string
 	Noun                 string
 	Position             WorldPosition
 	HitPoint             float32

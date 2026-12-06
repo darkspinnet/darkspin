@@ -51,6 +51,7 @@ func isServerSceneryNoun(nounName string) bool {
 	case "dest_citadel_plasma_pool.noun",
 		// Passive-only network owners need their visual without fixture health.
 		"dest_prefab_citadel_factoryvent.noun",
+		"dest_citadel_factoryvent_boss.noun",
 		// The network-owned CryosGeyserPassive prefab has no combatant.
 		// Its hole still needs a create after removal from fixture spawning.
 		"dest_prefab_cryos_ice_crack2.noun",

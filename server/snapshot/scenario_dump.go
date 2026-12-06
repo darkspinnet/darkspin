@@ -159,9 +159,10 @@ func (e *Service) DumpScenario(ctx context.Context, req ScenarioDumpRequest) (Sc
 		if isRetained {
 			continue
 		}
-		if entry.Name() == "client-memory.jsonl" {
+		if entry.Name() == "client-memory.jsonl" || entry.Name() == "client-memory.jsonl.ready" {
 			// A request timeout can leave a file that Fang is still writing.
-			// Only the validated completed response below enters raw evidence.
+			// Only the validated response enters raw evidence; its publication
+			// acknowledgement is a handshake artifact, not captured content.
 			continue
 		}
 		evidence, hashErr := scenarioDumpEvidence(ctx, path)
@@ -259,8 +260,9 @@ func (e *Service) writeScenarioDump(ctx context.Context, req ScenarioDumpRequest
 		return result, fmt.Errorf("captureStateHash: %w", err)
 	}
 	result.Evidences = append(result.Evidences, result.StateEvidence)
-	clientStatus := e.requestClientMemory(ctx, result.Request,
-		filepath.Join(result.Directory, "client-memory.jsonl"), bufferDuration, ModeManual, req.UserID)
+	// Scenario captures must never fall back to a different, unscoped subscriber.
+	clientStatus := e.requestClientMemoryScoped(ctx, result.Request,
+		filepath.Join(result.Directory, "client-memory.jsonl"), bufferDuration, ModeManual, true, req.UserID)
 	if clientStatus.IsCaptured {
 		frameEvidence, frameErr := scenarioDumpEvidence(ctx, filepath.Join(result.Directory, "client-memory.jsonl"))
 		if frameErr != nil {

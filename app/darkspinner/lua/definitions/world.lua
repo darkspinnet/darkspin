@@ -33,7 +33,8 @@
 ---@field mana_point? number Finite power between zero and current maximum.
 
 ---@class WorldRecipeOptions
----@field run_seed integer Positive integer up to 9007199254740991. Controls server gameplay RNG; no native layout RNG claim.
+---@field run_seed? integer Positive integer up to 9007199254740991; mutually exclusive with run_seed_hex. Controls server gameplay RNG; no native layout RNG claim.
+---@field run_seed_hex? string Nonzero unsigned 64-bit seed as one to sixteen hexadecimal digits, optionally prefixed with 0x; mutually exclusive with run_seed. Use for lossless full-width seeds.
 ---@field population_seed? integer Optional unsigned 32-bit diagnostic population seed, including zero. Overrides standing-population and section-roster RNG independently of run/layout seeds; does not reconstruct the original server seed or override combat/drop RNG. Immutable and identical for every cohort member; scenario builds only.
 ---@field is_ambient_population_suppressed? boolean Omitting or false retains ambient population. True preserves fixed scene actors and normal scene loading, suppressing ambient population only.
 
@@ -42,7 +43,8 @@
 ---@field instance_id string
 ---@field pid integer
 ---@field user_id integer
----@field run_seed integer
+---@field run_seed integer Legacy numeric receipt; may round above 9007199254740991 in Lua. Use run_seed_hex for exact comparison or replay.
+---@field run_seed_hex string Canonical lossless seed, 0x followed by sixteen lowercase hexadecimal digits.
 ---@field is_ambient_population_suppressed boolean
 ---@field source 'server_focused_recipe'
 
@@ -129,6 +131,8 @@
 ---@class WorldNPC
 ---@field mutation_phase? 'idle'|'windup'|'firing'|'channel'|'growing'|'promoted' Authoritative Mutation Agent or recipient phase. Does not certify native rendering.
 ---@field object_id integer
+---@field locus_id integer Retained spawn-plan source marker identity; zero means unavailable or no authored locus. Does not reconstruct recipe or layer selection.
+---@field marker_set_name string Retained spawn-plan marker-set name; empty means unavailable or no authored marker set.
 ---@field noun string
 ---@field position WorldPosition
 ---@field hit_point number

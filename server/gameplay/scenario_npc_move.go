@@ -18,7 +18,7 @@ import (
 const scenarioNPCMoveInterval = 100 * time.Millisecond
 
 func scenarioNPCStop(actor zonenpc.ScenarioControlState) ([][]byte, error) {
-	packets, err := npcraknet.MovementStop(actor.ObjectID, actor.Position)
+	packets, err := npcraknet.StopAtPose(actor.ObjectID, actor.Position, actor.Facing)
 	if err != nil {
 		return nil, fmt.Errorf("npcStopMarshal: %w", err)
 	}

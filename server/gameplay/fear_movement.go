@@ -1,14 +1,36 @@
 package gameplay
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/zone"
 	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
 )
 
 const heroFearMovementInterval = 600 * time.Millisecond
+
+// Only an accepted campaign fear movement owns this one terminal handoff.
+// Status holds may ask for repeated stops, but cannot repeat the correction.
+type heroFearMovementPose struct {
+	zone           *zone.Zone
+	userID         uint64
+	peerGeneration uint64
+	objectID       uint32
+	deathRevision  uint64
+}
+
+func (e *gameplayPeerSession) retainHeroFearMovementPose() error {
+	actor, isFound := e.zone.Hero().Snapshot(e.binding.UserID, e.generation)
+	if !isFound || actor.ObjectID != e.deployedObjectID || actor.HitPoint <= 0 {
+		return errors.New("fear movement hero unavailable")
+	}
+	e.enemyFearMovementPose = heroFearMovementPose{zone: e.zone, userID: actor.UserID,
+		peerGeneration: actor.PeerGeneration, objectID: actor.ObjectID, deathRevision: actor.DeathRevision}
+	return nil
+}
 
 // Refresh the goal without player input, always around the initial fear location.
 // Revision and deployment checks prevent an old fear from moving a new hero.
@@ -83,6 +105,19 @@ func marshalHeroFearMovement(member gameplayPeerSession, isMoving bool) ([][]byt
 }
 
 func (e *gameplayPeerSession) stopHeroFearMovement(now time.Time) ([][]byte, error) {
+	pending := e.enemyFearMovementPose
+	var orientation raknet.Quaternion
+	if pending.objectID != 0 {
+		if e.zone == nil || pending.zone != e.zone || pending.userID != e.binding.UserID ||
+			pending.peerGeneration != e.generation || pending.objectID != e.deployedObjectID {
+			return nil, errors.New("fear stop pose lifetime stale")
+		}
+		actor, isFound := e.zone.Hero().Snapshot(e.binding.UserID, e.generation)
+		if !isFound || actor.ObjectID != pending.objectID || actor.DeathRevision != pending.deathRevision || actor.HitPoint <= 0 {
+			return nil, errors.New("fear stop hero lifetime stale")
+		}
+		orientation = raknet.Quaternion(actor.Orientation)
+	}
 	err := e.stopPlayerMovement(now)
 	if err != nil {
 		return nil, fmt.Errorf("fearStop: %w", err)
@@ -91,5 +126,20 @@ func (e *gameplayPeerSession) stopHeroFearMovement(now time.Time) ([][]byte, err
 	if err != nil {
 		return nil, fmt.Errorf("fearStopMarshal: %w", err)
 	}
+	if pending.objectID == 0 {
+		return packets, nil
+	}
+	message, err := raknet.NewForcePhysicsUpdate(pending.objectID, e.playerPosition, orientation, raknet.Vector3{})
+	if err != nil {
+		return nil, fmt.Errorf("fearStopPose: %w", err)
+	}
+	posePacket, err := raknet.MarshalApplication(message)
+	if err != nil {
+		return nil, fmt.Errorf("fearStopPhysics: %w", err)
+	}
+	// The native transform callback seeds the mover; retain the owner-capable
+	// reflected stop as the final command. This is not a periodic correction.
+	e.enemyFearMovementPose = heroFearMovementPose{}
+	packets = append([][]byte{posePacket}, packets...)
 	return packets, nil
 }

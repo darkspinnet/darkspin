@@ -215,7 +215,10 @@ body:has(.mod-accent) {
 #lua-scenario-picker { width:100%; }
 .launcher-progress-status { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; color: var(--muted-foreground); font-size: 11px; }
 .launcher-failure { display: flex; align-items: center; gap: 12px; padding: 10px 12px; color: var(--destructive); background: #f8717114; border: 1px solid #f8717140; border-radius: var(--radius); }
-.launcher-failure p { flex: 1; max-height: 48px; overflow: auto; overflow-wrap: anywhere; font-size: 11px; }
+.launcher-failure-message { flex: 1; min-width: 0; }
+.launcher-failure p { max-height: 64px; overflow: auto; overflow-wrap: anywhere; font-size: 12px; }
+.launcher-support-link { display: inline-block; margin-top: 6px; color: var(--foreground); font-size: 12px; text-decoration: underline; overflow-wrap: anywhere; }
+.launcher-support-link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 .launcher-failure-copy { width: 30px; height: 30px; padding: 6px; }
 .launcher-failure-copy svg { width: 14px; height: 14px; fill: currentColor; }
 .footer-status { display: flex; flex-direction: column; gap: 4px; font-size: 11px; }
@@ -281,11 +284,16 @@ body:has(.mod-accent) {
 .changelog-notice pre a { color: var(--primary); text-decoration: underline; }
 .changelog-notice pre a:hover { color: var(--foreground); }
 .remote-delete-error, .changelog-error { color: var(--destructive); }
-.install-frame { display: grid; align-items: center; }
-.install-card { width: min(100%, 580px); margin-inline: auto; padding: 24px; gap: 0; }
-.install-state { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; margin-top: 14px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.spinner-shell.onboarding { grid-template-rows: minmax(0, 1fr); gap: 0; padding: 16px; }
+.install-frame { display: grid; align-items: safe center; padding: 2px; }
+.install-card { width: min(100%, 620px); margin-inline: auto; padding: 16px 20px; gap: 0; }
+.install-card h2 { margin-bottom: 4px; }
+.install-card .onboarding-copy { font-size: 12px; line-height: 1.5; margin-block: 6px; }
+.install-state { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px; margin-top: 8px; display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
 .install-message { font-size: 12px; color: var(--muted-foreground); margin-top: 12px; }
-.integration-options { display: grid; gap: 14px; margin-top: 20px; }
+.integration-options { display: grid; gap: 10px; margin-top: 12px; }
+.install-card .integration-options small { font-size: 12px; line-height: 1.35; margin-top: 2px; }
+.install-card .install-actions { margin-top: 12px; }
 @media (max-width: 720px) {
   .config-general-grid { grid-template-columns:1fr; }
   .spinner-shell { padding: 16px; gap: 12px; }

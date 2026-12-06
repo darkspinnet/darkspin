@@ -81,6 +81,11 @@ func (e gameplayPendingRuntime) spawnDeveloperNPCForRequest(
 		e.registry.mutex.Unlock()
 		return nil, false, fmt.Errorf("npcSpawnOwned: %w", err)
 	}
+	plan, err = e.placeScenarioSpawnPlanLocked(requestID, currentSession, plan)
+	if err != nil {
+		e.registry.mutex.Unlock()
+		return nil, false, fmt.Errorf("npcSpawnPlacement: %w", err)
+	}
 	plans, err := currentSession.zone.AssignSpawnPlanIDs([]zonenpc.SpawnPlan{plan})
 	if err != nil {
 		e.registry.mutex.Unlock()
@@ -94,25 +99,27 @@ func (e gameplayPendingRuntime) spawnDeveloperNPCForRequest(
 	}
 	plans[0] = plan
 	targetObjectID := currentSession.deployedObjectID
-	var packets [][]byte
 	if isOwnedDormant {
 		targetObjectID = 0
+		plans, err = currentSession.zone.NPCs().AdmitDormant(plans)
+	} else {
+		plans, err = currentSession.zone.NPCs().Admit(plans, targetObjectID)
+	}
+	if err != nil {
+		e.registry.mutex.Unlock()
+		return nil, false, fmt.Errorf("npcSpawnAdd: %w", err)
+	}
+	plan = plans[0]
+	var packets [][]byte
+	if isOwnedDormant {
 		packets, err = npcraknet.DormantSpawns(plans)
 	} else {
 		packets, err = npcraknet.TargetedSpawn(plan, targetObjectID)
 	}
 	if err != nil {
+		rollbackErr := currentSession.zone.NPCs().RollbackAdd(plans)
 		e.registry.mutex.Unlock()
-		return nil, false, fmt.Errorf("npcSpawnMarshal: %w", err)
-	}
-	if isOwnedDormant {
-		err = currentSession.zone.NPCs().AddDormant(plans)
-	} else {
-		err = currentSession.zone.NPCs().Add(plans, targetObjectID)
-	}
-	if err != nil {
-		e.registry.mutex.Unlock()
-		return nil, false, fmt.Errorf("npcSpawnAdd: %w", err)
+		return nil, false, fmt.Errorf("npcSpawnMarshal: %w", errors.Join(err, rollbackErr))
 	}
 	err = currentSession.zone.PublishNPCSpawn(zoneprojection.NPCSpawn{
 		Plans: plans, TargetObjectID: targetObjectID, IsDormant: isOwnedDormant,

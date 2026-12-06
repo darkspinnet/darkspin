@@ -513,6 +513,9 @@ func (e *Service) writeSnapshotArchive(
 	}
 	archive := zip.NewWriter(destination)
 	for index, entry := range entries {
+		if entry.Name() == "client-memory.jsonl.ready" {
+			continue
+		}
 		err = addSnapshotArchiveFile(
 			archive, bundleDirectory, bundleName, entry,
 		)
@@ -598,6 +601,13 @@ func (e *Service) requestClientMemory(
 	ctx context.Context, directoryName string, outputPath string,
 	bufferDuration time.Duration, mode Mode, userIDs ...int64,
 ) clientCapture {
+	return e.requestClientMemoryScoped(ctx, directoryName, outputPath, bufferDuration, mode, false, userIDs...)
+}
+
+func (e *Service) requestClientMemoryScoped(
+	ctx context.Context, directoryName string, outputPath string,
+	bufferDuration time.Duration, mode Mode, isStrict bool, userIDs ...int64,
+) clientCapture {
 	if e.controlBroker == nil || mode == ModeOff {
 		return clientCapture{Status: "unavailable"}
 	}
@@ -612,25 +622,29 @@ func (e *Service) requestClientMemory(
 	if len(userIDs) == 1 {
 		userID = userIDs[0]
 	}
-	if !e.controlBroker.publishCapture(control, userID) {
+	if !e.controlBroker.publishCaptureScoped(control, userID, isStrict) {
 		return clientCapture{Status: "unavailable", RequestedAt: requestedAt}
 	}
-	// Fang flushes and closes a temporary file before atomically publishing
-	// this path. Large captures can take longer than 750 ms to publish even
-	// when their frame-thread keyframe completed promptly. File-size stability
-	// neither proves a boundary nor needs to delay an atomically published file.
+	// Fang acknowledges only after flushing, closing and completing the final
+	// rename. Destination-path visibility alone can race the rename operation.
+	// The acknowledgement never substitutes for the exact boundary validation.
 	waitContext, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		fi, statErr := os.Stat(outputPath)
+		ready, statErr := os.Lstat(outputPath + ".ready")
 		if statErr == nil {
-			if fi.Mode().IsRegular() && fi.Size() > 0 {
-				return clientCapture{
-					IsCaptured: true, RequestedAt: requestedAt,
-					RespondedAt: time.Now().UTC(),
-				}
+			if !ready.Mode().IsRegular() || ready.Size() != 0 {
+				return clientCapture{Status: "response_failed", RequestedAt: requestedAt}
+			}
+			fi, evidenceErr := os.Lstat(outputPath)
+			if evidenceErr != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 {
+				return clientCapture{Status: "response_failed", RequestedAt: requestedAt}
+			}
+			return clientCapture{
+				IsCaptured: true, RequestedAt: requestedAt,
+				RespondedAt: time.Now().UTC(),
 			}
 		}
 		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
@@ -787,11 +801,6 @@ func readClientTail(traceDirectory string, duration time.Duration) (clientTail, 
 	return tail, nil
 }
 
-type timedClientLine struct {
-	timeMS uint64
-	line   []byte
-}
-
 func readClientFileTail(path string, duration time.Duration) ([][]byte, error) {
 	r, err := os.Open(path)
 	if err != nil {
@@ -803,17 +812,20 @@ func readClientFileTail(path string, duration time.Duration) ([][]byte, error) {
 			// The scanner has already consumed the immutable diagnostic source.
 		}
 	}()
-	scanner := bufio.NewScanner(r)
+	fi, err := r.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("clientStat: %w", err)
+	}
+	// Determine the window without retaining the session's entire trace.
+	// Both passes use the same boundary even while Fang appends new records.
+	scanner := bufio.NewScanner(io.NewSectionReader(r, 0, fi.Size()))
 	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
-	lines := make([]timedClientLine, 0, 1024)
 	latestTimeMS := uint64(0)
 	for scanner.Scan() {
-		line := append([]byte(nil), scanner.Bytes()...)
-		timeMS, isFound := clientTimeMS(line)
+		timeMS, isFound := clientTimeMS(scanner.Bytes())
 		if !isFound {
 			continue
 		}
-		lines = append(lines, timedClientLine{timeMS: timeMS, line: line})
 		if timeMS > latestTimeMS {
 			latestTimeMS = timeMS
 		}
@@ -827,12 +839,19 @@ func readClientFileTail(path string, duration time.Duration) ([][]byte, error) {
 	if latestTimeMS > durationMS {
 		cutoff = latestTimeMS - durationMS
 	}
-	selected := make([][]byte, 0, len(lines))
-	for _, line := range lines {
-		if line.timeMS < cutoff {
+	selected := make([][]byte, 0, 1024)
+	scanner = bufio.NewScanner(io.NewSectionReader(r, 0, fi.Size()))
+	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
+	for scanner.Scan() {
+		timeMS, isFound := clientTimeMS(scanner.Bytes())
+		if !isFound || timeMS < cutoff {
 			continue
 		}
-		selected = append(selected, line.line)
+		selected = append(selected, append([]byte(nil), scanner.Bytes()...))
+	}
+	err = scanner.Err()
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("clientWindowScan: %w", err)
 	}
 	return selected, nil
 }

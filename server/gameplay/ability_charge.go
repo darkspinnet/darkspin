@@ -456,9 +456,12 @@ func (e heroChargeSchedule) commitBeastPetTerminal(
 		return zoneability.AreaResult{}, campaignDamageTransition{}, false,
 			fmt.Errorf("transition: %w", err)
 	}
+	definition := e.definition
+	definition.DamageSource = uint32(physicalDamageSource)
+	definition.IsDamageSourceFound = true
 	result := zoneability.AreaResult{
 		Snapshot: target, Damage: damage, IsCritical: critical.IsCritical,
-		Definition: e.definition,
+		Definition: definition,
 	}
 	return result, transition, true, nil
 }
@@ -1221,8 +1224,8 @@ func (r campaignAbilityCommandRuntime) handleHeroCharge(
 		SyncStamp: req.command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 		ObjectID: activeAbilityID, AbilityIndex: req.command.Ability.Index,
 		SourceStartMilliseconds:  req.packet.SourceTime,
-		SourceCommitMilliseconds: req.packet.SourceTime + uint64(projected.HitDelay/time.Millisecond),
-		SourceEndMilliseconds:    req.packet.SourceTime + uint64(finishDelay/time.Millisecond),
+		SourceCommitMilliseconds: req.packet.SourceTime + uint64(finishDelay/time.Millisecond),
+		SourceEndMilliseconds:    req.packet.SourceTime + uint64(cooldown/time.Millisecond),
 	})
 	if err != nil {
 		r.registry.mutex.Unlock()

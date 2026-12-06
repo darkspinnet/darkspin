@@ -687,7 +687,8 @@ func (r campaignInteractionRuntime) handlePickup(
 			currentSession.campaignPickupSurfaceDistance(distance),
 			campaignPickupAbilityRange, campaignPickupPoseTolerance,
 		)
-		return append([][]byte{acceptPacket}, movementPackets...), nil
+		responsePackets := append([][]byte{acceptPacket}, movementPackets...)
+		return append(responsePackets, animationPacket), nil
 	}
 	r.registry.mutex.Unlock()
 	return nil, errCampaignPickupNotFound
@@ -1600,18 +1601,27 @@ func (s *gameplayPeerSession) spawnCampaignNPCDNA(
 		return nil, 0, nil
 	}
 	amountDraw := s.zone.DropRandom().Float64()
-	// Unresolved source classes retain the prior 11-challenge compatibility
-	// amount; resolved classes and active Elite attachments own their challenge.
-	challenge, npcType := s.campaignNPCRewardSource(enemy.Plan, 11)
+	// Missing source challenge uses the explicit difficulty-based fallback,
+	// rather than inventing an eleven-challenge native reward.
+	challenge, npcType := s.campaignNPCRewardSource(enemy.Plan, 0)
 	// DNA has one emission per source, independent of the NPC attempt class.
-	_ = npcType
 	amount, err := zoneloot.NPCDNAAmount(zoneloot.NPCDNAAmountInput{
 		Stage: stage, Challenge: challenge, Tuning: tuning,
 		DroppedMultiplier: s.campaignPartAttribute(campaignDNADroppedAttribute), RandomDraw: amountDraw,
 	})
-	if err != nil {
-		reservation.Release()
-		return nil, 0, fmt.Errorf("dnaAmountResolve: %w", err)
+	if err != nil || !enemy.Plan.NPCProfile.IsClassKnown || challenge <= 0 || amount == 0 {
+		if err != nil {
+			log.Printf("Campaign DNA amount fallback noun=%q stage=%d challenge=%d: %v", enemy.Plan.NounName, stage, challenge, err)
+		}
+		amount, err = zoneloot.FallbackDNAAmount(zoneloot.DNAFallbackInput{
+			Stage: stage, RandomDraw: amountDraw,
+			IsDestructible: enemy.Plan.IsFixture || npcType == 3 ||
+				enemy.Plan.NPCProfile.NounType == game.NounTypeDestructibleOrnament,
+		})
+		if err != nil {
+			reservation.Release()
+			return nil, 0, fmt.Errorf("dnaFallback: %w", err)
+		}
 	}
 	source := sim.Position{
 		X: enemy.Plan.Position.X,
@@ -1704,9 +1714,13 @@ func (s *gameplayPeerSession) spawnCampaignResourceOrb(
 	if err != nil {
 		return nil, nil, fmt.Errorf("orbRoster: %w", err)
 	}
-	isResurrectionEnabled := isResurrectionAllowed && !strings.EqualFold(
-		s.binding.Level, game.InitialChainLevel,
-	) && invocation.CallbackName != "InteractHealthObelisk"
+	// The first-mission exception belongs to campaign progression, not the
+	// Floating Isle asset reused by later missions and randomized replays.
+	isInitialCampaignMission := s.binding.Mode == game.ModeChain &&
+		s.binding.ChainLevelIndex == 1 && !s.binding.IsReplayRandomized &&
+		strings.EqualFold(s.binding.Level, game.InitialChainLevel)
+	isResurrectionEnabled := isResurrectionAllowed && !isInitialCampaignMission &&
+		invocation.CallbackName != "InteractHealthObelisk"
 	isDeadSquadMemberFound := false
 	for index, creature := range s.binding.Creatures {
 		character, isFound := s.squad.Character(uint32(index))

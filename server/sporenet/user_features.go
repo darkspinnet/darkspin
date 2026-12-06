@@ -235,7 +235,7 @@ type CreatureUpdate struct {
 }
 
 // UpdateCreature durably applies one editor save, including its authoritative equipped-part set.
-func (m *UserManager) UpdateCreature(ctx context.Context, user *User, command CreatureUpdate) (*Creature, error) {
+func (m *UserManager) UpdateCreature(ctx context.Context, user *User, command CreatureUpdate) (updatedCreature *Creature, err error) {
 	if user == nil {
 		return nil, ErrInvalidUser
 	}
@@ -243,8 +243,16 @@ func (m *UserManager) UpdateCreature(ctx context.Context, user *User, command Cr
 	defer user.mutation.Unlock()
 	m.mu.RLock()
 	partScorer := m.partScorer
+	editorLogger := m.editorLogger
 	m.mu.RUnlock()
 	user.mu.Lock()
+	diagnostic := editorSaveDiagnostic{
+		logger: editorLogger, userID: user.Account.ID, creatureID: command.CreatureID,
+		cost: command.Cost, dnaBefore: user.Account.DNA, dnaAfter: user.Account.DNA,
+		previousVersion: command.PreviousVersion, requestedVersion: command.SavedVersion,
+		outcome: "rejected",
+	}
+	defer diagnostic.finish(&err)
 	previousAccount := user.Account
 	previousCreature := cloneCreatures(user.Creatures)
 	previousPart := append([]Part(nil), user.Parts...)
@@ -259,6 +267,7 @@ func (m *UserManager) UpdateCreature(ctx context.Context, user *User, command Cr
 		user.mu.Unlock()
 		return nil, ErrCreatureNotFound
 	}
+	diagnostic.currentVersion = creature.Version
 	if command.SavedVersion != 0 && (command.PreviousVersion != creature.Version ||
 		command.SavedVersion <= creature.Version || command.SavedVersion > 0x7fffffff) {
 		user.mu.Unlock()
@@ -358,15 +367,20 @@ func (m *UserManager) UpdateCreature(ctx context.Context, user *User, command Cr
 	}
 	result := *creature
 	user.mu.Unlock()
-	err := m.repository.Save(ctx, user.Record())
+	diagnostic.isRepositorySaveAttempted = true
+	err = m.repository.Save(ctx, user.Record())
 	if err != nil {
 		user.mu.Lock()
 		user.Account = previousAccount
 		user.Creatures = previousCreature
 		user.Parts = previousPart
 		user.mu.Unlock()
+		diagnostic.outcome = "rolled_back"
 		return nil, fmt.Errorf("creatureSave: %w", err)
 	}
+	diagnostic.outcome = "accepted"
+	diagnostic.dnaAfter = uint32(remainingDNA)
+	diagnostic.savedVersion = result.Version
 	return &result, nil
 }
 

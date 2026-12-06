@@ -489,6 +489,7 @@ func (e heroTrapSchedule) fireTurret() ([][]byte, error) {
 		e.packet.SourceTime, binding,
 		[]zoneability.AreaResult{{
 			Snapshot: target, Damage: result, IsCritical: critical.IsCritical,
+			Definition: e.definition,
 		}},
 		[]campaignDamageTransition{transition}, nil, false,
 	)
@@ -599,11 +600,9 @@ func (r campaignAbilityCommandRuntime) handleHeroTrap(
 		SyncStamp:    req.command.Common.Unknown[0],
 		ResponseType: raknet.ActionResponseAccepted,
 		ObjectID:     activeAbilityID, AbilityIndex: req.command.Ability.Index,
-		SourceStartMilliseconds: req.packet.SourceTime,
-		SourceCommitMilliseconds: req.packet.SourceTime +
-			uint64(projected.HitDelay/time.Millisecond),
-		SourceEndMilliseconds: req.packet.SourceTime +
-			uint64(projected.ReleaseDelay/time.Millisecond),
+		SourceStartMilliseconds:  req.packet.SourceTime,
+		SourceCommitMilliseconds: req.packet.SourceTime + uint64(projected.ReleaseDelay/time.Millisecond),
+		SourceEndMilliseconds:    req.packet.SourceTime + uint64(projected.Cooldown/time.Millisecond),
 	})
 	if err != nil {
 		r.registry.mutex.Unlock()

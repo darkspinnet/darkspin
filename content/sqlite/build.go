@@ -20,7 +20,7 @@ import (
 const (
 	SourceVersion  = "5.3.0.103"
 	SourceBuild    = 103
-	RecipeVersion  = 96
+	RecipeVersion  = 100
 	ContentRelease = "build-103-content"
 	RuntimeRole    = "runtime-content"
 )
@@ -544,6 +544,10 @@ func Verify(ctx context.Context, path string) (*Verification, error) {
 	err = verifyDNARewardTuning(ctx, database)
 	if err != nil {
 		return nil, fmt.Errorf("dnaRewardVerify: %w", err)
+	}
+	err = verifyHeroStatTuning(ctx, database)
+	if err != nil {
+		return nil, fmt.Errorf("heroStatVerify: %w", err)
 	}
 	isCreatureStored, err := hasTable(ctx, database, "creature_template")
 	if err != nil {
@@ -1477,6 +1481,7 @@ func writeContentDatabase(
 			weapon_max_damage REAL NOT NULL,
 			gear_score REAL NOT NULL,
 			stat_template TEXT NOT NULL,
+			stat_cap BLOB NOT NULL CHECK (length(stat_cap)=32),
 			ability_passive INTEGER NOT NULL,
 			ability_basic INTEGER NOT NULL,
 			ability_random INTEGER NOT NULL,
@@ -1484,6 +1489,11 @@ func writeContentDatabase(
 			ability_special_2 INTEGER NOT NULL,
 			is_hand_present INTEGER NOT NULL CHECK (is_hand_present IN (0, 1)),
 			is_foot_present INTEGER NOT NULL CHECK (is_foot_present IN (0, 1))
+		);
+		CREATE TABLE hero_stat_tuning (
+			id INTEGER PRIMARY KEY CHECK (id=1),
+			content_source_resource_id INTEGER NOT NULL REFERENCES content_source_resource(id),
+			rank_scale BLOB NOT NULL CHECK (length(rank_scale)>0 AND length(rank_scale)%4=0)
 		);
 		CREATE TABLE loot_rigblock (
 			id INTEGER PRIMARY KEY,
@@ -1726,12 +1736,15 @@ func writeContentDatabase(
 		);
 		CREATE TABLE npc_death_animation (
 			noun_name TEXT PRIMARY KEY COLLATE NOCASE,
-			animation_name TEXT NOT NULL
+			animation_name TEXT NOT NULL,
+			critical_animation_names TEXT NOT NULL DEFAULT '[]'
 		);
 		CREATE TABLE noun_navigation (
 			content_source_resource_id INTEGER PRIMARY KEY REFERENCES content_source_resource(id) ON DELETE CASCADE,
 			noun_type INTEGER NOT NULL CHECK (noun_type BETWEEN 0 AND 4294967295),
 			is_fixed INTEGER NOT NULL CHECK (is_fixed IN (0, 1)),
+			movement_type INTEGER NOT NULL CHECK (movement_type BETWEEN 0 AND 255),
+			is_locomotion_component_present INTEGER NOT NULL CHECK (is_locomotion_component_present IN (0, 1)),
 			minimum_x REAL NOT NULL,
 			minimum_y REAL NOT NULL,
 			minimum_z REAL NOT NULL,
@@ -1762,6 +1775,12 @@ func writeContentDatabase(
 			    OR (is_door=1 AND is_click_to_open IS NOT NULL AND is_click_to_close IS NOT NULL AND door_initial_state IS NOT NULL)),
 			CHECK ((acceleration IS NULL AND deceleration IS NULL AND turn_rate IS NULL)
 			    OR (acceleration IS NOT NULL AND deceleration IS NOT NULL AND turn_rate IS NOT NULL))
+		);
+		CREATE TABLE noun_orbit_definition (
+			content_source_resource_id INTEGER PRIMARY KEY REFERENCES noun_navigation(content_source_resource_id) ON DELETE CASCADE,
+			height REAL NOT NULL,
+			radius REAL NOT NULL,
+			speed REAL NOT NULL
 		);
 		CREATE TABLE noun_crystal_definition (
 			content_source_resource_id INTEGER PRIMARY KEY REFERENCES noun_navigation(content_source_resource_id) ON DELETE CASCADE,
@@ -2268,6 +2287,10 @@ func writeContentDatabase(
 	err = writeAttributeMirrorTuning(ctx, transaction, installPath)
 	if err != nil {
 		return fmt.Errorf("mirrorTuningWrite: %w", err)
+	}
+	err = writeHeroStatTuning(ctx, transaction, installPath)
+	if err != nil {
+		return fmt.Errorf("heroStatWrite: %w", err)
 	}
 	progress.next("Importing object physics", 16, 20)
 	err = writeNounPhysics(ctx, transaction, installPath)

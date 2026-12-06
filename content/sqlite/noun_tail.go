@@ -138,7 +138,15 @@ func decodeNounTail(payload []byte, noun *NounNavigation) error {
 	if err != nil {
 		return fmt.Errorf("nounOrbit: %w", err)
 	}
-	_ = orbitBase
+	if orbitBase >= 0 {
+		noun.Orbit = &NounOrbitDefinition{
+			Height: readFloat32(payload, orbitBase), Radius: readFloat32(payload, orbitBase+4),
+			Speed: readFloat32(payload, orbitBase+8),
+		}
+		if !isFinite(noun.Orbit.Height) || !isFinite(noun.Orbit.Radius) || !isFinite(noun.Orbit.Speed) {
+			return fmt.Errorf("nounOrbitNumbers: nonfinite")
+		}
+	}
 	tuningBase, err := cursor.optionalBody(304, 12)
 	if err != nil {
 		return fmt.Errorf("nounLocomotion: %w", err)

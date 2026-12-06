@@ -567,10 +567,17 @@ func ResolvePointBlankBasicHit(
 		}, nil
 	}
 	targetDivisor := float32(len(target))
-	minimum := projected.MinimumDamage*projected.BonusDamageMultiplier +
-		projected.MinimumDamage/targetDivisor
-	maximum := projected.MaximumDamage*projected.BonusDamageMultiplier +
-		projected.MaximumDamage/targetDivisor
+	minimum, maximum := projected.MinimumDamage, projected.MaximumDamage
+	if projected.Name == "TCShieldedSentinelBasic" {
+		// Build-103 chunk 660 reads GetWeaponDamage at impact, then splits
+		// that range between targets and adds the per-target weapon bonus.
+		minimum, maximum = creature.MinimumWeaponDamage, creature.MaximumWeaponDamage
+		// ProjectDamage must not replace the transformed range with the
+		// unsplit weapon bounds a second time.
+		projected.IsWeaponDamageRange = false
+	}
+	minimum = minimum*projected.BonusDamageMultiplier + minimum/targetDivisor
+	maximum = maximum*projected.BonusDamageMultiplier + maximum/targetDivisor
 	projected.DamageCoefficient /= targetDivisor
 	damage, err := ProjectDamage(
 		creature, projected, minimum, maximum,

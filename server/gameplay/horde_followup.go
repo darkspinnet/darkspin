@@ -114,8 +114,10 @@ func (e *campaignHordeFollowup) execute() {
 	}
 	var err error
 	if !e.isAdmitted {
-		err = e.key.zone.AdmitHordeWave(member.deployedObjectID, e.key.markerSet, e.plans)
+		var admittedPlans []zonenpc.SpawnPlan
+		admittedPlans, err = e.key.zone.AdmitHordeWavePlans(member.deployedObjectID, e.key.markerSet, e.plans)
 		if err == nil {
+			e.plans = admittedPlans
 			e.isAdmitted = true
 		}
 	}

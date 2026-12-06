@@ -16,24 +16,27 @@ import (
 	"unicode"
 
 	"github.com/darkspinnet/darkspin/server/chat"
+	"github.com/darkspinnet/darkspin/server/diagnostic/dailylog"
+	"github.com/darkspinnet/darkspin/server/diagnostic/evidence"
 )
 
 const maximumReportSlugSize = 60
 
 type reportManifest struct {
-	ClientResults     []clientSessionResult `json:"client_results,omitempty"`
-	Version           string                `json:"version"`
-	CreatedAt         string                `json:"created_at"`
-	Platform          string                `json:"platform"`
-	Title             string                `json:"title"`
-	Client            reportClient          `json:"client"`
-	ClientError       string                `json:"client_error,omitempty"`
-	State             reportState           `json:"state"`
-	Gameplay          chat.BugContext       `json:"gameplay"`
-	GameplayError     string                `json:"gameplay_error,omitempty"`
-	Files             []reportFileRecord    `json:"files"`
-	NativeCrashErrors []string              `json:"native_crash_errors,omitempty"`
-	LauncherLogError  string                `json:"launcher_log_error,omitempty"`
+	ClientResults         []clientSessionResult `json:"client_results,omitempty"`
+	Version               string                `json:"version"`
+	CreatedAt             string                `json:"created_at"`
+	Platform              string                `json:"platform"`
+	Title                 string                `json:"title"`
+	Client                reportClient          `json:"client"`
+	ClientError           string                `json:"client_error,omitempty"`
+	State                 reportState           `json:"state"`
+	Gameplay              chat.BugContext       `json:"gameplay"`
+	GameplayError         string                `json:"gameplay_error,omitempty"`
+	Files                 []reportFileRecord    `json:"files"`
+	NativeCrashErrors     []string              `json:"native_crash_errors,omitempty"`
+	LauncherLogError      string                `json:"launcher_log_error,omitempty"`
+	RetainedEvidenceError string                `json:"retained_evidence_error,omitempty"`
 }
 
 type reportState struct {
@@ -63,8 +66,9 @@ type reportFileRecord struct {
 }
 
 type reportSource struct {
-	path string
-	name string
+	path       string
+	name       string
+	isDailyLog bool
 }
 
 type ReportResult struct {
@@ -225,23 +229,33 @@ func (a *App) createSessionReportArchive(
 		_ = w.Close()
 		return "", nil, fmt.Errorf("reportText: %w", err)
 	}
-	sources, err := reportSources(logPath)
+	sources, err := reportSources(logPath, !manifest.Client.IsModded && !manifest.Client.IsRemoteConnection)
 	if err == nil && manifest.Client.IsModded {
-		sources, err = modReportSources(logPath, sources)
+		sources, err = modReportSources(logPath, sources, !manifest.Client.IsRemoteConnection)
 	}
 	if err != nil {
 		_ = archive.Close()
 		_ = w.Close()
 		return "", nil, fmt.Errorf("sourceList: %w", err)
 	}
+	includedNames := make(map[string]bool, len(sources))
 	for _, source := range sources {
+		if includedNames[source.name] {
+			continue
+		}
 		record, addErr := addReportFile(archive, source)
 		if addErr != nil {
+			// Retention can expire a dated log after the directory inventory.
+			// Other source failures must still prevent an incomplete report.
+			if source.isDailyLog && errors.Is(addErr, os.ErrNotExist) {
+				continue
+			}
 			_ = archive.Close()
 			_ = w.Close()
 			return "", nil, fmt.Errorf("fileAdd: %w", addErr)
 		}
 		records = append(records, record)
+		includedNames[record.Name] = true
 	}
 	nativeRecords, nativeFailures := a.addNativeCrashReports(archive, session)
 	records = append(records, nativeRecords...)
@@ -297,16 +311,14 @@ func (a *App) sessionReportManifest(
 	gameServer := a.serviceSet.gameServer
 	ctx := a.lifecycleCtx
 	a.mu.Unlock()
-	if reportSession != nil {
+	if reportSession != nil || session.client.IsModded || session.client.IsRemoteConnection {
 		status.Identity = session.client.Profile
 	}
-	if session.client.IsModded {
+	if session.server != nil || session.client.IsModded {
 		gameServer = session.server
-		status.Identity = session.client.Profile
 	}
 	if session.client.IsRemoteConnection {
 		gameServer = nil
-		status.Identity = session.client.Profile
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -315,7 +327,15 @@ func (a *App) sessionReportManifest(
 		CapturedAt: createdAt, UserName: status.Identity,
 	}
 	gameplayError := ""
+	retainedEvidenceError := ""
 	if gameServer != nil {
+		// Crash reports can outlive the client launch context.
+		flushCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err := gameServer.FlushDiagnosticEvidence(flushCtx)
+		cancel()
+		if err != nil {
+			retainedEvidenceError = err.Error()
+		}
 		captured, err := gameServer.BugContext(ctx, status.Identity)
 		if !captured.CapturedAt.IsZero() {
 			gameplay = captured
@@ -345,7 +365,7 @@ func (a *App) sessionReportManifest(
 			IsCinematicSkipped: status.IsCinematicSkipped,
 		},
 		Gameplay: gameplay, GameplayError: gameplayError,
-		Files: records,
+		Files: records, RetainedEvidenceError: retainedEvidenceError,
 	}
 }
 
@@ -390,7 +410,7 @@ func reportSlug(title string) string {
 	return result
 }
 
-func reportSources(logPath string) ([]reportSource, error) {
+func reportSources(logPath string, isEvidenceIncluded bool) ([]reportSource, error) {
 	sources := make([]reportSource, 0, 8)
 	err := filepath.WalkDir(logPath, func(
 		path string, entry os.DirEntry, walkErr error,
@@ -405,16 +425,25 @@ func reportSources(logPath string) ([]reportSource, error) {
 			return nil
 		}
 		extension := strings.ToLower(filepath.Ext(entry.Name()))
-		if extension != ".log" && extension != ".json" && extension != ".jsonl" && extension != ".txt" {
-			return nil
-		}
 		relativePath, relativeErr := filepath.Rel(logPath, path)
 		if relativeErr != nil {
 			return fmt.Errorf("sourceRelative: %w", relativeErr)
 		}
+		if !isEvidenceIncluded && filepath.Dir(relativePath) == "." && evidence.IsRetainedLog(entry.Name()) {
+			return nil
+		}
+		isDailyLog := false
+		if filepath.Dir(relativePath) == "." || filepath.Dir(relativePath) == "logs" {
+			date, isRecognized := dailylog.FileDate(entry.Name())
+			isDailyLog = isRecognized && !date.IsZero()
+		}
+		if extension != ".log" && extension != ".json" && extension != ".jsonl" && extension != ".txt" && !isDailyLog {
+			return nil
+		}
 		sources = append(sources, reportSource{
-			path: path,
-			name: filepath.ToSlash(filepath.Join("logs", relativePath)),
+			path:       path,
+			name:       filepath.ToSlash(filepath.Join("logs", relativePath)),
+			isDailyLog: isDailyLog,
 		})
 		return nil
 	})
@@ -429,6 +458,14 @@ func reportSources(logPath string) ([]reportSource, error) {
 
 func addReportFile(archive *zip.Writer, source reportSource) (reportFileRecord, error) {
 	r, err := os.Open(source.path)
+	extension := filepath.Ext(source.path)
+	if errors.Is(err, os.ErrNotExist) && source.isDailyLog && (extension == ".txt" || extension == ".log") {
+		// Daily compression publishes the completed ZIP before removing its
+		// raw source. Follow that completed archive if rollover won the race.
+		source.path = strings.TrimSuffix(source.path, extension) + ".zip"
+		source.name = strings.TrimSuffix(source.name, extension) + ".zip"
+		r, err = os.Open(source.path)
+	}
 	if err != nil {
 		return reportFileRecord{}, fmt.Errorf("sourceOpen: %w", err)
 	}

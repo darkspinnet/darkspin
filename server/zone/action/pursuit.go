@@ -14,6 +14,7 @@ import (
 const maximumVisitedPolygon = 2048
 const PursuitTimeout = 8 * time.Second
 const pursuitProjectionDistance = 12
+const pursuitObstacleEdgeLimit = 128
 const behaviorObstacleEdgeLimit = 32
 
 // PlayerPursuitDestination retains the NPC center for ordinary pursuit. When
@@ -101,6 +102,9 @@ func NPCDirectMovementDestination(
 				PlanLayer: planLayer, MaxDistance: pursuitProjectionDistance,
 			},
 			MaxVisitedPolygon: maximumVisitedPolygon,
+			// Fear and short behavior moves run under the gameplay lock. Bound
+			// obstacle detours just like other behavior movement probes.
+			MaxObstacleEdges: behaviorObstacleEdgeLimit,
 		},
 	)
 	if err != nil || len(path.Points) < 2 {
@@ -288,7 +292,10 @@ func advancePathStep(
 		return PursuitPathStep{}, errors.New("campaign pursuit layer unavailable")
 	}
 	topologyRevision := mesh.TopologyRevision()
-	maxObstacleEdges := 0
+	// Ordinary NPC pursuit also runs while gameplay commands wait on the
+	// registry lock. Bound its detour search even without a retained route;
+	// an unreachable target behind a closed horde fence must not stall peers.
+	maxObstacleEdges := pursuitObstacleEdgeLimit
 	if route == nil {
 		route = &PursuitRoute{}
 	} else {

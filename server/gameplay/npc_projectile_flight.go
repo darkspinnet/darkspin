@@ -58,9 +58,12 @@ func isCampaignNPCProjectileSampled(profile zonenpc.ActionProfile) bool {
 		return true
 	}
 	if (profile.IsHomingProjectile() && profile.AbilityName != "CitadelSpecificFour_Bolt" &&
+		profile.AbilityName != "CitadelSpecialTwo_HomingStun" &&
 		profile.AbilityName != "NocturnaSpecialHomer") || profile.IsProjectilePiercing || profile.AbilityName == "Puller" {
 		return false
 	}
+	// Suppression missiles use the existing StalkerShock contact operation;
+	// their homing motion must still stop at obstacles and actual range expiry.
 	return profile.ModifierName == "" || profile.ModifierName == "StalkerShock" ||
 		profile.ModifierName == "NocturnaSpecialHomerFear" ||
 		(profile.ModifierName == "NocturnaBasicRanged_SilenceModifier" && profile.ModifierDuration == 2*time.Second) ||
@@ -233,9 +236,10 @@ func (e campaignNPCProjectileStep) sampleFlightLocked(current *gameplayPeerSessi
 		return nil, sporenet.PlayerStatDelta{}, nil, fmt.Errorf("enemyFlightDamage: %w", err)
 	}
 	status := e.selectStatusLocked(current, plan, isStatusEligible)
-	schedule.runtime.logger.Printf("RakNet projectile flight contact kind=npc projectile=%d selected_target=%d struck_target=%d distance=%.3f flight_ms=%d candidates=%d geometry_fallback_count=%d",
+	schedule.runtime.logger.Printf("RakNet projectile flight contact kind=npc projectile=%d selected_target=%d struck_target=%d distance=%.3f flight_ms=%d candidates=%d geometry_fallback_count=%d event_unix_nano=%d motion_launch_unix_nano=%d",
 		schedule.projectileObjectID, schedule.target.ObjectID, target.ObjectID, result.Distance,
-		(e.deadline - schedule.flight.hitDelay).Milliseconds(), len(targets), fallbackCount)
+		(e.deadline - schedule.flight.hitDelay).Milliseconds(), len(targets), fallbackCount,
+		now.UnixNano(), schedule.flight.startedAt.Add(schedule.flight.hitDelay).UnixNano())
 	return append(packets, impactPackets...), statDelta, status, nil
 }
 

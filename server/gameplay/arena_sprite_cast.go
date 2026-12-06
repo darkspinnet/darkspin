@@ -109,8 +109,8 @@ func (e campaignAbilityCommandRuntime) handleArenaSprite(
 		SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 		ObjectID: abilityID, AbilityIndex: command.Ability.Index,
 		SourceStartMilliseconds:  packet.SourceTime,
-		SourceCommitMilliseconds: packet.SourceTime,
-		SourceEndMilliseconds:    packet.SourceTime + uint64(projected.ReleaseDelay/time.Millisecond),
+		SourceCommitMilliseconds: packet.SourceTime + uint64(projected.ReleaseDelay/time.Millisecond),
+		SourceEndMilliseconds:    packet.SourceTime + uint64(projected.Cooldown/time.Millisecond),
 	})
 	if err != nil {
 		e.registry.mutex.Unlock()

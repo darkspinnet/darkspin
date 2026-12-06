@@ -148,5 +148,9 @@ typedef struct fang_rpc_control_window_text { fang_rpc_header header;
  uint32_t length;
  uint32_t timeout_ms;
 } fang_rpc_control_window_text;
+typedef struct fang_rpc_control_gameplay_input_gate_result { fang_rpc_header header;
+ uint32_t request_id;
+ fang_control_input_gate snapshot;
+} fang_rpc_control_gameplay_input_gate_result;
 #endif
 #endif

@@ -42,6 +42,9 @@ type spinnerPathSet struct {
 }
 
 func resolveSpinnerPaths(basePath string) (*spinnerPathSet, error) {
+	if !isLocalGameRoot(basePath) {
+		return nil, errors.New("DarkSpinner must be installed beside the game before initializing runtime files")
+	}
 	pathSet, err := resolveSpinnerBasePaths(basePath)
 	if err != nil {
 		return nil, fmt.Errorf("basePaths: %w", err)

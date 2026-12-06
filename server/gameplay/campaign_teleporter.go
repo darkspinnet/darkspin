@@ -31,6 +31,14 @@ func (e *gameplayPeerSession) observeCampaignTunnel(
 		if now.Before(e.campaignTunnelTransfer.readyAt) {
 			return statePackets, game.CampaignTeleportRoute{}, false, nil
 		}
+		if e.campaignTunnelTransfer.isArrivalPending {
+			e.campaignTunnelTransfer = nil
+			controlPackets, controlErr := e.refreshEnemyImmobilizedAttributes(now)
+			if controlErr != nil {
+				return nil, game.CampaignTeleportRoute{}, false, fmt.Errorf("portalRelease: %w", controlErr)
+			}
+			return append(statePackets, controlPackets...), game.CampaignTeleportRoute{}, false, nil
+		}
 		transferRoutes = []game.CampaignTeleportRoute{e.campaignTunnelTransfer.route}
 	}
 	if e.isCampaignTunnelExitPending {
@@ -75,6 +83,13 @@ func (e *gameplayPeerSession) observeCampaignTunnel(
 			}
 			return append(statePackets, entryPackets...), game.CampaignTeleportRoute{}, false, nil
 		}
+		if !route.IsTunnel && !route.IsSecurity && !isTunnelReady {
+			entryPackets, entryErr := e.beginCampaignPortal(route, timestamp, now)
+			if entryErr != nil {
+				return nil, game.CampaignTeleportRoute{}, false, fmt.Errorf("portalEntry: %w", entryErr)
+			}
+			return append(statePackets, entryPackets...), game.CampaignTeleportRoute{}, false, nil
+		}
 		packets, err := campaignTeleportPackets(
 			e.deployedObjectID, route, teleport, orientation, timestamp,
 		)
@@ -82,7 +97,7 @@ func (e *gameplayPeerSession) observeCampaignTunnel(
 			return nil, game.CampaignTeleportRoute{}, false,
 				fmt.Errorf("campaignTunnelMarshal: %w", err)
 		}
-		if isTunnelReady {
+		if isTunnelReady && route.IsTunnel {
 			exitPacket, exitErr := e.campaignTunnelEvent("PlayerExitedTunnel")
 			if exitErr != nil {
 				return nil, game.CampaignTeleportRoute{}, false, fmt.Errorf("tunnelExit: %w", exitErr)
@@ -123,7 +138,14 @@ func (e *gameplayPeerSession) observeCampaignTunnel(
 		}
 		packets = append(packets, companionPackets...)
 		packets = append(packets, destinationStatePackets...)
-		e.campaignTunnelTransfer = nil
+		if !route.IsTunnel && !route.IsSecurity {
+			// Build-103 TeleporterModifier retains immobilization through the
+			// half-second arrival animation before accepting more movement.
+			e.campaignTunnelTransfer.isArrivalPending = true
+			e.campaignTunnelTransfer.readyAt = now.Add(campaignPortalAnimationDuration)
+		} else {
+			e.campaignTunnelTransfer = nil
+		}
 		return append(statePackets, packets...), route, true, nil
 	}
 	return statePackets, game.CampaignTeleportRoute{}, false, nil
@@ -161,8 +183,8 @@ func (e *gameplayPeerSession) campaignTeleporterInitialState() ([][]byte, error)
 		if err != nil {
 			return nil, fmt.Errorf("campaignInitialOwner: %w", err)
 		}
-		anchorPacket, err := securityraknet.AnchorWithRotation(objectID, teleport,
-			raknet.Vector3{X: route.Rotation.X, Y: route.Rotation.Y, Z: route.Rotation.Z})
+		anchorPacket, err := securityraknet.AnchorWithTransform(objectID, teleport,
+			raknet.Vector3{X: route.Rotation.X, Y: route.Rotation.Y, Z: route.Rotation.Z}, route.Scale)
 		if err != nil {
 			return nil, fmt.Errorf("campaignInitialAnchor: %w", err)
 		}
@@ -239,7 +261,7 @@ func campaignTeleportPackets(
 			Orientation: orientation, Timestamp: timestamp,
 		})
 	}
-	return actionraknet.Teleport(actionraknet.TeleportRequest{
+	packets, err := actionraknet.Teleport(actionraknet.TeleportRequest{
 		ObjectID: objectID,
 		Position: route.Destination,
 		Orientation: game.Quaternion{
@@ -247,6 +269,17 @@ func campaignTeleportPackets(
 			Z: orientation.Z, W: orientation.W,
 		},
 	})
+	if err != nil {
+		return nil, fmt.Errorf("campaignTeleport: %w", err)
+	}
+	if !route.IsTunnel {
+		arrivalPacket, arrivalErr := campaignPortalAnimation(objectID, "character_teleport_in", timestamp)
+		if arrivalErr != nil {
+			return nil, fmt.Errorf("portalArrival: %w", arrivalErr)
+		}
+		packets = append(packets, arrivalPacket)
+	}
+	return packets, nil
 }
 
 func isCampaignTunnelContact(

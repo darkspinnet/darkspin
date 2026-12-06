@@ -7,6 +7,8 @@ import (
 )
 
 func (e gameplayPendingRuntime) pollAffixAurasLocked(member *gameplayPeerSession, timestamp uint64) ([][]byte, error) {
+	member.fightRegistry = e.registry
+	e.registry.pollFightHistoryLocked(member, e.now().UTC())
 	playerCount := member.zone.NPCParticipantCount()
 	changes := member.zone.NPCs().RefreshAffixEffects(playerCount)
 	packets, err := npcraknet.AffixChanges(changes)

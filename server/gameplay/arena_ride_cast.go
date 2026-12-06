@@ -138,8 +138,8 @@ func (e campaignAbilityCommandRuntime) handleArenaRide(
 		SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 		ObjectID: abilityID, AbilityIndex: command.Ability.Index,
 		SourceStartMilliseconds:  packet.SourceTime,
-		SourceCommitMilliseconds: packet.SourceTime + uint64(definition.HitDelay/time.Millisecond),
-		SourceEndMilliseconds:    packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
+		SourceCommitMilliseconds: packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
+		SourceEndMilliseconds:    packet.SourceTime + uint64(cooldown/time.Millisecond),
 	})
 	if err != nil {
 		e.registry.mutex.Unlock()

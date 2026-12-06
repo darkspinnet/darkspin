@@ -46,6 +46,11 @@ func composeCampaignRoster(
 	if len(director.ExternalPools) == 0 || director.PlanetConfigName == "" {
 		return director, nil
 	}
+	var err error
+	director, err = selectReplayScienceTypes(director, seed)
+	if err != nil {
+		return CampaignDirector{}, fmt.Errorf("rosterScience: %w", err)
+	}
 	// Existing composition mixes secondary, tertiary and
 	// quaternary sources; the planet represents the primary source.
 	secondaryName, err := campaignScienceConfig(director.SecondaryType, director.Difficulty >= 25)

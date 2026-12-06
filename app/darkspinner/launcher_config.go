@@ -39,11 +39,30 @@ type launcherWineSettings struct {
 func readLauncherSettings(path string) (launcherSettings, error) {
 	launcherConfigMu.Lock()
 	defer launcherConfigMu.Unlock()
-	settings := launcherSettings{}
 	err := migrateLauncherSettingsLocked(path)
 	if err != nil {
-		return settings, fmt.Errorf("settingMigrate: %w", err)
+		return launcherSettings{}, fmt.Errorf("settingMigrate: %w", err)
 	}
+	settings, err := readLauncherSettingsLocked(path)
+	if err != nil {
+		return launcherSettings{}, fmt.Errorf("settingRead: %w", err)
+	}
+	return settings, nil
+}
+
+// Installation and early startup reads must not initialize runtime files.
+func readLauncherSettingsReadOnly(path string) (launcherSettings, error) {
+	launcherConfigMu.Lock()
+	defer launcherConfigMu.Unlock()
+	settings, err := readLauncherSettingsLocked(path)
+	if err != nil {
+		return launcherSettings{}, fmt.Errorf("settingRead: %w", err)
+	}
+	return settings, nil
+}
+
+func readLauncherSettingsLocked(path string) (launcherSettings, error) {
+	settings := launcherSettings{}
 	contents, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return settings, nil

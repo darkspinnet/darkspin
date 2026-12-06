@@ -13,6 +13,28 @@
 ---@field camera NativeCameraSnapshot Read-only native follow cache; unavailable outside supported gameplay.
 ---@field frame_sequence integer
 ---@field owner_thread_id integer
+---@field input_gate NativeInputGateSnapshot|nil Optional scenario-only build-103 read-only operands, pinned to this same hero/frame/thread. Nil with an older DLL. Not a complete admission predicate.
+
+---@class NativeInputGateSnapshot
+---@field is_available boolean Exact build-103 signatures and controlled actor ownership were verified.
+---@field controlled_handle integer
+---@field frame_sequence integer
+---@field owner_thread_id integer
+---@field sampled_tick_ms integer Native host monotonic sampling time, not server time.
+---@field context_mode integer|nil Raw native thread-local mode byte.
+---@field is_client_attribute_cache boolean Observed nonzero native context_mode selects the cached attribute branch; false does not certify that branch.
+---@field hit_point number|nil Raw combatant health; nil means unreadable, not zero.
+---@field immobilized number|nil Raw attribute 15 cache; meaningful only with is_client_attribute_cache.
+---@field rooted number|nil Raw attribute 57 cache; meaningful only with is_client_attribute_cache.
+---@field active_definition integer|nil Raw native retained action definition; no housekeeping is invoked.
+---@field response_definition integer|nil
+---@field queued_definition integer|nil
+---@field active_deadline string|nil Lossless decimal native 64-bit action timestamp, not wall-clock milliseconds or an expiry verdict.
+---@field response_end string|nil Lossless decimal native 64-bit response timestamp.
+---@field pending_movement_active integer|nil Raw pending movement byte.
+---@field pending_movement_sent integer|nil
+---@field is_modifier_component_present boolean|nil Presence alone is not a blocking-modifier count or admission result.
+---@field is_health_component_present boolean|nil
 
 ---@class NativeCameraSnapshot
 ---@field is_available boolean

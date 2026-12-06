@@ -1,5 +1,116 @@
 # Changelog
 
+### 2026-12-05
+
+- Split oversized daily and migrated legacy log ZIPs into numbered ZIP parts capped at 25 MB for GitHub attachments, including existing archives, while retaining admin downloads and seven-day expiration.
+- Preserve recent detached-client, Lua console and legacy diagnostic logs across launcher restarts, expiring them after seven days instead of deleting them at every startup.
+- Exclude cosmetic details from server inventory capacity, matching build 103 and preventing false inventory-full warnings after converting equipment.
+- Stop charging DNA when converting inventory items into cosmetic details, matching build 103's conversion behavior and preventing the balance from dropping after reopening inventory.
+- Include the local server's startup, latest player mission entry and recent transition failures in bug and crash reports beyond the one-minute log window. Modded sessions use their own server evidence.
+- #240 Stop moving heroes at their actual campaign portal entry position and trigger ally follow only on relocation. Keep the portal's movement hold on the hero who entered.
+- #240 Restore the Gravitic Stabilizer slow modifier on rejoin and avoid repeated movement updates while its visual effect waits for a free slot.
+- Remove routine successful UDP payload dumps, NPC movement write confirmations and accepted-movement spam from ordinary logs, and summarize repeated projectile geometry fallbacks while retaining failure and stall diagnostics.
+- Rotate local launcher logs into darkspin/logs/YYYY-MM-DD.log daily in UTC, compress closed logs, and retain seven dates, including safe migration of the former darkspinner.log and report capture across rollover.
+- #240 Allow resurrection capsules on later missions and randomized replays using Floating Isle instead of applying the first campaign mission's exclusion to every use of that map.
+- #240 Recover NPC birth positions beside blocking scenery on the same navigation component instead of aborting dungeon startup when the nearest terrain point is obstructed.
+- #239 Restore ordinary campaign portals' authored half-second departure and arrival animations, holding movement through the transition without granting tunnel immunity.
+- #239 Reduce unnecessary NPC combat-record copies during world polling by filtering candidates before copying snapshots, addressing a hotspot captured in delayed-gameplay reports.
+- #238 Let Dendrone corpse cleanup own deletion when a pet dies during burrowing, preventing the old recall timer from deleting it early and sending a duplicate deletion later.
+- #238 Keep placed tutorial health and power capsules available until collected instead of deleting them after the dropped-orb 30-second lifetime.
+- #238 Restore Elemental Guardian's authored Fireball attack animation and facing in campaign and arena combat.
+- #238 Retain the tutorial boss teleporter's Lua contact authority when committing dungeon setup, preventing failed portal entry from rejecting movement and interrupting tutorial completion.
+- #238 Align the tutorial boss teleporter's replacement anchor with its authored build-103 rotation instead of leaving it at zero rotation.
+
+### 2026-12-04
+
+- #237 Apply catalyst primary-stat changes to Strength for Sentinels and Dexterity for Ravagers, and preserve Titan's authored per-target weapon-damage split through final damage projection.
+- Exclude AI companions from attached-effect delivery acknowledgements so retired slots can be released, and let Gravitic Regulator slows continue when their cosmetic effect must wait for a free slot instead of disconnecting the gameplay peer.
+- #237 Correct Sentinel ability scaling from Dexterity to Strength and Ravager scaling from Strength to Dexterity, matching build-103 player classes in gameplay, healing and profile damage projections.
+
+### 2026-12-03
+
+- #190 Initialize NPC pursuit goals fully so Grappling Pulsar and other target-following NPCs retain their intended native stopping distance instead of reducing it to zero.
+- Defer passive-aura visuals when native attachment slots are full instead of letting their allocation failure disconnect the gameplay peer and freeze combat, companions, hero switching and teleporters.
+- #190 Reconcile the native mover when fear ends so Stealther melee no longer damages a hero left beyond its visible reach; use current hero positions when melee and idle recovery choose attack or pursuit.
+- Reconcile NPC movement stops through build-103 physics updates instead of teleport commands, preserving the final stop and facing.
+- Reset Plasma Wall segment scale through object reflection instead of sending an unintended linear velocity.
+- #236 Keep fixture, Drainer and Corruptor death publication and cleanup running when a retriable quest callback fails, extending the protection beyond ordinary attacks.
+- #236 Support the build-103 quest console-log callback and keep committed enemy death packets publishing when a quest callback fails, preventing dead enemies from remaining visible with stale health.
+- Make Laser Tanks and other cone attackers pursue moving heroes using current path positions, and check persistent laser hits against those positions instead of stale command-start poses.
+- Keep gameplay polling outside the peer outbound lock so world scans cannot block combat acknowledgements and retire an otherwise live connection.
+- #190/#235 Resolve ground NPC births on their own navigation layer so invalid authored spawn points cannot leave server positions over 100 metres from the client.
+- #193/#235 Restore Invincitron drones' owner-bound native orbit and non-targetability, and forecast their installed orbit instead of a two-metre, six-second approximation.
+- #233 Restore Affliction Bolt's authored native homing, current owner targeting and installed center geometry, and integrate its curved trajectory before movement instead of turning only after each straight segment.
+- #233 Publish queued NPC projectiles promptly instead of waiting for the periodic 100 ms delivery sweep.
+- #233 Initialize living NPCs with a stationary native goal at birth instead of letting them wander toward a default goal before their first action.
+- #233 Refresh companion follow goals throughout owner movement and initialize the native full-goal cache; stop Sage helpers without briefly rewriting their position.
+- #235 Let Mechanoids pursue and use melee attacks while their ranked Homing Stun rocket cooldown runs, resuming action selection after the rocket release instead of waiting idle for the full cooldown.
+- #235 Make Plasmatic Seeds damage nearby enemies and destructibles after their explosion delay, allowing chain explosions, instead of applying fear.
+- #235 Bound ordinary NPC pursuit detour searches so unreachable targets near closed Horde gates cannot monopolize the gameplay lock through unlimited obstacle-edge searches.
+- #235 Preserve authored security-teleporter marker scales, including Glacial Rift's enlarged boss portal, instead of recreating every presentation anchor at scale 1.
+- #235 Refresh campaign Continue rosters when heroes are edited within the same deck, resetting carried resource maxima and catalyst bindings when membership changes.
+- #234 Limit ambient Exploding Scarabs to nearby pairs using their aggro and alert ranges, and cap ordinary horde waves at two independently of ambient Scarabs; replace excess selections with eligible minions where possible while preserving boss summons.
+- #234 Preserve the killer's identity in HP-zero death events so the installed collectible-crystal objective can admit its authored drops.
+- #234 Let Enrage remain active on different allies independently instead of rejecting another recipient while a previous buff exists.
+- #234 Let Kinetic Wave knock back captains according to their native NPC type while retaining authored boss and status immunities.
+- #234 Complete Kinetic Wave and Gravitic Well landing-animation cleanup when AI reserves another action during the forced-movement hold.
+- #234 Attach Death Nova's countdown flash to its caster instead of emitting the shader at a world position.
+- #234 Allow the Corruptor's existing seeded replay chance on every Scaldron map at campaign finales instead of restricting it to scaldron_4.
+- #233 Apply Shooting Star's primary-stat and damage bonuses to its full speed-dependent damage range instead of adding an unscaled, prematurely rounded speed bonus afterward.
+
+### 2026-12-01
+
+- #231 Vary seeded extra enemy science types on Invasion and Apocalypse replays instead of repeatedly using Cyber, preserving static campaign composition.
+- #231 Send the catalyst pickup animation to the collecting player after stopping movement, matching the animation already shown to other players.
+- #231 Select installed critical death animations from the killing attack's damage source and type so their native blood and elemental effects can play.
+- #231 Include native healing-number and blood display preferences in client diagnostics to distinguish hidden presentation from missing healing or effects.
+- Explain Fang launch failures with a troubleshooting link, and stop before starting the game and open the guide when Fang remains missing.
+- Compact the installer to fit the launcher window, hide runtime verification status during installation, enable Steam Play integration by default and simplify shortcut descriptions.
+- Defer launcher configuration, saves and runtime initialization until DarkSpinner is copied beside the game; carry administrator acknowledgement through a one-time relocation flag and save it only at the destination.
+- #230 Stop Botanical Tunneler profile lookup from recursively reentering itself and stalling the local server during mission startup.
+- #230 Protect Pouncing Stalkers from damage throughout their native resurrection animation and restore the authored 60% health recovery.
+- #230 Use Pyramander's native facing-relative projectile lead limit, root-based aim and center launch.
+- #229 Preserve accepted basic projectiles when a later action is rejected and reliably delete their client objects when hero switching or teardown stops their flight.
+- Enforce purchased Hero Genetic Upgrade stat caps in gameplay and hero profiles using build-103 class limits and rank scaling, including capped core attributes when deriving health, power and ratings.
+- #229 Let Gravity Well pull captains according to their native NPC type instead of treating every encounter leader as an immovable boss.
+- #229 Restore Grendel's attached charge dust through the charge and outro, removing it on interruption or death without changing authored movement speed.
+- #229 Replace repeated Mark of Zelem instances according to its native unique modifier rule and retain reticle effect slots until removal commits.
+- #228 Change accepted-action deadlines from hit time to release time so held movement cannot resume early during attacks, and report cooldown end separately.
+- #228 Restore Essence Volley's homing projectile presentation and swept flight collision, preserving traveled distance and life steal as targets move.
+
+### 2026-11-29
+
+- #227 Stream snapshot trace history and retain only the requested capture window instead of allocating session-sized copies, reducing memory pressure in 32-bit launchers.
+- #227 Start Arc Weld's authored animation instead of sending only its animation reset at release.
+- #225 Restore Botanical Tunnelers' separate Burrow action so distant targets are approached with the authored digging, underground movement and emergence sequence instead of ordinary pursuit.
+- #225 Give Gravity Storm its authored lift-and-slam control instead of conventional stun immunity and shortened captain durations.
+- #223 Retain live mission membership when clients close during reconnect loading so later login attempts resume instead of falling into initial mission voting.
+- #223 Let movement cancel an expired held basic-attack sequence when no attack resumes, preventing an indefinite movement lock.
+- #223 Expire unused campaign launch handoffs once gameplay starts so a later Abort request leaves the mission instead of being ignored.
+- #222 Commit elapsed party movement before raising horde fences so newly enabled collision cannot trap heroes at stale positions outside the arena.
+- #222 Keep Core Extractor fire vents as indestructible passive hazards instead of damageable fixtures that display destroyed lids.
+- #222 Stop Arcturus's turret controller from deleting turrets already retired by their death or the boss's death.
+- #222 Apply Cryos charging enemies' authored movement multiplier and collision state, preserve mover progress, and restore normal movement when charges end.
+- #222 Process Suppression Mechanoid homing rockets through the existing projectile collision and range checks.
+- Preserve valid vanilla DNA rewards and use difficulty-based amounts only for missing/zero source challenge or failed calculations, halving the fallback baseline for destructibles and favoring lower rolls with rare large bonuses.
+- Include the last four observed boss/captain fights in bug reports after leaving a mission, retaining bounded HP samples, scaling context, affixes and damage observations.
+- #221 Record editor DNA charges, refunds, rejected saves and rollbacks in bug-report server logs, including balances and creature revisions.
+- #226 Include web-map navigation components and approximate route-area keys such as A.1 in bug reports to identify locations for population tuning.
+- #226 Increase mission 18-3's population target from 25 to 38 enemies per section for campaign and replay maps (50% rounded up).
+- #226 Increase mission 18-4's population target from 25 to 38 enemies per section for campaign and replay maps (50% rounded up).
+- #226 Restore Sabre Mantis's revival-ready effect on nearby recipients, including cleanup when the aura ends and restoration when rejoining.
+- #226 Limit obstacle searches for fear and short NPC movement so a difficult flee destination cannot monopolize the shared gameplay lock.
+
+### 2026-11-24
+
+- #219 Keep co-op player records registered during Continue so the next mission's heroes retain their native owner.
+- #219 Let Enrage target co-op allies and their pets, including its friendly cursor search, healing credit, and buff cleanup.
+- #219 Give voluntarily dropped equipment to its collector instead of returning it to the original owner or rolling it across the party.
+- #219 Apply the Mutation Agent progression gate to optional mission 1-1 hordes and fences while preserving the separate boss encounter.
+- #219 Steer Affliction Bolt without repeatedly snapping its native position at each movement sample.
+- #218 Restore Wraith's Desecrated Visage aura on its caster and remove it on death or hero changes.
+- #218 Enable ambient elite spawning at the authored stage-dependent chances in default and existing campaign zone rules.
+
 ### 2026-11-22
 
 - #217 Restore Lumin's Charge Field recipient visuals, including its Overdrive effect, and retire them when recipients leave the aura.

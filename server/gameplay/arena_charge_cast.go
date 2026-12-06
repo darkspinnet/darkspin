@@ -144,8 +144,8 @@ func (e campaignAbilityCommandRuntime) handleArenaHeroCharge(
 		SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 		ObjectID: abilityID, AbilityIndex: command.Ability.Index,
 		SourceStartMilliseconds:  packet.SourceTime,
-		SourceCommitMilliseconds: packet.SourceTime + uint64(projected.HitDelay/time.Millisecond),
-		SourceEndMilliseconds:    packet.SourceTime + uint64(releaseDelay/time.Millisecond),
+		SourceCommitMilliseconds: packet.SourceTime + uint64(releaseDelay/time.Millisecond),
+		SourceEndMilliseconds:    packet.SourceTime + uint64(cooldown/time.Millisecond),
 	})
 	if err != nil {
 		e.registry.mutex.Unlock()

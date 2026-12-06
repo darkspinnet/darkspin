@@ -283,15 +283,17 @@ func (r campaignNPCActionRuntime) produceExploderScarab(
 		return pursuitPackets, nil
 	}
 	if profile.AbilityName == "ScaldronBasicMonk_Firebomb" {
-		alertPacket, alertErr := npcraknet.PositionedEffect(
-			profile.TargetEffectName, source.Plan.Position,
-		)
+		plan.Profile = profile
+		alert := campaignChargeSchedule{
+			runtime: r, packet: packet, sessionKey: sessionKey,
+			generation: generation, objectID: objectID, timestamp: timestamp, plan: plan,
+		}
+		alertEffect, alertErr := alert.startEffect()
 		if alertErr != nil {
 			r.releaseAction(sessionKey, generation, objectID)
 			return nil, fmt.Errorf("firebombAlert: %w", alertErr)
 		}
 		request.timestamp = timestamp + uint64(profile.EmergeDelay/time.Millisecond)
-		plan.Profile = profile
 		schedule := campaignExploderScarabSchedule{request: request, plan: plan}
 		_, scheduleErr := scheduleNPCProducers(r.registry, packet,
 			[]raknet.ScheduledPacketProducer{{
@@ -299,13 +301,14 @@ func (r campaignNPCActionRuntime) produceExploderScarab(
 			}},
 		)
 		if scheduleErr != nil {
+			alertEffect.stop()
 			r.releaseAction(sessionKey, generation, objectID)
 			r.logger.Printf(
 				"RakNet campaign Nova Firebomb alert not scheduled object=%d: %v",
 				objectID, scheduleErr,
 			)
 		}
-		return [][]byte{alertPacket}, nil
+		return nil, nil
 	}
 	startPackets, err := r.startNPCAttack(sessionKey, generation, plan, timestamp)
 	if err != nil {

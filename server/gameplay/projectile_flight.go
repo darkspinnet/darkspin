@@ -3,10 +3,10 @@ package gameplay
 import (
 	"context"
 	"fmt"
-	"math"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/sim"
+	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
 )
 
@@ -150,9 +150,18 @@ func (e campaignProjectileStep) produceFlight(
 	plan := schedule.plan
 	plan.TargetObjectID = result.TargetObjectID
 	if schedule.projectile.DamagePerSpeedUnit > 0 {
-		bonusDamage := float32(math.Round(float64(result.Speed * schedule.projectile.DamagePerSpeedUnit)))
-		plan.Damage.Minimum += bonusDamage
-		plan.Damage.Maximum += bonusDamage
+		// Build 103's CalculateDamage adds current projectile speed to the
+		// authored range before TakeDamage applies attacker-side scaling.
+		bonusDamage := result.Speed * schedule.projectile.DamagePerSpeedUnit
+		plan.Damage, err = zoneability.ProjectDamage(
+			schedule.creature, schedule.projectile,
+			schedule.projectile.MinimumDamage+bonusDamage,
+			schedule.projectile.MaximumDamage+bonusDamage,
+		)
+		if err != nil {
+			schedule.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("flightSpeedDamage: %w", err)
+		}
 	}
 	schedule.runtime.logger.Printf(
 		"RakNet projectile flight contact projectile=%d selected_target=%d struck_target=%d struck_geometry_fallback=%t distance=%.3f speed=%.3f flight_ms=%d candidate_count=%d geometry_fallback_count=%d",

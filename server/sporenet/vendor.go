@@ -49,7 +49,7 @@ type VendorPartPolicy interface {
 
 // ApplyVendorTransactions atomically persists an ordered purchase, sell,
 // buyback, or flair-conversion batch. Build 103 prices sell and buyback at
-// half the authored cost and flair conversion at the full authored cost.
+// half the authored cost; converting an owned item to flair does not spend DNA.
 func (m *UserManager) ApplyVendorTransactions(
 	ctx context.Context,
 	user *User,
@@ -228,19 +228,10 @@ func (m *UserManager) ApplyVendorTransactions(
 				user.mu.Unlock()
 				return VendorTransactionResult{}, ErrVendorOperation
 			}
-			price = partPolicy.PartCost(part.Level)
-			if price == 0 {
-				rollback()
-				user.mu.Unlock()
-				return VendorTransactionResult{}, ErrVendorOperation
-			}
-			if user.Account.DNA < price {
-				rollback()
-				user.mu.Unlock()
-				return VendorTransactionResult{}, ErrVendorFunds
-			}
+			// Build 103 sub_435820 case 3 sets the flair flag without a
+			// funds check or sub_42F1D0 balance update. sub_4354F0 emits
+			// conversion telemetry only; its DNA label is not a charge.
 			part.IsFlair = true
-			user.Account.DNA -= price
 		default:
 			rollback()
 			user.mu.Unlock()

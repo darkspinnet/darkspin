@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/magefile/mage/sh"
 )
@@ -19,6 +20,8 @@ import (
 // Fang is a native library. Go tooling only generates its embedded catalogs;
 // no Go runtime or cgo archive is linked into the game process.
 func buildNativeFang(isDiagnostics, isScenario bool, linkerFlags string) error {
+	started := time.Now()
+	fmt.Println("Fang: preparing native build...")
 	directory := filepath.Join("bin", "cache", "fang-native")
 	err := os.MkdirAll(directory, 0755)
 	if err != nil {
@@ -65,7 +68,10 @@ func buildNativeFang(isDiagnostics, isScenario bool, linkerFlags string) error {
 	if err != nil {
 		return fmt.Errorf("capabilityMarshal: %w", err)
 	}
-	fmt.Fprintf(&generated, "\n#define FANG_CAPABILITY_JSON %s\n", strconv.Quote(string(capability)))
+	err = os.WriteFile(filepath.Join(directory, "fang_capability.h"), []byte("#define FANG_CAPABILITY_JSON "+strconv.Quote(string(capability))+"\n"), 0600)
+	if err != nil {
+		return fmt.Errorf("capabilityWrite: %w", err)
+	}
 	err = os.WriteFile(filepath.Join(directory, "fang_generated.h"), []byte(generated.String()), 0600)
 	if err != nil {
 		return fmt.Errorf("nativeGenerate: %w", err)
@@ -74,25 +80,34 @@ func buildNativeFang(isDiagnostics, isScenario bool, linkerFlags string) error {
 	if runtime.GOOS != "windows" {
 		compiler = "i686-w64-mingw32-gcc"
 	}
-	arguments := []string{"-shared", "-m32", "-O2", "-g0", "-std=gnu11", "-static-libgcc", "-Iapp/fang", "-I" + directory, "-o", filepath.Join("bin", "game", "fang.dll")}
+	arguments := []string{"-m32", "-O2", "-g0", "-std=gnu11", "-static-libgcc", "-Iapp/fang", "-I" + directory}
 	arguments = append(arguments, fmt.Sprintf("-DFANG_DIAGNOSTICS=%d", nativeFlag(isDiagnostics)), fmt.Sprintf("-DFANG_SCENARIO=%d", nativeFlag(isScenario)))
+	sources := []string{}
 	err = filepath.WalkDir(filepath.Join("app", "fang"), func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return fmt.Errorf("nativeWalk: %w", walkErr)
 		}
 		if !entry.IsDir() && strings.HasSuffix(path, ".c") {
-			arguments = append(arguments, path)
+			sources = append(sources, path)
 		}
 		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("nativeSources: %w", err)
 	}
-	arguments = append(arguments, "-lws2_32", "-lole32", "-luuid", "-lversion", "-lshell32", "-luser32", "-lgdi32", "-ladvapi32", "-Wl,--kill-at")
-	err = sh.RunV(compiler, arguments...)
+	objects, err := compileNativeFang(compiler, directory, arguments, sources)
 	if err != nil {
 		return fmt.Errorf("nativeCompile: %w", err)
 	}
+	fmt.Println("Fang: linking fang.dll...")
+	linkArguments := []string{"-shared", "-m32", "-static-libgcc", "-o", filepath.Join("bin", "game", "fang.dll")}
+	linkArguments = append(linkArguments, objects...)
+	linkArguments = append(linkArguments, "-lws2_32", "-lole32", "-luuid", "-lversion", "-lshell32", "-luser32", "-lgdi32", "-ladvapi32", "-Wl,--kill-at")
+	err = sh.RunV(compiler, linkArguments...)
+	if err != nil {
+		return fmt.Errorf("nativeLink: %w", err)
+	}
+	fmt.Printf("Fang: built in %s.\n", time.Since(started).Round(time.Millisecond))
 	return nil
 }
 

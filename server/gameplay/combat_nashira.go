@@ -64,12 +64,13 @@ func (e campaignNashiraSplitStep) produce() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	err := s.zone.NPCs().Add(e.plan.plans, nashira.TargetObjectID)
+	plans, err := s.zone.NPCs().Admit(e.plan.plans, nashira.TargetObjectID)
 	if err != nil {
 		s.rollbackCampaignNashiraSplit(e.plan)
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("cloneAdd: %w", err)
 	}
+	e.plan.plans = plans
 	err = s.zone.PublishNPCSpawn(zoneprojection.NPCSpawn{
 		Plans: e.plan.plans, TargetObjectID: nashira.TargetObjectID,
 	}, s.binding.UserID, s.generation)
@@ -250,16 +251,17 @@ func (r campaignNPCActionRuntime) planCampaignNashiraFiend(
 	if targetObjectID == 0 {
 		return nil, nil, errors.New("fiend target unavailable")
 	}
-	packets, err := npcraknet.TargetedSpawn(plan, targetObjectID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("fiendMarshal: %w", err)
-	}
-	isAdded, err := s.zone.NPCs().AddNashiraFiend(plan, casterObjectID, targetObjectID)
+	plan, isAdded, err := s.zone.NPCs().AdmitNashiraFiend(plan, casterObjectID, targetObjectID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("fiendAdd: %w", err)
 	}
 	if !isAdded {
 		return nil, [][]byte{spawnEffect}, nil
+	}
+	packets, err := npcraknet.TargetedSpawn(plan, targetObjectID)
+	if err != nil {
+		rollbackErr := s.zone.NPCs().RollbackAdd([]zonenpc.SpawnPlan{plan})
+		return nil, nil, fmt.Errorf("fiendMarshal: %w", errors.Join(err, rollbackErr))
 	}
 	err = s.zone.PublishNPCSpawn(zoneprojection.NPCSpawn{
 		Plans: []zonenpc.SpawnPlan{plan}, TargetObjectID: targetObjectID,

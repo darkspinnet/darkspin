@@ -40,12 +40,13 @@ type PointBlankImpactRequest struct {
 
 func StartAreaBasic(req AreaBasicStartRequest) (AreaBasicStart, error) {
 	startTime := req.SourceTime
-	commitTime := req.SourceTime + uint64(req.HitDelay/time.Millisecond)
-	endTime := req.SourceTime + uint64(req.ReleaseDelay/time.Millisecond)
+	// Build 103 uses payload +24 for action release, not damage contact.
+	commitTime := req.SourceTime + uint64(req.ReleaseDelay/time.Millisecond)
+	endTime := req.SourceTime + uint64(req.Cooldown/time.Millisecond)
 	if req.ChannelDuration > 0 {
 		// Build 103 reads offsets 16/24 as channel start/end, just as for
 		// Lifeforce Siphon. First-hit timing alone instantly expires the bar.
-		startTime = commitTime
+		startTime = req.SourceTime + uint64(req.HitDelay/time.Millisecond)
 		commitTime = startTime + uint64(req.ChannelDuration/time.Millisecond)
 		endTime = startTime + uint64(req.Cooldown/time.Millisecond)
 	}

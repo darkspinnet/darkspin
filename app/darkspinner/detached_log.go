@@ -7,11 +7,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/darkspinnet/darkspin/server/diagnostic/retention"
 )
 
-// A fresh launcher is the retention boundary for per-instance detached logs
-// and obsolete default chat/protocol files. SQL chat history and snapshot
-// capture are independent of these files.
+// A fresh launcher expires only diagnostics older than the shared seven-day
+// retention window. Restarting must preserve recent detached logs and obsolete
+// default chat/protocol files for reports of an earlier session. Daily launcher
+// logs have their own background compression and dated retention.
 // Detached children do not call this; their current logs remain available to
 // /bug and Send report throughout the launcher session.
 func cleanupDetachedLogs(basePath string) error {
@@ -31,8 +35,11 @@ func cleanupDetachedLogs(basePath string) error {
 		filepath.Join(basePath, "darkspin", "mod", "logs", "traces", "server.jsonl"),
 	}
 	for _, path := range legacyPaths {
-		err := os.Remove(path)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		isRemoved, err := removeExpiredLauncherDiagnostic(path)
+		if !isRemoved && err == nil {
+			continue
+		}
+		if err != nil {
 			legacyErr = errors.Join(legacyErr, fmt.Errorf("legacyRemove: %w", err))
 		}
 	}
@@ -61,9 +68,12 @@ func cleanupPreviousLuaConsoleLogs(basePath string) error {
 			continue
 		}
 		path := filepath.Join(directory, entry.Name())
-		err = os.Remove(filepath.Join(path, "console.log"))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("consoleRemove[%s]: %w", entry.Name(), err))
+		isRemoved, removeErr := removeExpiredLauncherDiagnostic(filepath.Join(path, "console.log"))
+		if removeErr != nil {
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("consoleRemove[%s]: %w", entry.Name(), removeErr))
+			continue
+		}
+		if !isRemoved {
 			continue
 		}
 		// Remove only an empty legacy directory; never recurse into artifacts.
@@ -91,13 +101,49 @@ func cleanupDetachedLogDirectory(directory, prefix, suffix string) error {
 		if !entry.Type().IsRegular() || !strings.HasPrefix(entry.Name(), prefix) || !strings.HasSuffix(entry.Name(), suffix) {
 			continue
 		}
-		err = os.Remove(filepath.Join(directory, entry.Name()))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("logRemove[%s]: %w", entry.Name(), err))
+		isRemoved, removeErr := removeExpiredLauncherDiagnostic(filepath.Join(directory, entry.Name()))
+		if !isRemoved && removeErr == nil {
+			continue
+		}
+		if removeErr != nil {
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("logRemove[%s]: %w", entry.Name(), removeErr))
 		}
 	}
 	if cleanupErr != nil {
 		return fmt.Errorf("logCleanup: %w", cleanupErr)
 	}
 	return nil
+}
+
+func removeExpiredLauncherDiagnostic(path string) (bool, error) {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("diagnosticStat: %w", err)
+	}
+	cutoff := time.Now().Add(-retention.ArtifactAge)
+	if !fi.Mode().IsRegular() || !fi.ModTime().Before(cutoff) {
+		return false, nil
+	}
+	currentFI, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("diagnosticRecheck: %w", err)
+	}
+	if !currentFI.Mode().IsRegular() || !os.SameFile(fi, currentFI) ||
+		fi.Size() != currentFI.Size() || !fi.ModTime().Equal(currentFI.ModTime()) {
+		return false, nil
+	}
+	err = os.Remove(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("diagnosticRemove: %w", err)
+	}
+	return true, nil
 }

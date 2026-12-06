@@ -10,6 +10,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/chat"
 	"github.com/darkspinnet/darkspin/server/game"
 	zonemember "github.com/darkspinnet/darkspin/server/zone/member"
+	zonepopulation "github.com/darkspinnet/darkspin/server/zone/population"
 )
 
 func (e *gameplaySessionRegistry) BugContext(
@@ -28,6 +29,7 @@ func (e *gameplaySessionRegistry) BugContext(
 	}
 	e.mutex.RLock()
 	defer e.mutex.RUnlock()
+	result.RecentFights = e.recentFightsLocked(uint64(req.Sender.ID))
 	for _, peerSession := range e.sessions {
 		if peerSession.binding.UserID != uint64(req.Sender.ID) ||
 			(req.GameID != 0 && peerSession.binding.GameID != req.GameID) {
@@ -240,6 +242,11 @@ func bugLocation(peerSession gameplayPeerSession) chat.BugLocation {
 	if peerSession.zone == nil {
 		return result
 	}
+	area := zonepopulation.MapAreaAt(peerSession.zone.Navigation(), peerSession.zone.DirectorDefinition(), position)
+	result.MapAreaID = area.Key
+	result.RouteSection = area.Section
+	result.NavigationComponentID = area.ComponentID
+	result.MapAreaMarkerSet = area.AnchorMarkerSet
 	nearestDistance := float32(math.Inf(1))
 	for _, markerSet := range peerSession.zone.DirectorDefinition().MarkerSets {
 		for _, marker := range markerSet.Markers {

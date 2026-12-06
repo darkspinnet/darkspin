@@ -672,6 +672,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			TrailEffectName:     "shadow_soul_rapid_fire_projectile.ServerEventDef",
 			ImpactEffectName:    "shadow_soul_homing_bullet_impact_effect.ServerEventDef",
 			Speed:               12, Distance: 25,
+			IsHoming:       true,
 			BurstTargeting: sim.ProjectileBurstTargetingRetargetChannel,
 		},
 		"Terrify": {
@@ -1162,6 +1163,16 @@ func Load(store *contentstore.Store) (zonecontent.Programs, error) {
 	if footprintErr != nil {
 		return zonecontent.Programs{}, fmt.Errorf("navigationFootprints: %w", footprintErr)
 	}
+	orbits, orbitErr := store.NounOrbitDefinitions(ctx)
+	if orbitErr != nil {
+		return zonecontent.Programs{}, fmt.Errorf("nounOrbits: %w", orbitErr)
+	}
+	orbitDefinitionsByNoun := make(map[uint32]zonecontent.OrbitDefinition, len(orbits))
+	for _, orbit := range orbits {
+		orbitDefinitionsByNoun[util.HashID(orbit.NounName)] = zonecontent.OrbitDefinition{
+			Height: orbit.Height, Radius: orbit.Radius, Speed: orbit.Speed,
+		}
+	}
 	navigationFootprintsByNoun := make(map[uint32]game.NavigationFootprint, len(footprints))
 	for _, footprint := range footprints {
 		if footprint.NounName == "" {
@@ -1177,6 +1188,10 @@ func Load(store *contentstore.Store) (zonecontent.Programs, error) {
 	npcDeathAnimations, err := store.NPCDeathAnimations(ctx)
 	if err != nil {
 		return zonecontent.Programs{}, fmt.Errorf("npcDeathAnimations: %w", err)
+	}
+	npcCriticalDeathAnimations, err := store.NPCCriticalDeathAnimations(ctx)
+	if err != nil {
+		return zonecontent.Programs{}, fmt.Errorf("npcCriticalDeaths: %w", err)
 	}
 	nounPhysics := make(map[string]zonecontent.NounPhysics, len(nounPhysicsCatalog))
 	nounPhysicsByID := make(map[uint32]zonecontent.NounPhysics, len(nounPhysicsCatalog))
@@ -1801,8 +1816,10 @@ func Load(store *contentstore.Store) (zonecontent.Programs, error) {
 		NounPhysics:                  nounPhysics,
 		NounPhysicsByID:              nounPhysicsByID,
 		NavigationFootprintsByNoun:   navigationFootprintsByNoun,
+		OrbitDefinitionsByNoun:       orbitDefinitionsByNoun,
 		SpawnExtentsByNoun:           spawnExtentsByNoun,
 		NPCDeathAnimations:           npcDeathAnimations,
+		NPCCriticalDeathAnimations:   npcCriticalDeathAnimations,
 		ProjectileHalfExtent:         projectileHalfExtent,
 		QuadraFirstAggro:             program,
 		LightningBasic:               lightningBasic,

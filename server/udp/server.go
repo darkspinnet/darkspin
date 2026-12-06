@@ -144,23 +144,6 @@ func NewSharedServer(address string, logger *log.Logger, handler raknet.Handler)
 	rakNetServer.SetScheduleErrorHandler(func(err error) {
 		logger.Printf("RakNet scheduled publication failed: %v", err)
 	})
-	rakNetServer.SetSchedulePublishHandler(func(address *net.UDPAddr, payloads [][]byte) {
-		for _, payload := range payloads {
-			if len(payload) < 5 ||
-				(payload[0] != byte(raknet.ObjectPlayerMove) &&
-					payload[0] != byte(raknet.LocomotionUnreliable)) {
-				continue
-			}
-			objectID := binary.LittleEndian.Uint32(payload[1:5])
-			if objectID <= 3 {
-				continue
-			}
-			logger.Printf(
-				"RakNet scheduled NPC locomotion written remote=%s opcode=%#02x object=%d length=%d payload=%x",
-				address, payload[0], objectID, len(payload), payload,
-			)
-		}
-	})
 	return &SharedServer{
 		address: address,
 		logger:  logger,
@@ -598,16 +581,6 @@ func (s *SharedServer) processRakNetPacket(
 	protocol := "RakNet"
 	if channel == rakNetChannelParty {
 		protocol = "Party RakNet"
-	}
-	if err == nil && len(responses) != 0 {
-		for _, datagram := range responses {
-			responsePrefixLength := min(len(datagram), 96)
-			s.logger.Printf(
-				"%s packet trace=%d from %s answered request_id=%#x request_length=%d response_id=%#x response_length=%d response_prefix=%x",
-				protocol, raknet.TraceID(ctx), remote, packet[0], len(packet),
-				datagram[0], len(datagram), datagram[:responsePrefixLength],
-			)
-		}
 	}
 	if !isAttached && err == nil && len(responses) == 0 && len(packet) != 0 &&
 		packet[0] != 0xa0 && packet[0] != 0xc0 {

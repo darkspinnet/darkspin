@@ -2,12 +2,15 @@ package gameplay
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
+	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	geometryraknet "github.com/darkspinnet/darkspin/server/zone/geometry/raknet103"
@@ -17,6 +20,30 @@ import (
 const afflictionBoltScanInterval = 100 * time.Millisecond
 const afflictionBoltRetargetRange = 20
 const afflictionBoltTurnRate = 6
+
+func (e campaignAbilityCommandRuntime) afflictionBoltCenter(nounID uint32, scale float32) (float32, error) {
+	footprint, isFound := e.program.NavigationFootprintsByNoun[nounID]
+	if !isFound {
+		return 0, fmt.Errorf("afflictionNoun[%d]: center unavailable", nounID)
+	}
+	if scale <= 0 || math.IsNaN(float64(scale)) || math.IsInf(float64(scale), 0) {
+		return 0, errors.New("invalid affliction center scale")
+	}
+	// Build 103 9D6D40/9D9290 uses Global ObjectExtents for preset classes,
+	// otherwise noun MaximumZ, then multiplies by the live object scale/2.
+	height := footprint.Maximum.Z
+	if footprint.SizeClass != 0 {
+		if footprint.SizeClass > 17 || footprint.Extents.Z <= 0 {
+			return 0, fmt.Errorf("afflictionClass[%d]: center unavailable", footprint.SizeClass)
+		}
+		height = footprint.Extents.Z
+	}
+	center := height * scale * 0.5
+	if math.IsNaN(float64(center)) || math.IsInf(float64(center), 0) {
+		return 0, errors.New("nonfinite affliction center")
+	}
+	return center, nil
+}
 
 func afflictionBoltLaunchAim(position raknet.Vector3, footprint float32, orientation raknet.Quaternion) (raknet.Vector3, error) {
 	facing, err := geometryraknet.Forward(orientation)
@@ -49,16 +76,68 @@ func (e heroAfflictionBoltStep) scan() ([][]byte, error) {
 		return nil, nil
 	}
 	now := e.schedule.runtime.now()
+	ownerPosition := game.Vec3(peerSession.playerPosition)
+	isOwnerAlive := peerSession.deployedObjectID == e.schedule.sourceObjectID && peerSession.deployedHitPoint() > 0
+	if isOwnerAlive && peerSession.playerMotion != nil {
+		position, err := peerSession.playerMotion.SamplePosition(now)
+		if err != nil {
+			e.schedule.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("afflictionOwner: %w", err)
+		}
+		ownerPosition = game.Vec3(position)
+	}
 	snapshot := e.schedule.run.projectile.Snapshot(now)
 	if !snapshot.IsActive {
 		e.schedule.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
+	// Hero and projectile creation both publish object scale 1; noun graphics
+	// scale is separate. Validate center inputs before any curse side effects.
+	projectileCenter, err := e.schedule.runtime.afflictionBoltCenter(
+		util.HashID(e.schedule.definition.ProjectileNoun), 1,
+	)
+	if err != nil {
+		e.schedule.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("projectileCenter: %w", err)
+	}
+	ownerCenter := float32(0)
+	if isOwnerAlive {
+		ownerCenter, err = e.schedule.runtime.afflictionBoltCenter(e.schedule.creature.Noun, 1)
+		if err != nil {
+			e.schedule.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("ownerCenter: %w", err)
+		}
+	}
+	liveNPCs := peerSession.zone.NPCs().LiveSnapshots()
+	centers := make(map[uint32]float32, len(liveNPCs))
+	for _, candidate := range liveNPCs {
+		objectID := candidate.Plan.ObjectID
+		if candidate.Plan.IsFixture || !candidate.IsPublished || candidate.IsDefeated ||
+			candidate.HitPoint <= 0 || candidate.Faction != zonenpc.FactionNonPlayerAligned ||
+			e.schedule.run.HasSplash(objectID) || peerSession.zone.NPCs().IsStealthed(objectID) ||
+			peerSession.zone.NPCs().CurseRemaining(objectID, now) > 0 {
+			continue
+		}
+		if objectID != snapshot.TargetObjectID && (!isOwnerAlive ||
+			zonegeometry.Distance(candidate.Plan.Position, ownerPosition) >= afflictionBoltRetargetRange ||
+			zonegeometry.Distance(candidate.Plan.Position, game.Vec3(snapshot.Position)) > afflictionBoltRetargetRange) {
+			// Distant unrelated nouns cannot become this scan's replacement.
+			// Swept curse contacts retain their separate contact geometry.
+			continue
+		}
+		center, centerErr := e.schedule.runtime.afflictionBoltCenter(
+			util.HashID(candidate.Plan.NounName), candidate.Plan.RuntimeObjectScale(),
+		)
+		if centerErr != nil {
+			e.schedule.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("targetCenter[%d]: %w", objectID, centerErr)
+		}
+		centers[objectID] = center
+	}
 	previousPosition, currentPosition := e.schedule.run.advanceScanPosition(
 		game.Vec3(snapshot.Position),
 	)
 	contacts := make([]heroAfflictionBoltContact, 0)
-	liveNPCs := peerSession.zone.NPCs().LiveSnapshots()
 	for _, candidate := range liveNPCs {
 		objectID := candidate.Plan.ObjectID
 		contactPosition := candidate.Plan.Position
@@ -99,8 +178,6 @@ func (e heroAfflictionBoltStep) scan() ([][]byte, error) {
 	}
 	retarget := zonenpc.Snapshot{}
 	retargetDistance := float32(afflictionBoltRetargetRange + 1)
-	ownerPosition := game.Vec3(peerSession.playerPosition)
-	isOwnerAlive := peerSession.deployedObjectID == e.schedule.sourceObjectID && peerSession.deployedHitPoint() > 0
 	for _, candidate := range liveNPCs {
 		objectID := candidate.Plan.ObjectID
 		distance := zonegeometry.Distance(
@@ -133,15 +210,25 @@ func (e heroAfflictionBoltStep) scan() ([][]byte, error) {
 
 	targetID := retarget.Plan.ObjectID
 	targetPosition := sim.Position(retarget.Plan.Position)
-	targetPosition.Z += retarget.Plan.NPCProfile.FootprintRadius
+	if targetID != 0 {
+		targetPosition.Z += centers[targetID] - projectileCenter
+	}
 	if targetID == 0 && isOwnerAlive {
 		targetID = e.schedule.sourceObjectID
 		targetPosition = sim.Position(ownerPosition)
-		targetPosition.Z += max(float32(0.5), peerSession.deployedCampaignFootprintRadius())
+		targetPosition.Z += ownerCenter - projectileCenter
 	}
 	packets, err := e.schedule.run.projectile.RetargetAffliction(now, targetID, targetPosition, afflictionBoltTurnRate)
 	if err != nil {
 		return nil, fmt.Errorf("afflictionRetarget: %w", err)
+	}
+	if len(packets) != 0 && targetID != snapshot.TargetObjectID && e.schedule.runtime.logger != nil {
+		e.schedule.runtime.logger.Printf(
+			"RakNet Affliction Bolt target changed event_unix_nano=%d projectile=%d old_target=%d new_target=%d target=(%.3f,%.3f,%.3f) owner=(%.3f,%.3f,%.3f) is_owner_alive=%t",
+			now.UnixNano(), e.schedule.projectileObjectID, snapshot.TargetObjectID, targetID,
+			targetPosition.X, targetPosition.Y, targetPosition.Z,
+			ownerPosition.X, ownerPosition.Y, ownerPosition.Z, isOwnerAlive,
+		)
 	}
 	for index, contact := range contacts {
 		packet, err := raknet.MarshalApplication(raknet.ModifierCreatedMessage{

@@ -200,13 +200,14 @@ func (e *gameplayPeerSession) spawnArcturusScarab(boss zonenpc.Snapshot, center 
 		NounName: nounName, Position: position,
 		LocusID: boss.Plan.LocusID, MarkerSetName: boss.Plan.MarkerSetName,
 		IsEncounterAuxiliary: true, NPCProfile: profile, ActionProfile: action, IsActionKnown: true}}
-	packets, err := npcraknet.TargetedSpawn(plans[0], boss.TargetObjectID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("scarabMarshal: %w", err)
-	}
-	err = e.zone.NPCs().Add(plans, boss.TargetObjectID)
+	plans, err = e.zone.NPCs().Admit(plans, boss.TargetObjectID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("scarabAdd: %w", err)
+	}
+	packets, err := npcraknet.TargetedSpawn(plans[0], boss.TargetObjectID)
+	if err != nil {
+		rollbackErr := e.zone.NPCs().RollbackAdd(plans)
+		return nil, nil, fmt.Errorf("scarabMarshal: %w", errors.Join(err, rollbackErr))
 	}
 	err = e.zone.PublishNPCSpawn(zoneprojection.NPCSpawn{Plans: plans, TargetObjectID: boss.TargetObjectID}, e.binding.UserID, e.generation)
 	if err != nil {

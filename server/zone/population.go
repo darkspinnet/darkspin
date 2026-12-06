@@ -158,7 +158,7 @@ func (e *Zone) introduceInitialNPCs() ([]zonenpc.SpawnPlan, error) {
 		return nil, nil
 	}
 	plans = e.info.NPCs.PrepareIntroductions(plans)
-	err := e.info.NPCs.AddDormant(plans)
+	plans, err := e.info.NPCs.AdmitDormant(plans)
 	if err != nil {
 		return nil, fmt.Errorf("initialNPCAdd: %w", err)
 	}
@@ -275,13 +275,13 @@ func (e *Zone) commitPopulationPlans(
 		}
 	}
 	if len(introducedPlans) != 0 {
-		err = e.info.NPCs.AddDormant(introducedPlans)
+		introducedPlans, err = e.info.NPCs.AdmitDormant(introducedPlans)
 		if err != nil {
 			return nil, fmt.Errorf("enemyIntroduce: %w", err)
 		}
 	}
 	if len(stagedPlans) != 0 {
-		err = e.info.NPCs.AddStaged(stagedPlans)
+		stagedPlans, err = e.info.NPCs.AdmitStaged(stagedPlans)
 		if err != nil {
 			if len(introducedPlans) != 0 {
 				rollbackErr := e.info.NPCs.RollbackAdd(introducedPlans)

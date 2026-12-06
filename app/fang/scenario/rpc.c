@@ -93,6 +93,8 @@ req->timeout_ms=(uint32_t)(header->deadline_tick_ms-GetTickCount64());
 if (req->timeout_ms==0 || req->timeout_ms>2000) return 5;
 if (req->length > sizeof(req->text)) return 3;
 header->result=fang_control_window_text(req->request_id, req->text, req->length, req->timeout_ms); break; }
+case 30: { fang_rpc_control_gameplay_input_gate_result* req = parameter; if(header->size != sizeof(*req)) return 2;
+header->result=fang_control_gameplay_input_gate_result(req->request_id, &req->snapshot); break; }
 default: return 4;
  } return 0;
 }

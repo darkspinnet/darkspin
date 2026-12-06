@@ -57,9 +57,23 @@ func SpawnSnapshot(snapshot zonenpc.Snapshot, now time.Time, sourceTime uint64) 
 			reflection.LastAnimationPlayMilliseconds = &animationTime
 		}
 	}
-	packets, err := spawnWithAnimation(snapshot.FacingSpawnPlan(), false, reflection)
+	packets, err := spawnWithAnimation(snapshot.FacingSpawnPlan(), false,
+		!snapshot.IsDefeated && snapshot.HitPoint > 0, reflection)
 	if err != nil {
 		return nil, fmt.Errorf("snapshotSpawn: %w", err)
+	}
+	if snapshot.OrbitDirection.Length() > 0 && !snapshot.IsDefeated && snapshot.HitPoint > 0 {
+		// Native mode 5 otherwise normalizes (position-owner) again, adding
+		// OrbitDef.Height to the radial vector on every recreation. Offset16
+		// is the existing reflected member+312, restored after ordered birth.
+		direction := vector(snapshot.OrbitDirection)
+		packet, orbitErr := raknet.MarshalApplication(raknet.LocomotionUpdateContractMessage{
+			ObjectID: snapshot.Plan.ObjectID, Locomotion: raknet.LocomotionReflection{Offset: &direction},
+		})
+		if orbitErr != nil {
+			return nil, fmt.Errorf("snapshotOrbit: %w", orbitErr)
+		}
+		packets = append(packets, packet)
 	}
 	if zonenpc.IsArcturusTurret(snapshot.Plan) && snapshot.IsNavigationCollisionEnabled &&
 		!snapshot.IsDefeated && snapshot.HitPoint > 0 {
@@ -102,14 +116,14 @@ func SpawnSnapshot(snapshot zonenpc.Snapshot, now time.Time, sourceTime uint64) 
 }
 
 func spawn(plan zonenpc.SpawnPlan, isRemnant bool) ([][]byte, error) {
-	packets, err := spawnWithAnimation(plan, isRemnant, raknet.ObjectReflection{})
+	packets, err := spawnWithAnimation(plan, isRemnant, !isRemnant, raknet.ObjectReflection{})
 	if err != nil {
 		return nil, fmt.Errorf("spawnAnimation: %w", err)
 	}
 	return packets, nil
 }
 
-func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant bool, reflection raknet.ObjectReflection) ([][]byte, error) {
+func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant, isLiving bool, reflection raknet.ObjectReflection) ([][]byte, error) {
 	if !isRemnant {
 		plan = zonenpc.WithPendingIntroduction(plan)
 	}
@@ -183,7 +197,10 @@ func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant bool, reflection rakne
 		},
 		Scale: runtimeScale, IsCollidable: isCollidable,
 	}
-	if plan.OwnerObjectID != 0 && plan.NounName != "NomadDrone.Noun" {
+	if plan.OwnerObjectID != 0 {
+		// Build 103's authored NomadDrone movement type 5 resolves its orbit
+		// owner from reflected OwnerID (native actor+80). Walking goals cannot
+		// move that actor when its birth omits the owner binding.
 		createMessage = raknet.ObjectCreateMessage{
 			IsInitiallyHidden: !isVisible,
 			ObjectID:          plan.ObjectID, Noun: util.HashID(plan.NounName),
@@ -202,6 +219,11 @@ func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant bool, reflection rakne
 		team := uint8(0)
 		isPlayerControlled := false
 		reflection.Position = &position
+		if plan.OwnerObjectID != 0 {
+			// Animation baselines replace the ordinary create message. Retain
+			// the same owner field so restored owned actors keep their binding.
+			reflection.OwnerID = &plan.OwnerObjectID
+		}
 		createMessage = raknet.ObjectCreateContractMessage{
 			ObjectID: plan.ObjectID, Noun: &nounID, Position: &position, Rotation: &rotation,
 			AssetID: &assetID, Scale: &runtimeScale, Team: &team,
@@ -291,6 +313,9 @@ func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant bool, reflection rakne
 		}
 		messages = append(messages, message)
 	}
+	if !isRemnant && plan.HasAffixModifier("ResurrectModifier") {
+		messages = append(messages, resurrectionAuraEffect(plan.ObjectID, false))
+	}
 	if plan.HasAffixModifier("Ghostly_NPCAffixModifier") {
 		messages = append(messages, ghostlyShader(plan.ObjectID, false))
 	}
@@ -351,6 +376,20 @@ func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant bool, reflection rakne
 			return nil, fmt.Errorf("spawnMarshal[%d]: %w", index, err)
 		}
 		packets = append(packets, packet)
+	}
+	if isLiving && !isRemnant && !plan.IsFixture && plan.SpawnHitPoint() > 0 {
+		// Build-103 ordinary births retain flag 1 with zero goals before their
+		// first server action and move despite the stationary server actor.
+		// Initialize native locomotion in the birth batch; the normal action
+		// or follow producer owns every subsequent movement instruction.
+		// The birth publication above owns position and introduction visibility.
+		stopPacket, err := raknet.MarshalApplication(raknet.ObjectPlayerMoveMessage{
+			ObjectID: plan.ObjectID, GoalFlags: 0x20, GoalPosition: vector(plan.Position),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("spawnStop: %w", err)
+		}
+		packets = append(packets, stopPacket)
 	}
 	return packets, nil
 }

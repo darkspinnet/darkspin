@@ -14,7 +14,11 @@ const GraviticMovementSpeedBuff = float32(-0.4)
 const GraviticFieldEffectName = "effect_zelem_instrument_slow_aura.ServerEventDef"
 
 func IsWarpTotem(plan SpawnPlan) bool {
-	return plan.IsFixture && strings.EqualFold(plan.NounName, "DEST_prefab_scaldron_tem_column_statue.Noun")
+	return isWarpTotem(plan.NounName, plan.IsFixture)
+}
+
+func isWarpTotem(nounName string, isFixture bool) bool {
+	return isFixture && strings.EqualFold(nounName, "DEST_prefab_scaldron_tem_column_statue.Noun")
 }
 
 func IsGraviticStabilizer(plan SpawnPlan) bool {
@@ -54,7 +58,11 @@ func CryosACRemnantNoun(plan SpawnPlan) string {
 }
 
 func IsCryosMalfunction(plan SpawnPlan) bool {
-	return plan.IsFixture && strings.EqualFold(plan.NounName, "DEST_prefab_cryos_acunit_small.Noun")
+	return isCryosMalfunction(plan.NounName, plan.IsFixture)
+}
+
+func isCryosMalfunction(nounName string, isFixture bool) bool {
+	return isFixture && strings.EqualFold(nounName, "DEST_prefab_cryos_acunit_small.Noun")
 }
 
 // Gravitic Regulators leave a solid base after their machinery is destroyed.

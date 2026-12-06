@@ -155,6 +155,10 @@ func startInjectedProcess(
 	if err != nil {
 		return nil, fmt.Errorf("launchContext: %w", err)
 	}
+	err = verifyFangForLaunch(fangPath)
+	if err != nil {
+		return nil, fmt.Errorf("fangPreflight: %w", err)
+	}
 	commandLine := windows.ComposeCommandLine(append([]string{gamePath}, gameArguments...))
 	commandLinePointer, err := windows.UTF16PtrFromString(commandLine)
 	if err != nil {
@@ -206,11 +210,11 @@ func startInjectedProcess(
 	}
 	moduleHandle, err := injectDLL(ctx, process.Process, fangPath)
 	if err != nil {
-		return nil, fmt.Errorf("fangInject: %w", err)
+		return nil, fmt.Errorf("fangInject: %w", &fangLaunchError{cause: err})
 	}
 	err = callRemoteInitializer(ctx, process.Process, moduleHandle, fangPath)
 	if err != nil {
-		return nil, fmt.Errorf("fangInit: %w", err)
+		return nil, fmt.Errorf("fangInit: %w", &fangLaunchError{cause: err})
 	}
 	if ownedProcess.stopDebug != nil {
 		err = ownedProcess.stopDebug()

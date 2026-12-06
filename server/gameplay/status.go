@@ -371,6 +371,13 @@ func (r gameplayStatusRuntime) startCampaign(
 	peerSession.stage.EnterDungeon()
 	r.registry.sessions[packet.Address.String()] = peerSession
 	r.registry.mutex.Unlock()
+	if peerSession.binding.Mode == game.ModeChain {
+		isHandoffExpired := r.gameplayJoin.ExpireCampaignLaunchHandoff(peerSession.binding.GameID, peerSession.binding.UserID)
+		if isHandoffExpired {
+			r.logger.Printf("RakNet campaign launch handoff expired game=%d user=%d; gameplay started",
+				peerSession.binding.GameID, peerSession.binding.UserID)
+		}
+	}
 	statusRecipients := r.queueMemberStatus(
 		packet.Address.String(), peerSession, playerPacket,
 	)
@@ -1580,6 +1587,10 @@ func (s *gameplayPeerSession) applyDeveloperEventCommand(
 		}
 		publication := bossPlan.Publication
 		plans := bossPlan.Actors
+		plans, err = s.zone.AdmitDeveloperBossPlans(publication, s.deployedObjectID, plans)
+		if err != nil {
+			return nil, fmt.Errorf("eventBossCommit: %w", err)
+		}
 		bossPosition := campaignBossDeveloperPosition
 		if bossPlan.IsPositionAuthored {
 			bossPosition = raknet.Vector3{
@@ -1604,12 +1615,6 @@ func (s *gameplayPeerSession) applyDeveloperEventCommand(
 		)
 		if err != nil {
 			return nil, fmt.Errorf("eventBossTeleportMarshal: %w", err)
-		}
-		err = s.zone.AdmitDeveloperBoss(
-			publication, s.deployedObjectID, plans,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("eventBossCommit: %w", err)
 		}
 		err = s.teleportPlayer(now, bossPosition)
 		if err != nil {
@@ -1709,12 +1714,19 @@ func (s *gameplayPeerSession) applyDeveloperResetCommand(
 	s.campaignScheduleSession().StopAll()
 	packets := make([][]byte, 0)
 	if s.campaignTunnelTransfer != nil {
-		exitPacket, exitErr := s.campaignTunnelEvent("PlayerExitedTunnel")
-		if exitErr != nil {
-			return nil, fmt.Errorf("resetTunnelExit: %w", exitErr)
+		if s.campaignTunnelTransfer.route.IsTunnel {
+			exitPacket, exitErr := s.campaignTunnelEvent("PlayerExitedTunnel")
+			if exitErr != nil {
+				return nil, fmt.Errorf("resetTunnelExit: %w", exitErr)
+			}
+			packets = append(packets, exitPacket)
 		}
-		packets = append(packets, exitPacket)
 		s.campaignTunnelTransfer = nil
+		controlPackets, controlErr := s.refreshEnemyImmobilizedAttributes(now)
+		if controlErr != nil {
+			return nil, fmt.Errorf("resetPortalControl: %w", controlErr)
+		}
+		packets = append(packets, controlPackets...)
 	}
 	summonPackets, summonErr := s.stopHeroSummons()
 	if summonErr == nil {
@@ -1989,14 +2001,24 @@ func (r campaignResultRuntime) continueChain(
 	maximumHitPoints := peerSession.maximumHitPoints
 	maximumManaPoints := peerSession.maximumManaPoints
 	isSquadChanged := squadID != nextBinding.SquadID
-	if isSquadChanged {
+	// A deck keeps its ID when the player edits its members. Refresh the
+	// roster for a new Continue, while duplicate accepted requests retain the
+	// already committed destination roster.
+	if !snapshot.IsContinueReplay(squadID, snapshot.NextLevel) {
 		selectedBinding, err := r.gameplayJoin.SelectCampaignSquad(nextBinding, squadID)
 		if err != nil {
 			return nil, fmt.Errorf("continueSelection: %w", err)
 		}
+		for index, creature := range selectedBinding.Creatures {
+			if creature.ID != nextBinding.Creatures[index].ID {
+				isSquadChanged = true
+			}
+		}
 		nextBinding = selectedBinding
-		maximumHitPoints = [squad.Size]float32{}
-		maximumManaPoints = [squad.Size]float32{}
+		if isSquadChanged {
+			maximumHitPoints = [squad.Size]float32{}
+			maximumManaPoints = [squad.Size]float32{}
+		}
 	}
 	nextBinding.Level = snapshot.NextLevel
 	nextBinding.ChainLevelIndex = snapshot.CompletedIndex + 1
@@ -2122,7 +2144,7 @@ func (r campaignResultRuntime) continueChain(
 		return nil, nil
 	}
 	r.retireCampaignServerBots(continueSession)
-	stopGameplayPeerSession(continueSession, r.modifierPool, r.effectPool)
+	stopContinuedGameplayPeerSession(continueSession, r.modifierPool, r.effectPool)
 	joinRuntime := gameplayJoinRuntime{
 		registry: r.registry, gameplayJoin: r.gameplayJoin,
 		ratingConversions: r.ratingConversions, logger: r.logger,

@@ -160,26 +160,30 @@ func (e *orcusConsumeRun) spawnRing(member *gameplayPeerSession, boss zonenpc.Sn
 			NounName: definition.ServantNoun, Position: position, IsEncounterAuxiliary: true,
 			NPCProfile: definition.ServantProfile, ActionProfile: definition.ServantAction,
 			IsActionKnown: true, IsIntroductionComplete: true}
-		spawnPackets, spawnErr := npcraknet.TargetedSpawn(plan, boss.TargetObjectID)
-		if spawnErr != nil {
-			return nil, fmt.Errorf("ringSpawnPacket: %w", spawnErr)
-		}
-		animationPacket, animationErr := npcraknet.AnimationState(plan.ObjectID,
-			definition.ServantAction.FirstAggroAnimationName, e.request.timestamp)
-		if animationErr != nil {
-			return nil, fmt.Errorf("ringAnimation: %w", animationErr)
-		}
-		packets = append(packets, spawnPackets...)
-		packets = append(packets, animationPacket)
-		e.followers[plan.ObjectID] = orcusFollower{readyAt: e.request.runtime.now().Add(definition.ServantAction.FirstAggroDelay)}
 		plans = append(plans, plan)
 	}
 	if len(plans) == 0 {
 		return nil, errors.New("no navigable consume spawn position")
 	}
-	err = member.zone.NPCs().Add(plans, boss.TargetObjectID)
+	plans, err = member.zone.NPCs().Admit(plans, boss.TargetObjectID)
 	if err != nil {
 		return nil, fmt.Errorf("ringAdd: %w", err)
+	}
+	for _, plan := range plans {
+		spawnPackets, spawnErr := npcraknet.TargetedSpawn(plan, boss.TargetObjectID)
+		if spawnErr != nil {
+			rollbackErr := member.zone.NPCs().RollbackAdd(plans)
+			return nil, fmt.Errorf("ringSpawnPacket: %w", errors.Join(spawnErr, rollbackErr))
+		}
+		animationPacket, animationErr := npcraknet.AnimationState(plan.ObjectID,
+			definition.ServantAction.FirstAggroAnimationName, e.request.timestamp)
+		if animationErr != nil {
+			rollbackErr := member.zone.NPCs().RollbackAdd(plans)
+			return nil, fmt.Errorf("ringAnimation: %w", errors.Join(animationErr, rollbackErr))
+		}
+		packets = append(packets, spawnPackets...)
+		packets = append(packets, animationPacket)
+		e.followers[plan.ObjectID] = orcusFollower{readyAt: e.request.runtime.now().Add(definition.ServantAction.FirstAggroDelay)}
 	}
 	err = member.zone.PublishNPCSpawn(zoneprojection.NPCSpawn{Plans: plans, TargetObjectID: boss.TargetObjectID},
 		member.binding.UserID, e.request.generation)

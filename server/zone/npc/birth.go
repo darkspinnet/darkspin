@@ -11,22 +11,30 @@ func (e *Session) LivePresentationSnapshots() []Snapshot {
 // AddPendingBirth retains complete snapshots for catchup, while preventing any
 // world poll from acquiring an action before the birth publication commits.
 func (e *Session) AddPendingBirth(plans []SpawnPlan, targetObjectID uint32) error {
+	plans, err := e.AdmitPendingBirth(plans, targetObjectID)
+	if err != nil {
+		return fmt.Errorf("pendingAdmit: %w", err)
+	}
+	return nil
+}
+
+func (e *Session) AdmitPendingBirth(plans []SpawnPlan, targetObjectID uint32) ([]SpawnPlan, error) {
 	err := e.CanAdd(plans, targetObjectID)
 	if err != nil {
-		return fmt.Errorf("birthValidate: %w", err)
+		return nil, fmt.Errorf("birthValidate: %w", err)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	err = e.add(plans, targetObjectID)
+	plans, err = e.admit(plans, targetObjectID)
 	if err != nil {
-		return fmt.Errorf("birthAdd: %w", err)
+		return nil, fmt.Errorf("birthAdd: %w", err)
 	}
 	for _, plan := range plans {
 		actor := e.npcs[plan.ObjectID]
 		actor.IsBirthPending = true
 		e.npcs[plan.ObjectID] = actor
 	}
-	return nil
+	return plans, nil
 }
 
 // The original carrier reserves initial action admission when releasing the

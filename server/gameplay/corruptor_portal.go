@@ -278,15 +278,15 @@ func (e campaignCorruptorPortalStep) produce() ([][]byte, error) {
 	// numLieutenantSpawns is zero, so its Lua loop makes no attempts and no draw.
 	// Do not substitute specialCap for this unresolved authored attempt setting.
 	targetObjectID := corruptorPopulationTarget(peerSession, boss)
+	plans, err := admitCorruptorPopulation(&peerSession, plans, targetObjectID)
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("portalAdmit: %w", err)
+	}
 	packets, actionPlans, err := marshalCorruptorSpawns(plans, targetObjectID)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("portalSpawn: %w", err)
-	}
-	err = admitCorruptorPopulation(&peerSession, plans, targetObjectID)
-	if err != nil {
-		e.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("portalAdmit: %w", err)
 	}
 	state.portals[e.portalObjectID] = portalState
 	peerSession.campaignCorruptorStates[e.bossObjectID] = state

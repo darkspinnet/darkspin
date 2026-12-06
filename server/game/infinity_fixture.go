@@ -118,7 +118,8 @@ func isInfinityThreeFixtureNoun(nounName string) bool {
 	}
 }
 
-// InfinityOneFixtures keeps fixed boss vents and pipes with one smart layout.
+// InfinityOneFixtures keeps fixed pipes with one smart layout. Passive-only
+// boss vents remain scenery rather than acquiring legacy class health.
 func (e CampaignDirector) InfinityOneFixtures(selectionID uint32) (
 	[]CampaignDirectorMarker, []uint32, error,
 ) {
@@ -166,8 +167,7 @@ func (e CampaignDirector) InfinityOneFixtures(selectionID uint32) (
 
 func isInfinityOneFixtureNoun(nounName string) bool {
 	switch strings.ToLower(strings.TrimSpace(nounName)) {
-	case "dest_citadel_factoryvent_boss.noun",
-		"dest_citadel_fuelcanister.noun",
+	case "dest_citadel_fuelcanister.noun",
 		"dest_prefab_citadel_factorypipe_plasma.noun",
 		"dest_prefab_citadel_factorypipe_smoke.noun":
 		return true

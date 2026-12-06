@@ -43,6 +43,7 @@ type BurstRun struct {
 	projectileRoles     []sim.Role
 	projectileObjectIDs []uint32
 	targetObjectIDs     []uint32
+	resolver            projectileBurstRoleResolver
 	ability             sim.AbilityDefinition
 	sourceObjectID      uint32
 	startedAt           time.Time
@@ -150,6 +151,7 @@ func NewBurstRun(input BurstInput) (*BurstRun, [][]byte, error) {
 		ShotDelays: input.Ability.HitDelays, ReleaseDelay: input.Ability.ReleaseDelay,
 		Cooldown: input.Ability.Cooldown, ProjectileSpeed: input.Ability.Speed,
 		ProjectileDistance: input.Ability.Distance, Damage: input.Damage,
+		IsHoming: input.Ability.IsHoming, HomingDelay: input.Ability.HomingDelay,
 		TargetHitPoint: input.TargetHitPoint, IsTargetValid: true,
 		IsImpactFacingOmitted: input.IsImpactFacingOmitted,
 		Provenance:            input.Ability.Provenance,
@@ -170,6 +172,7 @@ func NewBurstRun(input BurstInput) (*BurstRun, [][]byte, error) {
 		projectileRoles:     projectileRoles,
 		projectileObjectIDs: append([]uint32(nil), input.ProjectileObjectIDs...),
 		targetObjectIDs:     targetObjectIDs,
+		resolver:            resolver,
 		ability:             input.Ability, sourceObjectID: input.ActorObjectID,
 		startedAt: startedAt,
 	}
@@ -194,6 +197,23 @@ func (r *BurstRun) PrepareLaunch(
 		return fmt.Errorf("behaviorPrepare[%d]: %w", index, err)
 	}
 	r.targetObjectIDs[index] = targetObjectID
+	target := r.resolver[projectileBurstTargetRole]
+	target.ObjectID, target.Position = targetObjectID, targetPosition
+	r.resolver[projectileBurstTargetRole] = target
+	return nil
+}
+
+// SetShotImpactTarget binds a swept collision recipient without changing flight.
+func (e *BurstRun) SetShotImpactTarget(index int, objectID uint32, position sim.Position) error {
+	if e == nil || index < 0 || index >= len(e.targetObjectIDs) || objectID == 0 ||
+		math.IsNaN(float64(position.X)) || math.IsNaN(float64(position.Y)) || math.IsNaN(float64(position.Z)) ||
+		math.IsInf(float64(position.X), 0) || math.IsInf(float64(position.Y), 0) || math.IsInf(float64(position.Z), 0) {
+		return errors.New("invalid burst impact target")
+	}
+	e.targetObjectIDs[index] = objectID
+	target := e.resolver[projectileBurstTargetRole]
+	target.ObjectID, target.Position = objectID, position
+	e.resolver[projectileBurstTargetRole] = target
 	return nil
 }
 
@@ -306,6 +326,9 @@ func (r *BurstRun) ResolveCollision(
 	if r == nil || r.simulator == nil || r.session == nil || r.behavior == nil || r.outbox == nil || ctx == nil {
 		return nil, errors.New("invalid projectile burst collision")
 	}
+	if index < 0 || index >= len(r.targetObjectIDs) {
+		return nil, errors.New("invalid burst collision index")
+	}
 	now := r.simulator.Now()
 	if deadline < now {
 		return nil, fmt.Errorf("deadlineBeforeNow: %s < %s", deadline, now)
@@ -314,6 +337,9 @@ func (r *BurstRun) ResolveCollision(
 	if err != nil {
 		return nil, fmt.Errorf("sessionAdvance: %w", err)
 	}
+	target := r.resolver[projectileBurstTargetRole]
+	target.ObjectID, target.Position = r.targetObjectIDs[index], impactPosition
+	r.resolver[projectileBurstTargetRole] = target
 	err = r.behavior.ResolveCollision(
 		index, isDirectHit, isTargetValid, targetHitPoint, damage, isCritical, impactPosition, facing,
 	)

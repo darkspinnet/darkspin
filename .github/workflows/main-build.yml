@@ -1,7 +1,8 @@
 name: Unstable artifacts
 
 on:
-  push:
+  pull_request:
+    types: [closed]
     branches:
       - main
 
@@ -9,17 +10,18 @@ permissions:
   contents: read
 
 concurrency:
-  group: unstable-artifacts
+  group: unstable-artifacts-${{ github.event.pull_request.merged == true && 'merged' || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   lua-wasm:
     name: Prepare Lua build inputs
+    if: github.event.pull_request.merged == true
     uses: ./.github/workflows/lua-wasm.yml
 
   version:
     name: Resolve unstable version
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event.pull_request.merged == true
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -89,14 +91,8 @@ jobs:
 
       - name: Install native build dependencies
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends \
-            build-essential \
-            libgtk-3-dev \
-            libwebkit2gtk-4.1-dev \
-            mingw-w64 \
-            pkg-config
+        timeout-minutes: 15
+        uses: ./.github/actions/linux-dependencies
 
       - name: Install macOS cross compiler
         if: runner.os == 'macOS'
@@ -126,6 +122,14 @@ jobs:
           npm install --global pnpm@10
           go install github.com/magefile/mage@v1.15.0
           go install github.com/wailsapp/wails/v2/cmd/wails@v2.13.0
+
+      - name: Cache Fang compiled objects
+        uses: actions/cache@v4
+        with:
+          path: bin/cache/fang-native
+          key: fang-native-v1-${{ matrix.os }}-${{ matrix.name }}-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: |
+            fang-native-v1-${{ matrix.os }}-${{ matrix.name }}-
 
       - name: Download portable Lua build inputs
         uses: actions/download-artifact@v4

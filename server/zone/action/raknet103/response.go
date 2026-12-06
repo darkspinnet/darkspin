@@ -23,6 +23,8 @@ func Reject(command raknet.ActionCommandData) ([]byte, error) {
 	return packet, nil
 }
 
+// Accept keeps native action ownership until releaseDelay. This helper has no
+// cooldown argument, so it also uses that deadline as its cooldown boundary.
 func Accept(
 	command raknet.ActionCommandData, abilityName string, sourceTime uint64,
 	commitDelay time.Duration, releaseDelay time.Duration,
@@ -37,7 +39,7 @@ func Accept(
 		ObjectID:                util.HashID(abilityName),
 		SourceStartMilliseconds: sourceTime,
 		SourceCommitMilliseconds: sourceTime +
-			uint64(commitDelay/time.Millisecond),
+			uint64(releaseDelay/time.Millisecond),
 		SourceEndMilliseconds: sourceTime +
 			uint64(releaseDelay/time.Millisecond),
 		UserData: 0xffffffff,

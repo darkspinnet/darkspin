@@ -126,6 +126,7 @@ func (a *App) RelocateToGameRoot(req RelocationRequest) error {
 	a.mu.Lock()
 	status := a.installation
 	gameRoot := a.discoveredGameRoot
+	isElevatedLaunchAllowed := a.status.IsElevatedLaunchAllowed
 	a.mu.Unlock()
 	if !status.CanRelocate || !status.IsGameInstalled || strings.TrimSpace(gameRoot) == "" {
 		return errors.New("installed game files were not found")
@@ -146,6 +147,9 @@ func (a *App) RelocateToGameRoot(req RelocationRequest) error {
 		return errors.New("DarkSpinner is already beside the game")
 	}
 	restartArguments := relocationArguments(req)
+	if isElevatedLaunchAllowed {
+		restartArguments = append(restartArguments, "--allow-elevated-launch-once")
+	}
 	restartArguments = append(restartArguments, a.presentationArguments()...)
 	err = relocateAndRestart(sourcePath, destinationPath, restartArguments)
 	if err != nil {
@@ -181,7 +185,7 @@ func removeInstallationArguments(arguments []string) []string {
 	filteredArguments := make([]string, 0, len(arguments))
 	for _, argument := range arguments {
 		switch argument {
-		case "--install-start-menu-shortcut", "--install-desktop-shortcut", "--install-steam-launch", "--steam-launch":
+		case "--install-start-menu-shortcut", "--install-desktop-shortcut", "--install-steam-launch", "--steam-launch", "--allow-elevated-launch-once", "--allow-elevated-launch-once=true", "-allow-elevated-launch-once":
 			continue
 		}
 		filteredArguments = append(filteredArguments, argument)

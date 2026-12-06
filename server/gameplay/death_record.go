@@ -2,7 +2,6 @@ package gameplay
 
 import (
 	"errors"
-	"fmt"
 
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
@@ -29,7 +28,13 @@ func (e gameplayProjectionRuntime) recordEnemyDeathObjectives(
 	}
 	err := world.RecordNPCDeathObjectives(world.Context(), deaths)
 	if err != nil {
-		return fmt.Errorf("ownedDeathObjectives: %w", err)
+		// Death state has already committed. The objective session journals
+		// failed quest callbacks for retry; it must not suppress the owner's
+		// HP-zero/death packets or stop the remaining corpse timeline.
+		if e.logger != nil {
+			e.logger.Printf("RakNet campaign death objective deferred game=%d user=%d deaths=%d: %v",
+				member.binding.GameID, member.binding.UserID, len(deaths), err)
+		}
 	}
 	return nil
 }

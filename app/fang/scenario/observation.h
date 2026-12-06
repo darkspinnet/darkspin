@@ -12,6 +12,9 @@
 // wrap is not a new epoch. A scene-load return does not establish
 // materialization; message construction is not dispatch.
 unsigned long fang_scenario_message_count(void);
+int fang_scenario_actor_health_line(char* line, size_t capacity,
+    const void* executable, const void* object, unsigned int handle,
+    unsigned int network_object_id, const char* phase, unsigned long frame);
 int fang_scenario_scene_load_line(char* line, size_t capacity,
     unsigned int asset_id, unsigned int load_argument_0, unsigned int load_argument_1,
     unsigned long long time_ms, unsigned long frame, unsigned long thread);

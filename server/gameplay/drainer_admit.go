@@ -130,7 +130,9 @@ func (e *drainerDeathRun) prepare(packet raknet.Packet, sessionKey string,
 	packets = append(packets, explosionAnimation)
 	err = e.key.world.RecordNPCDeathObjectives(e.key.world.Context(), deathEvents)
 	if err != nil {
-		return packets, fmt.Errorf("drainerObjectives: %w", err)
+		if runtime.logger != nil {
+			runtime.logger.Printf("Drainer death objective deferred object=%d: %v", e.key.objectID, err)
+		}
 	}
 	defeatedSource := e.source
 	defeatedSource.IsDefeated = true

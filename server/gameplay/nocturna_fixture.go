@@ -32,7 +32,6 @@ func nocturnaPlantDeathEffect(nounName string) string {
 func isNocturnaTerrorFixture(nounName string) bool {
 	switch {
 	case strings.EqualFold(nounName, nightmareVineNounName),
-		strings.EqualFold(nounName, nocturnaExplosivePlantNounName),
 		strings.EqualFold(nounName, nocturnaSupernaturalPlantNounName),
 		strings.EqualFold(nounName, nocturnaPrefabSupernaturalPlantNounName):
 		return true

@@ -69,7 +69,7 @@ func (r campaignOverdriveRuntime) handle(
 		// Build 103 sub_4D64D0 dereferences that lookup without a null guard.
 		ObjectID:                 util.HashID("Overdrive"),
 		SourceStartMilliseconds:  packet.SourceTime,
-		SourceCommitMilliseconds: packet.SourceTime + 300,
+		SourceCommitMilliseconds: packet.SourceTime + 400,
 		SourceEndMilliseconds:    packet.SourceTime + 400,
 	})
 	if err != nil {

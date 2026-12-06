@@ -6,11 +6,12 @@ import (
 
 // Build-103 RootTemplate (chunk 281) authors Unique. Entangle (211) and
 // VerdanthBasicRootmob (212) inherit it without overriding activationType.
-// Sleep and TimeRavagerSupport have independently verified Unique declarations.
+// Sleep, TimeRavagerSupport and MarkOfZelem (chunk 971) independently declare Unique.
 func isVerifiedNativeUniqueModifier(guid uint32) bool {
 	switch guid {
 	case util.HashID("TimeRavagerSupportModifier"), util.HashID("SleepModifier"),
-		util.HashID("EntangleModifier"), util.HashID("VerdanthBasicRootmobModifier"):
+		util.HashID("EntangleModifier"), util.HashID("VerdanthBasicRootmobModifier"),
+		util.HashID("MarkOfZelem"):
 		return true
 	default:
 		return false

@@ -1,0 +1,38 @@
+name: Install Linux native dependencies
+description: Install GTK, WebKit, and the Win32 C compiler with bounded downloads.
+runs:
+  using: composite
+  steps:
+    - name: Configure package downloads and install dependencies
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        # Regional EC2 mirrors can stall an entire build. ARM runners use the
+        # separate Ubuntu Ports archive and must retain their existing sources.
+        if [[ "$(dpkg --print-architecture)" == amd64 ]]; then
+          shopt -s nullglob
+          sources=(/etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources)
+          for source in "${sources[@]}"; do
+            [[ -f "$source" ]] || continue
+            sudo sed -E -i \
+              's|https?://([[:alnum:]-]+\.)*archive\.ubuntu\.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' \
+              "$source"
+          done
+          echo "Using Ubuntu's main HTTPS archive for amd64 packages."
+        fi
+
+        apt_options=(
+          -o Acquire::Retries=3
+          -o Acquire::http::Timeout=30
+          -o Acquire::https::Timeout=30
+        )
+        echo "Refreshing package indexes (30-second network timeouts, up to 3 retries)."
+        sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+        echo "Installing GTK, WebKit, and the Win32 C compiler."
+        sudo env DEBIAN_FRONTEND=noninteractive apt-get "${apt_options[@]}" install --yes --no-install-recommends \
+          build-essential \
+          libgtk-3-dev \
+          libwebkit2gtk-4.1-dev \
+          gcc-mingw-w64-i686 \
+          pkg-config

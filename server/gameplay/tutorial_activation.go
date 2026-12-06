@@ -429,7 +429,12 @@ func (e campaignTutorialActivation) admitLocked() (gameplayPeerSession, string, 
 	return gameplayPeerSession{}, "", nil, nil
 }
 
-func (e campaignTutorialActivation) admitHorde() ([][]byte, error) {
+func (e *campaignTutorialActivation) admitHorde() ([][]byte, error) {
+	plans, err := e.zone.AdmitFirstHordePlans(e.plan.Publication, e.activationHeroID, e.plan.Actors)
+	if err != nil {
+		return nil, fmt.Errorf("hordeAdmit: %w", err)
+	}
+	e.plan.Actors = plans
 	packets, err := npcraknet.TargetedSpawns(e.plan.Actors, e.activationHeroID)
 	if err != nil {
 		return nil, fmt.Errorf("hordeMarshal: %w", err)
@@ -451,10 +456,6 @@ func (e campaignTutorialActivation) admitHorde() ([][]byte, error) {
 	alertPacket, alertErr := marshalCampaignHordeAlert(tutorialHordeIncomingClientEventID)
 	if alertErr != nil {
 		return nil, fmt.Errorf("hordeIncoming: %w", alertErr)
-	}
-	err = e.zone.AdmitFirstHorde(e.plan.Publication, e.activationHeroID, e.plan.Actors)
-	if err != nil {
-		return nil, fmt.Errorf("hordeAdmit: %w", err)
 	}
 	packets = append([][]byte{alertPacket}, packets...)
 	return append(packets, statePacket), nil

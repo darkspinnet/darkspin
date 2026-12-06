@@ -30,13 +30,13 @@ type heroPullExpiry struct {
 	deletePacket     []byte
 	isCommitted      bool
 	isExpired        bool
-	actionGeneration uint64
 	positionRevision uint64
 	landingTimestamp uint64
 }
 
 // BinarySentinelPullModifier waits for the jump, resets react_pulled, then
-// waits for the outro. Fence this reset against later actions and displacement.
+// waits for the outro. The retained modifier owns this cleanup until displaced;
+// reserving an AI action during its movement hold does not replace the reaction.
 func (e *heroPullExpiry) land() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	defer e.runtime.registry.mutex.Unlock()
@@ -46,8 +46,7 @@ func (e *heroPullExpiry) land() ([][]byte, error) {
 		return nil, nil
 	}
 	target, isTargetFound := e.zone.NPCs().LiveNPC(e.run.record.TargetObjectID)
-	if !isTargetFound || target.ActionGeneration != e.actionGeneration ||
-		target.PositionRevision != e.positionRevision {
+	if !isTargetFound || target.PositionRevision != e.positionRevision {
 		return nil, nil
 	}
 	packet, err := npcraknet.ResetAnimation(target.Plan.ObjectID, e.landingTimestamp)
@@ -145,7 +144,9 @@ func (e campaignDamageRuntime) applyHeroPull(
 	destination := game.Vec3{}
 	isMoving := false
 	isRooted := originalZone.NPCs().RootRemaining(target.Plan.ObjectID, e.npc.now()) > 0
-	if target.Plan.IsBoss {
+	// Build-103 BinarySentinelActive selects the stationary boss modifier by
+	// native NPC type. Encounter leaders include captains in IsBoss as well.
+	if target.Plan.NPCProfile.NPCType == 2 {
 		modifierID = util.HashID("PushPullBossModifier")
 		duration = binarySentinelBossPullDuration
 	} else if !isRooted {
@@ -301,7 +302,6 @@ func (e campaignDamageRuntime) applyHeroPull(
 		e.registry.commitCampaignNPCForcedMovementLocked(sessionKey, &latest, interruption)
 		movedTarget, isMovedTargetFound := originalZone.NPCs().NPC(target.Plan.ObjectID)
 		if isMovedTargetFound {
-			expiry.actionGeneration = movedTarget.ActionGeneration
 			expiry.positionRevision = movedTarget.PositionRevision
 		}
 	}

@@ -78,7 +78,11 @@ func (e sageBurrowStep) execute() {
 	defer e.runtime.registry.mutex.Unlock()
 	actor, isFound := e.zone.Companion().Snapshot(e.actor.ObjectID)
 	if !isFound || actor.UserID != e.actor.UserID || actor.PeerGeneration != e.actor.PeerGeneration ||
-		actor.OwnerObjectID != e.actor.OwnerObjectID || actor.AbilityAnimation != sageBurrowAnimation {
+		actor.OwnerObjectID != e.actor.OwnerObjectID || actor.AbilityAnimation != sageBurrowAnimation ||
+		actor.HitPoint <= 0 || actor.DeathRevision != e.actor.DeathRevision {
+		// A pet killed during its burrow now belongs to corpse cleanup. The
+		// earlier recall timer must not delete it before its death animation,
+		// then send a second deletion when the corpse lifetime ends.
 		return
 	}
 	request := summonPassiveWorldRequest{ObjectID: actor.ObjectID, OwnerObjectID: actor.OwnerObjectID, IsDespawn: true}

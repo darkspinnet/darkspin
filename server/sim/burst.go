@@ -28,6 +28,8 @@ type ProjectileBurstInput struct {
 	Cooldown              time.Duration
 	ProjectileSpeed       float32
 	ProjectileDistance    float32
+	IsHoming              bool
+	HomingDelay           time.Duration
 	Damage                float32
 	TargetHitPoint        float32
 	IsTargetValid         bool
@@ -36,16 +38,20 @@ type ProjectileBurstInput struct {
 }
 
 type projectileBurstShot struct {
-	role           Role
-	actorPosition  Position
-	targetPosition Position
-	actorFacing    Position
-	isTargetValid  bool
-	isLaunched     bool
-	isResolved     bool
-	motionElapsed  time.Duration
-	motionUpdated  time.Duration
-	speedScale     float32
+	role            Role
+	actorPosition   Position
+	targetPosition  Position
+	actorFacing     Position
+	isTargetValid   bool
+	isLaunched      bool
+	isResolved      bool
+	motionElapsed   time.Duration
+	motionUpdated   time.Duration
+	speedScale      float32
+	motionPosition  Position
+	motionDirection Position
+	motionDistance  float32
+	motionSegments  []ProjectileMotionSegment
 }
 
 type ProjectileBurstBehavior struct {
@@ -83,6 +89,10 @@ func (b *ProjectileBurstBehavior) Snapshots(
 	snapshots := make([]ProjectileBurstShotSnapshot, 0, len(b.shots))
 	for index, shot := range b.shots {
 		if !shot.isLaunched || shot.isResolved {
+			continue
+		}
+		if b.input.IsHoming {
+			snapshots = append(snapshots, b.homingShotSnapshot(index, elapsed))
 			continue
 		}
 		launchPosition := addPosition(
@@ -126,7 +136,7 @@ func StartProjectileBurst(
 		input.ImpactEffectName == "" || len(input.ShotDelays) == 0 ||
 		len(input.ProjectileRoles) != len(input.ShotDelays) || input.FootprintRadius < 0 ||
 		input.ReleaseDelay < 0 || input.Cooldown < 0 || input.ProjectileSpeed <= 0 ||
-		input.ProjectileDistance <= 0 || input.Damage <= 0 || input.TargetHitPoint < 0 {
+		input.ProjectileDistance <= 0 || input.Damage <= 0 || input.TargetHitPoint < 0 || input.HomingDelay < 0 {
 		return nil, fmt.Errorf("burst input: %#v", input)
 	}
 	if !isFinitePosition(input.ActorPosition) || !isFinitePosition(input.ActorFacing) ||
@@ -186,7 +196,7 @@ func StartProjectileBurst(
 }
 
 // PrepareLaunch refreshes target position and caster facing before a launch
-// continuation. Already launched shots retain their original direction.
+// continuation. Already launched shots retain their own motion state.
 func (b *ProjectileBurstBehavior) PrepareLaunch(
 	index int, actorPosition Position, targetPosition Position, actorFacing Position, isTargetValid bool,
 ) error {
@@ -250,6 +260,7 @@ func (b *ProjectileBurstBehavior) launch(index int) error {
 		Role: shot.role, ActorRole: b.input.ActorRole, TargetRole: targetRole,
 		NounName: b.input.ProjectileNoun, Position: launchPosition, Direction: direction,
 		Speed: b.input.ProjectileSpeed, Distance: b.input.ProjectileDistance,
+		IsHoming:                b.input.IsHoming && shot.isTargetValid,
 		IsOrientationRecomputed: true,
 	})
 	if b.input.TrailEffectName != "" {
@@ -258,8 +269,9 @@ func (b *ProjectileBurstBehavior) launch(index int) error {
 		})
 	}
 	intent = append(intent, ProjectileMotionIntent{
-		Role: shot.role, Direction: direction, Speed: b.input.ProjectileSpeed,
+		Role: shot.role, TargetRole: targetRole, Direction: direction, Speed: b.input.ProjectileSpeed,
 		Distance: b.input.ProjectileDistance,
+		IsHoming: b.input.IsHoming && shot.isTargetValid, HomingDelay: b.input.HomingDelay,
 	})
 	for intentIndex, emitted := range intent {
 		err = b.emit(emitted)
@@ -268,6 +280,8 @@ func (b *ProjectileBurstBehavior) launch(index int) error {
 		}
 	}
 	shot.isLaunched = true
+	shot.motionPosition = launchPosition
+	shot.motionDirection = direction
 	return nil
 }
 

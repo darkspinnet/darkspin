@@ -62,8 +62,10 @@ type Programs struct {
 	NounPhysics                  map[string]NounPhysics
 	NounPhysicsByID              map[uint32]NounPhysics
 	NavigationFootprintsByNoun   map[uint32]game.NavigationFootprint
+	OrbitDefinitionsByNoun       map[uint32]OrbitDefinition
 	SpawnExtentsByNoun           map[string]game.Vec3
 	NPCDeathAnimations           map[string]string
+	NPCCriticalDeathAnimations   map[string][6]string
 	ProjectileHalfExtent         sim.Position
 	QuadraFirstAggro             sim.Program
 	LightningBasic               sim.AbilityDefinition
@@ -163,6 +165,12 @@ func (e Programs) HeroAbility(noun uint32, slot HeroAbilitySlot) (HeroAbility, b
 
 type NounPhysics = zoneobject.NounPhysics
 
+type OrbitDefinition struct {
+	Height float32
+	Radius float32
+	Speed  float32
+}
+
 // NPCDeathPhysics overlays animation selection without changing combat geometry.
 func (e Programs) NPCDeathPhysics(nounName string) NounPhysics {
 	physics := e.NounPhysics[nounName]
@@ -175,6 +183,11 @@ func (e Programs) NPCDeathPhysics(nounName string) NounPhysics {
 	if animationName != "" {
 		physics.OrdinaryDeathAnimation = animationName
 	}
+	criticalAnimations := e.NPCCriticalDeathAnimations[nounKey]
+	if criticalAnimations == [6]string{} {
+		criticalAnimations = e.NPCCriticalDeathAnimations[strings.ReplaceAll(nounKey, "_captain", "")]
+	}
+	physics.CriticalDeathAnimations = criticalAnimations
 	return physics
 }
 

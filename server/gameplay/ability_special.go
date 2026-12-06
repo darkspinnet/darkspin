@@ -11,7 +11,6 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/sporenet"
-	"github.com/darkspinnet/darkspin/server/squad"
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
@@ -854,7 +853,9 @@ type enrageSchedule struct {
 	definition          sim.AbilityDefinition
 	binding             game.GameplayBinding
 	run                 *abilityraknet.EnrageRun
+	recipient           *enrageRecipient
 	previousRun         *abilityraknet.EnrageRun
+	previousRecipient   *enrageRecipient
 	cooldownReservation zoneability.CooldownReservation
 	releaseReservation  zoneaction.ReleaseReservation
 	releasePacket       []byte
@@ -871,7 +872,7 @@ func (e enrageSchedule) isCurrent(
 	peerSession gameplayPeerSession, isFound bool,
 ) bool {
 	return isFound && peerSession.generation == e.generation &&
-		peerSession.enrageRun == e.run &&
+		peerSession.enrageRuns[e.run.TargetObjectID()].run == e.run &&
 		(peerSession.binding.Mode != game.ModeArena || peerSession.isArenaCombatActive)
 }
 
@@ -907,20 +908,29 @@ func (e enrageTickStep) produce() ([][]byte, error) {
 		return nil, nil
 	}
 	packets, healedAmount, err := schedule.run.Apply(
-		campaignEnrageState{session: &peerSession},
+		campaignEnrageAdapter(&peerSession, schedule.recipient, true),
 		schedule.definition,
 		schedule.packet.SourceTime+uint64(e.deadline/time.Millisecond),
 	)
+	recipientSession := peerSession
+	if schedule.recipient != nil {
+		state := sharedEnrageState{source: &peerSession, recipient: schedule.recipient, isRegistryLocked: true}
+		member, isRecipientFound := state.open()
+		if isRecipientFound {
+			recipientSession = member.session
+			member.close()
+		}
+	}
 	if err == nil && peerSession.binding.Mode == game.ModeArena && healedAmount > 0 {
 		match := schedule.runtime.registry.arenaMatches[peerSession.binding.GameID]
 		if match != nil && match.isCombatActive {
-			match.result.recordHealing(schedule.binding.UserID, peerSession.binding.UserID, healedAmount)
+			match.result.recordHealing(schedule.binding.UserID, recipientSession.binding.UserID, healedAmount)
 		}
-		for index := uint32(0); index < uint32(len(peerSession.binding.Creatures)); index++ {
-			if zonehero.ObjectID(peerSession.binding.Slot, index) != schedule.run.TargetObjectID() {
+		for index := uint32(0); index < uint32(len(recipientSession.binding.Creatures)); index++ {
+			if zonehero.ObjectID(recipientSession.binding.Slot, index) != schedule.run.TargetObjectID() {
 				continue
 			}
-			resourcePacket, resourceErr := peerSession.marshalCampaignCharacterResource(index)
+			resourcePacket, resourceErr := recipientSession.marshalCampaignCharacterResource(index)
 			if resourceErr != nil {
 				schedule.runtime.registry.mutex.Unlock()
 				return nil, fmt.Errorf("enrageResource: %w", resourceErr)
@@ -929,7 +939,7 @@ func (e enrageTickStep) produce() ([][]byte, error) {
 		}
 	}
 	schedule.runtime.registry.sessions[schedule.sessionKey] = peerSession
-	schedule.runtime.registry.queueArenaAbilityResourcesLocked(peerSession, packets)
+	schedule.runtime.registry.queueArenaAbilityResourcesLocked(recipientSession, packets)
 	schedule.runtime.registry.mutex.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("campaignEnrageTick[%d]: %w", e.index, err)
@@ -940,15 +950,23 @@ func (e enrageTickStep) produce() ([][]byte, error) {
 	if schedule.binding.Mode == game.ModeArena {
 		return packets, nil
 	}
+	delta := sporenet.PlayerStatDelta{PVEHealing: float64(healedAmount)}
+	if recipientSession.binding.UserID == schedule.binding.UserID {
+		delta.PVEHealingReceived = float64(healedAmount)
+	}
 	err = schedule.runtime.stats.Record(
 		context.Background(), schedule.binding,
-		sporenet.PlayerStatDelta{
-			PVEHealing:         float64(healedAmount),
-			PVEHealingReceived: float64(healedAmount),
-		},
+		delta,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("campaignEnrageStats: %w", err)
+	}
+	if recipientSession.binding.UserID != schedule.binding.UserID {
+		err = schedule.runtime.stats.Record(context.Background(), recipientSession.binding,
+			sporenet.PlayerStatDelta{PVEHealingReceived: float64(healedAmount)})
+		if err != nil {
+			return nil, fmt.Errorf("enrageRecipientStats: %w", err)
+		}
 	}
 	return packets, nil
 }
@@ -961,13 +979,19 @@ func (e enrageSchedule) produceExpiry() ([][]byte, error) {
 		return nil, nil
 	}
 	expiryPackets, err := e.run.Expire(
-		campaignEnrageState{session: &peerSession},
+		campaignEnrageAdapter(&peerSession, e.recipient, true),
 	)
-	peerSession.enrageRun = nil
+	if err != nil {
+		e.run.ReleaseEffect()
+	}
+	delete(peerSession.enrageRuns, e.run.TargetObjectID())
 	e.run.ClearCancel()
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
-	_ = e.runtime.modifierPool.Release(e.instanceID)
+	releaseErr := e.runtime.modifierPool.Release(e.instanceID)
+	if releaseErr != nil {
+		e.runtime.logger.Printf("RakNet Enrage expiry instance release failed instance=%d: %v", e.instanceID, releaseErr)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("campaignEnrageExpire: %w", err)
 	}
@@ -979,18 +1003,29 @@ func (e enrageSchedule) fail(scheduleErr error) {
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := e.isCurrent(peerSession, isFound)
 	if isCurrent {
+		var expiryPackets [][]byte
 		if e.isReplacingApplied {
 			e.run.ReleaseEffect()
-			peerSession.enrageRun = e.previousRun
+			peerSession.enrageRuns[e.run.TargetObjectID()] = enrageTargetRun{
+				run: e.previousRun, recipient: e.previousRecipient,
+			}
 		} else {
-			_, _ = e.run.Expire(
-				campaignEnrageState{session: &peerSession},
+			var expiryErr error
+			expiryPackets, expiryErr = e.run.Expire(
+				campaignEnrageAdapter(&peerSession, e.recipient, true),
 			)
-			peerSession.enrageRun = nil
+			if expiryErr != nil {
+				e.run.ReleaseEffect()
+				e.runtime.logger.Printf("RakNet Enrage failure cleanup failed target=%d: %v", e.run.TargetObjectID(), expiryErr)
+			}
+			delete(peerSession.enrageRuns, e.run.TargetObjectID())
 		}
-		_ = peerSession.setCampaignCharacterManaPoints(
+		manaErr := peerSession.setCampaignCharacterManaPoints(
 			e.creatureIndex, e.previousManaPoint,
 		)
+		if manaErr != nil {
+			e.runtime.logger.Printf("RakNet Enrage failure mana restore failed user=%d: %v", peerSession.binding.UserID, manaErr)
+		}
 		peerSession.abilityCooldownSession().Rollback(
 			e.cooldownReservation,
 		)
@@ -998,10 +1033,14 @@ func (e enrageSchedule) fail(scheduleErr error) {
 			e.releaseReservation,
 		)
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
+		e.runtime.registry.queueChannelReleaseLocked(peerSession.zone, e.sessionKey, e.generation, expiryPackets)
 	}
 	e.runtime.registry.mutex.Unlock()
 	if isCurrent {
-		_ = e.runtime.modifierPool.Release(e.instanceID)
+		releaseErr := e.runtime.modifierPool.Release(e.instanceID)
+		if releaseErr != nil {
+			e.runtime.logger.Printf("RakNet Enrage failure instance release failed instance=%d: %v", e.instanceID, releaseErr)
+		}
 		e.runtime.logger.Printf(
 			"RakNet campaign Enrage stopped after schedule failure for %s: %v",
 			e.sessionKey, scheduleErr,
@@ -1380,9 +1419,9 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 		ackPacket, marshalErr := abilityraknet.Acknowledge(abilityraknet.AcknowledgeRequest{
 			SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 			ObjectID: util.HashID(definition.Name), AbilityIndex: command.Ability.Index,
-			SourceStartMilliseconds: packet.SourceTime,
-			SourceEndMilliseconds: packet.SourceTime +
-				uint64(definition.ReleaseDelay/time.Millisecond),
+			SourceStartMilliseconds:  packet.SourceTime,
+			SourceCommitMilliseconds: packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
+			SourceEndMilliseconds:    packet.SourceTime + uint64(definition.Cooldown/time.Millisecond),
 		})
 		if marshalErr != nil {
 			run.Abort()
@@ -1628,8 +1667,8 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 			ObjectID: plan.AbilityID, AbilityIndex: command.Ability.Index,
 			SourceStartMilliseconds:  packet.SourceTime,
-			SourceCommitMilliseconds: packet.SourceTime + uint64(plan.Definition.HitDelay/time.Millisecond),
-			SourceEndMilliseconds:    packet.SourceTime + uint64(plan.Definition.ReleaseDelay/time.Millisecond),
+			SourceCommitMilliseconds: packet.SourceTime + uint64(plan.Definition.ReleaseDelay/time.Millisecond),
+			SourceEndMilliseconds:    packet.SourceTime + uint64(plan.Definition.Cooldown/time.Millisecond),
 		})
 		if marshalErr != nil {
 			r.registry.mutex.Unlock()
@@ -1643,9 +1682,9 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("campaignShockwaveReleaseResponse: %w", marshalErr)
 		}
-		// Spend presentation does not start an animation. Shockwave needs the
-		// same server start time as its hit; the scheduled reset and release
-		// response below terminate that animation's authority at release.
+		// Spend presentation does not start an animation. Each of these
+		// abilities needs its authored animation at the server start time;
+		// the scheduled reset and release response end its authority.
 		startPackets, marshalErr := abilityraknet.SpendPresentation(
 			command.Common.ObjectID, plan.AbilityID, plan.Definition.Cooldown,
 			packet.SourceTime, remainingManaPoint,
@@ -1654,16 +1693,14 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("campaignShockwaveStart: %w", marshalErr)
 		}
-		if isShockwaveRequest || isZetawattRequest {
-			animationPacket, animationErr := abilityraknet.Animation(
-				command.Common.ObjectID, plan.Definition.AnimationName, packet.SourceTime,
-			)
-			if animationErr != nil {
-				r.registry.mutex.Unlock()
-				return nil, fmt.Errorf("shockwaveAnimation: %w", animationErr)
-			}
-			startPackets = append(startPackets, animationPacket)
+		animationPacket, animationErr := abilityraknet.Animation(
+			command.Common.ObjectID, plan.Definition.AnimationName, packet.SourceTime,
+		)
+		if animationErr != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("areaAnimation: %w", animationErr)
 		}
+		startPackets = append(startPackets, animationPacket)
 		releaseAnimationPacket, marshalErr := abilityraknet.AnimationReset(
 			command.Common.ObjectID,
 			packet.SourceTime+uint64(plan.Definition.ReleaseDelay/time.Millisecond),
@@ -1812,8 +1849,8 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 			ObjectID: plan.AbilityID, AbilityIndex: command.Ability.Index,
 			SourceStartMilliseconds:  packet.SourceTime,
-			SourceCommitMilliseconds: packet.SourceTime + uint64(plan.Definition.HitDelay/time.Millisecond),
-			SourceEndMilliseconds:    packet.SourceTime + uint64(plan.Definition.ReleaseDelay/time.Millisecond),
+			SourceCommitMilliseconds: packet.SourceTime + uint64(plan.Definition.ReleaseDelay/time.Millisecond),
+			SourceEndMilliseconds:    packet.SourceTime + uint64(plan.Definition.Cooldown/time.Millisecond),
 		})
 		if marshalErr != nil {
 			r.registry.mutex.Unlock()
@@ -2001,8 +2038,8 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 			ObjectID: util.HashID(definition.Name), AbilityIndex: command.Ability.Index,
 			SourceStartMilliseconds:  packet.SourceTime,
-			SourceCommitMilliseconds: packet.SourceTime + uint64(definition.HitDelay/time.Millisecond),
-			SourceEndMilliseconds:    packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
+			SourceCommitMilliseconds: packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
+			SourceEndMilliseconds:    packet.SourceTime + uint64(definition.Cooldown/time.Millisecond),
 		})
 		if marshalErr != nil {
 			treeRun.Stop()
@@ -2119,60 +2156,29 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			peerSession, creatureIndex, abilityStartTime,
 		)
 		targetObjectID := command.Ability.TargetID
-		firstHeroObjectID := zonehero.ObjectID(peerSession.binding.Slot, 0)
-		lastHeroObjectID := zonehero.ObjectID(peerSession.binding.Slot, squad.Size-1)
-		// The native instant-target template does not reject an enemy or empty
-		// client target. It searches for a friendly recipient around the stored
-		// point and falls back to the caster when none is usable.
-		targetCreatureIndex := creatureIndex
-		isHeroTarget := targetObjectID >= firstHeroObjectID &&
-			targetObjectID <= lastHeroObjectID
-		if isHeroTarget {
-			candidateCreatureIndex := targetObjectID - firstHeroObjectID
-			candidateCharacter, isCandidateFound :=
-				peerSession.squad.Character(candidateCreatureIndex)
-			if isCandidateFound && candidateCharacter.IsAvailable &&
-				candidateCharacter.HitPoints > 0 &&
-				candidateCreatureIndex < uint32(len(peerSession.binding.Creatures)) {
-				targetCreatureIndex = candidateCreatureIndex
+		targetSession, targetCreatureIndex, isCompanionTarget, recipient, isTargetFound := r.enrageRecipientLocked(peerSession, targetObjectID)
+		if !isTargetFound {
+			position := command.Ability.TargetPosition
+			if position == (raknet.Vector3{}) {
+				position = command.Ability.CursorPosition
 			}
+			targetObjectID = r.nearestEnrageTargetLocked(peerSession, game.Vec3(position))
+			targetSession, targetCreatureIndex, isCompanionTarget, recipient, isTargetFound = r.enrageRecipientLocked(peerSession, targetObjectID)
 		}
-		isCompanionTarget := false
-		targetCreature := game.GameplayCreature{}
-		if peerSession.zone != nil && peerSession.zone.Companion() != nil {
-			companion, isCompanionFound :=
-				peerSession.zone.Companion().Snapshot(targetObjectID)
-			isCompanionTarget = isCompanionFound && companion.HitPoint > 0 &&
-				companion.UserID == peerSession.binding.UserID &&
-				companion.PeerGeneration == peerSession.generation
-			if isCompanionTarget {
-				targetCreature = creature
-				targetCreature.HitPoint = companion.MaximumHitPoint
-				targetCreature.MaximumHitPoint = companion.MaximumHitPoint
-				targetCreature.DamageProfile.PrimaryAttribute = creature.PetDamage
-				targetCreature.DamageProfile.IsPrimaryAttributeFound = true
-			}
-		}
-		if !isCompanionTarget {
-			targetObjectID = zonehero.ObjectID(
-				peerSession.binding.Slot, targetCreatureIndex,
-			)
-			targetCharacter, isTargetFound :=
-				peerSession.squad.Character(targetCreatureIndex)
-			if !isTargetFound || !targetCharacter.IsAvailable ||
-				targetCharacter.HitPoints <= 0 ||
-				targetCreatureIndex >= uint32(len(peerSession.binding.Creatures)) {
-				r.registry.mutex.Unlock()
-				return request.reject("living allied Enrage target unavailable")
-			}
-			targetCreature = peerSession.binding.Creatures[targetCreatureIndex]
-		}
-		previousEnrageRun := peerSession.enrageRun
-		if previousEnrageRun != nil &&
-			previousEnrageRun.TargetObjectID() != targetObjectID {
+		if !isTargetFound {
 			r.registry.mutex.Unlock()
-			return request.reject("Enrage already active on another ally")
+			return request.reject("living allied Enrage target unavailable")
 		}
+		targetState := campaignEnrageState{session: &targetSession}
+		target, isTargetAvailable := targetState.EnrageTarget(targetCreatureIndex, targetObjectID, isCompanionTarget)
+		if !isTargetAvailable {
+			r.registry.mutex.Unlock()
+			return request.reject("living allied Enrage target unavailable")
+		}
+		targetCreature := target.Creature
+		previous := peerSession.enrageRuns[targetObjectID]
+		previousRecipient := previous.recipient
+		previousEnrageRun := previous.run
 		definition := randomAbility.Definition
 		manaCost, manaErr := game.ResolveAbilityManaCost(
 			definition.ManaCost, creature.DamageProfile.PrimaryAttribute, definition.ManaCoefficient,
@@ -2207,8 +2213,8 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 			ObjectID: util.HashID(definition.Name), AbilityIndex: command.Ability.Index,
 			SourceStartMilliseconds:  packet.SourceTime,
-			SourceCommitMilliseconds: packet.SourceTime + uint64(definition.HitDelay/time.Millisecond),
-			SourceEndMilliseconds:    packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
+			SourceCommitMilliseconds: packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
+			SourceEndMilliseconds:    packet.SourceTime + uint64(definition.Cooldown/time.Millisecond),
 		})
 		if marshalErr != nil {
 			_ = r.modifierPool.Release(instanceID)
@@ -2275,7 +2281,10 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			r.registry.mutex.Unlock()
 			return request.reject("Enrage release unavailable")
 		}
-		peerSession.enrageRun = run
+		if peerSession.enrageRuns == nil {
+			peerSession.enrageRuns = make(map[uint32]enrageTargetRun)
+		}
+		peerSession.enrageRuns[targetObjectID] = enrageTargetRun{run: run, recipient: recipient}
 		generation := peerSession.generation
 		binding := peerSession.binding
 		r.registry.sessions[sessionKey] = peerSession
@@ -2285,8 +2294,9 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			runtime: r, packet: packet, sessionKey: sessionKey,
 			generation: generation, instanceID: instanceID,
 			creatureIndex: creatureIndex, previousManaPoint: previousManaPoint,
-			definition: definition, binding: binding, run: run,
+			definition: definition, binding: binding, run: run, recipient: recipient,
 			previousRun:         previousEnrageRun,
+			previousRecipient:   previousRecipient,
 			cooldownReservation: cooldownReservation,
 			releaseReservation:  releaseReservation,
 			releasePacket:       releasePacket,
@@ -2569,11 +2579,9 @@ func (r campaignAbilityCommandRuntime) handleSquad(
 		ackPacket, marshalErr := abilityraknet.Acknowledge(abilityraknet.AcknowledgeRequest{
 			SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 			ObjectID: util.HashID(definition.Name), AbilityIndex: command.Ability.Index,
-			SourceStartMilliseconds: packet.SourceTime,
-			SourceCommitMilliseconds: packet.SourceTime +
-				uint64(definition.HitDelay/time.Millisecond),
-			SourceEndMilliseconds: packet.SourceTime +
-				uint64(definition.ReleaseDelay/time.Millisecond),
+			SourceStartMilliseconds:  packet.SourceTime,
+			SourceCommitMilliseconds: packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
+			SourceEndMilliseconds:    packet.SourceTime + uint64(definition.Cooldown/time.Millisecond),
 		})
 		if marshalErr != nil {
 			run.ReleaseEffect()
@@ -2777,8 +2785,8 @@ func (r campaignAbilityCommandRuntime) handleSquad(
 		SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 		ObjectID: util.HashID(definition.Name), AbilityIndex: command.Ability.Index,
 		SourceStartMilliseconds:  packet.SourceTime,
-		SourceCommitMilliseconds: packet.SourceTime + uint64(definition.HitDelay/time.Millisecond),
-		SourceEndMilliseconds:    packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
+		SourceCommitMilliseconds: packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
+		SourceEndMilliseconds:    packet.SourceTime + uint64(definition.Cooldown/time.Millisecond),
 	})
 	if marshalErr != nil {
 		run.Stop()

@@ -9,8 +9,8 @@ import (
 )
 
 // marshalPlayerMovementCorrection reconciles rejected local prediction. Native
-// 103's fixed move receiver (5393D0) skips the controlling hero, so sending a
-// stop or a return goal through that receiver cannot correct the owner's pose.
+// 103's fixed move receiver (5393D0) can skip the controlling hero depending on
+// local action state (4DFA10), so a fixed move is not a reliable owner correction.
 // Reflection (539900) applies the stop to the owner; teleport (5392F0) resets
 // physics and places the object, including the controlled hero's input pose.
 func marshalPlayerMovementCorrection(

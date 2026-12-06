@@ -309,12 +309,14 @@ func (r gameplayActionRuntime) handleCommand(
 		if peerSession.campaignTunnelTransfer != nil {
 			if command.Common.Type == raknet.ActionMovement ||
 				command.Common.Type == raknet.ActionStopMovement {
-				// The tunnel transfer stopped the mover and owns its placement
-				// until relocation. Correcting every held poll replays teleports
-				// during the native PlayerEnteredTunnel fade.
+				// The transfer owns the stopped mover until its presentation
+				// finishes. Replaying corrections interrupts the portal animation
+				// or the tunnel's PlayerEnteredTunnel fade.
 				return nil, nil
 			}
-			return r.reject(packet, command, r.now().Sub(startedAt), errors.New("tunnel traversal in progress"))
+			if peerSession.campaignTunnelTransfer.route.IsTunnel {
+				return r.reject(packet, command, r.now().Sub(startedAt), errors.New("tunnel traversal in progress"))
+			}
 		}
 		inputLockRemaining := peerSession.heroInputLockRemaining(r.now())
 		if inputLockRemaining > 0 &&
@@ -2296,6 +2298,7 @@ func (r gameplayJoinRuntime) handle(
 		transportGeneration = r.registry.lifecycle.nextGeneration()
 	}
 	nextSession := gameplayPeerSession{
+		fightRegistry: r.registry,
 		zoneMembership: zoneMembership{
 			generation: r.registry.lifecycle.nextGeneration(),
 		},
@@ -4509,6 +4512,10 @@ func stopGameplayPeerSession(
 }
 
 func leaveGameplayPeerMembership(peerSession gameplayPeerSession) {
+	leaveGameplayPeerMembershipForTransition(peerSession, false)
+}
+
+func leaveGameplayPeerMembershipForTransition(peerSession gameplayPeerSession, isContinuing bool) {
 	peerSession.retireOmniShields()
 	if peerSession.zone == nil {
 		return
@@ -4536,9 +4543,11 @@ func leaveGameplayPeerMembership(peerSession gameplayPeerSession) {
 			log.Printf("RakNet Sage membership cleanup failed user=%d requests=%d: %v", peerSession.binding.UserID, len(requests), err)
 		}
 	}
-	peerSession.zone.Leave(
-		peerSession.binding.UserID, peerSession.generation,
-	)
+	if isContinuing {
+		peerSession.zone.LeaveForContinue(peerSession.binding.UserID, peerSession.generation)
+	} else {
+		peerSession.zone.Leave(peerSession.binding.UserID, peerSession.generation)
+	}
 	// Permanent departure can settle the final semantic-member deletion lease.
 	peerSession.retireOmniShields()
 	peerSession.settleChannelRemovals()
@@ -4558,6 +4567,7 @@ func stopGameplayPeerRuntime(
 	if peerSession.binding.Mode == game.ModeArena && peerSession.arenaEffectPool != nil {
 		effectPool = peerSession.arenaEffectPool
 	}
+	peerSession.retireSharedEnrage(false)
 	sinkholePackets, sinkholeErr := peerSession.updateSinkholeWind(0, effectPool)
 	if sinkholeErr != nil {
 		log.Printf("Sinkhole wind cleanup user=%d: %v", peerSession.binding.UserID, sinkholeErr)
@@ -4730,12 +4740,16 @@ func stopGameplayPeerRuntime(
 		log.Printf("RakNet Tree of Life runtime cleanup failed user=%d: %v", peerSession.binding.UserID, treeErr)
 	}
 	peerSession.queueCampaignPackets(treePackets)
-	if peerSession.enrageRun != nil {
-		peerSession.enrageRun.Cancel()
-		peerSession.enrageRun.ReleaseEffect()
+	for objectID, targetRun := range peerSession.enrageRuns {
+		targetRun.run.Cancel()
+		targetRun.run.ReleaseEffect()
 		if modifierInstancePool != nil {
-			_ = modifierInstancePool.Release(peerSession.enrageRun.InstanceID())
+			releaseErr := modifierInstancePool.Release(targetRun.run.InstanceID())
+			if releaseErr != nil {
+				log.Printf("RakNet Enrage teardown instance release failed user=%d target=%d: %v", peerSession.binding.UserID, objectID, releaseErr)
+			}
 		}
+		delete(peerSession.enrageRuns, objectID)
 	}
 	if peerSession.ghostFormRun != nil {
 		peerSession.ghostFormRun.Cancel()
@@ -4805,6 +4819,7 @@ func resetGameplayPeerRuntime(
 	}
 	// The developer reset caller owns the registry lock. Retire Blink here so
 	// detached runtime teardown below does not try to acquire it recursively.
+	peerSession.retireSharedEnrage(true)
 	err := peerSession.retireQuantumBlinkLocked(time.Now())
 	if err != nil {
 		log.Printf("RakNet Quantum Blink reset cleanup failed user=%d: %v", peerSession.binding.UserID, err)
@@ -4949,7 +4964,8 @@ func marshalZonePlayerAttackPose(
 	// Native TurnToFace (103 A15610) uses a captured point and clears the
 	// locomotion target object. Keeping an object ID here makes the mover
 	// pursue that object instead of remaining in place during the attack.
-	// The fixed 0x91 receiver (5393D0) skips the locally controlled hero.
+	// The fixed 0x91 receiver (5393D0) conditionally skips the owner according
+	// to its local action state (4DFA10); it is not an unconditional owner skip.
 	// The reflected receiver (539900) applies the same captured turn to both
 	// the owner and observers, including clearing a previous pursuit target.
 	goalFlags := uint32(0x42)
@@ -5270,7 +5286,15 @@ func (r gameplaySetupRuntime) publishCampaign(
 		peerSession.pendingPacketBatches = currentSession.pendingPacketBatches
 		peerSession.nextPendingPacketID = currentSession.nextPendingPacketID
 		peerSession.isPendingPacketOverflow = currentSession.isPendingPacketOverflow
-		err = peerSession.syncZoneHero()
+		// Retain tutorial contact authority in the same session commit as the
+		// hero. Preparing it only in the later presentation copy loses it when
+		// opening activation reloads the authoritative session.
+		if peerSession.binding.Mode == game.ModeTutorial {
+			err = peerSession.prepareTutorialTeleporterModifier(r.program.BossTeleporter)
+		}
+		if err == nil {
+			err = peerSession.syncZoneHero()
+		}
 		if err == nil {
 			r.registry.sessions[packet.Address.String()] = peerSession
 		}
@@ -5376,12 +5400,6 @@ func (r gameplaySetupRuntime) publishCampaign(
 			return nil, false, fmt.Errorf("pingCampaignObjectiveMarshal[%d]: %w", index, marshalErr)
 		}
 		response = append(response, objectivePacket)
-	}
-	if peerSession.binding.Mode == game.ModeTutorial {
-		err = peerSession.prepareTutorialTeleporterModifier(r.program.BossTeleporter)
-		if err != nil {
-			return nil, false, fmt.Errorf("tutorialModifier: %w", err)
-		}
 	}
 	tutorialTeleporterPackets, err := peerSession.tutorialTeleporterInitialState()
 	if err != nil {

@@ -113,7 +113,8 @@ func (e gameplayPeerSession) isHeroArrivalProtected(at time.Time) bool {
 }
 
 func (e gameplayPeerSession) isHeroDamageImmune(at time.Time) bool {
-	return e.isGodModeEnabled || e.campaignTunnelTransfer != nil || e.isHeroArrivalProtected(at) || e.hasHeroDamageImmunity() ||
+	isTunnelTransfer := e.campaignTunnelTransfer != nil && e.campaignTunnelTransfer.route.IsTunnel
+	return e.isGodModeEnabled || isTunnelTransfer || e.isHeroArrivalProtected(at) || e.hasHeroDamageImmunity() ||
 		e.heroQuantumBlink != nil || e.hasOmniShieldAt(e.deployedObjectID, at) || e.isArenaBanished(at)
 }
 
@@ -167,6 +168,10 @@ func (e heroArrivalCommit) commit() {
 	}
 	e.registry.sessions[e.sessionKey] = peerSession
 	e.registry.queueProjectileRetirementLocked(peerSession.zone, packets)
+	if !peerSession.binding.IsServerBot && e.registry.logger != nil {
+		e.registry.logger.Printf("RakNet diagnostic mission entry committed game=%d user=%d generation=%d object=%d; server publication only",
+			peerSession.binding.GameID, peerSession.binding.UserID, e.generation, e.objectID)
+	}
 }
 
 func marshalCampaignCharacterDeparture(

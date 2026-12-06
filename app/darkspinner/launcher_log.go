@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 )
@@ -77,10 +78,23 @@ func (e *launcherLogSession) take() ([]launcherLogEntry, bool) {
 
 func (e *launcherLogSession) run() {
 	defer close(e.done)
+	maintenances := make(map[string]*launcherLogMaintenance)
+	defer stopLauncherLogMaintenances(maintenances)
+	lastPath := ""
 	isEarlierWriteFailed := false
 	for {
 		entries, isClosing := e.take()
 		if len(entries) != 0 {
+			for _, entry := range entries {
+				if entry.path == "" || entry.path == lastPath {
+					continue
+				}
+				lastPath = entry.path
+				runtimePath := launcherLogRuntime(entry.path)
+				if runtimePath != "" && maintenances[runtimePath] == nil {
+					maintenances[runtimePath] = startLauncherLogMaintenance(runtimePath)
+				}
+			}
 			err := writeLauncherLogs(entries, isEarlierWriteFailed)
 			if err != nil {
 				isEarlierWriteFailed = true
@@ -166,6 +180,10 @@ func (e *launcherLogSession) flush(ctx context.Context) error {
 }
 
 func appendLauncherLogs(entries []launcherLogEntry) error {
+	err := os.MkdirAll(filepath.Dir(entries[0].path), 0o700)
+	if err != nil {
+		return fmt.Errorf("logDirectory: %w", err)
+	}
 	output, err := os.OpenFile(entries[0].path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return fmt.Errorf("logOpen: %w", err)

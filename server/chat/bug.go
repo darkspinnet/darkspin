@@ -52,6 +52,7 @@ type BugContext struct {
 	NearbyNPCs             []BugNPC           `json:"nearby_npcs,omitempty"`
 	AttackTargetNPC        *BugNPC            `json:"attack_target_npc,omitempty"`
 	NPCCount               int                `json:"npc_count"`
+	RecentFights           []BugFight         `json:"recent_fights,omitempty"`
 
 	IsNPCSpawnCommandUsed bool              `json:"is_npc_spawn_command_used"`
 	IsGodModeEnabled      bool              `json:"is_god_mode_enabled"`
@@ -89,12 +90,16 @@ type BugHero struct {
 }
 
 type BugLocation struct {
-	X                float32 `json:"x"`
-	Y                float32 `json:"y"`
-	Z                float32 `json:"z"`
-	NearestMarkerSet string  `json:"nearest_marker_set,omitempty"`
-	NearestMarker    string  `json:"nearest_marker,omitempty"`
-	MarkerDistance   float32 `json:"marker_distance,omitempty"`
+	MapAreaID             string  `json:"map_area_id,omitempty"`
+	RouteSection          string  `json:"route_section,omitempty"`
+	NavigationComponentID uint32  `json:"navigation_component_id,omitempty"`
+	MapAreaMarkerSet      string  `json:"map_area_marker_set,omitempty"`
+	X                     float32 `json:"x"`
+	Y                     float32 `json:"y"`
+	Z                     float32 `json:"z"`
+	NearestMarkerSet      string  `json:"nearest_marker_set,omitempty"`
+	NearestMarker         string  `json:"nearest_marker,omitempty"`
+	MarkerDistance        float32 `json:"marker_distance,omitempty"`
 }
 
 type BugSquadHero struct {

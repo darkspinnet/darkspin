@@ -51,15 +51,24 @@ func (e campaignAcceptedHitPushResetStep) produce() ([][]byte, error) {
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := isFound && peerSession.generation == e.generation &&
 		peerSession.zone != nil && peerSession.zone.NPCs() != nil
-	if isCurrent && peerSession.campaignAcceptedHitPushEffects[e.objectID] == e.effects {
+	// Kinetic Wave's retained effect owns the reaction until its reset. AI
+	// can reserve a new action while movement is held, without presenting it.
+	// Preserve Comet's separate generation fence; it has no retained effect.
+	isPushOwner := isCurrent && e.effects != nil &&
+		e.effects.world == peerSession.zone &&
+		peerSession.campaignAcceptedHitPushEffects[e.objectID] == e.effects
+	if isPushOwner {
 		delete(peerSession.campaignAcceptedHitPushEffects, e.objectID)
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
+	}
+	if e.effects != nil && !isPushOwner {
+		isCurrent = false
 	}
 	e.effects.Retire()
 	e.runtime.registry.commitChannelRemovalsLocked()
 	if isCurrent {
 		target, isTargetFound := peerSession.zone.NPCs().LiveNPC(e.objectID)
-		isCurrent = isTargetFound && target.ActionGeneration == e.actionGeneration &&
+		isCurrent = isTargetFound && (isPushOwner || target.ActionGeneration == e.actionGeneration) &&
 			target.PositionRevision == e.positionRevision
 	}
 	e.runtime.registry.mutex.Unlock()
@@ -148,8 +157,14 @@ func (e campaignDamageRuntime) applyAcceptedHitPushes(
 			continue
 		}
 		target, isTargetFound := peerSession.zone.NPCs().NPC(result.Damage.ObjectID)
+		isBossKnockbackImmune := target.Plan.IsBoss
+		if !isComet {
+			// Build 103 BinarySentinelSupport selects the stationary boss
+			// modifier by NPCType.Boss (2), not captain encounter ownership.
+			isBossKnockbackImmune = target.Plan.NPCProfile.NPCType == 2
+		}
 		if !isTargetFound || target.IsDefeated || target.IsTurtleActive ||
-			target.IsMutationKnockbackImmune() || target.Plan.IsBoss || target.HasAffixModifier(surefootedNPCAffixModifierName) {
+			target.IsMutationKnockbackImmune() || isBossKnockbackImmune || target.HasAffixModifier(surefootedNPCAffixModifierName) {
 			continue
 		}
 		if peerSession.zone.NPCs().RootRemaining(target.Plan.ObjectID, e.npc.now()) > 0 {

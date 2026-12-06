@@ -17,21 +17,35 @@ func (e gameplayPendingRuntime) pollTeleporters(packet raknet.Packet) ([][]byte,
 	sessionKey := packet.Address.String()
 	e.registry.mutex.Lock()
 	peerSession, isFound := e.registry.sessions[sessionKey]
-	if !isFound || peerSession.transportGeneration != packet.TransportGeneration ||
-		peerSession.zone == nil || !peerSession.stage.IsDungeon() ||
-		!peerSession.dungeonSetup.IsCommitted() || peerSession.isRejoinPending ||
-		peerSession.isZoneTerminal() || peerSession.isHeroSelectionPending ||
-		peerSession.isHeroArrivalProtected(e.now()) ||
-		peerSession.deployedObjectID == 0 || peerSession.deployedHitPoint() <= 0 ||
-		(peerSession.binding.Mode != game.ModeChain && peerSession.binding.Mode != game.ModeTutorial) {
-		if isFound && peerSession.transportGeneration == packet.TransportGeneration {
-			peerSession.teleporterSample = teleporterContactSample{}
-			e.registry.sessions[sessionKey] = peerSession
-		}
+	if !isFound || peerSession.transportGeneration != packet.TransportGeneration {
 		e.registry.mutex.Unlock()
 		return nil, nil
 	}
 	now := e.now()
+	if peerSession.isCampaignPortalTransferActive() &&
+		(peerSession.deployedObjectID != peerSession.campaignTunnelTransfer.objectID ||
+			peerSession.deployedHitPoint() <= 0 || peerSession.isZoneTerminal()) {
+		// Ordinary portals do not grant immunity. A death or replacement
+		// cancels the old entrant's animation hold instead of moving its heir.
+		peerSession.campaignTunnelTransfer = nil
+		controlPackets, controlErr := peerSession.refreshEnemyImmobilizedAttributes(now)
+		if controlErr != nil {
+			e.registry.mutex.Unlock()
+			return nil, fmt.Errorf("portalCancel: %w", controlErr)
+		}
+		peerSession.queueCampaignPackets(controlPackets)
+	}
+	if peerSession.zone == nil || !peerSession.stage.IsDungeon() ||
+		!peerSession.dungeonSetup.IsCommitted() || peerSession.isRejoinPending ||
+		peerSession.isZoneTerminal() || peerSession.isHeroSelectionPending ||
+		peerSession.isHeroArrivalProtected(now) ||
+		peerSession.deployedObjectID == 0 || peerSession.deployedHitPoint() <= 0 ||
+		(peerSession.binding.Mode != game.ModeChain && peerSession.binding.Mode != game.ModeTutorial) {
+		peerSession.teleporterSample = teleporterContactSample{}
+		e.registry.sessions[sessionKey] = peerSession
+		e.registry.mutex.Unlock()
+		return nil, nil
+	}
 	orientation := raknet.Quaternion{W: 1}
 	packets, route, isTeleported, err := peerSession.pollTeleporterContacts(now, packet.SourceTime, orientation)
 	publications := make([]game.CampaignDirectorPublication, 0)
@@ -91,7 +105,6 @@ func (e *gameplayPeerSession) pollTeleporterContacts(
 		// actor and then let the captured arrival packet place it back again.
 		return nil, game.CampaignTeleportRoute{}, false, nil
 	}
-	positionBeforeContact := e.playerPosition
 	current := game.Vec3(e.playerPosition)
 	if e.playerMotion != nil {
 		position, err := e.playerMotion.SamplePosition(now)
@@ -127,7 +140,8 @@ func (e *gameplayPeerSession) pollTeleporterContacts(
 	if err != nil {
 		return nil, route, false, fmt.Errorf("teleporterTunnel: %w", err)
 	}
-	if !isTeleported {
+	if !isTeleported && e.campaignTunnelTransfer == nil {
+		positionBeforeContact := e.playerPosition
 		securityPackets, securityErr := e.observeSecurityTeleporter(previous, raknet.Vector3(current), now, timestamp, orientation)
 		if securityErr != nil {
 			return nil, route, false, fmt.Errorf("teleporterSecurity: %w", securityErr)

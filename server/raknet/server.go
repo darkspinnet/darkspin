@@ -287,6 +287,7 @@ type Server struct {
 	schedulePublishLog func(*net.UDPAddr, [][]byte)
 	peerReplaced       func(*net.UDPAddr, uint64)
 	pollHandler        PollHandler
+	pollWake           chan struct{}
 	controlHandler     ControlHandler
 	observer           observerSlot
 }
@@ -349,6 +350,7 @@ func NewServer(address string, handler Handler) *Server {
 		handler:   handler,
 		startTime: time.Now(),
 		peers:     make(map[string]*peer),
+		pollWake:  make(chan struct{}, 1),
 		scheduleErrorLog: func(err error) {
 			log.Printf("RakNet scheduled publication failed: %v", err)
 		},
@@ -1618,6 +1620,10 @@ func (s *Server) produceAndSendScheduledDeadline(
 	if isScheduleCanceled(ctx, groupContext) {
 		return errScheduleCanceled
 	}
+	// Producers can enqueue lifecycle-owned presentation and return no direct
+	// payload. Wake its normal delivery after callbacks and all outbound locks
+	// have released, including when a producer queues a terminal repair.
+	defer s.signalConnectedPoll(conn, connGeneration)
 	payloads := make([][]byte, 0)
 	for index, producer := range producers {
 		produced, err := invokeProducer(producer.Produce)

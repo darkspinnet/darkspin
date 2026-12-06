@@ -1,6 +1,7 @@
 package gameplay
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/darkspinnet/darkspin/server/game"
@@ -13,7 +14,7 @@ type passiveFieldKey struct {
 	assetID  uint32
 }
 
-// Build 103 declares the recipient foot effects in the aura child modifiers.
+// Build 103 declares recipient foot effects and caster effects in its aura modifiers.
 // Server-projected bonuses retain their existing owner.
 func (e gameplayPendingRuntime) pollPassiveFieldsLocked(sessionKey string, member *gameplayPeerSession) error {
 	positions := make(map[uint32]game.Vec3)
@@ -50,6 +51,12 @@ func (e gameplayPendingRuntime) pollPassiveFieldsLocked(sessionKey string, membe
 				if source.isOverdriveActiveAt(e.now()) {
 					assetID = overdriveEffectID
 				}
+			case util.HashID("CrushingDread"):
+				// Build-103 chunk 944 adds the aura to its caster; nearby
+				// allies do not receive this enemy-facing debuff presentation.
+				if objectID == source.deployedObjectID {
+					assetID = util.HashID("shadow_dread_aura_rings_effect.ServerEventDef")
+				}
 			}
 			if assetID != 0 {
 				targets[passiveFieldKey{objectID: objectID, assetID: assetID}] = true
@@ -65,12 +72,25 @@ func (e gameplayPendingRuntime) pollPassiveFieldsLocked(sessionKey string, membe
 			delete(member.passiveFieldEffects, key)
 		}
 	}
+	isCapacityBlocked := false
 	for key := range targets {
 		if member.passiveFieldEffects[key] != nil {
 			continue
 		}
 		effects, err := e.registry.allocateChannelEffectsLocked(member.zone, e.damage.effectPool, []uint32{key.objectID})
 		if err != nil {
+			if errors.Is(err, errChannelAttachmentCapacity) {
+				// A full native attachment array only defers this visual. Let
+				// polling reach the delivery drain so retired leases can commit
+				// their removals and free slots before the next attempt.
+				isCapacityBlocked = true
+				if !member.isPassiveFieldCapacityBlocked && e.logger != nil {
+					e.logger.Printf("Passive aura visual deferred game=%d user=%d object=%d asset=%#x slots=%d: %v",
+						member.binding.GameID, member.binding.UserID, key.objectID, key.assetID, attachedEffectSlotCount, err)
+				}
+				member.isPassiveFieldCapacityBlocked = true
+				continue
+			}
 			return fmt.Errorf("fieldAllocate: %w", err)
 		}
 		attachment := effects.Slots()[0]
@@ -95,6 +115,7 @@ func (e gameplayPendingRuntime) pollPassiveFieldsLocked(sessionKey string, membe
 			return fmt.Errorf("fieldPublish: %w", err)
 		}
 	}
+	member.isPassiveFieldCapacityBlocked = isCapacityBlocked
 	return nil
 }
 
@@ -102,6 +123,7 @@ func (e *gameplayPeerSession) retirePassiveFields() {
 	if e == nil {
 		return
 	}
+	e.isPassiveFieldCapacityBlocked = false
 	for key, effects := range e.passiveFieldEffects {
 		effects.Retire()
 		delete(e.passiveFieldEffects, key)

@@ -686,6 +686,7 @@ func (r campaignDamageRuntime) publishAreaResults(
 		if err != nil {
 			return nil, fmt.Errorf("areaDeathDefinition: %w", err)
 		}
+		definition = withCriticalDeathAnimation(definition, physics, result.Definition, result.IsCritical)
 		publication := zoneNPCDamagePublication{}
 		if result.Damage.IsDefeated {
 			objectiveErr := r.projection.recordEnemyDamageObjective(
@@ -1053,14 +1054,13 @@ func (f campaignOverdriveUnlockFailure) handle(_ error) {
 }
 
 type campaignBossFollowupStep struct {
-	runtime       campaignDamageRuntime
-	packet        raknet.Packet
-	sessionKey    string
-	generation    uint64
-	plans         []zonenpc.SpawnPlan
-	outputPackets [][]byte
-	timestamp     uint64
-	delay         time.Duration
+	runtime    campaignDamageRuntime
+	packet     raknet.Packet
+	sessionKey string
+	generation uint64
+	plans      []zonenpc.SpawnPlan
+	timestamp  uint64
+	delay      time.Duration
 }
 
 func (s campaignBossFollowupStep) produce() ([][]byte, error) {
@@ -1070,7 +1070,10 @@ func (s campaignBossFollowupStep) produce() ([][]byte, error) {
 		s.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	err := peerSession.admitReservedCampaignBoss(s.plans)
+	plans, err := peerSession.zone.AdmitBossSecondWavePlans(peerSession.deployedObjectID, s.plans)
+	if err == nil {
+		s.plans = plans
+	}
 	var publishErr error
 	if err == nil {
 		publishErr = peerSession.zone.PublishNPCSpawn(zoneprojection.NPCSpawn{
@@ -1101,6 +1104,17 @@ func (s campaignBossFollowupStep) produce() ([][]byte, error) {
 			s.plans[0].ObjectID, len(s.plans),
 		)
 	}
+	packets, err := npcraknet.TargetedSpawns(s.plans, peerSession.deployedObjectID)
+	if err != nil {
+		return nil, fmt.Errorf("transitionBossBirth: %w", err)
+	}
+	if !isCampaignBossIntroDelayed(s.plans[0]) {
+		activePacket, activeErr := bossraknet.Active(s.plans[0].ObjectID, zoneboss.IsFinalBossNoun(s.plans[0].NounName))
+		if activeErr != nil {
+			return nil, fmt.Errorf("transitionBossActive: %w", activeErr)
+		}
+		packets = append(packets, activePacket)
+	}
 	actionPacket, err := s.runtime.npc.scheduleFirstActions(
 		s.packet, s.sessionKey, s.generation, s.plans,
 		s.timestamp+uint64(s.delay/time.Millisecond),
@@ -1108,7 +1122,6 @@ func (s campaignBossFollowupStep) produce() ([][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("transitionBossAction: %w", err)
 	}
-	packets := append([][]byte(nil), s.outputPackets...)
 	return append(packets, actionPacket...), nil
 }
 
@@ -2321,8 +2334,8 @@ func (r campaignDamageRuntime) publishTransition(
 		step := campaignBossFollowupStep{
 			runtime: r, packet: packet, sessionKey: sessionKey,
 			generation: generation, plans: transition.bossPlans,
-			outputPackets: transition.bossPackets, timestamp: timestamp,
-			delay: delay,
+			timestamp: timestamp,
+			delay:     delay,
 		}
 		producer := raknet.ScheduledPacketProducer{
 			Delay:   delay,
@@ -2554,7 +2567,7 @@ type campaignDamageTransition struct {
 
 const (
 	campaignSelfResurrectionAnimation  = "gen_death_resurrected"
-	campaignSelfResurrectionDuration   = time.Duration(62) * time.Second / 30
+	campaignSelfResurrectionDuration   = zonenpc.StalkerResurrectionDuration
 	campaignAffixResurrectionDuration  = 2030 * time.Millisecond
 	campaignCorruptorStageTwoAnimation = "sca_boss_blink_in"
 	campaignCorruptorStageTwoNounName  = "ScaldronBoss_Stage2.Noun"
@@ -2849,7 +2862,6 @@ func (s *gameplayPeerSession) applyCampaignDamageTransitionWithKill(
 	if result.IsSelfResurrectionStarted {
 		fraction := result.AffixResurrectionFraction
 		if fraction <= 0 {
-			fraction = 0.4 // Nomad Bio's authored self resurrection.
 			passiveEffectRemove, marshalErr := raknet.MarshalApplication(
 				raknet.AttachedEffectMessage{
 					Slot: 16, IsRemovalRequested: true, ObjectID: result.ObjectID,
@@ -2863,7 +2875,13 @@ func (s *gameplayPeerSession) applyCampaignDamageTransitionWithKill(
 				transition.immediatePackets, passiveEffectRemove,
 			)
 		}
-		revived, resurrectErr := s.zone.NPCs().ResurrectWithoutLoot(result.ObjectID, fraction)
+		var revived zonenpc.Snapshot
+		var resurrectErr error
+		if fraction > 0 {
+			revived, resurrectErr = s.zone.NPCs().ResurrectWithoutLoot(result.ObjectID, fraction)
+		} else {
+			revived, resurrectErr = s.zone.NPCs().ResurrectStalker(result.ObjectID)
+		}
 		if resurrectErr != nil {
 			return campaignDamageTransition{},
 				fmt.Errorf("selfResurrectApply: %w", resurrectErr)
@@ -3006,6 +3024,9 @@ func (s *gameplayPeerSession) applyCampaignDamageTransitionWithKill(
 			s.tutorialHorde.observeDefeat(result.ObjectID)
 	}
 	defeatedNPC, isDefeatedNPCFound := s.zone.NPCs().NPC(result.ObjectID)
+	if isDefeatedNPCFound {
+		s.fightRegistry.recordFightDamageLocked(s, defeatedNPC, result, time.Now().UTC())
+	}
 	if isDefeatedNPCFound && corruptorRank(defeatedNPC.Plan.NounName) != 0 &&
 		(result.IsDefeated || result.IsCorruptorStageTwoStarted) {
 		phaseEffectRemove, marshalErr := raknet.MarshalApplication(
@@ -5529,6 +5550,18 @@ func (e campaignNPCFirstActionStep) produce() ([][]byte, error) {
 	target, isTargetFound := latest.campaignNPCTarget(
 		e.generation, npc.TargetObjectID,
 	)
+	if isTargetFound {
+		// Recovery can reserve a new first action while a hero's retained
+		// command is still advancing. Do not repeatedly admit the old start
+		// pose as in range before the current melee producer rejects it.
+		sampledTarget, sampleErr := e.runtime.registry.sampleNPCTargetLocked(latest.zone, target, e.runtime.now())
+		if sampleErr != nil {
+			e.runtime.registry.mutex.RUnlock()
+			e.releaseAction(latest)
+			return nil, fmt.Errorf("firstTargetSample: %w", sampleErr)
+		}
+		target = sampledTarget
+	}
 	graspingDeadSpeed := graspingDeadMovementSpeed(
 		latest, npc.Plan.Position, 1,
 	)
@@ -5640,8 +5673,8 @@ func (e campaignNPCFirstActionStep) produce() ([][]byte, error) {
 			e.releaseAction(latest)
 			return nil, fmt.Errorf("enemyFirstArrival: %w", arrivalErr)
 		}
-		stopPackets, stopErr := npcraknet.MovementStop(
-			e.objectID, action.SourcePosition,
+		stopPackets, stopErr := npcraknet.ActionMovementStop(
+			e.objectID, action.SourcePosition, action.Profile,
 		)
 		if stopErr != nil {
 			e.releaseAction(latest)

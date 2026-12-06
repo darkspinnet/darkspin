@@ -88,6 +88,8 @@ type LauncherStatus struct {
 	ProfileError              string `json:"profileError"`
 	ContentError              string `json:"contentError"`
 	LastRun                   string `json:"lastRun"`
+	LaunchHelpURL             string `json:"launchHelpUrl"`
+	IsLaunchHelpRequested     bool   `json:"isLaunchHelpRequested"`
 	ClientLoginFailure        string `json:"clientLoginFailure"`
 	LoginFailureID            string `json:"clientLoginFailureId"`
 	LauncherNotice            string `json:"launcherNotice"`
@@ -178,35 +180,12 @@ func (a *App) startLauncher(ctx context.Context) {
 	a.serviceSet.cancel = lifecycleCancel
 	a.serviceSet.initializeDone = initializeDone
 	a.mu.Unlock()
-	integrationErr := completePendingInstallation(a.installationArguments)
-	if integrationErr != nil {
-		writeStartupDiagnostic("DarkSpinner integration setup failed", integrationErr)
-		a.mu.Lock()
-		a.status.LauncherNotice = "Integration setup failed: " + integrationErr.Error()
-		a.emitStatusLocked()
-		a.mu.Unlock()
-	}
 	basePath, err := executableDirectory()
 	if err != nil {
 		close(initializeDone)
 		a.failSubsystem("Game", fmt.Errorf("executableDirectory: %w", err))
 		return
 	}
-	err = a.restoreMoviePreferences(basePath)
-	if err != nil {
-		close(initializeDone)
-		a.failSubsystem("Game", fmt.Errorf("movieConfig: %w", err))
-		return
-	}
-	if a.startLauncherLua(lifecycleCtx) {
-		close(initializeDone)
-		return
-	}
-	clientFailuresDone := make(chan struct{})
-	a.mu.Lock()
-	a.clientFailuresDone = clientFailuresDone
-	a.mu.Unlock()
-	go a.watchClientFailures(lifecycleCtx, basePath, clientFailuresDone)
 	installation, gameRoot := inspectInstallation(basePath)
 	a.mu.Lock()
 	a.installation = installation
@@ -223,6 +202,29 @@ func (a *App) startLauncher(ctx context.Context) {
 		a.mu.Unlock()
 		return
 	}
+	integrationErr := completePendingInstallation(a.installationArguments)
+	if integrationErr != nil {
+		writeStartupDiagnostic("DarkSpinner integration setup failed", integrationErr)
+		a.mu.Lock()
+		a.status.LauncherNotice = "Integration setup failed: " + integrationErr.Error()
+		a.emitStatusLocked()
+		a.mu.Unlock()
+	}
+	err = a.restoreMoviePreferences(basePath)
+	if err != nil {
+		close(initializeDone)
+		a.failSubsystem("Game", fmt.Errorf("movieConfig: %w", err))
+		return
+	}
+	if a.startLauncherLua(lifecycleCtx) {
+		close(initializeDone)
+		return
+	}
+	clientFailuresDone := make(chan struct{})
+	a.mu.Lock()
+	a.clientFailuresDone = clientFailuresDone
+	a.mu.Unlock()
+	go a.watchClientFailures(lifecycleCtx, basePath, clientFailuresDone)
 	gamePath := defaultGameExecutable(basePath)
 	_, gameWorkingPath, resolveErr := resolveGameExecutable(gamePath, basePath)
 	if resolveErr == nil {
@@ -643,6 +645,8 @@ func (a *App) runGameLaunch(ctx context.Context, req gameLaunchRequest) {
 }
 
 func (a *App) beginGameLaunchLocked() (context.Context, chan struct{}, context.CancelFunc) {
+	a.status.LaunchHelpURL = ""
+	a.status.IsLaunchHelpRequested = false
 	lifecycleCtx := a.lifecycleCtx
 	if lifecycleCtx == nil {
 		lifecycleCtx = context.TODO()
@@ -700,11 +704,24 @@ func (a *App) isAttachedGameLaunch(done <-chan struct{}) bool {
 func (a *App) finishGameLaunchFailure(err error) {
 	message := fmt.Sprintf("Launch failed: %v", err)
 	a.log(message)
+	helpURL := ""
+	isHelpRequested := false
+	var fangError *fangLaunchError
+	if errors.As(err, &fangError) {
+		message = "Darkspinner could not load Fang, the helper needed to start the game. Check the Fang troubleshooting guide for help."
+		helpURL = fangSupportURL
+		isHelpRequested = errors.Is(err, os.ErrNotExist)
+		if isHelpRequested {
+			message = "Fang, the helper needed to start the game, is missing. The game was not started. Follow the Fang troubleshooting guide, then try again."
+		}
+	}
 	a.mu.Lock()
 	a.status.Game = "Ready to retry"
 	a.status.GameError = ""
 	a.status.IsGameReady = true
 	a.status.LastRun = message
+	a.status.LaunchHelpURL = helpURL
+	a.status.IsLaunchHelpRequested = isHelpRequested
 	a.status.IsLastRunFailure = true
 	a.mu.Unlock()
 	a.finish("error", message)
@@ -1056,8 +1073,9 @@ func (a *App) log(message string) {
 	if strings.TrimSpace(gameDirectory) == "" {
 		return
 	}
-	logPath := filepath.Join(gameDirectory, "darkspin", "logs", "darkspinner.log")
-	a.logSession.enqueue(logPath, fmt.Sprintf("%s %s\n", time.Now().Format(time.RFC3339Nano), visibleLauncherText(message)))
+	now := time.Now()
+	logPath := filepath.Join(gameDirectory, "darkspin", "logs", now.UTC().Format(time.DateOnly)+".log")
+	a.logSession.enqueue(logPath, fmt.Sprintf("%s %s\n", now.Format(time.RFC3339Nano), visibleLauncherText(message)))
 }
 
 func visibleLauncherStatus(status LauncherStatus) LauncherStatus {

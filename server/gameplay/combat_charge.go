@@ -27,11 +27,13 @@ type campaignChargeSchedule struct {
 	timestamp  uint64
 	plan       zonenpc.AttackPlan
 	isLanding  bool
+	effects    *campaignChargeEffect
 }
 
 func (e campaignChargeSchedule) fail(
 	step string, err error,
 ) ([][]byte, error) {
+	e.effects.stop()
 	restorePackets, restoreErr := e.restoreMovementState()
 	if restoreErr != nil {
 		err = errors.Join(err, fmt.Errorf("chargeRestore: %w", restoreErr))
@@ -53,6 +55,7 @@ func (e campaignChargeSchedule) fail(
 
 func (e campaignChargeSchedule) restoreMovementState() ([][]byte, error) {
 	if e.plan.Profile.AbilityName != "BoomerCharge" &&
+		e.plan.Profile.AbilityName != "CryosBasicCharge" &&
 		e.plan.Profile.AbilityName != "NocturnaSpecialDriftCharge" &&
 		e.plan.Profile.AbilityName != "VerdanthBasicPicky" &&
 		e.plan.Profile.AbilityName != "ScaldronBoss_ShadowCharge" &&
@@ -119,6 +122,7 @@ func (e campaignChargeSchedule) move() ([][]byte, error) {
 	)
 	if !isCurrent {
 		e.runtime.registry.mutex.RUnlock()
+		e.effects.stop()
 		if e.isLanding {
 			packets, err := e.restoreMovementState()
 			if err != nil {
@@ -134,6 +138,7 @@ func (e campaignChargeSchedule) move() ([][]byte, error) {
 	)
 	e.runtime.registry.mutex.RUnlock()
 	if !isEnemyFound || !isTargetFound {
+		e.effects.stop()
 		if e.isLanding && isEnemyFound {
 			packets, err := e.restoreMovementState()
 			if err != nil {
@@ -157,9 +162,11 @@ func (e campaignChargeSchedule) move() ([][]byte, error) {
 	if movementProfile.AbilityName == "BoomerCharge" ||
 		movementProfile.AbilityName == "NomadSpecialOneCharge" ||
 		movementProfile.AbilityName == "VerdanthBasicPicky" ||
+		movementProfile.AbilityName == "CryosBasicCharge" ||
 		movementProfile.AbilityName == "NocturnaSpecialDriftCharge" {
 		// These charge scripts add speedIncrease to attribute 48, which native
 		// locomotion applies as a multiplier, not as flat world units/second.
+		// Build-103 chunks657/574 apply the same contract to Cryos Rush.
 		baseSpeed := enemy.Plan.NPCProfile.BaseCombatSpeed
 		if baseSpeed <= 0 {
 			baseSpeed = 3
@@ -167,6 +174,8 @@ func (e campaignChargeSchedule) move() ([][]byte, error) {
 				baseSpeed = 4
 			} else if movementProfile.AbilityName == "VerdanthBasicPicky" {
 				baseSpeed = 4.5
+			} else if movementProfile.AbilityName == "CryosBasicCharge" {
+				baseSpeed = e.plan.Profile.MovementSpeed
 			} else if movementProfile.AbilityName == "NocturnaSpecialDriftCharge" {
 				baseSpeed = 5
 			}
@@ -304,6 +313,7 @@ func (e campaignChargeSchedule) move() ([][]byte, error) {
 	}
 	if movementProfile.AbilityName == "NocturnaSpecialDriftCharge" ||
 		movementProfile.AbilityName == "NoctGhostCharge" ||
+		movementProfile.AbilityName == "CryosBasicCharge" ||
 		movementProfile.AbilityName == "BoomerCharge" {
 		movementSpeedBuff := zonenpc.EffectiveMovementSpeedBuff(enemy.Plan) +
 			movementProfile.ForcedMovementSpeed
@@ -391,6 +401,7 @@ func chargeCancelSpeed(
 	objectID uint32, enemy zonenpc.Snapshot, profile zonenpc.ActionProfile,
 ) ([][]byte, error) {
 	if profile.AbilityName == "NoctGhostCharge" ||
+		profile.AbilityName == "CryosBasicCharge" ||
 		profile.AbilityName == "NocturnaSpecialDriftCharge" || profile.AbilityName == "BoomerCharge" {
 		packets, err := npcraknet.ChargeMovementState(
 			objectID, zonenpc.EffectiveMovementSpeedBuff(enemy.Plan), profile.StealthType, false,
@@ -539,10 +550,13 @@ func (e campaignChargeSchedule) followup(timestamp uint64) ([][]byte, error) {
 	)
 	e.runtime.registry.mutex.RUnlock()
 	if !isCurrent {
+		e.effects.stop()
 		return nil, nil
 	}
+	e.effects.finishAfter(e.plan.Profile.EndAnimationDelay)
 	var restoredStatePackets [][]byte
 	if e.plan.Profile.AbilityName == "NocturnaSpecialDriftCharge" ||
+		e.plan.Profile.AbilityName == "CryosBasicCharge" ||
 		e.plan.Profile.AbilityName == "NoctGhostCharge" ||
 		e.plan.Profile.AbilityName == "BoomerCharge" ||
 		e.plan.Profile.AbilityName == "ScaldronBoss_ShadowCharge" ||
@@ -563,6 +577,7 @@ func (e campaignChargeSchedule) followup(timestamp uint64) ([][]byte, error) {
 			e.packet, e.sessionKey, e.generation, e.objectID, timestamp, e.plan,
 		)
 		if contactErr != nil {
+			e.effects.stop()
 			return nil, fmt.Errorf("chargeContact: %w", contactErr)
 		}
 		return append(restoredStatePackets, contactPackets...), nil
@@ -1250,6 +1265,11 @@ func (r campaignNPCActionRuntime) produceEnemyCharge(
 		runtime: r, packet: packet, sessionKey: sessionKey, generation: generation,
 		objectID: objectID, timestamp: timestamp, plan: plan,
 	}
+	schedule.effects, err = schedule.startEffect()
+	if err != nil {
+		r.releaseActionGeneration(sessionKey, generation, objectID, plan.ActionGeneration)
+		return nil, fmt.Errorf("enemyChargeEffect: %w", err)
+	}
 	cancel, err := scheduleNPCProducers(r.registry, packet, []raknet.ScheduledPacketProducer{{
 		Delay: profile.HitDelay, Produce: schedule.move,
 	}})
@@ -1257,6 +1277,7 @@ func (r campaignNPCActionRuntime) produceEnemyCharge(
 		err = errors.New("nil cancellation")
 	}
 	if err != nil {
+		schedule.effects.stop()
 		r.releaseAction(sessionKey, generation, objectID)
 		return nil, fmt.Errorf("enemyChargeSchedule: %w", err)
 	}

@@ -172,6 +172,7 @@ type zoneEffectPresentation struct {
 	heroHitPoisons                      map[heroHitPoisonKey]*heroHitPoisonRun
 	heroTimeRavagerSlows                map[uint32]*heroTimeRavagerSlowRun
 	passiveFieldEffects                 map[passiveFieldKey]*channelEffects
+	isPassiveFieldCapacityBlocked       bool
 	heroEnergyVulnerabilities           map[uint32]*heroEnergyVulnerabilityRun
 	heroHealingReductions               map[heroHealingReductionKey]*heroHealingReductionRun
 	heroTaunts                          map[uint32]*heroTauntRun
@@ -224,6 +225,7 @@ type zoneEffectPresentation struct {
 	campaignNPCDragShields              map[uint32]nomadDragShield
 	campaignNPCShielderNextGrenades     map[uint32]uint64
 	campaignNPCNextSleepMushrooms       map[uint32]uint64
+	campaignNPCNextHomingStuns          map[uint32]uint64
 	campaignNPCShielderShieldSetups     map[uint32]bool
 	campaignNPCShielderShields          map[uint32]*campaignNomadShielderShieldRun
 	campaignNPCGravityOrbs              map[uint32]*campaignNPCGravityOrbRun
@@ -308,6 +310,7 @@ type controlledHeroState struct {
 	playerPosition                raknet.Vector3
 	playerMovementGoal            raknet.Vector3
 	playerMotion                  *zoneaction.Motion
+	companionOwnerFollow          *campaignCompanionOwnerFollow
 	followTargetUserID            uint64
 	followUpdatedAt               time.Time
 	playerAI                      playerAIState
@@ -353,6 +356,7 @@ type controlledHeroState struct {
 	heroKnockbackLanding          heroKnockbackLanding
 	enemyFearExpiresAt            time.Time
 	enemyFearTargetObjectID       uint32
+	enemyFearMovementPose         heroFearMovementPose
 	graviticSlowObjectID          uint32
 	sinkholeWind                  sinkholeWind
 	sinkholeMovementBuff          float32
@@ -549,7 +553,7 @@ type controlledHeroPresentation struct {
 	plasmaWreathState            plasmaWreathState
 	plasmaWreathRestoreObjectID  uint32
 	plasmaWreathStoppedRuns      []*abilityraknet.PlasmaWreathRun
-	enrageRun                    *abilityraknet.EnrageRun
+	enrageRuns                   map[uint32]enrageTargetRun
 	ghostFormRun                 *abilityraknet.GhostFormRun
 	heroModifierRuns             map[heroModifierKey]*heroModifierRun
 	omniShields                  map[uint32]*omniShieldRun
@@ -563,6 +567,7 @@ type controlledHeroPresentation struct {
 	basicAttackSyncStamp         uint8
 	pendingBasic                 *campaignPendingBasic
 	sageAttacks                  map[uint32]*abilityraknet.ProjectileRun
+	basicProjectileRegistry      *gameplaySessionRegistry
 	heroBurstAttacks             map[uint32]*abilityraknet.BurstRun
 	rocketBarrage                *rocketBarrageChannel
 	heroTraps                    map[uint32]*heroTrapRun
@@ -617,9 +622,11 @@ type zoneCombatPresentation struct {
 }
 
 type gameplayPeerSession struct {
+	waveGeometryFallbacks    map[string]*waveGeometryFallback
 	channelRegistry          *gameplaySessionRegistry
 	arenaEffectPool          *attachedEffectPool
 	acceptedActionGeneration uint64
+	fightRegistry            *gameplaySessionRegistry
 	scenarioPeerPreparation
 	scenarioPeerFixture
 	scenarioPeerReadiness
@@ -739,9 +746,9 @@ func (s *gameplayPeerSession) setCrystalInventory(inventory sim.CrystalInventory
 		primaryDelta := float32(0)
 		switch creature.ClassType {
 		case "ravager":
-			primaryDelta = next[0] - previous[0]
-		case "sentinel":
 			primaryDelta = next[1] - previous[1]
+		case "sentinel":
+			primaryDelta = next[0] - previous[0]
 		case "tempest":
 			primaryDelta = next[2] - previous[2]
 		}
@@ -1321,6 +1328,7 @@ func (s *gameplayPeerSession) stopCampaignNPCProjectiles() {
 	clear(s.campaignNPCRuptionNextMagmas)
 	clear(s.campaignNPCShielderNextGrenades)
 	clear(s.campaignNPCNextSleepMushrooms)
+	clear(s.campaignNPCNextHomingStuns)
 	clear(s.campaignNPCShielderShieldSetups)
 	clear(s.campaignNashiraSplitObjectIDs)
 	clear(s.campaignNashiraSplitPendingObjectIDs)
@@ -1589,6 +1597,10 @@ func (e *gameplayPeerSession) startEnemyFearMovement(
 	if err != nil {
 		return fmt.Errorf("fearPose: %w", err)
 	}
+	err = e.retainHeroFearMovementPose()
+	if err != nil {
+		return fmt.Errorf("fearPoseOwner: %w", err)
+	}
 	return nil
 }
 
@@ -1736,6 +1748,7 @@ func (s *gameplayPeerSession) clearEnemyHeroStatuses() {
 	s.enemyRootTargetObjectID = 0
 	s.enemyFearExpiresAt = time.Time{}
 	s.enemyFearTargetObjectID = 0
+	s.enemyFearMovementPose = heroFearMovementPose{}
 }
 
 // resetRetainedTransportState removes transient admission and presentation
@@ -1793,6 +1806,7 @@ func (s *gameplayPeerSession) resetRetainedTransportState() {
 	s.enemyRootTargetObjectID = 0
 	s.enemyFearExpiresAt = time.Time{}
 	s.enemyFearTargetObjectID = 0
+	s.enemyFearMovementPose = heroFearMovementPose{}
 	s.isHeroSelectionScheduled = false
 	s.resetTCShieldTransport()
 	s.lightspeedPassiveEpoch = 0
@@ -1972,6 +1986,9 @@ func (s *gameplayPeerSession) resetAbilityAdmissionForSwitch() *abilityraknet.Me
 	run := s.resetInterruptibleActionAdmission()
 	s.retireChargeRunsLocked()
 	s.retireBeastChargePets(time.Time{})
+	if s.basicProjectileRegistry != nil {
+		s.basicProjectileRegistry.retireHeroBasicProjectilesLocked(s)
+	}
 	for _, attack := range s.sageAttacks {
 		attack.Stop()
 	}
@@ -2017,6 +2034,7 @@ func (e *gameplayPeerSession) resetRejectedActionAdmission(
 	auraAreas := e.heroAuraAreas
 	infections := e.heroInfections
 	bursts := e.heroBurstAttacks
+	projectiles := e.sageAttacks
 	beastObjectID := e.beastPetObjectID
 	summons := e.heroSummons
 	timedArea := e.heroTimedArea
@@ -2040,6 +2058,7 @@ func (e *gameplayPeerSession) resetRejectedActionAdmission(
 	e.heroAuraAreas = nil
 	e.heroInfections = nil
 	e.heroBurstAttacks = nil
+	e.sageAttacks = nil
 	// Rejection is not an owner switch, death, or summon expiry. Preserve the
 	// accepted pets and their follow, healing, resurrection, and expiry jobs.
 	e.beastPetObjectID = 0
@@ -2052,6 +2071,7 @@ func (e *gameplayPeerSession) resetRejectedActionAdmission(
 	e.heroAuraAreas = auraAreas
 	e.heroInfections = infections
 	e.heroBurstAttacks = bursts
+	e.sageAttacks = projectiles
 	e.beastPetObjectID = beastObjectID
 	e.heroSummons = summons
 	e.heroTimedArea = timedArea
@@ -2131,21 +2151,30 @@ func (e *gameplayPeerSession) resetFailedActionAdmission(
 	// Tree of Life owns its independent healing and expiry jobs. Its own failure
 	// callback and world teardown retire it; an unrelated action reset does not.
 	_, _ = e.stopTrapperStealth()
-	if e.enrageRun != nil {
-		e.enrageRun.Cancel()
+	for objectID, targetRun := range e.enrageRuns {
+		targetRun.run.Cancel()
 		// Recovery cancels the expiry timer, so perform the modifier's full
 		// deactivation now, including its damage bonus and client presentation.
-		enragePackets, enrageErr := e.enrageRun.Expire(campaignEnrageState{session: e})
+		var enragePackets [][]byte
+		var enrageErr error
+		if targetRun.recipient != nil {
+			e.retireSharedEnrageTarget(targetRun, true)
+		} else {
+			enragePackets, enrageErr = targetRun.run.Expire(campaignEnrageAdapter(e, nil, true))
+		}
 		if enrageErr != nil {
 			// A missing target can prevent Expire from reaching attachment cleanup.
-			e.enrageRun.ReleaseEffect()
+			targetRun.run.ReleaseEffect()
 			log.Printf("RakNet Enrage action reset cleanup failed user=%d: %v", e.binding.UserID, enrageErr)
 		}
 		e.queueCampaignPackets(enragePackets)
 		if modifierInstancePool != nil {
-			_ = modifierInstancePool.Release(e.enrageRun.InstanceID())
+			releaseErr := modifierInstancePool.Release(targetRun.run.InstanceID())
+			if releaseErr != nil {
+				log.Printf("RakNet Enrage reset instance release failed user=%d target=%d: %v", e.binding.UserID, objectID, releaseErr)
+			}
 		}
-		e.enrageRun = nil
+		delete(e.enrageRuns, objectID)
 	}
 	e.retireGhostForm(modifierInstancePool)
 	for _, modifierRun := range e.heroModifierRuns {
@@ -2249,6 +2278,7 @@ type gameplaySessionRegistry struct {
 	actionAdmissions         map[gameplayActionLeaseKey]struct{}
 	actionTerminals          map[gameplayActionLeaseKey]struct{}
 	diagnosticDecisions      []gameplayDiagnosticDecision
+	fightHistories           map[uint64]*recentFightHistory
 	dnaCollections           []*campaignDNACollection
 	isDNACollectionRunning   bool
 	arenaMatches             map[uint32]*arenaMatchState
@@ -3073,7 +3103,11 @@ func (e gameplaySessionLifecycle) disconnectMember(
 		delete(e.registry.memberTransports, key)
 		delete(e.registry.memberEndpoints, key)
 	}
-	isRetainable := peerSession.zone != nil && peerSession.stage.IsDungeon()
+	// A replacement client can close while loading its reconnect baseline.
+	// Its semantic membership still belongs to the retained mission even
+	// though the connection-local stage has not entered the dungeon again.
+	isRetainable := peerSession.zone != nil &&
+		(peerSession.stage.IsDungeon() || peerSession.isRejoinPending)
 	var retainedBeast retainedBeastPassive
 	if isRetainable {
 		var beastErr error
@@ -3119,6 +3153,21 @@ func (e gameplaySessionLifecycle) disconnectMember(
 	_, isDisconnected := peerSession.zone.Disconnect(
 		peerSession.binding.UserID, peerSession.generation,
 	)
+	if !isDisconnected && peerSession.isRejoinPending {
+		reconnectErr := peerSession.zone.ValidateReconnect(
+			peerSession.binding.UserID, peerSession.generation,
+		)
+		if reconnectErr == nil {
+			// Loading has not committed a reconnect baseline yet, so the
+			// original disconnect already detached this semantic member.
+			isDisconnected = true
+		} else if e.registry.logger != nil {
+			e.registry.logger.Printf(
+				"RakNet loading rejoin retention rejected game=%d user=%d generation=%d: %v",
+				key.gameID, key.userID, peerSession.generation, reconnectErr,
+			)
+		}
+	}
 	if !isDisconnected {
 		e.registry.mutex.Lock()
 		e.registry.restoreBeastPassiveLocked(&peerSession, retainedBeast)
@@ -4079,6 +4128,7 @@ func (s *gameplayPeerSession) deployZoneCharacter(
 	}
 	s.deployedCreatureIndex = index
 	s.deployedObjectID = objectID
+	s.enemyFearMovementPose = heroFearMovementPose{}
 	s.resetTeleporterSample()
 	s.resetPickupContacts()
 	s.basicSequenceSession().ReleaseHeld()

@@ -11,9 +11,9 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/darkspinnet/darkspin/server/diagnostic"
+	"github.com/darkspinnet/darkspin/server/diagnostic/dailylog"
 )
 
 const maxScannedEntries = 10000
@@ -127,12 +127,11 @@ func isAllowed(kind, name string) bool {
 		if kind == "bug" {
 			return true
 		}
-		if kind != "log" || path.Dir(name) != "logs" {
+		if kind != "log" || (path.Dir(name) != "." && path.Dir(name) != "logs") {
 			return false
 		}
-		base := path.Base(name)
-		date, err := time.Parse("2006-01-02.zip", base)
-		return err == nil && date.Format("2006-01-02.zip") == base
+		date, isDaily := dailylog.FileDate(path.Base(name))
+		return isDaily && !date.IsZero()
 	}
 	if kind != "bug" || len(ext) != 4 || !strings.EqualFold(path.Ext(strings.TrimSuffix(name, path.Ext(name))), ".zip") {
 		return false

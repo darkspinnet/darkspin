@@ -102,7 +102,7 @@ func (e campaignNPCLobSchedule) planBabySlothLocked(member *gameplayPeerSession,
 		return zonenpc.SpawnPlan{}, nil, fmt.Errorf("slothAction: unavailable")
 	}
 	plan := zonenpc.SpawnPlan{ObjectID: objectID, NounName: "Sloth.Noun", Position: position, LocusID: e.source.Plan.LocusID, MarkerSetName: e.source.Plan.MarkerSetName, IsEncounterAuxiliary: true, NPCProfile: profile, ActionProfile: action, IsActionKnown: true}
-	err = member.zone.NPCs().Add([]zonenpc.SpawnPlan{plan}, e.plan.TargetObjectID)
+	plan, err = member.zone.NPCs().AdmitOne(plan, e.plan.TargetObjectID)
 	if err != nil {
 		return zonenpc.SpawnPlan{}, nil, fmt.Errorf("slothAdd: %w", err)
 	}

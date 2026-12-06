@@ -313,15 +313,15 @@ func (e campaignCorruptorPortalRespawnStep) produce() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("corruptorPortalPopulation: %w", err)
 	}
+	plans, err = admitCorruptorPopulation(&peerSession, plans, targetObjectID)
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("corruptorPortalAdmit: %w", err)
+	}
 	packets, actionPlans, err := marshalCorruptorSpawns(plans, targetObjectID)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("corruptorPortalSpawn: %w", err)
-	}
-	err = admitCorruptorPopulation(&peerSession, plans, targetObjectID)
-	if err != nil {
-		e.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("corruptorPortalAdmit: %w", err)
 	}
 	peerSession.campaignCorruptorStates[e.plan.bossObjectID] = state
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
@@ -425,22 +425,20 @@ func (r campaignNPCActionRuntime) advanceCorruptorPhase(
 		r.registry.mutex.Unlock()
 		return nil, err
 	}
-	spawnPackets, spawnedActionPlans, err := marshalCorruptorSpawns(
-		plans, targetObjectID,
-	)
-	if err != nil {
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("corruptorPhaseSpawn: %w", err)
-	}
 	phasePackets, err := corruptorPhasePackets(boss.Plan.ObjectID, phase)
 	if err != nil {
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("phasePackets: %w", err)
 	}
-	err = admitCorruptorPopulation(&peerSession, plans, targetObjectID)
+	plans, err = admitCorruptorPopulation(&peerSession, plans, targetObjectID)
 	if err != nil {
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("corruptorPhaseAdmit: %w", err)
+	}
+	spawnPackets, spawnedActionPlans, err := marshalCorruptorSpawns(plans, targetObjectID)
+	if err != nil {
+		r.registry.mutex.Unlock()
+		return nil, fmt.Errorf("corruptorPhaseSpawn: %w", err)
 	}
 	peerSession.campaignCorruptorStates[step.objectID] = state
 	r.registry.sessions[step.sessionKey] = peerSession
@@ -584,28 +582,32 @@ func marshalCorruptorSpawns(
 func admitCorruptorPopulation(
 	peerSession *gameplayPeerSession, plans []campaignCorruptorSpawnPlan,
 	targetObjectID uint32,
-) error {
+) ([]campaignCorruptorSpawnPlan, error) {
 	if len(plans) == 0 {
-		return nil
+		return plans, nil
 	}
 	plainPlans := make([]zonenpc.SpawnPlan, 0, len(plans))
 	for _, plan := range plans {
 		plainPlans = append(plainPlans, plan.Plan)
 	}
-	err := peerSession.zone.NPCs().AddPendingBirth(plainPlans, targetObjectID)
+	plainPlans, err := peerSession.zone.NPCs().AdmitPendingBirth(plainPlans, targetObjectID)
 	if err != nil {
-		return fmt.Errorf("corruptorPopulationAdd: %w", err)
+		return nil, fmt.Errorf("corruptorPopulationAdd: %w", err)
 	}
 	err = peerSession.zone.RecordNPCSpawn(zoneprojection.NPCSpawn{
 		Plans: plainPlans, TargetObjectID: targetObjectID,
 	})
 	if err != nil {
 		rollbackErr := peerSession.zone.NPCs().RollbackAdd(plainPlans)
-		return fmt.Errorf(
+		return nil, fmt.Errorf(
 			"corruptorPopulationPublish: %w", errors.Join(err, rollbackErr),
 		)
 	}
-	return nil
+	canonicalPlans := append([]campaignCorruptorSpawnPlan(nil), plans...)
+	for index, plan := range plainPlans {
+		canonicalPlans[index].Plan = plan
+	}
+	return canonicalPlans, nil
 }
 
 func (r campaignNPCActionRuntime) corruptorMinionPlan(

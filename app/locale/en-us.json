@@ -1,6 +1,14 @@
 {
   "locale": "en-us",
   "messages": {
+    "Darkspinner could not load Fang, the helper needed to start the game. Check the Fang troubleshooting guide for help.": "Darkspinner could not load Fang, the helper needed to start the game. Check the Fang troubleshooting guide for help.",
+    "Fang, the helper needed to start the game, is missing. The game was not started. Follow the Fang troubleshooting guide, then try again.": "Fang, the helper needed to start the game, is missing. The game was not started. Follow the Fang troubleshooting guide, then try again.",
+    "Fang troubleshooting guide": "Fang troubleshooting guide",
+    "Add Darkspinner to the desktop.": "Add Darkspinner to the desktop.",
+    "Add Darkspinner to the Start menu": "Add Darkspinner to the Start menu",
+    "Make Steam's demo Play button open Darkspinner": "Make Steam's demo Play button open Darkspinner",
+    "DarkSpinner must be installed beside the game before initializing runtime files": "DarkSpinner must be installed beside the game before initializing runtime files",
+    "DarkSpinner must be installed beside the game before accessing configuration": "DarkSpinner must be installed beside the game before accessing configuration",
     "ACCEPT RISK AND CONTINUE": "ACCEPT RISK AND CONTINUE",
     "ALLOW ADMINISTRATOR MODE": "ALLOW ADMINISTRATOR MODE",
     "Could not save the administrator launch preference.": "Could not save the administrator launch preference.",

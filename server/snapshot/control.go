@@ -174,6 +174,10 @@ func (e *controlBroker) publish(frame string, mode Mode) int {
 }
 
 func (e *controlBroker) publishCapture(frame string, userID int64) bool {
+	return e.publishCaptureScoped(frame, userID, false)
+}
+
+func (e *controlBroker) publishCaptureScoped(frame string, userID int64, isStrict bool) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.isClosed || len(frame) > 1023 {
@@ -190,7 +194,7 @@ func (e *controlBroker) publishCapture(frame string, userID int64) bool {
 			recipient = connection
 		}
 	}
-	if recipient == nil && authenticatedCount == 1 {
+	if !isStrict && recipient == nil && authenticatedCount == 1 {
 		for connection, subscriber := range e.connections {
 			if subscriber.isAuthenticated && (userID == 0 || subscriber.userID == 0) {
 				recipient = connection

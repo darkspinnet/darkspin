@@ -10,6 +10,10 @@ import (
 
 type scenarioSpawnState struct{}
 
+func (e gameplayPendingRuntime) placeScenarioSpawnPlanLocked(requestID string, member gameplayPeerSession, plan zonenpc.SpawnPlan) (zonenpc.SpawnPlan, error) {
+	return plan, nil
+}
+
 func (e *gameplaySessionRegistry) prepareScenarioSpawnPlanLocked(requestID string, plan zonenpc.SpawnPlan) (zonenpc.SpawnPlan, error) {
 	return plan, nil
 }

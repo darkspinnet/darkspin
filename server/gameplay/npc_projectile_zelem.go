@@ -127,7 +127,8 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 				peekNPC.Plan, peekTarget.Position, peekTarget.FootprintRadius,
 			)
 			isSpecialTwoMelee = isSelectedFound &&
-				selectedProfile.AbilityName == "CitadelSpecialTwo_Melee"
+				(selectedProfile.AbilityName == "CitadelSpecialTwo_Melee" ||
+					peekSession.campaignNPCNextHomingStuns[objectID] > timestamp)
 		}
 		_, isNashiraFamily := zonenpc.NashiraSwipeProfile(peekNPC.Plan.NounName)
 		if isPeekNPCFound && isPeekTargetFound && isNashiraFamily {
@@ -618,10 +619,31 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		if maximumLeadAngle <= 0 {
 			maximumLeadAngle = 180
 		}
-		targetPosition = zonenpc.PredictProjectileTarget(
-			sourcePosition, targetPosition, aimTarget.LinearVelocity,
-			profile.ProjectileSpeed, maximumLeadAngle,
-		)
+		if profile.AbilityName == "CryosBasicFireWave" {
+			// The accepted cast owns the source heading. Native prediction
+			// clamps around that heading using actor roots, then launches from
+			// the center; a muzzle-to-target ray is a different reference axis.
+			sourceFacing := enemy.Facing
+			if plan.IsFacingTarget() {
+				sourceFacing = plan.TargetPosition.Sub(plan.SourcePosition)
+			}
+			predicted := zonenpc.PredictFacingProjectileTarget(
+				enemy.Plan.Position, sourceFacing, aimTarget.Position, aimTarget.LinearVelocity,
+				profile.ProjectileSpeed, maximumLeadAngle,
+			)
+			targetPosition = sourcePosition.Add(predicted.Sub(enemy.Plan.Position))
+		} else {
+			targetPosition = zonenpc.PredictProjectileTarget(
+				sourcePosition, targetPosition, aimTarget.LinearVelocity,
+				profile.ProjectileSpeed, maximumLeadAngle,
+			)
+		}
+	}
+	if profile.AbilityName == "CryosBasicFireWave" && !profile.IsProjectileLeadingTarget &&
+		profile.ProjectileMaximumLeadAngle <= 0 {
+		// The non-leading first rank also aims between actor roots,
+		// independently of the query-box centers used for collision.
+		targetPosition = sourcePosition.Add(aimTarget.Position.Sub(enemy.Plan.Position))
 	}
 	if profile.IsProjectilePiercing {
 		targetPosition = campaignNPCProjectileRangeEndpoint(
@@ -629,6 +651,10 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		)
 	}
 	sourceFootprint := enemy.Plan.NPCProfile.FootprintRadius
+	if profile.AbilityName == "CryosBasicFireWave" {
+		// Chunk 367 authors launchFromCenter for every rank.
+		sourceFootprint = 0
+	}
 	if isThornNova {
 		// Build 103 SpawnThorn starts at the caster center. GetFixedDir
 		// spaces the one-based shot indices around the world XY plane.
@@ -763,6 +789,12 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		projectileRun.AddDeadline(impactDeadline)
 	}
 	lastDeadline := projectileRun.LastDeadline()
+	if profile.AbilityName == "CitadelSpecialTwo_HomingStun" {
+		if peerSession.campaignNPCNextHomingStuns == nil {
+			peerSession.campaignNPCNextHomingStuns = make(map[uint32]uint64)
+		}
+		peerSession.campaignNPCNextHomingStuns[objectID] = timestamp + uint64(profile.Cooldown/time.Millisecond)
+	}
 	if isControlProjectile {
 		if peerSession.campaignNPCPullReadiness == nil {
 			peerSession.campaignNPCPullReadiness = make(map[uint32]uint64)
@@ -833,6 +865,11 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		sortScheduledPacketProducersByDelay(producers)
 	} else if profile.ProjectileNoun != "" {
 		nextDelay := max(ability.Cooldown, ability.ReleaseDelay)
+		// Build 103 CitadelSpecialTwo.Phase falls through to pursuing melee
+		// while HomingStun is cooling down, rather than waiting idle for it.
+		if profile.AbilityName == "CitadelSpecialTwo_HomingStun" {
+			nextDelay = ability.ReleaseDelay
+		}
 		if isControlProjectile {
 			// Puller uses the projectile template's release wait. Its tracking
 			// thread and the target's pull modifier continue independently.
@@ -873,7 +910,7 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		return nil, nil
 	}
 	r.logger.Printf(
-		"RakNet projectile trajectory launched kind=npc projectile=%d source=%d target=%d ability=%q volley_shot=%d/%d origin=(%.3f,%.3f,%.3f) launch=(%.3f,%.3f,%.3f) aim=(%.3f,%.3f,%.3f) target_velocity=(%.3f,%.3f,%.3f) travel=%.3f delay_ms=%d homing=%t piercing=%t",
+		"RakNet projectile trajectory launched kind=npc projectile=%d source=%d target=%d ability=%q volley_shot=%d/%d origin=(%.3f,%.3f,%.3f) launch=(%.3f,%.3f,%.3f) aim=(%.3f,%.3f,%.3f) target_velocity=(%.3f,%.3f,%.3f) travel=%.3f delay_ms=%d homing=%t piercing=%t event_unix_nano=%d motion_origin_unix_nano=%d motion_launch_unix_nano=%d",
 		projectileObjectID, objectID, target.ObjectID, profile.AbilityName,
 		volley.shotIndex+1, max(uint32(1), profile.ProjectileShotCount),
 		sourcePosition.X, sourcePosition.Y, sourcePosition.Z,
@@ -882,6 +919,7 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		aimTarget.LinearVelocity.X, aimTarget.LinearVelocity.Y,
 		aimTarget.LinearVelocity.Z, distance, collisionDelay.Milliseconds(),
 		profile.IsHomingProjectile(), profile.IsProjectilePiercing,
+		r.now().UnixNano(), startedAt.UnixNano(), startedAt.Add(ability.HitDelay).UnixNano(),
 	)
 	return nil, nil
 }

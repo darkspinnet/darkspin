@@ -26,6 +26,7 @@
 ---@field window WindowCommandResult|nil Fresh Fang window receipt, when available.
 ---@field screenshot DiagnosticScreenshot|nil Saved through the existing owned-window capture path.
 ---@field traces DiagnosticTrace[] Bounded copies, not references to moving logs.
+---@field snapshot DiagnosticSnapshot|nil Gameplay captures additionally retain the existing full raw server/native snapshot and bounded RakNet ring. Unavailable before active gameplay. Partial failures retain artifact paths and make is_complete false; collection does not pause simulation or prove parity.
 ---@field failures table<string,DiagnosticFailure> JSON failure snapshots; the returned error exposes typed ScenarioError.Failures separately.
 
 ---@class DiagnosticFailure
@@ -36,6 +37,21 @@
 ---@field action_id? string
 ---@field cause? DiagnosticFailure
 ---@field failures? table<string,DiagnosticFailure>
+
+---@class DiagnosticSnapshot
+---@field request string Exact native snapshot request, never nearest-time correlation.
+---@field is_complete boolean Requires exact native boundary, bound server gameplay identity and revalidated owned process/login.
+---@field is_atomic false Server, native and protocol observations are sequential.
+---@field started_at string
+---@field finished_at string
+---@field state_captured_at string Authoritative server model sample time; distinct from native request/response and packet emission timestamps.
+---@field artifacts DiagnosticArtifact[] Immutable allowlisted paths under this run's report or protocol trace tree; inspect capture-metadata for per-source statuses and recorder loss.
+
+---@class DiagnosticArtifact
+---@field role string server-state, client-memory, client, capture-metadata or raknet.
+---@field path string
+---@field size integer|nil
+---@field sha256 string
 
 ---@class DiagnosticScreenshot
 ---@field client_id string

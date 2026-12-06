@@ -183,6 +183,10 @@ func (e *corruptorCinematicRun) prepareDirectPortalsLocked(sessionKey string, me
 			return fmt.Errorf("directPortalPlan: %w", err)
 		}
 	}
+	plans, err := admitCorruptorPopulation(member, plans, corruptorPopulationTarget(*member, boss))
+	if err != nil {
+		return fmt.Errorf("directPortalAdd: %w", err)
+	}
 	packets, actions, err := marshalCorruptorSpawns(plans, corruptorPopulationTarget(*member, boss))
 	if err != nil {
 		return fmt.Errorf("directPortalMarshal: %w", err)
@@ -192,10 +196,6 @@ func (e *corruptorCinematicRun) prepareDirectPortalsLocked(sessionKey string, me
 	})
 	if err != nil {
 		return fmt.Errorf("directTaunt: %w", err)
-	}
-	err = admitCorruptorPopulation(member, plans, corruptorPopulationTarget(*member, boss))
-	if err != nil {
-		return fmt.Errorf("directPortalAdd: %w", err)
 	}
 	e.directSetup = corruptorDirectSetup{plans: plans, actionPlans: actions, packets: append(packets, taunt), isPrepared: true}
 	e.state = state

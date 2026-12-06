@@ -90,14 +90,23 @@ func (e campaignNamedBossTriggerStep) admit() error {
 		return fmt.Errorf("bossTriggerPlan: empty encounter")
 	}
 	if e.runtime.logger != nil {
+		leader := encounter.Actors[0]
 		e.runtime.logger.Printf(
-			"Campaign boss admission stage=planned game=%d level=%q marker_set=%q trigger=%d anchor=%d leader=%q actors=%d deferred=%t target=%d",
+			"Campaign boss admission stage=planned game=%d level=%q marker_set=%q trigger=%d anchor=%d leader=%q actors=%d deferred=%t target=%d spawn=(%.3f,%.3f,%.3f) maximum_health=%.3f base_health=%.3f npc_type=%d",
 			peerSession.binding.GameID, peerSession.binding.Level, e.publication.MarkerSetName,
 			e.publication.TriggerMarkerID, encounter.Publication.TriggerMarkerID,
 			encounter.Actors[0].NounName, len(encounter.Actors),
 			encounter.Actors[0].IsCaptain && len(encounter.Actors) > 1,
-			peerSession.deployedObjectID,
+			peerSession.deployedObjectID, leader.Position.X, leader.Position.Y, leader.Position.Z,
+			leader.NPCProfile.HitPoint, leader.NPCProfile.BaseHitPoint, leader.NPCProfile.NPCType,
 		)
+	}
+	encounter.Actors, err = e.zone.AdmitTriggeredNamedBossPlans(
+		encounter.NamedPublication, encounter.Publication, e.publication,
+		peerSession.deployedObjectID, encounter.Actors,
+	)
+	if err != nil {
+		return fmt.Errorf("bossTriggerCommit: %w", err)
 	}
 	livePlans := encounter.Actors
 	if encounter.Actors[0].IsCaptain && len(encounter.Actors) > 1 {
@@ -122,13 +131,6 @@ func (e campaignNamedBossTriggerStep) admit() error {
 		if len(activePacket) == 0 {
 			return fmt.Errorf("bossTriggerActive: empty packet")
 		}
-	}
-	err = e.zone.AdmitTriggeredNamedBossEncounter(
-		encounter.NamedPublication, encounter.Publication, e.publication,
-		peerSession.deployedObjectID, encounter.Actors,
-	)
-	if err != nil {
-		return fmt.Errorf("bossTriggerCommit: %w", err)
 	}
 	if e.runtime.logger != nil {
 		e.runtime.logger.Printf(

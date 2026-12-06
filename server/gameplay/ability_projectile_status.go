@@ -958,8 +958,8 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileStatus(
 		SyncStamp: req.command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 		ObjectID: activeAbilityID, AbilityIndex: req.command.Ability.Index,
 		SourceStartMilliseconds:  req.packet.SourceTime,
-		SourceCommitMilliseconds: req.packet.SourceTime + uint64(projected.HitDelay/time.Millisecond),
-		SourceEndMilliseconds:    req.packet.SourceTime + uint64(projected.ReleaseDelay/time.Millisecond),
+		SourceCommitMilliseconds: req.packet.SourceTime + uint64(projected.ReleaseDelay/time.Millisecond),
+		SourceEndMilliseconds:    req.packet.SourceTime + uint64(projected.Cooldown/time.Millisecond),
 	})
 	if err != nil {
 		projectileRun.Stop()
@@ -1096,12 +1096,12 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileStatus(
 	run.cancel = cancel
 	run.mutex.Unlock()
 	r.logger.Printf(
-		"RakNet projectile trajectory launched kind=hero-status projectile=%d source=%d target=%d ability=%q origin=(%.3f,%.3f,%.3f) launch=(%.3f,%.3f,%.3f) aim=(%.3f,%.3f,%.3f) travel=%.3f delay_ms=%d",
+		"RakNet projectile trajectory launched kind=hero-status projectile=%d source=%d target=%d ability=%q origin=(%.3f,%.3f,%.3f) launch=(%.3f,%.3f,%.3f) aim=(%.3f,%.3f,%.3f) travel=%.3f delay_ms=%d event_unix_nano=%d cast_start_unix_nano=%d",
 		projectileObjectID, req.command.Common.ObjectID, targetObjectID,
 		projected.Name, actorPosition.X, actorPosition.Y, actorPosition.Z,
 		launchPosition.X, launchPosition.Y, launchPosition.Z,
 		targetPosition.X, targetPosition.Y, targetPosition.Z,
-		travelDistance, travelDelay.Milliseconds(),
+		travelDistance, travelDelay.Milliseconds(), r.now().UnixNano(), abilityStartTime.UnixNano(),
 	)
 	packets := append([][]byte{ackPacket, manaPacket, cooldownPacket}, immediatePackets...)
 	return packets, nil

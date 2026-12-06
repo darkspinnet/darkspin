@@ -181,6 +181,9 @@ func (e *gameplaySessionRegistry) adoptMutationRemovalLocked(member *gameplayPee
 			isPublished: true, isRetired: true}
 		removal := &channelRemoval{effects: lease, packets: clonePendingPackets(packets)}
 		for _, participant := range member.zone.Snapshot().Members {
+			if participant.IsServerBot {
+				continue
+			}
 			removal.deliveries = append(removal.deliveries, &channelDelivery{
 				userID: participant.UserID, generation: participant.PeerGeneration})
 		}

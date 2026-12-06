@@ -16,6 +16,8 @@ type channelEffectSlot struct {
 	slot     uint8
 }
 
+var errChannelAttachmentCapacity = errors.New("channel attachment capacity unavailable")
+
 // channelEffects owns one channel's exact attachments from allocation through
 // their final recipient commits. Retire is safe while registry.mutex is held.
 type channelEffects struct {
@@ -81,12 +83,41 @@ func (e *gameplaySessionRegistry) allocateChannelRealmLocked(world *zone.Zone, a
 		slot, isAllocated := pool.AllocateHeld(objectID)
 		if !isAllocated {
 			effects.commit()
-			return nil, errors.New("channel attachment capacity unavailable")
+			return nil, e.channelCapacityErrorLocked(objectID)
 		}
 		effects.slots = append(effects.slots, channelEffectSlot{objectID: objectID, slot: slot})
 	}
 	e.channelEffects = append(e.channelEffects, effects)
 	return effects, nil
+}
+
+// Called only on exhaustion with registry.mutex held. Preserve ownership
+// details in ordinary logs even when sync snapshots are disabled.
+func (e *gameplaySessionRegistry) channelCapacityErrorLocked(objectID uint32) error {
+	activeSlotCount, retiredSlotCount, removalSlotCount := 0, 0, 0
+	for _, effects := range e.channelEffects {
+		effects.mutex.Lock()
+		for _, attachment := range effects.slots {
+			if attachment.objectID != objectID {
+				continue
+			}
+			if effects.isRetired {
+				retiredSlotCount++
+			} else {
+				activeSlotCount++
+			}
+		}
+		effects.mutex.Unlock()
+	}
+	for _, removal := range e.channelRemovals {
+		for _, attachment := range removal.effects.slots {
+			if attachment.objectID == objectID {
+				removalSlotCount++
+			}
+		}
+	}
+	return fmt.Errorf("channelObject[%d] active=%d retired=%d pending_removal=%d: %w",
+		objectID, activeSlotCount, retiredSlotCount, removalSlotCount, errChannelAttachmentCapacity)
 }
 
 func (e *channelEffects) contains(member gameplayPeerSession) bool {
@@ -138,6 +169,9 @@ func (e *gameplaySessionRegistry) publishChannelEffectsLocked(effects *channelEf
 }
 
 func (e *gameplayPeerSession) queueChannelCreation(effects *channelEffects) {
+	if e.binding.IsServerBot {
+		return
+	}
 	for _, batch := range e.pendingPacketBatches {
 		if batch.channelCreation == effects {
 			return
@@ -244,6 +278,11 @@ func (e *gameplaySessionRegistry) commitChannelRemovalsLocked() {
 		removal := &channelRemoval{effects: effects, packets: packets}
 		if effects.arenaGameID == 0 {
 			for _, member := range effects.world.Snapshot().Members {
+				// Bots are authoritative actors, not transport recipients. They
+				// can never commit a delivery and must not retain native slots.
+				if member.IsServerBot {
+					continue
+				}
 				removal.deliveries = append(removal.deliveries, &channelDelivery{userID: member.UserID, generation: member.PeerGeneration})
 			}
 		} else {
@@ -270,7 +309,7 @@ func (e *gameplaySessionRegistry) commitChannelRemovalsLocked() {
 }
 
 func (e *channelRemoval) addRecipient(member gameplayPeerSession) {
-	if !e.effects.contains(member) || e.delivery(member.binding.UserID, member.generation) != nil {
+	if member.binding.IsServerBot || !e.effects.contains(member) || e.delivery(member.binding.UserID, member.generation) != nil {
 		return
 	}
 	e.deliveries = append(e.deliveries, &channelDelivery{userID: member.binding.UserID, generation: member.generation})
@@ -318,20 +357,20 @@ func (e *channelRemoval) isPendingLocked(registry *gameplaySessionRegistry) bool
 		}
 		if e.effects.arenaGameID != 0 {
 			for _, member := range registry.sessions {
-				if e.effects.contains(member) && member.binding.UserID == delivery.userID && member.generation == delivery.generation {
+				if !member.binding.IsServerBot && e.effects.contains(member) && member.binding.UserID == delivery.userID && member.generation == delivery.generation {
 					return true
 				}
 			}
 			for _, retained := range registry.retainedSessions {
 				member := retained.peerSession
-				if e.effects.contains(member) && member.binding.UserID == delivery.userID && member.generation == delivery.generation {
+				if !member.binding.IsServerBot && e.effects.contains(member) && member.binding.UserID == delivery.userID && member.generation == delivery.generation {
 					return true
 				}
 			}
 			continue
 		}
 		for _, member := range e.effects.world.Snapshot().Members {
-			if member.UserID == delivery.userID && member.PeerGeneration == delivery.generation {
+			if !member.IsServerBot && member.UserID == delivery.userID && member.PeerGeneration == delivery.generation {
 				return true
 			}
 		}

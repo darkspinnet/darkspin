@@ -115,8 +115,8 @@ func (e campaignAbilityCommandRuntime) handleArenaSprout(packet raknet.Packet,
 		SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 		ObjectID: plan.AbilityID, AbilityIndex: command.Ability.Index,
 		SourceStartMilliseconds:  packet.SourceTime,
-		SourceCommitMilliseconds: packet.SourceTime + uint64(selection.HitDelay/time.Millisecond),
-		SourceEndMilliseconds:    packet.SourceTime + uint64(selection.ReleaseDelay/time.Millisecond),
+		SourceCommitMilliseconds: packet.SourceTime + uint64(selection.ReleaseDelay/time.Millisecond),
+		SourceEndMilliseconds:    packet.SourceTime + uint64(plan.Definition.Cooldown/time.Millisecond),
 	})
 	if err != nil {
 		source.basicSequenceSession().Restore(previousSequence, sequenceRevision)
