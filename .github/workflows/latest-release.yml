@@ -1,7 +1,8 @@
 name: Version release
 
 on:
-  push:
+  pull_request:
+    types: [closed]
     branches:
       - release
 
@@ -9,12 +10,13 @@ permissions:
   contents: write
 
 concurrency:
-  group: latest-release
+  group: latest-release-${{ github.event.pull_request.merged == true && 'merged' || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   lua-wasm:
     name: Prepare Lua build inputs
+    if: github.event.pull_request.merged == true
     uses: ./.github/workflows/lua-wasm.yml
 
   build:

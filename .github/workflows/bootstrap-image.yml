@@ -1,7 +1,8 @@
 name: Bootstrap image
 
 on:
-  push:
+  pull_request:
+    types: [closed]
     branches:
       - main
     paths:
@@ -15,12 +16,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: darkrun-bootstrap-image
+  group: darkrun-bootstrap-image-${{ (github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') && 'publish' || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   publish:
     name: Publish generic bootstrap image
+    if: github.event.pull_request.merged == true || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
