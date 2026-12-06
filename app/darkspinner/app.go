@@ -1073,8 +1073,9 @@ func (a *App) log(message string) {
 	if strings.TrimSpace(gameDirectory) == "" {
 		return
 	}
-	logPath := filepath.Join(gameDirectory, "darkspin", "logs", "darkspinner.log")
-	a.logSession.enqueue(logPath, fmt.Sprintf("%s %s\n", time.Now().Format(time.RFC3339Nano), visibleLauncherText(message)))
+	now := time.Now()
+	logPath := filepath.Join(gameDirectory, "darkspin", "logs", now.UTC().Format(time.DateOnly)+".log")
+	a.logSession.enqueue(logPath, fmt.Sprintf("%s %s\n", now.Format(time.RFC3339Nano), visibleLauncherText(message)))
 }
 
 func visibleLauncherStatus(status LauncherStatus) LauncherStatus {

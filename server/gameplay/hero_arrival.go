@@ -168,6 +168,10 @@ func (e heroArrivalCommit) commit() {
 	}
 	e.registry.sessions[e.sessionKey] = peerSession
 	e.registry.queueProjectileRetirementLocked(peerSession.zone, packets)
+	if !peerSession.binding.IsServerBot && e.registry.logger != nil {
+		e.registry.logger.Printf("RakNet diagnostic mission entry committed game=%d user=%d generation=%d object=%d; server publication only",
+			peerSession.binding.GameID, peerSession.binding.UserID, e.generation, e.objectID)
+	}
 }
 
 func marshalCampaignCharacterDeparture(

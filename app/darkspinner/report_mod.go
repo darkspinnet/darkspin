@@ -104,8 +104,8 @@ func (a *App) readReportSession() (launcherReportSession, error) {
 	return session, nil
 }
 
-func modReportSources(logPath string, sources []reportSource) ([]reportSource, error) {
-	modSources, err := reportSources(filepath.Join(filepath.Dir(logPath), "mod", "logs"))
+func modReportSources(logPath string, sources []reportSource, isEvidenceIncluded bool) ([]reportSource, error) {
+	modSources, err := reportSources(filepath.Join(filepath.Dir(logPath), "mod", "logs"), isEvidenceIncluded)
 	if err != nil {
 		return nil, fmt.Errorf("modSources: %w", err)
 	}

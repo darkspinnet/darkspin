@@ -116,8 +116,8 @@ func (e gameplayPendingRuntime) updateGraviticContactLocked(
 		}
 	}
 	previousObjectID := member.graviticSlowObjectID
-	if previousObjectID == nextObjectID && member.isGraviticSpeedPresented &&
-		(nextObjectID == 0 || member.isGraviticEffectAttached) {
+	isSpeedCurrent := previousObjectID == nextObjectID && member.isGraviticSpeedPresented
+	if isSpeedCurrent && (nextObjectID == 0 || member.isGraviticEffectAttached) {
 		return packets, nil
 	}
 	presentationPackets, err := e.updateGraviticPresentationLocked(member, nextObjectID)
@@ -125,6 +125,9 @@ func (e gameplayPendingRuntime) updateGraviticContactLocked(
 		return nil, fmt.Errorf("graviticPresentation: %w", err)
 	}
 	packets = append(packets, presentationPackets...)
+	if isSpeedCurrent {
+		return packets, nil
+	}
 	member.graviticSlowObjectID = nextObjectID
 	// Also clear a switched-out hero, so returning to that squad slot cannot
 	// inherit a field it no longer occupies.
@@ -184,12 +187,15 @@ func (e gameplayPendingRuntime) updateGraviticPresentationLocked(
 		member.isGraviticEffectAttached = false
 	}
 	if nextObjectID != 0 {
-		if member.graviticModifierID == 0 {
+		isNewModifier := member.graviticModifierID == 0
+		if isNewModifier {
 			instanceID, err := e.modifierPool.Allocate()
 			if err != nil {
 				return nil, fmt.Errorf("graviticHeroAllocate: %w", err)
 			}
 			member.graviticModifierID = instanceID
+		}
+		if isNewModifier || !member.isGraviticSpeedPresented {
 			messages = append(messages, raknet.ModifierCreatedMessage{
 				TargetID: nextObjectID, ModifierGUID: util.HashID("ZelemSlow"),
 				InstanceID: member.graviticModifierID, StackCount: 1, StartMilliseconds: 1,

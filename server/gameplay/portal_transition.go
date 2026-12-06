@@ -34,6 +34,10 @@ func (e *gameplayPeerSession) beginCampaignPortal(route game.CampaignTeleportRou
 	if err != nil {
 		return nil, fmt.Errorf("portalDestination: %w", err)
 	}
+	err = e.stopPlayerMovement(now)
+	if err != nil {
+		return nil, fmt.Errorf("portalMotion: %w", err)
+	}
 	stopPacket, err := raknet.MarshalApplication(raknet.ObjectPlayerMoveMessage{
 		ObjectID: e.deployedObjectID, GoalFlags: 0x20, GoalPosition: e.playerPosition,
 	})
@@ -43,10 +47,6 @@ func (e *gameplayPeerSession) beginCampaignPortal(route game.CampaignTeleportRou
 	animationPacket, err := campaignPortalAnimation(e.deployedObjectID, "character_teleport_out", timestamp)
 	if err != nil {
 		return nil, fmt.Errorf("portalDeparture: %w", err)
-	}
-	err = e.stopPlayerMovement(now)
-	if err != nil {
-		return nil, fmt.Errorf("portalMotion: %w", err)
 	}
 	e.campaignTunnelTransfer = &campaignTunnelTransfer{
 		route: route, readyAt: now.Add(campaignPortalAnimationDuration), objectID: e.deployedObjectID,

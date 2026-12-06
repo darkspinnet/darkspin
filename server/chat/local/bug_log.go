@@ -12,27 +12,42 @@ import (
 	"time"
 )
 
+const maximumRetainedBugLogSize = 1024 * 1024
+
 type bugLogCapture struct {
-	RequestedWindowStartedAt time.Time      `json:"requested_window_started_at"`
-	RequestedWindowEndedAt   time.Time      `json:"requested_window_ended_at"`
-	MaximumSourceBytes       int            `json:"maximum_source_bytes"`
-	Sources                  []bugLogSource `json:"sources"`
+	RequestedWindowStartedAt   time.Time      `json:"requested_window_started_at"`
+	RequestedWindowEndedAt     time.Time      `json:"requested_window_ended_at"`
+	MaximumSourceBytes         int            `json:"maximum_source_bytes"`
+	MaximumRetainedSourceBytes int            `json:"maximum_retained_source_bytes"`
+	Sources                    []bugLogSource `json:"sources"`
 }
 
 type bugLogSource struct {
-	Name          string    `json:"name"`
-	ReadAt        time.Time `json:"read_at"`
-	ModifiedAt    time.Time `json:"modified_at"`
-	OriginalBytes int64     `json:"original_bytes"`
-	ReadOffset    int64     `json:"read_offset"`
-	IncludedBytes int       `json:"included_bytes"`
-	IsTruncated   bool      `json:"is_truncated"`
-	IsStale       bool      `json:"is_stale"`
-	Failure       string    `json:"failure,omitempty"`
+	Name               string    `json:"name"`
+	ReadAt             time.Time `json:"read_at"`
+	ModifiedAt         time.Time `json:"modified_at"`
+	OriginalBytes      int64     `json:"original_bytes"`
+	ReadOffset         int64     `json:"read_offset"`
+	IncludedBytes      int       `json:"included_bytes"`
+	IsTruncated        bool      `json:"is_truncated"`
+	IsStale            bool      `json:"is_stale"`
+	IsRetainedEvidence bool      `json:"is_retained_evidence,omitempty"`
+	Failure            string    `json:"failure,omitempty"`
 }
 
 func captureRecentBugLog(path string, createdAt time.Time) ([]byte, bugLogSource, error) {
-	source := bugLogSource{Name: filepath.Base(path), ReadAt: time.Now().UTC()}
+	contents, source, err := captureBugLog(path, createdAt, false)
+	if err != nil {
+		return nil, source, fmt.Errorf("recentLog: %w", err)
+	}
+	return contents, source, nil
+}
+
+func captureBugLog(path string, createdAt time.Time, isRetainedEvidence bool) ([]byte, bugLogSource, error) {
+	source := bugLogSource{
+		Name: filepath.Base(path), ReadAt: time.Now().UTC(),
+		IsRetainedEvidence: isRetainedEvidence,
+	}
 	r, err := os.Open(path)
 	if err != nil {
 		return nil, source, fmt.Errorf("sourceOpen: %w", err)
@@ -58,10 +73,14 @@ func readRecentBugLog(
 	source.ModifiedAt = fi.ModTime()
 	source.OriginalBytes = fi.Size()
 	source.IsStale = fi.ModTime().Before(createdAt.Add(-bugLogWindow))
-	if source.IsStale {
+	if source.IsStale && !source.IsRetainedEvidence {
 		return nil, source, nil
 	}
-	source.ReadOffset = max(int64(0), fi.Size()-maximumBugLogSize)
+	maximumSourceSize := maximumBugLogSize
+	if source.IsRetainedEvidence {
+		maximumSourceSize = maximumRetainedBugLogSize
+	}
+	source.ReadOffset = max(int64(0), fi.Size()-int64(maximumSourceSize))
 	source.IsTruncated = source.ReadOffset > 0
 	contents, err := io.ReadAll(io.NewSectionReader(r, source.ReadOffset, fi.Size()-source.ReadOffset))
 	if err != nil {
@@ -74,7 +93,9 @@ func readRecentBugLog(
 		}
 		contents = contents[separator+1:]
 	}
-	contents = recentBugLines(contents, createdAt)
+	if !source.IsRetainedEvidence {
+		contents = recentBugLines(contents, createdAt)
+	}
 	source.IncludedBytes = len(contents)
 	return contents, source, nil
 }

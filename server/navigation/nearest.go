@@ -49,3 +49,28 @@ func (m *Mesh) ProjectNearest(point Vec3, planLayer uint8) (Projection, error) {
 	}
 	return projection, nil
 }
+
+// ProjectSpawnNearest keeps initial NPC placement clear of selected scenery.
+// The native nearest-terrain query can land inside an expanded server collider.
+// For births only, try that collider's free faces before rejecting the spawn.
+// This compatibility fallback retains terrain, component and collision checks;
+// it does not change ordinary movement admission or the shared obstacle flags.
+func (e *Mesh) ProjectSpawnNearest(point Vec3, planLayer uint8) (Projection, error) {
+	projection, err := e.ProjectNearest(point, planLayer)
+	if err == nil {
+		return projection, nil
+	}
+	if !errors.Is(err, ErrProjectionObstructed) {
+		return Projection{}, fmt.Errorf("spawnNearest: %w", err)
+	}
+	spawnMesh := *e
+	spawnMesh.obstacles = append([]Obstacle(nil), e.obstacles...)
+	for index := range spawnMesh.obstacles {
+		spawnMesh.obstacles[index].IsBoundaryProjectionEnabled = true
+	}
+	projection, err = spawnMesh.ProjectNearest(point, planLayer)
+	if err != nil {
+		return Projection{}, fmt.Errorf("spawnBoundary: %w", err)
+	}
+	return projection, nil
+}

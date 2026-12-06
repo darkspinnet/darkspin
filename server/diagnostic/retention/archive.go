@@ -11,14 +11,16 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/darkspinnet/darkspin/server/diagnostic/dailylog"
 )
 
 const archiveTempPrefix = ".daily-log-"
 
 func dailyLogDate(name string) (time.Time, bool) {
 	switch filepath.Ext(name) {
-	case ".txt", ".zip":
-		name = strings.TrimSuffix(name, filepath.Ext(name))
+	case ".log", ".txt", ".zip":
+		return dailylog.FileDate(name)
 	case ".tmp":
 		// Interrupted archive attempts expire with the same date as their log.
 		if !strings.HasPrefix(name, archiveTempPrefix) || len(name) <= len(archiveTempPrefix)+len(time.DateOnly)+1 {
@@ -37,7 +39,7 @@ func dailyLogDate(name string) (time.Time, bool) {
 }
 
 func archiveDailyLog(ctx context.Context, root *os.Root, name string, fi os.FileInfo) (resultErr error) {
-	stem := strings.TrimSuffix(name, ".txt")
+	stem := strings.TrimSuffix(name, filepath.Ext(name))
 	archiveName := stem + ".zip"
 	_, err := root.Lstat(archiveName)
 	if err == nil {

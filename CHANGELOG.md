@@ -2,6 +2,15 @@
 
 ### 2026-12-05
 
+- Exclude cosmetic details from server inventory capacity, matching build 103 and preventing false inventory-full warnings after converting equipment.
+- Stop charging DNA when converting inventory items into cosmetic details, matching build 103's conversion behavior and preventing the balance from dropping after reopening inventory.
+- Include the local server's startup, latest player mission entry and recent transition failures in bug and crash reports beyond the one-minute log window. Modded sessions use their own server evidence.
+- #240 Stop moving heroes at their actual campaign portal entry position and trigger ally follow only on relocation. Keep the portal's movement hold on the hero who entered.
+- #240 Restore the Gravitic Stabilizer slow modifier on rejoin and avoid repeated movement updates while its visual effect waits for a free slot.
+- Remove routine successful UDP payload dumps, NPC movement write confirmations and accepted-movement spam from ordinary logs, and summarize repeated projectile geometry fallbacks while retaining failure and stall diagnostics.
+- Rotate local launcher logs into darkspin/logs/YYYY-MM-DD.log daily in UTC, compress closed logs, and retain seven dates, including safe migration of the former darkspinner.log and report capture across rollover.
+- #240 Allow resurrection capsules on later missions and randomized replays using Floating Isle instead of applying the first campaign mission's exclusion to every use of that map.
+- #240 Recover NPC birth positions beside blocking scenery on the same navigation component instead of aborting dungeon startup when the nearest terrain point is obstructed.
 - #239 Restore ordinary campaign portals' authored half-second departure and arrival animations, holding movement through the transition without granting tunnel immunity.
 - #239 Reduce unnecessary NPC combat-record copies during world polling by filtering candidates before copying snapshots, addressing a hotspot captured in delayed-gameplay reports.
 - #238 Let Dendrone corpse cleanup own deletion when a pet dies during burrowing, preventing the old recall timer from deleting it early and sending a duplicate deletion later.

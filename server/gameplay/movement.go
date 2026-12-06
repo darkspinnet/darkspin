@@ -758,7 +758,6 @@ func (r campaignMovementCommandRuntime) handle(
 		return response, nil
 	}
 	goal := command.Movement.GoalPosition
-	requestedGoal := goal
 	footprintRadius := commandSession.deployedCampaignNavigationRadius()
 	navigationActor := commandSession.playerMotion.NavigationSettings()
 	navigationActor.Mode = uint8(commandSession.binding.Mode)
@@ -1525,12 +1524,6 @@ func (r campaignMovementCommandRuntime) handle(
 	if err != nil {
 		return nil, fmt.Errorf("moveCampaignCompanionFollowSchedule: %w", err)
 	}
-	r.logger.Printf("RakNet campaign movement accepted source=%d position=(%g,%g,%g) goal=(%g,%g,%g) reported_position=(%g,%g,%g) requested_goal=(%g,%g,%g) flags=%#x",
-		command.Common.ObjectID, peerSession.playerPosition.X, peerSession.playerPosition.Y,
-		peerSession.playerPosition.Z, publishedGoal.X, publishedGoal.Y, publishedGoal.Z,
-		command.Common.Position.X, command.Common.Position.Y, command.Common.Position.Z,
-		requestedGoal.X, requestedGoal.Y, requestedGoal.Z,
-		command.Movement.GoalFlags)
 	return response, nil
 
 }

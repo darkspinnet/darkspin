@@ -1714,9 +1714,13 @@ func (s *gameplayPeerSession) spawnCampaignResourceOrb(
 	if err != nil {
 		return nil, nil, fmt.Errorf("orbRoster: %w", err)
 	}
-	isResurrectionEnabled := isResurrectionAllowed && !strings.EqualFold(
-		s.binding.Level, game.InitialChainLevel,
-	) && invocation.CallbackName != "InteractHealthObelisk"
+	// The first-mission exception belongs to campaign progression, not the
+	// Floating Isle asset reused by later missions and randomized replays.
+	isInitialCampaignMission := s.binding.Mode == game.ModeChain &&
+		s.binding.ChainLevelIndex == 1 && !s.binding.IsReplayRandomized &&
+		strings.EqualFold(s.binding.Level, game.InitialChainLevel)
+	isResurrectionEnabled := isResurrectionAllowed && !isInitialCampaignMission &&
+		invocation.CallbackName != "InteractHealthObelisk"
 	isDeadSquadMemberFound := false
 	for index, creature := range s.binding.Creatures {
 		character, isFound := s.squad.Character(uint32(index))

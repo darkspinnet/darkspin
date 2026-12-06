@@ -47,7 +47,7 @@ func (e *Session) normalizeBirthPosition(plan SpawnPlan, actor navigation.ActorN
 	if !isGroundNavigationBirth(plan) || e.navigationMesh == nil || !actor.IsPresent {
 		return plan, nil
 	}
-	projection, err := e.navigationMesh.ProjectNearest(navigation.Vec3(plan.Position), actor.PlanLayer)
+	projection, err := e.navigationMesh.ProjectSpawnNearest(navigation.Vec3(plan.Position), actor.PlanLayer)
 	if errors.Is(err, navigation.ErrProjectionUnavailable) {
 		// A5A2D0 retains its supplied position when the layer has no polygon.
 		return plan, nil

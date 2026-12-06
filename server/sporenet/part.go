@@ -58,10 +58,10 @@ type Part struct {
 }
 
 // OccupiesInventorySlot reports whether the item belongs to the unequipped
-// storage counted by the client. Equipped items remain owned, but their hero
-// loadout holds them outside the inventory capacity shown in the Arsenal.
+// storage counted by build 103's sub_4C11D0. Cosmetic flair, equipped items,
+// vendor offers and sold items do not consume the Arsenal's inventory capacity.
 func (p Part) OccupiesInventorySlot() bool {
-	return p.MarketStatus == PartMarketOwned && p.EquippedToCreatureID == 0
+	return !p.IsFlair && p.MarketStatus == PartMarketOwned && p.EquippedToCreatureID == 0
 }
 
 // NewPart creates a part and validates its rigblock.

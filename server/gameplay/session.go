@@ -622,6 +622,7 @@ type zoneCombatPresentation struct {
 }
 
 type gameplayPeerSession struct {
+	waveGeometryFallbacks    map[string]*waveGeometryFallback
 	channelRegistry          *gameplaySessionRegistry
 	arenaEffectPool          *attachedEffectPool
 	acceptedActionGeneration uint64

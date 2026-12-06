@@ -1,7 +1,33 @@
 # Changelog
 
+### 2026-12-05
+
+- Exclude cosmetic details from server inventory capacity, matching build 103 and preventing false inventory-full warnings after converting equipment.
+- Stop charging DNA when converting inventory items into cosmetic details, matching build 103's conversion behavior and preventing the balance from dropping after reopening inventory.
+- Include the local server's startup, latest player mission entry and recent transition failures in bug and crash reports beyond the one-minute log window. Modded sessions use their own server evidence.
+- [#240](https://github.com/darkspinnet/darkspin/issues/240) Stop moving heroes at their actual campaign portal entry position and trigger ally follow only on relocation. Keep the portal's movement hold on the hero who entered.
+- [#240](https://github.com/darkspinnet/darkspin/issues/240) Restore the Gravitic Stabilizer slow modifier on rejoin and avoid repeated movement updates while its visual effect waits for a free slot.
+- Remove routine successful UDP payload dumps, NPC movement write confirmations and accepted-movement spam from ordinary logs, and summarize repeated projectile geometry fallbacks while retaining failure and stall diagnostics.
+- Rotate local launcher logs into darkspin/logs/YYYY-MM-DD.log daily in UTC, compress closed logs, and retain seven dates, including safe migration of the former darkspinner.log and report capture across rollover.
+- [#240](https://github.com/darkspinnet/darkspin/issues/240) Allow resurrection capsules on later missions and randomized replays using Floating Isle instead of applying the first campaign mission's exclusion to every use of that map.
+- [#240](https://github.com/darkspinnet/darkspin/issues/240) Recover NPC birth positions beside blocking scenery on the same navigation component instead of aborting dungeon startup when the nearest terrain point is obstructed.
+- [#239](https://github.com/darkspinnet/darkspin/issues/239) Restore ordinary campaign portals' authored half-second departure and arrival animations, holding movement through the transition without granting tunnel immunity.
+- [#239](https://github.com/darkspinnet/darkspin/issues/239) Reduce unnecessary NPC combat-record copies during world polling by filtering candidates before copying snapshots, addressing a hotspot captured in delayed-gameplay reports.
+- [#238](https://github.com/darkspinnet/darkspin/issues/238) Let Dendrone corpse cleanup own deletion when a pet dies during burrowing, preventing the old recall timer from deleting it early and sending a duplicate deletion later.
+- [#238](https://github.com/darkspinnet/darkspin/issues/238) Keep placed tutorial health and power capsules available until collected instead of deleting them after the dropped-orb 30-second lifetime.
+- [#238](https://github.com/darkspinnet/darkspin/issues/238) Restore Elemental Guardian's authored Fireball attack animation and facing in campaign and arena combat.
+- [#238](https://github.com/darkspinnet/darkspin/issues/238) Retain the tutorial boss teleporter's Lua contact authority when committing dungeon setup, preventing failed portal entry from rejecting movement and interrupting tutorial completion.
+- [#238](https://github.com/darkspinnet/darkspin/issues/238) Align the tutorial boss teleporter's replacement anchor with its authored build-103 rotation instead of leaving it at zero rotation.
+
+### 2026-12-04
+
+- [#237](https://github.com/darkspinnet/darkspin/issues/237) Apply catalyst primary-stat changes to Strength for Sentinels and Dexterity for Ravagers, and preserve Titan's authored per-target weapon-damage split through final damage projection.
+- Exclude AI companions from attached-effect delivery acknowledgements so retired slots can be released, and let Gravitic Regulator slows continue when their cosmetic effect must wait for a free slot instead of disconnecting the gameplay peer.
+- [#237](https://github.com/darkspinnet/darkspin/issues/237) Correct Sentinel ability scaling from Dexterity to Strength and Ravager scaling from Strength to Dexterity, matching build-103 player classes in gameplay, healing and profile damage projections.
+
 ### 2026-12-03
 
+- [#190](https://github.com/darkspinnet/darkspin/issues/190) Initialize NPC pursuit goals fully so Grappling Pulsar and other target-following NPCs retain their intended native stopping distance instead of reducing it to zero.
 - Defer passive-aura visuals when native attachment slots are full instead of letting their allocation failure disconnect the gameplay peer and freeze combat, companions, hero switching and teleporters.
 - [#190](https://github.com/darkspinnet/darkspin/issues/190) Reconcile the native mover when fear ends so Stealther melee no longer damages a hero left beyond its visible reach; use current hero positions when melee and idle recovery choose attack or pursuit.
 - Reconcile NPC movement stops through build-103 physics updates instead of teleport commands, preserving the final stop and facing.

@@ -17,6 +17,8 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/buildinfo"
 	"github.com/darkspinnet/darkspin/server/chat"
+	"github.com/darkspinnet/darkspin/server/diagnostic/dailylog"
+	"github.com/darkspinnet/darkspin/server/diagnostic/evidence"
 )
 
 const (
@@ -30,23 +32,36 @@ type BugReporter struct {
 	runtimePath      string
 	now              func() time.Time
 	snapshotProvider BugSnapshotProvider
+	evidenceFlusher  EvidenceFlusher
+}
+
+// EvidenceFlusher makes queued startup and transition diagnostics available to
+// a report without exposing their storage implementation to the chat adapter.
+type EvidenceFlusher interface {
+	Flush(context.Context) error
 }
 
 type bugMetadata struct {
-	ServerAddress      string          `json:"server_address,omitempty"`
-	ClientAddress      string          `json:"client_address,omitempty"`
-	IsRemoteConnection bool            `json:"is_remote_connection"`
-	Version            string          `json:"version"`
-	Platform           string          `json:"platform"`
-	CreatedAt          time.Time       `json:"created_at"`
-	Description        string          `json:"description"`
-	Context            chat.BugContext `json:"context"`
-	ContextError       string          `json:"context_error,omitempty"`
+	ServerAddress         string          `json:"server_address,omitempty"`
+	ClientAddress         string          `json:"client_address,omitempty"`
+	IsRemoteConnection    bool            `json:"is_remote_connection"`
+	Version               string          `json:"version"`
+	Platform              string          `json:"platform"`
+	CreatedAt             time.Time       `json:"created_at"`
+	Description           string          `json:"description"`
+	Context               chat.BugContext `json:"context"`
+	ContextError          string          `json:"context_error,omitempty"`
+	RetainedEvidenceError string          `json:"retained_evidence_error,omitempty"`
 }
 
 // NewBugReporter creates a filesystem-backed local bug reporter.
 func NewBugReporter(runtimePath string) *BugReporter {
 	return &BugReporter{runtimePath: runtimePath, now: time.Now}
+}
+
+// SetEvidenceFlusher configures retained diagnostic capture before reporting.
+func (e *BugReporter) SetEvidenceFlusher(flusher EvidenceFlusher) {
+	e.evidenceFlusher = flusher
 }
 
 // Report reserves an archive name and queues one atomic ZIP containing the
@@ -110,6 +125,16 @@ func (e *BugReporter) Report(ctx context.Context, req chat.BugCommand) (string, 
 	}
 	reportContext := context.WithoutCancel(ctx)
 	go func() {
+		if e.evidenceFlusher != nil {
+			flushContext, cancel := context.WithTimeout(reportContext, 2*time.Second)
+			flushErr := e.evidenceFlusher.Flush(flushContext)
+			cancel()
+			if flushErr != nil {
+				// Preserve the available archive even when the evidence tail
+				// cannot be completed; its metadata records that limitation.
+				metadata.RetainedEvidenceError = flushErr.Error()
+			}
+		}
 		writeErr := writeBugArchive(
 			reportContext, output, temporaryPath, archivePath,
 			filepath.Join(runtimePath, "logs"), req, metadata, createdAt,
@@ -277,8 +302,9 @@ func addRecentBugLogs(
 ) error {
 	capture := bugLogCapture{
 		RequestedWindowStartedAt: createdAt.Add(-bugLogWindow), RequestedWindowEndedAt: createdAt,
-		MaximumSourceBytes: maximumBugLogSize,
-		Sources:            make([]bugLogSource, 0),
+		MaximumSourceBytes:         maximumBugLogSize,
+		MaximumRetainedSourceBytes: maximumRetainedBugLogSize,
+		Sources:                    make([]bugLogSource, 0),
 	}
 	err := filepath.WalkDir(logPath, func(path string, entry os.DirEntry, walkErr error) error {
 		contextErr := ctx.Err()
@@ -305,14 +331,20 @@ func addRecentBugLogs(
 			return nil
 		}
 		extension := strings.ToLower(filepath.Ext(entry.Name()))
-		if extension != ".log" && extension != ".jsonl" {
-			return nil
-		}
 		relativePath, relativeErr := filepath.Rel(logPath, path)
 		if relativeErr != nil {
 			return fmt.Errorf("logRelative: %w", relativeErr)
 		}
-		contents, source, readErr := captureRecentBugLog(path, createdAt)
+		isDailyLog := false
+		if extension == ".txt" && filepath.Dir(relativePath) == "logs" {
+			date, isRecognized := dailylog.FileDate(entry.Name())
+			isDailyLog = isRecognized && !date.IsZero()
+		}
+		if extension != ".log" && extension != ".jsonl" && !isDailyLog {
+			return nil
+		}
+		isRetainedEvidence := filepath.Dir(relativePath) == "." && evidence.IsRetainedLog(entry.Name())
+		contents, source, readErr := captureBugLog(path, createdAt, isRetainedEvidence)
 		source.Name = filepath.ToSlash(relativePath)
 		if readErr != nil {
 			source.Failure = readErr.Error()
