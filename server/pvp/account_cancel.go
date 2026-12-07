@@ -18,14 +18,15 @@ func (e *Matchmaking) CancelForMember(userID int64) []MatchmakingSession {
 		delete(e.sessionByUsers, userID)
 		return nil
 	}
-	delete(e.sessions, sessionID)
-	sessions := make([]MatchmakingSession, 0, len(reservation.UserIDs))
-	for _, participantID := range reservation.UserIDs {
-		delete(e.sessionByUsers, participantID)
-		sessions = append(sessions, MatchmakingSession{
-			ID: reservation.ID, OwnerID: reservation.OwnerID, UserID: participantID,
-			PartyID: reservation.PartyID, Criteria: reservation.Criteria,
-		})
+	sessions := reservation.sessions()
+	e.removeReservation(reservation)
+	return sessions
+}
+
+func (e matchmakingReservation) sessions() []MatchmakingSession {
+	sessions := make([]MatchmakingSession, 0, len(e.UserIDs))
+	for _, participantID := range e.UserIDs {
+		sessions = append(sessions, e.session(participantID))
 	}
 	return sessions
 }

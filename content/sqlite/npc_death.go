@@ -14,9 +14,9 @@ import (
 	"strings"
 )
 
-// writeNPCDeathAnimations follows each enemy noun's own animation rig instead
-// of borrowing the tutorial spider's death for uncurated campaign enemies.
-func writeNPCDeathAnimations(ctx context.Context, transaction *sql.Tx, installPath string) error {
+// writeNPCAnimationStates imports enemy idle, aggro and death states, and the
+// ordinary critical death states of playable hero nouns.
+func writeNPCAnimationStates(ctx context.Context, transaction *sql.Tx, installPath string) error {
 	rows, err := transaction.QueryContext(ctx, "SELECT DISTINCT noun_name FROM non_player_class ORDER BY noun_name")
 	if err != nil {
 		return fmt.Errorf("deathNouns: %w", err)
@@ -51,6 +51,8 @@ func writeNPCDeathAnimations(ctx context.Context, transaction *sql.Tx, installPa
 	}
 	animations := make(map[uint32]string)
 	criticalAnimations := make(map[uint32][6]string)
+	aggroAnimations := make(map[uint32]NPCAggroAnimation)
+	idleAnimations := make(map[uint32]NPCIdleAnimation)
 	for index, entry := range pkg.Entries {
 		if entry.Type != characterAnimationAssetType || entry.Group != nounAssetGroup {
 			continue
@@ -64,6 +66,14 @@ func writeNPCDeathAnimations(ctx context.Context, transaction *sql.Tx, installPa
 			return fmt.Errorf("deathAnimationRead[%d]: %w", index, readErr)
 		}
 		criticalAnimations[uint32(entry.Instance)] = decodeCriticalDeathAnimations(payload)
+		aggro, isAggroFound := decodeNPCAggroAnimation(payload)
+		if isAggroFound {
+			aggroAnimations[uint32(entry.Instance)] = aggro
+		}
+		idle := decodeNPCIdleAnimation(payload)
+		if idle.PreAggroState != 0 || idle.PassiveEntryState != 0 {
+			idleAnimations[uint32(entry.Instance)] = idle
+		}
 		for _, field := range bytes.Split(payload, []byte{0}) {
 			animationName := string(field)
 			if !strings.Contains(animationName, "_death") ||
@@ -81,7 +91,7 @@ func writeNPCDeathAnimations(ctx context.Context, transaction *sql.Tx, installPa
 	}
 	for index, entry := range pkg.Entries {
 		nounName, isNPC := nouns[uint32(entry.Instance)]
-		if !isNPC || entry.Type != nounAssetType || entry.Group != nounAssetGroup {
+		if entry.Type != nounAssetType || entry.Group != nounAssetGroup {
 			continue
 		}
 		decoded, openErr := pkg.Open(entry)
@@ -96,11 +106,35 @@ func writeNPCDeathAnimations(ctx context.Context, transaction *sql.Tx, installPa
 		if !isRigFound {
 			continue
 		}
-		animationName := animations[hashID(strings.TrimSuffix(rigName, ".CharacterAnimation"))]
+		rigID := hashID(strings.TrimSuffix(rigName, ".CharacterAnimation"))
+		if !isNPC {
+			writeErr := writeHeroCriticalDeath(ctx, transaction, payload, uint32(entry.Instance), criticalAnimations, rigID)
+			if writeErr != nil {
+				return fmt.Errorf("heroCritical[%d]: %w", index, writeErr)
+			}
+			continue
+		}
+		if idle, isIdleFound := idleAnimations[rigID]; isIdleFound {
+			_, insertErr := transaction.ExecContext(ctx,
+				"INSERT INTO npc_idle_animation (noun_name, pre_aggro_state, passive_entry_state) VALUES (?, ?, ?)",
+				nounName, idle.PreAggroState, idle.PassiveEntryState)
+			if insertErr != nil {
+				return fmt.Errorf("idleInsert[%d]: %w", index, insertErr)
+			}
+		}
+		if aggro, isAggroFound := aggroAnimations[rigID]; isAggroFound {
+			_, insertErr := transaction.ExecContext(ctx,
+				"INSERT INTO npc_aggro_animation (noun_name, animation_name, duration_ns) VALUES (?, ?, ?)",
+				nounName, aggro.Name, int64(aggro.Duration))
+			if insertErr != nil {
+				return fmt.Errorf("aggroInsert[%d]: %w", index, insertErr)
+			}
+		}
+		animationName := animations[rigID]
 		if animationName == "" {
 			continue
 		}
-		criticalNames := criticalAnimations[hashID(strings.TrimSuffix(rigName, ".CharacterAnimation"))]
+		criticalNames := criticalAnimations[rigID]
 		encodedNames, marshalErr := json.Marshal(criticalNames)
 		if marshalErr != nil {
 			return fmt.Errorf("deathCriticalMarshal[%d]: %w", index, marshalErr)

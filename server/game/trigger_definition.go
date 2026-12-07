@@ -1,5 +1,7 @@
 package game
 
+import "github.com/darkspinnet/darkspin/server/util"
+
 // These inputs describe authored trigger definitions. Runtime overlap, timer,
 // callback cache and activation state belong to the campaign operation.
 type CampaignTriggerVolumeDefinition struct {
@@ -53,4 +55,18 @@ type CampaignEventListenerEntry struct {
 	NativeCallbackHash uint32
 	NativeCallbackName *string
 	LuaCallbackName    *string
+}
+
+func (e *CampaignEventListenerDefinition) Handles(eventName, callbackName string) bool {
+	if e == nil {
+		return false
+	}
+	eventHash := util.HashID(eventName)
+	callbackHash := util.HashID(callbackName)
+	for _, entry := range e.Entries {
+		if entry.EventHash == eventHash && entry.NativeCallbackHash == callbackHash {
+			return true
+		}
+	}
+	return false
 }

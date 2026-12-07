@@ -14,7 +14,7 @@ type NounOrbitDefinition struct {
 }
 
 type NounOrbitEntry struct {
-	NounName string
+	InstanceID uint32
 	NounOrbitDefinition
 }
 
@@ -23,9 +23,9 @@ func (e *Store) NounOrbitDefinitions(ctx context.Context) ([]NounOrbitEntry, err
 		return nil, errors.New("noun orbit store or context unavailable")
 	}
 	rows, err := e.database.QueryContext(ctx, `
-		SELECT noun.noun_name, orbit.height, orbit.radius, orbit.speed
+		SELECT resource.instance_id, orbit.height, orbit.radius, orbit.speed
 		FROM noun_orbit_definition AS orbit
-		JOIN non_player_noun AS noun ON noun.content_source_resource_id=orbit.content_source_resource_id
+		JOIN content_source_resource AS resource ON resource.id=orbit.content_source_resource_id
 		ORDER BY orbit.content_source_resource_id`)
 	if err != nil {
 		return nil, fmt.Errorf("orbitQuery: %w", err)
@@ -33,7 +33,7 @@ func (e *Store) NounOrbitDefinitions(ctx context.Context) ([]NounOrbitEntry, err
 	entries := make([]NounOrbitEntry, 0)
 	for rows.Next() {
 		var entry NounOrbitEntry
-		err = rows.Scan(&entry.NounName, &entry.Height, &entry.Radius, &entry.Speed)
+		err = rows.Scan(&entry.InstanceID, &entry.Height, &entry.Radius, &entry.Speed)
 		if err != nil {
 			closeErr := rows.Close()
 			return nil, fmt.Errorf("orbitScan: %w", errors.Join(err, closeErr))

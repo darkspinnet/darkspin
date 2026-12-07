@@ -11,6 +11,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
 	"github.com/darkspinnet/darkspin/server/zone"
+	zonecontent "github.com/darkspinnet/darkspin/server/zone/content"
 	zonedifficulty "github.com/darkspinnet/darkspin/server/zone/difficulty"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
@@ -24,6 +25,8 @@ type campaignArcturusTurret struct {
 	markerIDs      [4]uint32
 	startedAt      time.Time
 	nextHitAt      time.Time
+	innerOrbit     zonecontent.OrbitDefinition
+	outerOrbit     zonecontent.OrbitDefinition
 	protectedUntil time.Time
 	isProtected    bool
 }
@@ -79,7 +82,26 @@ func (e *gameplayPeerSession) retireArcturusControllers() error {
 
 func (e campaignArcturusSpawnStep) startTurret(current *gameplayPeerSession, boss zonenpc.Snapshot) ([][]byte, error) {
 	rank := zonenpc.ArcturusRank(boss.Plan.NounName)
-	nounName := fmt.Sprintf("CitadelBossTurret_v%d.Noun", rank-1)
+	nounName := "CitadelBossTurret_v1.Noun"
+	innerName := "OrbitingBeamMarkerInner_v1.Noun"
+	outerName := "OrbitingBeamMarkerOuter_v1.Noun"
+	// Legacy imports omitted OrbitDefs for non-NPC nouns. The fallback is
+	// the corresponding installed build 103 OrbitDefs read from DBPF.
+	innerOrbit := zonecontent.OrbitDefinition{Height: 2, Radius: 1, Speed: 0.125}
+	outerOrbit := zonecontent.OrbitDefinition{Height: 2, Radius: 40, Speed: 5}
+	if rank == 3 {
+		nounName = "CitadelBossTurret_v2.Noun"
+		innerName = "OrbitingBeamMarkerInner_v2.Noun"
+		outerName = "OrbitingBeamMarkerOuter_v2.Noun"
+		innerOrbit.Speed = 0.25
+		outerOrbit.Speed = 10
+	}
+	if definition, isFound := e.runtime.program.NounOrbitDefinition(innerName); isFound && definition.Radius > 0 {
+		innerOrbit = definition
+	}
+	if definition, isFound := e.runtime.program.NounOrbitDefinition(outerName); isFound && definition.Radius > 0 {
+		outerOrbit = definition
+	}
 	profile, profileErr := zonedifficulty.ProjectOwnedSummon(current.zone.DirectorDefinition(), nounName)
 	if profileErr != nil {
 		return nil, fmt.Errorf("turretProfile: %w", profileErr)
@@ -89,6 +111,8 @@ func (e campaignArcturusSpawnStep) startTurret(current *gameplayPeerSession, bos
 		return nil, fmt.Errorf("turretReserve: %w", err)
 	}
 	run := &campaignArcturusTurret{owner: e, zone: current.zone, objectID: objectID, startedAt: e.runtime.now(), nextHitAt: e.runtime.now().Add(500 * time.Millisecond)}
+	run.innerOrbit = innerOrbit
+	run.outerOrbit = outerOrbit
 	for index := range run.markerIDs {
 		run.markerIDs[index], err = current.reserveCampaignObjectID()
 		if err != nil {
@@ -224,18 +248,18 @@ func (e *campaignArcturusTurret) tick() ([][]byte, error) {
 			packets = append(packets, packet)
 		}
 	}
-	// The native orbit rate is unrecovered. Server-owned markers keep the
-	// conservative 24-second orbit identical for presentation and hit checks.
-	angle := now.Sub(e.startedAt).Seconds() * 2 * math.Pi / 24
+	elapsed := now.Sub(e.startedAt).Seconds()
+	innerAngle := elapsed * float64(e.innerOrbit.Speed/e.innerOrbit.Radius)
+	outerAngle := elapsed * float64(e.outerOrbit.Speed/e.outerOrbit.Radius)
 	var beamStarts, beamEnds [2]game.Vec3
 	for beamIndex := range beamStarts {
-		beamAngle := angle + float64(beamIndex)*math.Pi
-		start := owner.state.center
-		start.X += float32(math.Cos(beamAngle))
-		start.Y += float32(math.Sin(beamAngle))
-		end := owner.state.center
-		end.X += 40 * float32(math.Cos(beamAngle))
-		end.Y += 40 * float32(math.Sin(beamAngle))
+		offset := float64(beamIndex) * math.Pi
+		start := turret.Plan.Position
+		start.X += e.innerOrbit.Radius * float32(math.Cos(innerAngle+offset))
+		start.Y += e.innerOrbit.Radius * float32(math.Sin(innerAngle+offset))
+		end := turret.Plan.Position
+		end.X += e.outerOrbit.Radius * float32(math.Cos(outerAngle+offset))
+		end.Y += e.outerOrbit.Radius * float32(math.Sin(outerAngle+offset))
 		clipped, isClipped, clipErr := navigationClippedMovementDestination(current.zone.Navigation(), start, end, 0.25)
 		if clipErr != nil {
 			err = fmt.Errorf("turretBeamClip[%d]: %w", beamIndex, clipErr)
@@ -251,7 +275,11 @@ func (e *campaignArcturusTurret) tick() ([][]byte, error) {
 	}
 	if err == nil {
 		positions := [...]game.Vec3{beamStarts[0], beamEnds[0], beamStarts[1], beamEnds[1]}
+		heights := [...]float32{e.innerOrbit.Height, e.outerOrbit.Height}
 		for index, position := range positions {
+			// Every authored inner and outer presentation marker orbits at
+			// height 2. The hit path still uses actor footprints at ground level.
+			position.Z = turret.Plan.Position.Z + heights[index%2]
 			packet, moveErr := npcraknet.RestorePose(e.markerIDs[index], position, game.Vec3{Y: 1})
 			if moveErr != nil {
 				err = fmt.Errorf("turretMarkerMove: %w", moveErr)
@@ -272,6 +300,9 @@ func (e *campaignArcturusTurret) tick() ([][]byte, error) {
 		}
 		if err == nil {
 			for _, target := range current.zone.LiveNPCTargets() {
+				if owner.runtime.isGhostFormTarget(&current, target) {
+					continue
+				}
 				// The opposing beams share one damage tick. A target touching
 				// both near the center still receives only one accepted hit.
 				if !isCampaignLineTarget(beamStarts[0], beamEnds[0], target) &&

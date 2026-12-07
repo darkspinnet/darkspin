@@ -97,7 +97,8 @@ func (e *gameplayPeerSession) spawnFieldMedicDroneActor(
 	if hitPoint <= 0 {
 		hitPoint = 1
 	}
-	hitPoint = e.petHitPoint(hitPoint)
+	mirror := e.mirroredCompanionAttributes(program, util.HashID("SentryDrone.Noun"), hitPoint)
+	hitPoint = mirror.MaximumHitPoint
 	footprintRadius, err := program.FootprintRadius("SentryDrone.Noun")
 	if err != nil || footprintRadius <= 0 {
 		footprintRadius = 0.5
@@ -123,7 +124,9 @@ func (e *gameplayPeerSession) spawnFieldMedicDroneActor(
 		Noun:     util.HashID("SentryDrone.Noun"),
 		Position: position, FootprintRadius: footprintRadius,
 		HitPoint: hitPoint, MaximumHitPoint: hitPoint,
-		IsTargetable: false, IsCombatant: true,
+		MirroredAttributes: mirror,
+		MovementSpeedBuff:  mirror.MovementSpeedBuff,
+		IsTargetable:       false, IsCombatant: true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("fieldMedicDronePut: %w", err)
@@ -140,11 +143,11 @@ func (e *gameplayPeerSession) spawnFieldMedicDroneActor(
 	}
 	attributePacket, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
 		ObjectID: objectID,
-		Value: map[uint8]float32{
+		Value: companionraknet.AttributesWithMirror(map[uint8]float32{
 			11: zonecompanion.CompatibilityMovementSpeed,
 			12: zonecompanion.CompatibilityMovementSpeed,
 			48: 0,
-		},
+		}, mirror),
 	})
 	if err != nil {
 		e.zone.Companion().Remove(objectID)

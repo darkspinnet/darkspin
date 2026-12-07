@@ -16,6 +16,9 @@ type CampaignSceneryObstacle struct {
 	Maximum                     Vec3
 	Yaw                         float32
 	IsBoundaryProjectionEnabled bool
+	IsStaticProjectileBlocker   bool
+	IsNavigationOnly            bool
+	IsInitiallyDisabled         bool
 }
 
 // SceneryObstacles projects selected static collision placements.
@@ -34,40 +37,71 @@ func (e CampaignDirector) SceneryObstacles() ([]CampaignSceneryObstacle, error) 
 				continue
 			}
 			stem := strings.TrimSuffix(strings.ToLower(definition.NounName), ".noun")
-			if !definition.IsCollisionEnabled || !e.StaticBlockersByInstance[util.HashID(stem)] {
+			isPlacedDoor := e.isPlacedDoorNoun(definition.NounName)
+			if (!definition.IsCollisionEnabled && !isPlacedDoor) || !e.StaticBlockersByInstance[util.HashID(stem)] {
 				continue
 			}
-			footprint, isFound := e.NavigationFootprintForAsset(definition.NounName)
-			if !isFound {
-				return nil, fmt.Errorf("sceneryBounds[%d]: noun unavailable", definition.MarkerID)
+			obstacle, err := e.placedObstacle(definition.MarkerID, definition.NounName,
+				definition.Position, definition.Rotation, definition.Scale)
+			if err != nil {
+				return nil, fmt.Errorf("sceneryObstacle: %w", err)
 			}
-			minimum, maximum := footprint.Minimum, footprint.Maximum
-			if footprint.SizeClass == 0 {
-				minimum = Vec3{X: minimum.X * definition.Scale, Y: minimum.Y * definition.Scale, Z: minimum.Z * definition.Scale}
-				maximum = Vec3{X: maximum.X * definition.Scale, Y: maximum.Y * definition.Scale, Z: maximum.Z * definition.Scale}
-			} else {
-				// Native preset ObjectExtents are full, unscaled dimensions.
-				minimum = Vec3{X: -footprint.Extents.X / 2, Y: -footprint.Extents.Y / 2, Z: -footprint.Extents.Z / 2}
-				maximum = Vec3{X: footprint.Extents.X / 2, Y: footprint.Extents.Y / 2, Z: footprint.Extents.Z / 2}
-			}
-			// Build 103 9D88A0 adds the scaled bounds center in world space,
-			// without rotating that offset. 9E7620 then flattens the object's
-			// quaternion to Z/W; 9F08A0 normalizes that planar orientation.
-			// Its quarter-turn plus swapped X/Y dimensions is the same box
-			// represented here without the backend's coordinate conversion.
-			center := minimum.Add(maximum).Scale(0.5)
-			halfSize := maximum.Sub(minimum).Scale(0.5)
-			obstacles = append(obstacles, CampaignSceneryObstacle{
-				MarkerID: definition.MarkerID,
-				Position: definition.Position.Add(center),
-				Minimum:  halfSize.Scale(-1), Maximum: halfSize,
-				Yaw: campaignSceneryYaw(definition.Rotation),
-				IsBoundaryProjectionEnabled: strings.EqualFold(e.Level, "nocturna_1") &&
-					strings.EqualFold(definition.NounName, "PHYS_design_object_block_3x3.Noun"),
-			})
+			obstacle.IsStaticProjectileBlocker = !isPlacedDoor && !definition.IsInteractable
+			obstacle.IsInitiallyDisabled = !definition.IsCollisionEnabled
+			obstacle.IsBoundaryProjectionEnabled = strings.EqualFold(e.Level, "nocturna_1") &&
+				strings.EqualFold(definition.NounName, "PHYS_design_object_block_3x3.Noun")
+			obstacles = append(obstacles, obstacle)
 		}
 	}
 	return obstacles, nil
+}
+
+// DestructibleObstacles projects the selected fixtures that the server will
+// own as combatants. Their hitboxes remain in the combat collision system.
+func (e CampaignDirector) DestructibleObstacles(markers []CampaignDirectorMarker) ([]CampaignSceneryObstacle, error) {
+	obstacles := make([]CampaignSceneryObstacle, 0)
+	for _, marker := range markers {
+		if !marker.IsCollisionEnabled || !e.IsDestructibleNavigationBlocker(marker.NounName) {
+			continue
+		}
+		obstacle, err := e.placedObstacle(marker.MarkerID, marker.NounName,
+			marker.Position, marker.Rotation, marker.Scale)
+		if err != nil {
+			return nil, fmt.Errorf("destructibleObstacle: %w", err)
+		}
+		obstacle.IsNavigationOnly = true
+		obstacles = append(obstacles, obstacle)
+	}
+	return obstacles, nil
+}
+
+func (e CampaignDirector) IsDestructibleNavigationBlocker(nounName string) bool {
+	stem := strings.TrimSuffix(strings.ToLower(nounName), ".noun")
+	return e.DestructibleBlockersByInstance[util.HashID(stem)]
+}
+
+func (e CampaignDirector) placedObstacle(
+	markerID uint32, nounName string, position, rotation Vec3, scale float32,
+) (CampaignSceneryObstacle, error) {
+	footprint, isFound := e.NavigationFootprintForAsset(nounName)
+	if !isFound {
+		return CampaignSceneryObstacle{}, fmt.Errorf("sceneryBounds[%d]: noun unavailable", markerID)
+	}
+	minimum, maximum := footprint.Minimum, footprint.Maximum
+	if footprint.SizeClass == 0 {
+		minimum, maximum = minimum.Scale(scale), maximum.Scale(scale)
+	} else {
+		// Native preset ObjectExtents are full, unscaled dimensions.
+		minimum, maximum = footprint.Extents.Scale(-0.5), footprint.Extents.Scale(0.5)
+	}
+	// Build 103 9D88A0 adds the scaled bounds center in world space. The
+	// obstacle uses only the planar rotation of the object's quaternion.
+	center := minimum.Add(maximum).Scale(0.5)
+	halfSize := maximum.Sub(minimum).Scale(0.5)
+	return CampaignSceneryObstacle{
+		MarkerID: markerID, Position: position.Add(center),
+		Minimum: halfSize.Scale(-1), Maximum: halfSize, Yaw: campaignSceneryYaw(rotation),
+	}, nil
 }
 
 // Build 103 5389B0 constructs Rz*Ry*Rx; navigation keeps only Z/W,

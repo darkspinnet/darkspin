@@ -153,12 +153,17 @@ func (r *GhostFormRun) CleanupPackets() ([][]byte, error) {
 	if r == nil || r.objectID == 0 || r.instanceID == 0 {
 		return nil, errors.New("ghost form cleanup unavailable")
 	}
-	messages := make([]raknet.ApplicationMessage, 0, 2)
+	messages := make([]raknet.ApplicationMessage, 0, 3)
 	if r.ReleaseEffect() {
-		messages = append(messages, raknet.AttachedEffectMessage{
-			Slot: r.effectSlot + 1, IsRemovalRequested: true,
-			IsHardStop: true, ObjectID: r.objectID,
-		})
+		messages = append(messages,
+			raknet.ServerEventMessage{
+				Asset: util.HashID("shadow_ghostform_exit_stealth.ServerEventDef"), ObjectID: r.objectID,
+			},
+			raknet.AttachedEffectMessage{
+				Slot: r.effectSlot + 1, IsRemovalRequested: true,
+				IsHardStop: true, ObjectID: r.objectID,
+			},
+		)
 	}
 	messages = append(messages, raknet.ModifierDeletedMessage{
 		TargetID: r.objectID, InstanceID: r.instanceID,
@@ -168,27 +173,4 @@ func (r *GhostFormRun) CleanupPackets() ([][]byte, error) {
 		return nil, fmt.Errorf("cleanupMarshal: %w", err)
 	}
 	return packets, nil
-}
-
-func GhostFormDodgePackets(
-	targetObjectID uint32, sourceObjectID uint32, effectName string,
-) ([][]byte, error) {
-	if targetObjectID == 0 || sourceObjectID == 0 || effectName == "" {
-		return nil, errors.New("ghost form dodge presentation missing")
-	}
-	feedbackPacket, err := raknet.MarshalApplication(
-		raknet.DamageCombatEventMessage{
-			Flags: 0x0020, TargetID: targetObjectID, SourceID: sourceObjectID,
-		},
-	)
-	if err != nil {
-		return nil, fmt.Errorf("dodgeFeedbackMarshal: %w", err)
-	}
-	effectPacket, err := raknet.MarshalApplication(raknet.ServerEventMessage{
-		Asset: util.HashID(effectName), ObjectID: targetObjectID,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("dodgeEffectMarshal: %w", err)
-	}
-	return [][]byte{feedbackPacket, effectPacket}, nil
 }

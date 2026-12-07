@@ -45,8 +45,6 @@ type levelAsset struct {
 	planetConfig    string
 	primaryType     uint32
 	secondaryType   uint32
-	tertiaryType    uint32
-	quaternaryType  uint32
 	cameraPitch     *float32
 	cameraYaw       *float32
 	cameraDistance  *float32
@@ -81,10 +79,13 @@ type markerAsset struct {
 	dimensionZ              float32
 	isVisible               bool
 	isCollisionEnabled      bool
+	assetOverrideID         uint64
 	targetMarkerID          uint32
+	defaultGraphicsState    uint32
 	teleporterTriggerRadius float32
 	teleporter              *TeleporterDefinition
 	spawnTrigger            *SpawnTriggerDefinition
+	trigger                 *TriggerVolumeDefinition
 	eventListener           *EventListenerDefinition
 	componentStrings        []string
 	triggerProperties       map[string]markerTriggerProperty
@@ -107,11 +108,6 @@ type markerSetAsset struct {
 	weight     float32
 	conditions []uint32
 	markers    []markerAsset
-}
-
-type markerPair struct {
-	nameIndex int
-	nounIndex int
 }
 
 func writeLevels(ctx context.Context, transaction *sql.Tx, installPath string) error {
@@ -202,14 +198,16 @@ func insertLevelNavigation(
 		ordinal int
 		entry   dbpf.Entry
 	}
-	entryByGroup := make(map[uint32][]navigationEntry)
+	entriesByKey := make(map[navigationAssetKey]navigationEntry)
 	for ordinal, entry := range pkg.Entries {
 		if entry.Type != bfxNavigationType {
 			continue
 		}
-		entryByGroup[entry.Group] = append(entryByGroup[entry.Group], navigationEntry{
-			ordinal: ordinal, entry: entry,
-		})
+		key := navigationAssetKey{instanceID: entry.Instance, groupID: entry.Group}
+		if _, isDuplicate := entriesByKey[key]; isDuplicate {
+			return fmt.Errorf("navigationDuplicate[%08x:%016x]", key.groupID, key.instanceID)
+		}
+		entriesByKey[key] = navigationEntry{ordinal: ordinal, entry: entry}
 	}
 	statement, err := transaction.PrepareContext(ctx, `
 		INSERT INTO level_navigation
@@ -226,15 +224,14 @@ func insertLevelNavigation(
 			return fmt.Errorf("navigationContext: %w", ctx.Err())
 		default:
 		}
-		groupID := uint32(level.entry.Instance)
-		entries := entryByGroup[groupID]
-		if len(entries) == 0 {
+		key, isKeyFound := levelNavigationKey(level.payload)
+		if !isKeyFound {
 			continue
 		}
-		if len(entries) != 1 {
-			return fmt.Errorf("navigationEntry[%s]: got %d, want 1", level.name, len(entries))
+		resource, isEntryFound := entriesByKey[key]
+		if !isEntryFound {
+			continue
 		}
-		resource := entries[0]
 		decoded, readErr := readDecodedResource(ctx, pkg, resource.entry)
 		if readErr != nil {
 			return fmt.Errorf("navigationRead[%s]: %w", level.name, readErr)
@@ -352,8 +349,8 @@ func insertLevelAssets(ctx context.Context, transaction *sql.Tx, pkg *dbpf.Reade
 		}
 		_, err = levelStatement.ExecContext(ctx, levelID, level.ordinal+1, level.name,
 			int64(uint32(level.entry.Instance)), level.music, level.navMesh, level.physicsMesh,
-			level.renderingConfig, level.planetConfig, level.primaryType, level.secondaryType, level.tertiaryType,
-			level.quaternaryType,
+			level.renderingConfig, level.planetConfig, level.primaryType, level.secondaryType,
+			0, 0, // Legacy schema columns for the padding in Level.
 			level.cameraPitch, level.cameraYaw, level.cameraDistance, fmt.Sprintf("%x", sourceDigest),
 			len(level.payload), "zlib", compressedPayload)
 		if err != nil {
@@ -493,7 +490,7 @@ func insertLevelAssets(ctx context.Context, transaction *sql.Tx, pkg *dbpf.Reade
 					marker.markerName, marker.nounName, marker.positionX, marker.positionY, marker.positionZ,
 					marker.rotationX, marker.rotationY, marker.rotationZ, marker.scale,
 					marker.dimensionX, marker.dimensionY, marker.dimensionZ, marker.isVisible,
-					marker.isCollisionEnabled, "0x0", int64(marker.targetMarkerID),
+					marker.isCollisionEnabled, fmt.Sprintf("%#x", marker.assetOverrideID), int64(marker.targetMarkerID),
 					marker.teleporterTriggerRadius, interactableAbility,
 					interactableUseLimit, interactableChallenge, spawnSectionType, isSpikeActive,
 					marker.spatialRadius, marker.exclusionRadius, teleporterDefinition, isTriggerCreationDeferred,
@@ -504,7 +501,7 @@ func insertLevelAssets(ctx context.Context, transaction *sql.Tx, pkg *dbpf.Reade
 				var markerEvents []decodedMarkerEvent
 				if marker.eventListener != nil {
 					markerEvents = decodeListenerEvents(marker.eventListener)
-				} else if marker.interactable == nil && marker.combatant == nil && marker.spawnTrigger == nil {
+				} else if marker.interactable == nil && marker.combatant == nil && marker.spawnTrigger == nil && marker.trigger == nil {
 					markerEvents = decodeMarkerEvents(marker.componentStrings, marker.triggerProperties, callbackChunkIDs)
 				}
 				if marker.spawnTrigger != nil {
@@ -513,6 +510,13 @@ func insertLevelAssets(ctx context.Context, transaction *sql.Tx, pkg *dbpf.Reade
 						return fmt.Errorf("spawnEventDecode[%s:%d]: %w", markerSetName, markerOrdinal, decodeErr)
 					}
 					markerEvents = append(markerEvents, spawnEvents...)
+				}
+				if marker.trigger != nil {
+					triggerEvents, decodeErr := decodeTriggerVolumeEvents(marker.trigger)
+					if decodeErr != nil {
+						return fmt.Errorf("markerTriggerEvents[%s:%d]: %w", markerSetName, markerOrdinal, decodeErr)
+					}
+					markerEvents = append(markerEvents, triggerEvents...)
 				}
 				for eventOrdinal, event := range markerEvents {
 					componentName := "SharedComponentData"
@@ -566,9 +570,6 @@ func decodeLevelAsset(ordinal int, entry dbpf.Entry, payload []byte) (levelAsset
 		ordinal: ordinal, entry: entry, payload: payload, name: name, markerSetNames: markerSetNames,
 		primaryType:   binary.LittleEndian.Uint32(payload[0x74:0x78]),
 		secondaryType: binary.LittleEndian.Uint32(payload[0x78:0x7c]),
-		tertiaryType:  binary.LittleEndian.Uint32(payload[0x7c:0x80]),
-		// The client calls the fourth science field "quadernaryType" (+128).
-		quaternaryType: binary.LittleEndian.Uint32(payload[0x80:0x84]),
 	}
 	camera, cameraErr := decodeLevelCamera(payload)
 	if cameraErr != nil {
@@ -765,57 +766,52 @@ func decodeMarkerSetAsset(payload []byte) (markerSetAsset, error) {
 	if len(payload) < markerFixedOffset {
 		return markerSetAsset{}, fmt.Errorf("payloadSize: %d", len(payload))
 	}
-	fields := scanCStringFields(payload)
-	pairs := markerStringPairs(fields)
-	markerCount := int(binary.LittleEndian.Uint32(payload[4:8]))
-	if markerCount != len(pairs) {
-		return markerSetAsset{}, fmt.Errorf("markerCount: header %d, strings %d", markerCount, len(pairs))
-	}
-	if markerFixedOffset+len(pairs)*markerFixedSize > len(payload) {
-		return markerSetAsset{}, fmt.Errorf("markerBounds: %d markers in %d bytes", len(pairs), len(payload))
-	}
-	conditions, err := decodeMarkerSetConditions(payload)
+	markerCount := binary.LittleEndian.Uint32(payload[4:8])
+	cursor := assetCursor{payload: payload, offset: markerFixedOffset}
+	fixedStart, err := cursor.reserve(markerCount, markerFixedSize)
 	if err != nil {
-		return markerSetAsset{}, fmt.Errorf("conditions: %w", err)
+		return markerSetAsset{}, fmt.Errorf("markerArray: %w", err)
 	}
-	set := markerSetAsset{weight: math.Float32frombits(binary.LittleEndian.Uint32(payload[0x18:0x1c])), conditions: conditions}
-	if len(fields) > 0 && hashID(fields[len(fields)-1].text) == binary.LittleEndian.Uint32(payload[8:12]) {
-		set.groupName = fields[len(fields)-1].text
-	}
-	for index, pair := range pairs {
-		base := markerFixedOffset + index*markerFixedSize
-		markerEnd := len(payload)
-		if index+1 < len(pairs) {
-			markerEnd = fields[pairs[index+1].nameIndex].offset
+	set := markerSetAsset{weight: readFloat32(payload, 0x18), markers: make([]markerAsset, 0, markerCount)}
+	for index := range int(markerCount) {
+		base := fixedStart + index*markerFixedSize
+		markerName, nameErr := cursor.reference(base)
+		if nameErr != nil {
+			return markerSetAsset{}, fmt.Errorf("markerName[%d]: %w", index, nameErr)
 		}
-		definition, componentErr := decodeMarkerComponents(payload, base, fields[pair.nameIndex].offset, markerEnd)
+		nounName, nounErr := cursor.reference(base + 8)
+		if nounErr != nil {
+			return markerSetAsset{}, fmt.Errorf("markerNoun[%d]: %w", index, nounErr)
+		}
+		if markerName == nil || nounName == nil || !strings.HasSuffix(strings.ToLower(*nounName), ".noun") {
+			return markerSetAsset{}, fmt.Errorf("markerReferences[%d]: missing name or noun", index)
+		}
+		componentsStart := cursor.offset
+		definition, componentErr := decodeSharedComponents(&cursor, base+156)
 		if componentErr != nil {
 			return markerSetAsset{}, fmt.Errorf("markerComponents[%d]: %w", index, componentErr)
+		}
+		presentationErr := skipMarkerPresentation(&cursor, base)
+		if presentationErr != nil {
+			return markerSetAsset{}, fmt.Errorf("markerTail[%d]: %w", index, presentationErr)
 		}
 		spawnTrigger := definition.spawn
 		var exclusionRadius *float32
 		if spawnTrigger != nil && spawnTrigger.TriggerVolume != nil &&
-			(strings.EqualFold(fields[pair.nounIndex].text, "SpawnPoint_HordeTrigger.Noun") ||
-				strings.EqualFold(fields[pair.nounIndex].text, "SpawnPoint_DirectorBoss.Noun")) {
+			(strings.EqualFold(*nounName, "SpawnPoint_HordeTrigger.Noun") ||
+				strings.EqualFold(*nounName, "SpawnPoint_DirectorBoss.Noun")) {
 			radius, radiusErr := triggerSpatialRadius(spawnTrigger.TriggerVolume)
 			if radiusErr != nil {
 				return markerSetAsset{}, fmt.Errorf("spawnExclusion[%d]: %w", index, radiusErr)
 			}
 			exclusionRadius = &radius
 		}
-		componentEnd := len(fields)
-		if index+1 < len(pairs) {
-			componentEnd = pairs[index+1].nameIndex
-		}
-		if index+1 == len(pairs) && set.groupName != "" && componentEnd > pair.nounIndex+1 {
-			componentEnd--
-		}
 		var spawnSectionType *uint32
 		var isSpikeActive *bool
-		if strings.EqualFold(fields[pair.nounIndex].text, "SpawnPoint_DirectorSpike.Noun") ||
-			strings.EqualFold(fields[pair.nounIndex].text, "SpawnPoint_DirectorWanderer.Noun") {
-			sectionOffset := fields[pair.nounIndex].offset + len(fields[pair.nounIndex].text) + 1
-			if sectionOffset+8 > len(payload) {
+		if strings.EqualFold(*nounName, "SpawnPoint_DirectorSpike.Noun") ||
+			strings.EqualFold(*nounName, "SpawnPoint_DirectorWanderer.Noun") {
+			sectionOffset := componentsStart
+			if sectionOffset+8 > cursor.offset {
 				return markerSetAsset{}, fmt.Errorf("spawnPointBounds[%d]: truncated", index)
 			}
 			section := binary.LittleEndian.Uint32(payload[sectionOffset:])
@@ -827,9 +823,12 @@ func decodeMarkerSetAsset(payload []byte) (markerSetAsset, error) {
 			isActive := active == 1
 			isSpikeActive = &isActive
 		}
-		components := make([]string, 0, componentEnd-pair.nounIndex-1)
+		fields := scanCStringFields(payload[componentsStart:cursor.offset])
+		components := make([]string, 0, len(fields))
 		triggerProperties := make(map[string]markerTriggerProperty)
-		for _, field := range fields[pair.nounIndex+1 : componentEnd] {
+		for fieldIndex := range fields {
+			fields[fieldIndex].offset += componentsStart
+			field := fields[fieldIndex]
 			if strings.EqualFold(field.text, "none") {
 				continue
 			}
@@ -842,16 +841,11 @@ func decodeMarkerSetAsset(payload []byte) (markerSetAsset, error) {
 				}
 			}
 		}
-		teleporter := definition.teleporter
-		targetMarkerID := uint32(0)
-		if teleporter != nil {
-			targetMarkerID = teleporter.DestinationMarkerID
-		}
 		set.markers = append(set.markers, markerAsset{
 			audio:              definition.audio,
 			markerID:           binary.LittleEndian.Uint32(payload[base+4 : base+8]),
-			markerName:         fields[pair.nameIndex].text,
-			nounName:           fields[pair.nounIndex].text,
+			markerName:         *markerName,
+			nounName:           *nounName,
 			positionX:          readFloat32(payload, base+0x1c),
 			positionY:          readFloat32(payload, base+0x20),
 			positionZ:          readFloat32(payload, base+0x24),
@@ -864,12 +858,17 @@ func decodeMarkerSetAsset(payload []byte) (markerSetAsset, error) {
 			dimensionZ:         readFloat32(payload, base+0x40),
 			isVisible:          payload[base+0x44] != 0,
 			isCollisionEnabled: binary.LittleEndian.Uint32(payload[base+0x48:base+0x4c]) != 0,
-			targetMarkerID:     targetMarkerID,
-			teleporter:         teleporter,
-			spawnTrigger:       spawnTrigger,
-			eventListener:      definition.listener,
+			// These fields belong to cLabsMarker. An authored teleporter's
+			// destination is stored independently in its component below.
+			assetOverrideID:      binary.LittleEndian.Uint64(payload[base+0x10 : base+0x18]),
+			targetMarkerID:       binary.LittleEndian.Uint32(payload[base+0x54 : base+0x58]),
+			defaultGraphicsState: definition.defaultGraphicsState,
+			teleporter:           definition.teleporter,
+			spawnTrigger:         spawnTrigger,
+			trigger:              definition.trigger,
+			eventListener:        definition.listener,
 			teleporterTriggerRadius: decodeTeleporterTriggerRadius(
-				payload, fields[pair.nounIndex+1:componentEnd],
+				payload, fields,
 			),
 			componentStrings:  components,
 			triggerProperties: triggerProperties,
@@ -880,38 +879,44 @@ func decodeMarkerSetAsset(payload []byte) (markerSetAsset, error) {
 			exclusionRadius:   exclusionRadius,
 		})
 	}
+	groupName, err := cursor.reference(0x14)
+	if err != nil {
+		return markerSetAsset{}, fmt.Errorf("markerGroup: %w", err)
+	}
+	if groupName != nil {
+		if hashID(*groupName) != binary.LittleEndian.Uint32(payload[8:12]) {
+			return markerSetAsset{}, fmt.Errorf("markerGroupHash: %q", *groupName)
+		}
+		set.groupName = *groupName
+	}
+	set.conditions, err = decodeMarkerSetConditions(&cursor)
+	if err != nil {
+		return markerSetAsset{}, fmt.Errorf("markerConditions: %w", err)
+	}
+	err = cursor.finish()
+	if err != nil {
+		return markerSetAsset{}, fmt.Errorf("markerSetTail: %w", err)
+	}
 	return set, nil
 }
 
-func decodeMarkerSetConditions(payload []byte) ([]uint32, error) {
-	count := int(binary.LittleEndian.Uint32(payload[0x24:0x28]))
+func decodeMarkerSetConditions(cursor *assetCursor) ([]uint32, error) {
+	count := binary.LittleEndian.Uint32(cursor.payload[0x24:0x28])
 	if count == 0 {
 		return nil, nil
 	}
-	if count > 16 || len(payload)-markerFixedOffset < count*4 {
+	if count > 16 || binary.LittleEndian.Uint32(cursor.payload[0x20:0x24]) == 0 {
 		return nil, fmt.Errorf("conditionCount: %d", count)
 	}
-	var matches []uint32
-	matchCount := 0
-	for offset := markerFixedOffset; offset+count*4 <= len(payload); offset++ {
-		conditions := make([]uint32, 0, count)
-		for index := range count {
-			condition := binary.LittleEndian.Uint32(payload[offset+index*4:])
-			if condition > 1 {
-				break
-			}
-			conditions = append(conditions, condition)
-		}
-		if len(conditions) != count {
-			continue
-		}
-		matches = conditions
-		matchCount++
+	start, err := cursor.reserve(count, 4)
+	if err != nil {
+		return nil, fmt.Errorf("conditionArray: %w", err)
 	}
-	if matchCount != 1 {
-		return nil, fmt.Errorf("conditionMatchCount: %d", matchCount)
+	conditions := make([]uint32, int(count))
+	for index := range conditions {
+		conditions[index] = binary.LittleEndian.Uint32(cursor.payload[start+index*4:])
 	}
-	return matches, nil
+	return conditions, nil
 }
 
 func decodeTeleporterTriggerRadius(payload []byte, componentFields []stringField) float32 {
@@ -927,61 +932,6 @@ func decodeTeleporterTriggerRadius(payload []byte, componentFields []stringField
 		}
 	}
 	return 0
-}
-
-func markerStringPairs(fields []stringField) []markerPair {
-	pairs := make([]markerPair, 0, 64)
-	for index := 0; index < len(fields); index++ {
-		nameIndex := index
-		markerName := fields[index].text
-		nounIndex := index
-		isAdjacentNoun := index+1 < len(fields) &&
-			fields[index+1].offset == fields[index].offset+len(fields[index].text)+1 &&
-			strings.HasSuffix(strings.ToLower(fields[index+1].text), ".noun")
-		// A component binding can immediately precede a marker with a noun-
-		// shaped name. Its actual noun reference may differ from that name.
-		// Prefer the complete name/noun pair over binding/name.
-		isFollowingNounPair := isAdjacentNoun && index+2 < len(fields) &&
-			fields[index+2].offset == fields[index+1].offset+len(fields[index+1].text)+1 &&
-			strings.HasSuffix(strings.ToLower(fields[index+2].text), ".noun")
-		if !isMarkerName(markerName) && isFollowingNounPair {
-			continue
-		}
-		// Marker names are arbitrary authored labels, such as "Teleporter".
-		// Both reflected references occupy consecutive strings in the tail.
-		if !isAdjacentNoun && !isMarkerName(markerName) {
-			continue
-		}
-		if isAdjacentNoun {
-			nounIndex = index + 1
-			index++
-		} else if !strings.HasSuffix(strings.ToLower(markerName), ".noun") {
-			continue
-		}
-		pairs = append(pairs, markerPair{nameIndex: nameIndex, nounIndex: nounIndex})
-	}
-	return pairs
-}
-
-func isMarkerName(name string) bool {
-	lowerName := strings.ToLower(name)
-	nounIndex := strings.LastIndex(lowerName, ".noun")
-	if nounIndex < 1 {
-		return false
-	}
-	suffix := lowerName[nounIndex+len(".noun"):]
-	if suffix == "" {
-		return true
-	}
-	if len(suffix) < 2 || suffix[0] != '-' {
-		return false
-	}
-	for _, character := range suffix[1:] {
-		if character < '0' || character > '9' {
-			return false
-		}
-	}
-	return true
 }
 
 func markerStem(markerName string) string {

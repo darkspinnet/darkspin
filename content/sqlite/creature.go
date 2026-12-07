@@ -18,6 +18,7 @@ import (
 const (
 	nounFixedSize        = 480
 	playerClassFixedSize = 256
+	playerClassAssetType = 0xe51118c3
 	playerClassStatSize  = 88
 	playerClassStatType  = 0x474940a5
 	descriptionLocaleKey = "0x0acaf252"
@@ -26,20 +27,21 @@ const (
 var creatureAbilitySlots = []string{"basic", "special_1", "special_2", "random", "passive"}
 
 type creatureTemplate struct {
-	ID              uint32
-	NameLocaleKey   string
-	Name            string
-	ElementType     string
-	ClassType       string
-	UnlockLevel     uint32
-	WeaponMinDamage float64
-	WeaponMaxDamage float64
-	StatTemplate    string
-	StatCaps        [8]float32
-	IsHandPresent   bool
-	IsFootPresent   bool
-	BasicAbilityID  uint32
-	Ability         map[string]string
+	ID                  uint32
+	NameLocaleKey       string
+	Name                string
+	ElementType         string
+	ClassType           string
+	UnlockLevel         uint32
+	WeaponMinDamage     float64
+	WeaponMaxDamage     float64
+	StatTemplate        string
+	StatCaps            [8]float32
+	SharedAbilityOffset [3]float32
+	IsHandPresent       bool
+	IsFootPresent       bool
+	BasicAbilityID      uint32
+	Ability             map[string]string
 }
 
 type nounIdentity struct {
@@ -48,21 +50,22 @@ type nounIdentity struct {
 }
 
 type playerClassIdentity struct {
-	BaseName        string
-	NameLocaleKey   string
-	ElementType     string
-	ClassType       string
-	UnlockLevel     uint32
-	WeaponMinDamage float64
-	WeaponMaxDamage float64
-	IsHandPresent   bool
-	IsFootPresent   bool
-	BasicAbility    string
-	BasicAbilityID  uint32
-	SpecialAbility1 string
-	SpecialAbility2 string
-	RandomAbility   string
-	PassiveAbility  string
+	AttributeAsset      string
+	NameLocaleKey       string
+	ElementType         string
+	ClassType           string
+	UnlockLevel         uint32
+	WeaponMinDamage     float64
+	WeaponMaxDamage     float64
+	SharedAbilityOffset [3]float32
+	IsHandPresent       bool
+	IsFootPresent       bool
+	BasicAbility        string
+	BasicAbilityID      uint32
+	SpecialAbility1     string
+	SpecialAbility2     string
+	RandomAbility       string
+	PassiveAbility      string
 }
 
 func writeCreatureTemplates(ctx context.Context, transaction *sql.Tx, installPath string) error {
@@ -81,7 +84,7 @@ func writeCreatureTemplates(ctx context.Context, transaction *sql.Tx, installPat
 		return fmt.Errorf("packageRead: %w", err)
 	}
 	nouns := make([]nounIdentity, 0, 100)
-	classes := make(map[string]playerClassIdentity, 100)
+	classesByID := make(map[uint64]playerClassIdentity, 100)
 	statTemplates := make(map[uint32]string, 100)
 	statCapsByIDs := make(map[uint32][8]float32, 100)
 	for ordinal, entry := range pkg.Entries {
@@ -89,6 +92,9 @@ func writeCreatureTemplates(ctx context.Context, transaction *sql.Tx, installPat
 		case <-ctx.Done():
 			return fmt.Errorf("scanContext: %w", ctx.Err())
 		default:
+		}
+		if entry.Group != 0 || (entry.Type != nounAssetType && entry.Type != playerClassAssetType && entry.Type != playerClassStatType) {
+			continue
 		}
 		decoded, openErr := pkg.Open(entry)
 		if openErr != nil {
@@ -98,15 +104,23 @@ func writeCreatureTemplates(ctx context.Context, transaction *sql.Tx, installPat
 		if readErr != nil {
 			return fmt.Errorf("payloadRead[%d]: %w", ordinal, readErr)
 		}
-		noun, isNoun := decodePlayerNoun(payload)
-		if isNoun {
-			nouns = append(nouns, noun)
-		}
-		class, isClass := decodePlayerClass(payload)
-		if isClass {
-			classes[strings.ToLower(class.BaseName)] = class
-		}
-		if entry.Type == playerClassStatType {
+		switch entry.Type {
+		case nounAssetType:
+			noun, isNoun := decodePlayerNoun(payload)
+			if isNoun {
+				// All playable build-103 nouns have the same stem as their
+				// PlayerClass. Verify it against the noun's own package key.
+				if entry.Instance != uint64(hashID(noun.BaseName)) {
+					return fmt.Errorf("nounInstance[%d]: %s does not match %#x", ordinal, noun.BaseName, entry.Instance)
+				}
+				nouns = append(nouns, noun)
+			}
+		case playerClassAssetType:
+			class, isClass := decodePlayerClass(payload)
+			if isClass {
+				classesByID[entry.Instance] = class
+			}
+		case playerClassStatType:
 			statTemplate, isStatTemplate := decodePlayerClassStats(payload)
 			if isStatTemplate {
 				statTemplates[uint32(entry.Instance)] = statTemplate
@@ -126,29 +140,32 @@ func writeCreatureTemplates(ctx context.Context, transaction *sql.Tx, installPat
 	}
 	templates := make([]creatureTemplate, 0, len(nouns))
 	for _, noun := range nouns {
-		class, isFound := classes[strings.ToLower(noun.BaseName)]
+		classID := hashID(strings.TrimSuffix(noun.PlayerClassName, ".PlayerClass"))
+		class, isFound := classesByID[uint64(classID)]
 		if !isFound {
 			return fmt.Errorf("classMissing[%s]: %s", noun.BaseName, noun.PlayerClassName)
 		}
-		statTemplate, isFound := statTemplates[hashID(noun.BaseName)]
+		statID := hashID(strings.TrimSuffix(class.AttributeAsset, ".ClassAttributes"))
+		statTemplate, isFound := statTemplates[statID]
 		if !isFound {
-			return fmt.Errorf("statMissing[%s]: %s", noun.BaseName, class.BaseName)
+			return fmt.Errorf("statMissing[%s]: %s", noun.BaseName, class.AttributeAsset)
 		}
 		baseName := strings.SplitN(class.NameLocaleKey, "!", 2)[0]
 		templates = append(templates, creatureTemplate{
-			ID:              hashID(noun.BaseName + ".Noun"),
-			NameLocaleKey:   localeKey(class.NameLocaleKey),
-			Name:            creatureAuthoredVariant(baseName+" "+creatureVariant(noun.BaseName), localeKey(class.NameLocaleKey)),
-			ElementType:     class.ElementType,
-			ClassType:       class.ClassType,
-			UnlockLevel:     class.UnlockLevel,
-			WeaponMinDamage: class.WeaponMinDamage,
-			WeaponMaxDamage: class.WeaponMaxDamage,
-			StatTemplate:    statTemplate,
-			StatCaps:        statCapsByIDs[hashID(noun.BaseName)],
-			IsHandPresent:   class.IsHandPresent,
-			IsFootPresent:   class.IsFootPresent,
-			BasicAbilityID:  class.BasicAbilityID,
+			ID:                  hashID(noun.BaseName + ".Noun"),
+			NameLocaleKey:       localeKey(class.NameLocaleKey),
+			Name:                creatureAuthoredVariant(baseName+" "+creatureVariant(noun.BaseName), localeKey(class.NameLocaleKey)),
+			ElementType:         class.ElementType,
+			ClassType:           class.ClassType,
+			UnlockLevel:         class.UnlockLevel,
+			WeaponMinDamage:     class.WeaponMinDamage,
+			WeaponMaxDamage:     class.WeaponMaxDamage,
+			StatTemplate:        statTemplate,
+			StatCaps:            statCapsByIDs[statID],
+			SharedAbilityOffset: class.SharedAbilityOffset,
+			IsHandPresent:       class.IsHandPresent,
+			IsFootPresent:       class.IsFootPresent,
+			BasicAbilityID:      class.BasicAbilityID,
 			Ability: map[string]string{
 				"basic":     class.BasicAbility,
 				"special_1": class.SpecialAbility1,
@@ -220,13 +237,26 @@ func decodePlayerClass(payload []byte) (playerClassIdentity, bool) {
 	}
 	minimumDamage := math.Float32frombits(binary.LittleEndian.Uint32(payload[232:236]))
 	maximumDamage := math.Float32frombits(binary.LittleEndian.Uint32(payload[236:240]))
+	// Build 103 GetSharedAbilityOffset reads these three PlayerClass floats.
+	offset := [3]float32{
+		math.Float32frombits(binary.LittleEndian.Uint32(payload[0xac:0xb0])),
+		math.Float32frombits(binary.LittleEndian.Uint32(payload[0xb0:0xb4])),
+		math.Float32frombits(binary.LittleEndian.Uint32(payload[0xb4:0xb8])),
+	}
+	for _, component := range offset {
+		if math.IsNaN(float64(component)) || math.IsInf(float64(component), 0) {
+			return playerClassIdentity{}, false
+		}
+	}
 	return playerClassIdentity{
-		BaseName: baseName, NameLocaleKey: fields[1], ElementType: creatureElement(element), ClassType: creatureClass(class),
+		AttributeAsset: fields[9], NameLocaleKey: fields[1], ElementType: creatureElement(element), ClassType: creatureClass(class),
+		SharedAbilityOffset: offset,
 		// Build-103 PlayerClass.unlockLevel is the uint32 at fixed offset 80.
 		UnlockLevel:     binary.LittleEndian.Uint32(payload[80:84]),
 		WeaponMinDamage: float64(minimumDamage), WeaponMaxDamage: float64(maximumDamage),
-		IsHandPresent: payload[245] == 0, IsFootPresent: payload[246] == 0,
-		BasicAbility: fields[4], BasicAbilityID: binary.LittleEndian.Uint32(payload[96:100]),
+		// Build-103 PlayerClass stores noHands and noFeet after the editable part count.
+		IsHandPresent: payload[248] == 0, IsFootPresent: payload[249] == 0,
+		BasicAbility: fields[4], BasicAbilityID: binary.LittleEndian.Uint32(payload[84:88]),
 		SpecialAbility1: fields[7], SpecialAbility2: fields[5], RandomAbility: fields[6], PassiveAbility: fields[8],
 	}, true
 }
@@ -254,10 +284,8 @@ func decodePlayerClassStats(payload []byte) (string, bool) {
 			return "", false
 		}
 	}
-	health := baseHealth + (strength-10)*5
-	if health < 0 {
-		health = 0
-	}
+	// Build 103 adds the full Strength contribution to base health.
+	health := baseHealth + strength*5
 	power := basePower + mind
 	dodge := baseDodge + dexterity*6
 	resist := baseResist + mind*6
@@ -303,6 +331,13 @@ func insertCreatureTemplates(ctx context.Context, transaction *sql.Tx, templates
 		return fmt.Errorf("templatePrepare: %w", err)
 	}
 	defer templateStatement.Close()
+	offsetStatement, err := transaction.PrepareContext(ctx, `
+		INSERT INTO creature_shared_ability_offset (creature_template_id, offset_x, offset_y, offset_z)
+		VALUES (?, ?, ?, ?)`)
+	if err != nil {
+		return fmt.Errorf("abilityOffsetPrepare: %w", err)
+	}
+	defer offsetStatement.Close()
 	abilityStatement, err := transaction.PrepareContext(ctx, `
 		INSERT INTO creature_template_ability (creature_template_id, slot, asset_name)
 		VALUES (?, ?, ?)`)
@@ -348,6 +383,18 @@ func insertCreatureTemplates(ctx context.Context, transaction *sql.Tx, templates
 		}
 		if count != 1 {
 			return fmt.Errorf("templateCount[%d]: got %d, want 1", template.ID, count)
+		}
+		offset := template.SharedAbilityOffset
+		offsetResult, offsetErr := offsetStatement.ExecContext(ctx, template.ID, offset[0], offset[1], offset[2])
+		if offsetErr != nil {
+			return fmt.Errorf("abilityOffsetInsert[%d]: %w", template.ID, offsetErr)
+		}
+		offsetCount, offsetErr := offsetResult.RowsAffected()
+		if offsetErr != nil {
+			return fmt.Errorf("abilityOffsetRows[%d]: %w", template.ID, offsetErr)
+		}
+		if offsetCount != 1 {
+			return fmt.Errorf("abilityOffsetCount[%d]: got %d, want 1", template.ID, offsetCount)
 		}
 		for _, slot := range creatureAbilitySlots {
 			abilityName := template.Ability[slot]
@@ -415,8 +462,7 @@ func creatureVariant(baseName string) string {
 	}
 }
 
-// Build 103's Skar variants do not follow noun _v1/_v2 ordering. The
-// PlayerClass localization key identifies the displayed variant directly.
+// The PlayerClass localization key identifies the displayed variant directly.
 func creatureAuthoredVariant(name, nameLocaleKey string) string {
 	variant := ""
 	switch strings.ToLower(nameLocaleKey) {

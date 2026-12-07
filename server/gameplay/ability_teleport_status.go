@@ -71,6 +71,7 @@ func (e campaignAreaHitStep) admitTeleportControlLocked(
 	packet, err := effectraknet.ModifierCreate(effectraknet.ModifierCreateRequest{
 		SourceObjectID: run.record.SourceObjectID, TargetObjectID: objectID,
 		ModifierID: run.record.GUID, InstanceID: run.instanceID,
+		Rank:     run.record.Rank,
 		Duration: duration, Timestamp: e.hitTimestamp,
 	})
 	if err != nil {

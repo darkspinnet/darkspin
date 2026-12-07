@@ -8,14 +8,12 @@ import (
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/zone"
-	barrierraknet "github.com/darkspinnet/darkspin/server/zone/barrier/raknet103"
 	zoneboss "github.com/darkspinnet/darkspin/server/zone/boss"
 	bossraknet "github.com/darkspinnet/darkspin/server/zone/boss/raknet103"
 	zonecallback "github.com/darkspinnet/darkspin/server/zone/callback"
 	zonehorde "github.com/darkspinnet/darkspin/server/zone/horde"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 	zoneunlock "github.com/darkspinnet/darkspin/server/zone/unlock"
-	unlockraknet "github.com/darkspinnet/darkspin/server/zone/unlock/raknet103"
 )
 
 // Shared by movement and stationary polling; callers hold the session registry.
@@ -24,6 +22,21 @@ func (e campaignEncounterRuntime) acceptTriggerPublicationsLocked(
 	now time.Time,
 ) (campaignEncounterAdvance, error) {
 	for _, publication := range result.publications {
+		if zoneboss.IsInitialTriggerEvent(publication) {
+			if !publication.IsDwellComplete {
+				continue
+			}
+			if publication.CallbackName == "" || !peerSession.zone.Boss().IsDormant() {
+				// The companion Lua publication owns the paired event listeners
+				// and the group activation. A restored or developer-armed boss
+				// has already passed this boundary under its original trigger.
+				err := peerSession.zone.AcceptPublication(publication)
+				if err != nil {
+					return result, fmt.Errorf("initialBossEvent: %w", err)
+				}
+				continue
+			}
+		}
 		if zonehorde.IsTrigger(publication) && !peerSession.zone.IsHordeTriggerEnabled(publication) {
 			// Consume the trigger without spawning actors or closing barriers.
 			// Disabling only the agent left an orphan opening wave on early runs.
@@ -113,9 +126,6 @@ func (e campaignEncounterRuntime) acceptTriggerPublicationsLocked(
 			result.namedBossPackets = append(result.namedBossPackets, packets...)
 			continue
 		}
-		abilityCount, isAbilityCountFound := peerSession.zone.AbilityCount(
-			zoneResultMember(*peerSession),
-		)
 		if zoneunlock.IsRandomPublication(publication) {
 			unlockKey := ""
 			unlockErr := peerSession.zone.CanAcceptPublication(publication)
@@ -166,31 +176,6 @@ func (e campaignEncounterRuntime) acceptTriggerPublicationsLocked(
 			}
 		}
 		if encounterPlan.IsBossDeferred {
-			if isAbilityCountFound &&
-				abilityCount == zoneunlock.RandomAbilityBoundary {
-				unlockPacket, marshalErr := unlockraknet.AbilityCount(
-					peerSession.binding.Slot,
-					zoneunlock.FullAbilityBoundary,
-				)
-				if marshalErr != nil {
-					return result, fmt.Errorf(
-						"moveCampaignBossAbilityMarshal: %w", marshalErr,
-					)
-				}
-				isRaised := peerSession.zone.RaiseAbilityCount(
-					zoneResultMember(*peerSession),
-					zoneunlock.FullAbilityBoundary,
-				)
-				if isRaised {
-					result.unlockPackets = append(
-						result.unlockPackets, unlockPacket,
-					)
-					e.logger.Printf(
-						"RakNet campaign squad ability unlocked at deferred boss arena for user=%d",
-						peerSession.binding.UserID,
-					)
-				}
-			}
 			if result.supportUnlockRun != nil {
 				result.supportUnlockRun.Stop()
 				result.supportUnlockRun = nil
@@ -258,14 +243,10 @@ func (e campaignEncounterRuntime) acceptTriggerPublicationsLocked(
 			}
 			continue
 		}
-		barrierPlans := peerSession.zone.HordeBarrierPlans(publication.MarkerSetName)
-		barrierPackets := make([][]byte, 0)
-		if len(barrierPlans) != 0 {
-			var marshalErr error
-			barrierPackets, marshalErr = barrierraknet.Create(barrierPlans)
-			if marshalErr != nil {
-				return result, fmt.Errorf("moveCampaignHordeBarrierMarshal: %w", marshalErr)
-			}
+		barrierPlans := peerSession.zone.HordeBarrierPlans()
+		barrierPackets, barrierErr := campaignClosingHordeBarriers(barrierPlans, peerSession.campaignHordeBarrierTime())
+		if barrierErr != nil {
+			return result, fmt.Errorf("moveCampaignHordeBarrierMarshal: %w", barrierErr)
 		}
 		hordeStatePacket, stateErr := raknet.MarshalApplication(raknet.DirectorStateMessage{
 			IsHordeSpawned: true, IsHordeSpawnedPresent: true,

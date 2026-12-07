@@ -57,6 +57,7 @@ type ActionProfile struct {
 	EndAnimationName                 string
 	RecoveryAnimationName            string
 	PreAggroAnimationName            string
+	FirstAggroIdleState              uint32
 	FirstAggroAnimationName          string
 	FirstAggroAnimationDelay         time.Duration
 	FirstAggroEffectName             string
@@ -113,7 +114,6 @@ type ActionProfile struct {
 	RevealEffectName                 string
 	PassiveEnergyDefense             float32
 	PassivePhysicalDefense           float32
-	PassiveDamageOverTimeReduction   float32
 	PassiveAbsorptionShield          float32
 	PassiveAbsorptionShieldRecharge  time.Duration
 	PassivePhysicalDamageReduction   float32
@@ -401,6 +401,8 @@ func NomadSnipeMeleeProfile(nounName string) ActionProfile {
 		Range: 1.5, MovementSpeed: movementSpeed,
 		NonCombatMovementSpeed: nonCombatMovementSpeed,
 		MinimumDamage:          5, MaximumDamage: 8,
+		DamageCoefficient: 0.05, DescriptorMask: 1 | 1<<1 | 1<<6,
+		DamageType: 1, DamageSource: 0, IsDamageProfileKnown: true,
 	}
 }
 
@@ -418,11 +420,12 @@ func zelemHasterAttackProfile(
 		MovementSpeed: movementSpeed, NonCombatMovementSpeed: nonCombatMovementSpeed,
 		MinimumDamage: 5, MaximumDamage: 10, DamageCoefficient: 0.05,
 		DescriptorMask: 1<<7 | 1<<13, DamageType: 1, DamageSource: 1,
-		ProjectileNoun:   "Ability_Fireball.Noun",
-		TrailEffectName:  "spacetime_lieu_haster_shot_effect.ServerEventDef",
-		ImpactEffectName: "spacetime_bite.ServerEventDef",
-		MissEffectName:   "ineffective_common_small.ServerEventDef",
-		ProjectileSpeed:  25, ProjectileDistance: 50,
+		IsDamageProfileKnown: true,
+		ProjectileNoun:       "Ability_Fireball.Noun",
+		TrailEffectName:      "spacetime_lieu_haster_shot_effect.ServerEventDef",
+		ImpactEffectName:     "spacetime_bite.ServerEventDef",
+		MissEffectName:       "ineffective_common_small.ServerEventDef",
+		ProjectileSpeed:      25, ProjectileDistance: 50,
 		ProjectileOffset: game.Vec3{X: 0.5, Y: 2.2, Z: 0.7},
 	}
 }
@@ -430,7 +433,7 @@ func zelemHasterAttackProfile(
 func ZelemRangedShotProfile() ActionProfile {
 	return ActionProfile{
 		Family: ActionZelemRanged, AbilityName: "ZelemBasicRanged",
-		AnimationName: "zlm_minn_sp_1_attack1", HitDelay: 666667 * time.Microsecond,
+		AnimationName: "zlm_minn_sp_1_attack1_nowarp", HitDelay: 666667 * time.Microsecond,
 		ReleaseDelay: 1066667 * time.Microsecond, Cooldown: 5 * time.Second, Range: 12.5,
 		MovementSpeed: 5,
 		MinimumDamage: 2, MaximumDamage: 6, DamageCoefficient: 0.05,
@@ -462,7 +465,7 @@ func zelemBasicPackMeleeProfile(
 		MinimumDamage:          6, MaximumDamage: 9,
 		DamageCoefficient:         0.05,
 		DescriptorMask:            1 | 1<<1 | 1<<6,
-		DamageType:                2,
+		DamageType:                1,
 		DamageSource:              0,
 		ImpactEffectName:          "spacetime_bite.ServerEventDef",
 		IsDamageProfileKnown:      true,
@@ -492,7 +495,7 @@ func nocturnaSpecialLeechProfile(
 }
 
 func nocturnaBasicRangedSilenceProfile(
-	cooldown time.Duration, attackRange float32,
+	cooldown time.Duration, attackRange float32, projectileSpeed float32, isLeadingTarget bool,
 ) ActionProfile {
 	return ActionProfile{
 		Family: ActionProjectile, AbilityName: "NocturnaBasicRangedSilence",
@@ -511,8 +514,9 @@ func nocturnaBasicRangedSilenceProfile(
 		TrailEffectName:  "shadow_silence_bullet_basic_effect.ServerEventDef",
 		ImpactEffectName: "shadow_bolt_impact.ServerEventDef",
 		MissEffectName:   "ineffective_common_small.ServerEventDef",
-		ProjectileSpeed:  2, ProjectileDistance: 30,
-		IsDamageProfileKnown: true, IsFirstAggroDurationKnown: true,
+		ProjectileSpeed:  projectileSpeed, ProjectileDistance: 30,
+		IsProjectileLeadingTarget: isLeadingTarget,
+		IsDamageProfileKnown:      true, IsFirstAggroDurationKnown: true,
 	}
 }
 
@@ -526,7 +530,6 @@ func noctHopperJumpProfile(
 		EndAnimationName:       "nct_minn_su_04_attack_landing",
 		HitDelay:               533333 * time.Microsecond,
 		ReleaseDelay:           1900 * time.Millisecond,
-		Cooldown:               1125 * time.Millisecond,
 		Range:                  50,
 		MinimumRange:           6,
 		Radius:                 4,
@@ -603,7 +606,7 @@ func StealtherStealthProfile(nounName string) (ActionProfile, bool) {
 		NonCombatMovementSpeed:    nonCombatMovementSpeed,
 		MinimumDamage:             18,
 		MaximumDamage:             24,
-		DescriptorMask:            1 | 1<<1 | 1<<6,
+		DescriptorMask:            1 | 1<<6,
 		DamageType:                4,
 		DamageSource:              0,
 		Radius:                    radius,
@@ -700,7 +703,6 @@ func nomadBioSpecialTwoSwipeProfile(
 		DamageSource:              0,
 		MaximumTargetCount:        2,
 		ImpactEffectName:          "nomad_lieu_lf_2_swipe_hit.ServerEventDef",
-		PassiveEffectName:         "self_rez_aura_effect.ServerEventDef",
 		IsDamageProfileKnown:      true,
 		IsFirstAggroDurationKnown: true,
 	}
@@ -742,6 +744,7 @@ func NomadBioSpecialTwoJumpProfile(nounName string) (ActionProfile, bool) {
 		ForcedMovementSpeed:    35,
 		MinimumDamage:          12,
 		MaximumDamage:          18,
+		DamageCoefficient:      0.05,
 		DescriptorMask:         1 | 1<<1 | 1<<6,
 		DamageType:             2,
 		DamageSource:           0,
@@ -752,7 +755,7 @@ func NomadBioSpecialTwoJumpProfile(nounName string) (ActionProfile, bool) {
 }
 
 func citadelBasicShieldMeleeProfile(
-	cooldown time.Duration, shieldAmount float32, shieldRecharge time.Duration,
+	cooldown time.Duration, shieldRecharge time.Duration,
 ) ActionProfile {
 	return ActionProfile{
 		Family: ActionCone, AbilityName: "CitadelBasicShield_Melee",
@@ -766,13 +769,14 @@ func citadelBasicShieldMeleeProfile(
 		MovementSpeed:          4,
 		NonCombatMovementSpeed: 2.5,
 		MinimumDamage:          4, MaximumDamage: 7,
+		MaximumTargetCount:              1,
 		DescriptorMask:                  1 | 1<<1 | 1<<6,
 		DamageType:                      0,
 		DamageSource:                    0,
 		ImpactEffectName:                "ctd_minn_tc_3_hit.ServerEventDef",
 		PassiveCreateEffectName:         "cyber_shield_generate_shield.ServerEventDef",
 		PassiveEffectName:               "citadelBasicShield_Shield.ServerEventDef",
-		PassiveAbsorptionShield:         shieldAmount,
+		PassiveAbsorptionShield:         10,
 		PassiveAbsorptionShieldRecharge: shieldRecharge,
 		IsDamageProfileKnown:            true,
 		IsFirstAggroDurationKnown:       true,
@@ -859,7 +863,7 @@ func scaldronBossTwinLaserProfile(nounName string) (ActionProfile, bool) {
 		MovementSpeed:               5,
 		NonCombatMovementSpeed:      3,
 		MinimumDamage:               5,
-		MaximumDamage:               5,
+		MaximumDamage:               10,
 		DescriptorMask:              1160,
 		DamageType:                  0,
 		DamageSource:                1,
@@ -977,10 +981,13 @@ func citadelSpecificTwoMeleeTauntProfile(
 		NonCombatMovementSpeed:    5,
 		MinimumDamage:             minimumDamage,
 		MaximumDamage:             maximumDamage,
+		DamageCoefficient:         0.05,
 		DescriptorMask:            67,
 		DamageType:                0,
 		DamageSource:              0,
 		ModifierID:                0x5ad04855,
+		ModifierName:              "CitadelSpecificTwo_TauntModifier",
+		ModifierDuration:          time.Second,
 		ImpactEffectName:          "ctd_minn_tc_x2_tauntHit.ServerEventDef",
 		IsDamageProfileKnown:      true,
 		IsFirstAggroDurationKnown: true,
@@ -1036,9 +1043,10 @@ func zelemBossPushProfile(forcedMovementDistance float32) ActionProfile {
 		MovementSpeed:               5,
 		MinimumDamage:               36, MaximumDamage: 36,
 		MinimumDamagePercent:       0.5,
-		DescriptorMask:             1<<7 | 1<<13,
-		DamageType:                 0,
+		DescriptorMask:             1<<7 | 1<<3,
+		DamageType:                 1,
 		DamageSource:               1,
+		ModifierName:               "ZelemBoss_Knockback",
 		ForcedMovementSpeed:        25,
 		ForcedMovementDistance:     forcedMovementDistance,
 		ForcedMovementReactionName: "react_knockback",
@@ -1074,7 +1082,7 @@ func ZelemMarkSeekerProfile(nounName string) (ActionProfile, bool) {
 		MinimumDamage: 6, MaximumDamage: 10,
 		DamageCoefficient:   0.05,
 		DescriptorMask:      1<<7 | 1<<13,
-		DamageType:          0,
+		DamageType:          1,
 		DamageSource:        1,
 		ProjectileNoun:      "Ability_TallProjectile.Noun",
 		TrailEffectName:     "spacetime_boss_shot_effect.ServerEventDef",
@@ -1144,6 +1152,8 @@ func cryosPoisonMeleeProfile(
 		MovementSpeed:          movementSpeed,
 		NonCombatMovementSpeed: nonCombatMovementSpeed,
 		MinimumDamage:          3, MaximumDamage: 6,
+		DamageCoefficient:             0.05,
+		MaximumTargetCount:            1,
 		DescriptorMask:                1 | 1<<1 | 1<<6,
 		DamageType:                    2,
 		DamageSource:                  0,
@@ -1155,7 +1165,7 @@ func cryosPoisonMeleeProfile(
 		ModifierMinimumTickDamage:     3,
 		ModifierMaximumTickDamage:     6,
 		ModifierTickDamageCoefficient: 0.05,
-		ModifierDescriptorMask:        1 | 1<<1 | 1<<6,
+		ModifierDescriptorMask:        1<<2 | 1<<5,
 		ModifierDamageType:            2,
 		ModifierDamageSource:          1,
 		ModifierMaximumStack:          1,
@@ -1165,9 +1175,7 @@ func cryosPoisonMeleeProfile(
 	}
 }
 
-func cryosBasicFieryMeleeProfile(
-	cooldown time.Duration, modifierDuration time.Duration,
-) ActionProfile {
+func cryosBasicFieryMeleeProfile(cooldown time.Duration, maximumStack uint32) ActionProfile {
 	return ActionProfile{
 		Family: ActionMelee, AbilityName: "CryosBasicFieryMelee",
 		AnimationName: "cry_minn_el_x3_attack",
@@ -1177,20 +1185,21 @@ func cryosBasicFieryMeleeProfile(
 		Range:         1,
 		MovementSpeed: 5,
 		MinimumDamage: 2, MaximumDamage: 4,
+		DamageCoefficient:             0.05,
 		DescriptorMask:                1 | 1<<1 | 1<<6,
 		DamageType:                    3,
 		DamageSource:                  0,
 		ImpactEffectName:              "plasma_common_fire_hit_small_effect.ServerEventDef",
 		ModifierName:                  "CryosBasicFieryBurn",
-		ModifierDuration:              modifierDuration,
+		ModifierDuration:              3 * time.Second,
 		ModifierTickDuration:          time.Second,
-		ModifierMinimumTickDamage:     2,
+		ModifierMinimumTickDamage:     1,
 		ModifierMaximumTickDamage:     2,
 		ModifierTickDamageCoefficient: 0.05,
 		ModifierDescriptorMask:        1<<2 | 1<<5,
 		ModifierDamageType:            3,
 		ModifierDamageSource:          1,
-		ModifierMaximumStack:          6,
+		ModifierMaximumStack:          maximumStack,
 		TargetEffectName:              "status_burning.ServerEventDef",
 		IsModifierDamageProfileKnown:  true,
 		IsDamageProfileKnown:          true,
@@ -1255,6 +1264,21 @@ func cryosBasicLightningRangedProfile(
 		ImpactEffectName:          "plasma_common_electric_hit_large_effect.ServerEventDef",
 		IsDamageProfileKnown:      true,
 		IsFirstAggroDurationKnown: true,
+	}
+}
+
+func cryosBasicChainLightningProfile(rank int32) ActionProfile {
+	cooldowns := [...]time.Duration{2 * time.Second, 1750 * time.Millisecond, 1500 * time.Millisecond}
+	return ActionProfile{
+		Family: ActionMelee, AbilityName: "ChainLightning", AbilityRank: rank,
+		AnimationName: "cry_minn_el_arcMelee_attack1",
+		HitDelay:      270 * time.Millisecond, ReleaseDelay: 1100 * time.Millisecond,
+		Cooldown: cooldowns[rank-1], Range: 0.75, Radius: 1.25,
+		MovementSpeed: 7.5, NonCombatMovementSpeed: 6,
+		MinimumDamage: 3, MaximumDamage: 6,
+		DescriptorMask: 1 | 1<<6, DamageType: 3, DamageSource: 1,
+		ImpactEffectName:     "plasma_common_electric_hit_small_effect.ServerEventDef",
+		IsDamageProfileKnown: true,
 	}
 }
 
@@ -1328,7 +1352,7 @@ func nomadWithDroneProfile(
 		MovementSpeed: movementSpeed, NonCombatMovementSpeed: nonCombatMovementSpeed,
 		MinimumDamage: 5, MaximumDamage: 8, DamageCoefficient: 0.05,
 		DescriptorMask: 1 | 1<<1 | 1<<6,
-		DamageType:     4, DamageSource: 0,
+		DamageType:     0, DamageSource: 0,
 		IsDamageProfileKnown: true, IsFirstAggroDurationKnown: true,
 	}
 }
@@ -1463,10 +1487,11 @@ func cryosSpecialTwoSpreadShotProfile(
 }
 
 func verdanthBasicDiseasedPoisonCloudProfile(
-	attackRange float32, projectileSpeed float32, modifierChance uint32,
+	attackRange float32, projectileSpeed float32, modifierChance uint32, rank uint32,
 ) ActionProfile {
+	tickDamage := [...]float32{3, 4, 5}[rank-1]
 	return ActionProfile{
-		Family: ActionProjectile, AbilityName: "PoisonCloud",
+		Family: ActionProjectile, AbilityName: "PoisonCloud", AbilityRank: int32(rank),
 		AnimationName: "ver_minn_lf_diseased_attack1",
 		HitDelay:      170 * time.Millisecond,
 		ReleaseDelay:  1860 * time.Millisecond,
@@ -1478,13 +1503,13 @@ func verdanthBasicDiseasedPoisonCloudProfile(
 		DescriptorMask:                8328,
 		DamageType:                    2,
 		DamageSource:                  1,
-		ModifierName:                  "LifePlagueSpread",
+		ModifierName:                  "PrimaryPlague",
 		ModifierID:                    0x11067057,
-		ModifierDuration:              6 * time.Second,
+		ModifierDuration:              [...]time.Duration{9 * time.Second, 12 * time.Second, 15 * time.Second}[rank-1],
 		ModifierChance:                modifierChance,
-		ModifierTickDuration:          time.Second,
-		ModifierMinimumTickDamage:     3,
-		ModifierMaximumTickDamage:     3,
+		ModifierTickDuration:          2 * time.Second,
+		ModifierMinimumTickDamage:     tickDamage,
+		ModifierMaximumTickDamage:     tickDamage,
 		ModifierTickDamageCoefficient: 0.05,
 		ModifierDescriptorMask:        1<<2 | 1<<5,
 		ModifierDamageType:            2,
@@ -1532,6 +1557,9 @@ func nomadSpecialThreeProjectileProfile(nounName string) (ActionProfile, bool) {
 		NonCombatMovementSpeed: nonCombatMovementSpeed,
 		MinimumDamage:          6, MaximumDamage: 10,
 		DamageCoefficient:         0.05,
+		DescriptorMask:            1<<13 | 1<<7,
+		DamageType:                2,
+		DamageSource:              1,
 		ProjectileNoun:            "Ability_HealShot.Noun",
 		TrailEffectName:           "nomad_lieu_lf_3_projectile.ServerEventDef",
 		ImpactEffectName:          "nomad_lieu_lf_3_projectile_hit.ServerEventDef",
@@ -1540,6 +1568,7 @@ func nomadSpecialThreeProjectileProfile(nounName string) (ActionProfile, bool) {
 		ProjectileDistance:        50,
 		PassiveEffectName:         "creature_shield_effect.ServerEventDef",
 		PassiveEnergyDefense:      energyDefense,
+		IsDamageProfileKnown:      true,
 		IsFirstAggroDurationKnown: true,
 	}, true
 }
@@ -1619,7 +1648,6 @@ func cryosElementalSpecialThreeProfile(
 func citadelBasicGunnerShotProfile(
 	attackRange float32, isTrackingBetweenShots bool,
 	maximumLeadAngle float32, movementSpeed float32, nonCombatMovementSpeed float32,
-	energyDefense float32,
 ) ActionProfile {
 	return ActionProfile{
 		Family: ActionProjectile, AbilityName: "CitadelBasicGunner_Shot",
@@ -1644,7 +1672,6 @@ func citadelBasicGunnerShotProfile(
 		ProjectileShotCount:              5,
 		ProjectileOffset:                 game.Vec3{Z: 1.2},
 		ProjectileMaximumLeadAngle:       maximumLeadAngle,
-		PassiveEnergyDefense:             energyDefense,
 		IsProjectileTrackingBetweenShots: isTrackingBetweenShots,
 		IsDamageProfileKnown:             true,
 		IsFirstAggroDurationKnown:        true,
@@ -1684,8 +1711,17 @@ func citadelBasicRangedBoltProfile(
 }
 
 func citadelSpecialTwoHomingStunProfile(
-	cooldown time.Duration, movementSpeed float32, nonCombatMovementSpeed float32,
+	rank int, cooldown time.Duration, movementSpeed float32, nonCombatMovementSpeed float32,
 ) ActionProfile {
+	modifierName := "CitadelSpecialTwo_StunModifier"
+	duration := 3 * time.Second
+	slow := float32(0)
+	if rank == 1 {
+		modifierName = "CitadelSpecialTwo_Snare"
+		slow = -0.7
+	} else if rank == 2 {
+		duration = 1500 * time.Millisecond
+	}
 	return ActionProfile{
 		Family: ActionProjectile, AbilityName: "CitadelSpecialTwo_HomingStun",
 		AnimationName:             "ctd_lieu_tc_02_attack3",
@@ -1707,12 +1743,13 @@ func citadelSpecialTwoHomingStunProfile(
 		TrailEffectName:           "ctd_lieu_tc_2_stunMissile.ServerEventDef",
 		ImpactEffectName:          "ctd_lieu_tc_2_stunMissile_hit.ServerEventDef",
 		MissEffectName:            "ineffective_common_small.ServerEventDef",
-		ProjectileSpeed:           16,
+		ProjectileSpeed:           [...]float32{12, 16, 20}[rank-1],
 		ProjectileDistance:        50,
 		ProjectileOffset:          game.Vec3{X: -1.5, Z: 2.1},
 		HomingDelay:               time.Millisecond,
-		ModifierName:              "StalkerShock",
-		ModifierDuration:          3 * time.Second,
+		ModifierName:              modifierName,
+		ModifierDuration:          duration,
+		MovementSpeedBuff:         slow,
 		ModifierChance:            100,
 		IsDamageProfileKnown:      true,
 		IsFirstAggroDurationKnown: true,
@@ -1735,12 +1772,9 @@ func citadelSpecificOneDischargeProfile(
 		NonCombatMovementSpeed: nonCombatMovementSpeed,
 		MinimumDamage:          minimumDamage,
 		MaximumDamage:          maximumDamage,
-		DamageCoefficient:      0.05,
-		DescriptorMask:         1 << 7,
 		DamageType:             0,
 		DamageSource:           1,
-		TrailEffectName:        "citadel_zap_discharge_4.ServerEventDef",
-		ImpactEffectName:       "citadel_zap_hit_4.ServerEventDef",
+		ImpactEffectName:       "citadel_zap_hit_1.ServerEventDef",
 		IsDamageProfileKnown:   true,
 	}
 }
@@ -1748,19 +1782,15 @@ func citadelSpecificOneDischargeProfile(
 func CitadelSpecificOneChargeFriendProfile(
 	nounName string,
 ) (ActionProfile, bool) {
-	cooldown := time.Duration(0)
 	attackRange := float32(0)
 	movementSpeed := float32(0)
 	nonCombatMovementSpeed := float32(0)
 	switch strings.ToLower(nounName) {
 	case "citadelspecificone.noun":
-		cooldown = 3 * time.Second
 		attackRange, movementSpeed, nonCombatMovementSpeed = 8, 6, 4.5
 	case "citadelspecificone_2.noun":
-		cooldown = 2500 * time.Millisecond
 		attackRange, movementSpeed, nonCombatMovementSpeed = 10, 9, 6
 	case "citadelspecificone_3.noun":
-		cooldown = 2 * time.Second
 		attackRange, movementSpeed, nonCombatMovementSpeed = 12, 12, 7.5
 	default:
 		return ActionProfile{}, false
@@ -1768,9 +1798,9 @@ func CitadelSpecificOneChargeFriendProfile(
 	return ActionProfile{
 		Family: ActionMelee, AbilityName: "CitadelChargeFriend",
 		AnimationName: "ctd_minn_tc_x1_attack1", HitDelay: 533333361 * time.Nanosecond,
-		ReleaseDelay: 1100 * time.Millisecond, Cooldown: cooldown, Range: attackRange,
+		ReleaseDelay: 1100 * time.Millisecond, Range: attackRange,
 		MovementSpeed: movementSpeed, NonCombatMovementSpeed: nonCombatMovementSpeed,
-		TrailEffectName: "citadel_zap_charge_friend_1.ServerEventDef",
+		ImpactEffectName: "citadel_zap_receive_charge.ServerEventDef",
 	}, true
 }
 
@@ -1802,6 +1832,7 @@ func CitadelSpecialTwoMeleeProfile(nounName string) (ActionProfile, bool) {
 		NonCombatMovementSpeed: nonCombatMovementSpeed,
 		MinimumDamage:          8,
 		MaximumDamage:          16,
+		DamageCoefficient:      0.05,
 		DescriptorMask:         1 | 1<<1 | 1<<6,
 		DamageType:             0,
 		DamageSource:           0,
@@ -1898,7 +1929,8 @@ func CitadelSpecialFourPistonPunchProfile(nounName string) (ActionProfile, bool)
 		Cooldown: time.Second, Range: 2.5, Radius: 3.5,
 		MovementSpeed: movementSpeed, NonCombatMovementSpeed: nonCombatMovementSpeed,
 		MinimumDamage: 10, MaximumDamage: 15,
-		DescriptorMask: 1 | 1<<1 | 1<<6, DamageType: 0, DamageSource: 0,
+		DamageCoefficient: 0.05,
+		DescriptorMask:    1 | 1<<1 | 1<<6, DamageType: 0, DamageSource: 0,
 		ImpactEffectName:          "ctd_lieu_tc_03_punch.ServerEventDef",
 		IsDamageProfileKnown:      true,
 		IsFirstAggroDurationKnown: true,
@@ -1957,8 +1989,9 @@ func NomadRuptionHurlMagmaProfile(nounName string) (ActionProfile, bool) {
 		ModifierName: "RuptionBurn", ModifierDuration: burnDuration,
 		ModifierTickDuration:      500 * time.Millisecond,
 		ModifierMinimumTickDamage: 1, ModifierMaximumTickDamage: 3,
-		ModifierDescriptorMask: 1<<2 | 1<<5 | 1<<7,
-		ModifierDamageType:     3, ModifierDamageSource: 1,
+		ModifierTickDamageCoefficient: 0.05,
+		ModifierDescriptorMask:        1<<2 | 1<<5 | 1<<7,
+		ModifierDamageType:            3, ModifierDamageSource: 1,
 		ModifierMaximumStack:     1,
 		ProjectileNoun:           "Ability_Toss.Noun",
 		TrailEffectName:          "nomad_lieu_el_4_magma_projectile_effect.ServerEventDef",
@@ -2226,7 +2259,7 @@ func ZelemBasicHybridMeleeProfile(nounName string) (ActionProfile, bool) {
 		MovementSpeed: 5,
 		MinimumDamage: 2, MaximumDamage: 6,
 		DamageCoefficient:         0.05,
-		DescriptorMask:            1 | 1<<1 | 1<<7,
+		DescriptorMask:            1 | 1<<1 | 1<<6,
 		DamageType:                1,
 		DamageSource:              0,
 		ImpactEffectName:          "spacetime_bite.ServerEventDef",
@@ -2257,7 +2290,7 @@ func zelemBasicHybridProjectileProfile(
 		MissEffectName:            "ineffective_common_small.ServerEventDef",
 		ProjectileSpeed:           projectileSpeed,
 		ProjectileDistance:        50,
-		ProjectileOffset:          game.Vec3{X: 0.25, Z: 0.2},
+		ProjectileOffset:          game.Vec3{X: 0.25, Y: 1.5, Z: 0.2},
 		IsDamageProfileKnown:      true,
 		IsFirstAggroDurationKnown: true,
 	}
@@ -2280,6 +2313,7 @@ func verdanthBasicRootmobMeleeProfile(
 		DamageType:                2,
 		DamageSource:              0,
 		ImpactEffectName:          "ver_minn_lf_x2_rootAttack_hit.ServerEventDef",
+		DamageCoefficient:         0.05,
 		ModifierName:              "VerdanthBasicRootmobModifier",
 		ModifierDuration:          time.Second,
 		ModifierChance:            modifierChance,
@@ -2290,19 +2324,21 @@ func verdanthBasicRootmobMeleeProfile(
 
 func noctBasicMeleeDogProfile(cooldown time.Duration) ActionProfile {
 	return ActionProfile{
-		Family: ActionMelee, AbilityName: "ZelemBasicMeleeAttack",
-		AnimationName:          "zlm_minn_sp_3_attack",
-		HitDelay:               260 * time.Millisecond,
-		ReleaseDelay:           600 * time.Millisecond,
+		Family: ActionMelee, AbilityName: "NoctBasicMeleeDogAttack",
+		AnimationName:          "nct_minn_su_02_attack",
+		HitDelay:               303030312 * time.Nanosecond,
+		ReleaseDelay:           800 * time.Millisecond,
 		Cooldown:               cooldown,
-		Range:                  0.75,
+		Range:                  1,
+		Radius:                 1.5,
 		MovementSpeed:          8,
 		NonCombatMovementSpeed: 6.5,
 		MinimumDamage:          4, MaximumDamage: 7,
+		DamageCoefficient:         0.05,
 		DescriptorMask:            1 | 1<<1 | 1<<6,
-		DamageType:                3,
+		DamageType:                4,
 		DamageSource:              0,
-		ImpactEffectName:          "spacetime_bite.ServerEventDef",
+		ImpactEffectName:          "necro_common_hit_small.ServerEventDef",
 		IsDamageProfileKnown:      true,
 		IsFirstAggroDurationKnown: true,
 	}
@@ -2327,10 +2363,11 @@ func verdanthBasicMeleeProfile() ActionProfile {
 		DescriptorMask:            1 | 1<<1 | 1<<6,
 		DamageType:                1,
 		DamageSource:              0,
-		ModifierName:              "SlowingMeleeModifier",
+		ModifierName:              "VerdanthMeleeSlow",
 		ModifierID:                0x83cd6cbc,
-		ModifierDuration:          2 * time.Second,
-		MovementSpeedBuff:         -0.5,
+		ModifierDuration:          3 * time.Second,
+		ModifierMaximumStack:      5,
+		MovementSpeedBuff:         -0.05,
 		IsDamageProfileKnown:      true,
 		IsFirstAggroDurationKnown: true,
 	}
@@ -2342,6 +2379,7 @@ func verdanthBasicRangedProfile(
 	return ActionProfile{
 		Family:                    ActionProjectile,
 		AbilityName:               "HomingSwarm",
+		IsFacingSuppressed:        true, // Installed VerdanthBasicRanged AI does not face the target.
 		AnimationName:             "minion_lf_homing_shoot",
 		FirstAggroAnimationName:   "minion_lf_homing_aggro",
 		FirstAggroEffectName:      "bee_turret_active_effect.ServerEventDef",
@@ -2441,22 +2479,23 @@ func stagnantNovaAboveProfile(cooldown time.Duration) ActionProfile {
 		MovementSpeed:          6,
 		NonCombatMovementSpeed: 4.5,
 		MinimumDamage:          2, MaximumDamage: 4,
-		ModifierName:                 "Poison",
-		ModifierDuration:             8 * time.Second,
-		ModifierChance:               100,
-		ModifierTickDuration:         4 * time.Second,
-		ModifierMinimumTickDamage:    2,
-		ModifierMaximumTickDamage:    4,
-		ModifierDamageType:           3,
-		ModifierDamageSource:         1,
-		ModifierDescriptorMask:       1<<3 | 1<<7,
-		ModifierMaximumStack:         1,
-		IsModifierDamageProfileKnown: true,
-		DescriptorMask:               1<<3 | 1<<7,
-		DamageType:                   3,
-		DamageSource:                 1,
-		IsDamageProfileKnown:         true,
-		IsFirstAggroDurationKnown:    true,
+		ModifierName:                  "PoisonNovaModifier",
+		ModifierDuration:              10 * time.Second,
+		ModifierChance:                100,
+		ModifierTickDuration:          2 * time.Second,
+		ModifierMinimumTickDamage:     4,
+		ModifierMaximumTickDamage:     4,
+		ModifierTickDamageCoefficient: 0.05,
+		ModifierDamageType:            2,
+		ModifierDamageSource:          1,
+		ModifierDescriptorMask:        1<<2 | 1<<5,
+		ModifierMaximumStack:          1,
+		IsModifierDamageProfileKnown:  true,
+		DescriptorMask:                1<<3 | 1<<7,
+		DamageType:                    3,
+		DamageSource:                  1,
+		IsDamageProfileKnown:          true,
+		IsFirstAggroDurationKnown:     true,
 	}
 }
 
@@ -2473,6 +2512,7 @@ func verdanthSpecialTwoEntangleProfile(
 		Range:         attackRange,
 		MovementSpeed: movementSpeed, NonCombatMovementSpeed: nonCombatMovementSpeed,
 		MinimumDamage: 6, MaximumDamage: 12,
+		DescriptorMask:            1 << 7,
 		DamageType:                2,
 		DamageSource:              0,
 		ModifierName:              "EntangleModifier",
@@ -2496,7 +2536,7 @@ func VerdanthSpecialTwoDirectHealProfile(nounName string) (ActionProfile, bool) 
 	}
 	return ActionProfile{
 		AbilityName: "DirectHeal", AnimationName: "healer_heal",
-		HitDelay: 500 * time.Millisecond, ReleaseDelay: time.Second,
+		HitDelay: 500 * time.Millisecond, ReleaseDelay: 1500 * time.Millisecond,
 		Cooldown: 10 * time.Second, Range: 20,
 		MinimumHealing: healing, MaximumHealing: healing,
 		TargetEffectName:          "life_heal_aura.ServerEventDef",
@@ -2603,9 +2643,9 @@ func zelemBasicPackflyAttackProfile(cooldown time.Duration) ActionProfile {
 		MovementSpeed:          4,
 		NonCombatMovementSpeed: 2.5,
 		MinimumDamage:          3, MaximumDamage: 6,
-		DamageCoefficient:         0,
+		DamageCoefficient:         0.05,
 		DescriptorMask:            1 | 1<<1 | 1<<6,
-		DamageType:                2,
+		DamageType:                1,
 		DamageSource:              0,
 		Radius:                    2.25,
 		ImpactEffectName:          "spacetime_bite.ServerEventDef",
@@ -2629,6 +2669,7 @@ func zelemBasicRepairArcWeldingProfile(
 		NonCombatMovementSpeed:    nonCombatMovementSpeed,
 		MinimumDamage:             4,
 		MaximumDamage:             7,
+		DamageCoefficient:         0.05,
 		DescriptorMask:            1 | 1<<1 | 1<<6,
 		DamageType:                0,
 		DamageSource:              0,
@@ -2665,7 +2706,7 @@ func NoctMinionDrainerMeleeProfile(nounName string) (ActionProfile, bool) {
 		MovementSpeed:          movementSpeed,
 		NonCombatMovementSpeed: nonCombatMovementSpeed,
 		MinimumDamage:          3, MaximumDamage: 6,
-		DamageCoefficient:         0,
+		DamageCoefficient:         0.05,
 		DescriptorMask:            1 | 1<<1 | 1<<6,
 		DamageType:                4,
 		DamageSource:              0,
@@ -2730,10 +2771,11 @@ func verdanthBasicOozeMeleeProfile(cooldown time.Duration) ActionProfile {
 		MinimumDamage:             2,
 		MaximumDamage:             6,
 		DescriptorMask:            1 | 1<<1 | 1<<6,
-		DamageType:                3,
+		DamageType:                2,
 		DamageSource:              0,
 		Radius:                    1.5,
 		ImpactEffectName:          "ver_minn_lf_x4_oozeKiss_hit.ServerEventDef",
+		DamageCoefficient:         0.05,
 		PassiveEffectName:         "ver_minn_lf_x4_centerDrips.ServerEventDef",
 		IsDamageProfileKnown:      true,
 		IsFirstAggroDurationKnown: true,
@@ -2810,6 +2852,7 @@ func zelemBasicFlyingMeleeProfile(
 		NonCombatMovementSpeed:    nonCombatMovementSpeed,
 		MinimumDamage:             3,
 		MaximumDamage:             6,
+		DamageCoefficient:         0.05,
 		DescriptorMask:            67,
 		DamageType:                1,
 		DamageSource:              0,
@@ -2829,6 +2872,7 @@ func zelemBasicRangedHomingProfile(
 		Cooldown: 4 * time.Second, Range: 15, MovementSpeed: movementSpeed,
 		NonCombatMovementSpeed: nonCombatMovementSpeed,
 		MinimumDamage:          4, MaximumDamage: 8, DamageCoefficient: 0.05,
+		DescriptorMask: 1<<7 | 1<<13, DamageType: 1, DamageSource: 1, IsDamageProfileKnown: true,
 		ProjectileNoun:   "Ability_Fireball.Noun",
 		TrailEffectName:  "spacetime_erratic_shot_effect.ServerEventDef",
 		ImpactEffectName: "spacetime_bite.ServerEventDef",
@@ -2863,6 +2907,7 @@ func zelemChargeupStandardProfile() ActionProfile {
 		MovementSpeed:          7,
 		NonCombatMovementSpeed: 6,
 		MinimumDamage:          3, MaximumDamage: 6,
+		DamageCoefficient:         0.05,
 		DescriptorMask:            67,
 		DamageType:                1,
 		DamageSource:              0,
@@ -2883,6 +2928,7 @@ func ZelemChargeupDischargeProfile() ActionProfile {
 		MovementSpeed:          7,
 		NonCombatMovementSpeed: 6,
 		MinimumDamage:          8, MaximumDamage: 16,
+		DamageCoefficient:          0.05,
 		DescriptorMask:             65,
 		DamageType:                 1,
 		DamageSource:               0,
@@ -2927,7 +2973,7 @@ func rezzerResurrectionProfile(
 	return ActionProfile{
 		Family: ActionResurrect, AbilityName: "Resurrect",
 		AnimationName: "cast_entangle",
-		HitDelay:      2 * time.Second, ReleaseDelay: 2 * time.Second,
+		HitDelay:      3 * time.Second, ReleaseDelay: 3 * time.Second,
 		Cooldown: 15 * time.Second, Range: 16,
 		MovementSpeed: movementSpeed, NonCombatMovementSpeed: nonCombatMovementSpeed,
 		HealFraction:              0.4,
@@ -3026,8 +3072,7 @@ func verdanthBasicSkeetDartingProfile(
 		MovementSpeed:          movementSpeed,
 		NonCombatMovementSpeed: nonCombatMovementSpeed,
 		MinimumDamage:          4, MaximumDamage: 8,
-		DamageCoefficient:          0.05,
-		DescriptorMask:             1 | 1<<1 | 1<<7,
+		DescriptorMask:             1 | 1<<1 | 1<<6,
 		DamageType:                 2,
 		DamageSource:               0,
 		ForcedMovementSpeed:        6,
@@ -3080,8 +3125,8 @@ func VerdanthSpecialThreeFastSwipeProfile(
 		MinimumDamage:          1,
 		MaximumDamage:          4,
 		DamageCoefficient:      0,
-		DescriptorMask:         1 | 1<<7,
-		DamageType:             4,
+		DescriptorMask:         1 | 1<<6,
+		DamageType:             1,
 		DamageSource:           0,
 		ImpactEffectName:       "puller_melee_fast_hit.ServerEventDef",
 		IsDamageProfileKnown:   true,
@@ -3149,8 +3194,7 @@ func cryosBasicChargeProfile(
 		MovementSpeed:          movementSpeed,
 		NonCombatMovementSpeed: nonCombatMovementSpeed,
 		MinimumDamage:          4, MaximumDamage: 8,
-		DamageCoefficient:          0.05,
-		DescriptorMask:             1 | 1<<7,
+		DescriptorMask:             1 | 1<<6,
 		DamageType:                 3,
 		DamageSource:               0,
 		ForcedMovementSpeed:        5,
@@ -3187,6 +3231,7 @@ func noctGhostChargeProfile(
 		EndAnimationDelay:          1033332944 * time.Nanosecond,
 		ImpactEffectName:           "shadow_pass_thru_damage_effect.ServerEventDef",
 		PassiveEffectName:          "shadow_ghostform_shader_effect.ServerEventDef",
+		StealthType:                game.StealthType(2),
 		IsDamageProfileKnown:       true,
 	}
 }
@@ -3218,7 +3263,7 @@ func CryosBasicChargeHeadbuttProfile(
 		NonCombatMovementSpeed: nonCombatMovementSpeed,
 		MinimumDamage:          3, MaximumDamage: 6,
 		DamageCoefficient:    0.05,
-		DescriptorMask:       1 | 1<<1 | 1<<7,
+		DescriptorMask:       1 | 1<<1 | 1<<6,
 		DamageType:           3,
 		DamageSource:         0,
 		ImpactEffectName:     "charge_impact_small_effect.ServerEventDef",
@@ -3227,8 +3272,7 @@ func CryosBasicChargeHeadbuttProfile(
 }
 
 func ShouldCryosBasicChargeHeadbutt(distance float32) bool {
-	return distance >= 0 && distance <= 10 &&
-		!math.IsNaN(float64(distance)) && !math.IsInf(float64(distance), 0)
+	return distance >= 0 && distance < 10
 }
 
 func verdanthBasicPickyChargeProfile(cooldown time.Duration) ActionProfile {
@@ -3262,7 +3306,7 @@ func VerdanthBasicPickyChargingAttackProfile() ActionProfile {
 		NonCombatMovementSpeed: 3,
 		MinimumDamage:          10, MaximumDamage: 18,
 		DamageCoefficient:    0.05,
-		DescriptorMask:       1 | 1<<7,
+		DescriptorMask:       1 | 1<<6,
 		DamageType:           2,
 		DamageSource:         0,
 		ImpactEffectName:     "charge_impact_small_effect.ServerEventDef",
@@ -3283,7 +3327,7 @@ func VerdanthBasicPickyMeleeProfile() ActionProfile {
 		NonCombatMovementSpeed: 3,
 		MinimumDamage:          4, MaximumDamage: 6,
 		DamageCoefficient:    0,
-		DescriptorMask:       1 | 1<<1 | 1<<7,
+		DescriptorMask:       1 | 1<<6,
 		DamageType:           2,
 		DamageSource:         0,
 		ImpactEffectName:     "life_common_melee_hit.ServerEventDef",
@@ -3292,7 +3336,7 @@ func VerdanthBasicPickyMeleeProfile() ActionProfile {
 }
 
 func ShouldVerdanthBasicPickyCharge(distance float32) bool {
-	return distance > 10 &&
+	return distance >= 10 &&
 		!math.IsNaN(float64(distance)) && !math.IsInf(float64(distance), 0)
 }
 
@@ -3385,29 +3429,21 @@ func nocturnaSpecialDriftChargeProfile(
 	}
 }
 
-func NocturnaSpecialDriftAuraProfile(nounName string) (ActionProfile, bool) {
-	damage := float32(0)
-	switch strings.ToLower(nounName) {
-	case "nocturnaspecialdrift.noun", "nocturnaspecialdrift_captain.noun":
-		damage = 1
-	case "nocturnaspecialdrift_2.noun", "nocturnaspecialdrift_captain_2.noun":
-		damage = 2
-	case "nocturnaspecialdrift_3.noun", "nocturnaspecialdrift_captain_3.noun":
-		damage = 3
-	default:
-		return ActionProfile{}, false
+func HasDrifterAura(plan SpawnPlan) bool {
+	if graph := plan.NPCProfile.AIGraph; graph != nil && graph.IsResolved {
+		return graph.PassiveAbility != nil && *graph.PassiveAbility == "NocturnaSpecialDriftPassive"
 	}
+	return nounSpecies(plan.NounName) == "nocturnaspecialdrift"
+}
+
+func NocturnaSpecialDriftAuraProfile(plan SpawnPlan) ActionProfile {
 	return ActionProfile{
-		Family: ActionCone, AbilityName: "NocturnaSpecialDriftAura",
-		Radius: 8, Angle: 360,
-		MinimumDamage: damage, MaximumDamage: damage,
-		DescriptorMask:       1<<3 | 1<<7 | 1<<13,
-		DamageType:           4,
-		DamageSource:         1,
-		LifeSteal:            1,
-		ImpactEffectName:     "shadow_random01_impact_sparks_effect_grasper.ServerEventDef",
-		IsDamageProfileKnown: true,
-	}, true
+		AbilityName:   "NocturnaSpecialDrift_HealthLeechModifier",
+		Radius:        [...]float32{8, 10, 12}[EffectivePassiveRank(plan)-1],
+		MinimumDamage: 2, MaximumDamage: 2, DamageType: 4, DamageSource: 1,
+		TickDuration: 5 * time.Second, LifeSteal: 0.5,
+		IsDamageProfileKnown: true, IsRetainedVolumeDamage: true,
+	}
 }
 
 func NomadSpecialOneChargingAttackProfile() ActionProfile {
@@ -3488,6 +3524,7 @@ func CryosSpecialThreeRezMeleeProfile(nounName string) (ActionProfile, bool) {
 		Range:         1.5,
 		MovementSpeed: movementSpeed, NonCombatMovementSpeed: nonCombatMovementSpeed,
 		MinimumDamage: 8, MaximumDamage: 12,
+		DamageCoefficient:         0.05,
 		DescriptorMask:            1 | 1<<1 | 1<<6,
 		DamageType:                2,
 		DamageSource:              0,
@@ -3534,6 +3571,8 @@ func ZelemSpecialTwoPushProfile() ActionProfile {
 		NonCombatMovementSpeed: 3,
 		Radius:                 7,
 		MinimumDamage:          10, MaximumDamage: 16,
+		DescriptorMask: 1<<3 | 1<<7, DamageType: 1, DamageSource: 1, IsDamageProfileKnown: true,
+		ModifierName:        "ZelemSpecialTwo_Knockback",
 		ForcedMovementSpeed: 12, ForcedMovementDistance: 6,
 		ForcedMovementReactionName: "react_knockback",
 	}
@@ -3546,9 +3585,11 @@ func ZelemSpecialTwoPullProfile() ActionProfile {
 		HitDelay:      330 * time.Millisecond, ReleaseDelay: 1730 * time.Millisecond,
 		Cooldown: 12 * time.Second, Range: 10, MovementSpeed: 4.5,
 		NonCombatMovementSpeed: 3,
+		ModifierName:           "ZelemSpecialTwo_Tractor",
 		ForcedMovementSpeed:    25, ForcedMovementStopDistance: 1,
-		ForcedMovementEffectName: "spacetime_lieu_pull_affectedEnemy_effect.ServerEventDef",
-		IsPull:                   true,
+		ForcedMovementReactionName: "react_pulled",
+		ForcedMovementEffectName:   "spacetime_lieu_pull_affectedEnemy_effect.ServerEventDef",
+		IsPull:                     true,
 	}
 }
 
@@ -3860,19 +3901,19 @@ func ActionProfileForNoun(nounName string) (ActionProfile, bool) {
 			2*time.Second, 18, 12,
 		), true
 	case "citadelspecialthree.noun":
-		return citadelSpecialThreeLaserZoneProfile(6*time.Second, 250, 3), true
+		return citadelSpecialThreeLaserZoneProfile(6*time.Second, 3), true
 	case "citadelspecialthree_captain.noun":
 		return mgpLaserZoneProfile(), true
 	case "citadelspecialthree_2.noun", "citadelspecialthree_captain_2.noun":
-		return citadelSpecialThreeLaserZoneProfile(4*time.Second, 500, 4), true
+		return citadelSpecialThreeLaserZoneProfile(4*time.Second, 4), true
 	case "citadelspecialthree_3.noun", "citadelspecialthree_captain_3.noun":
-		return citadelSpecialThreeLaserZoneProfile(2*time.Second, 750, 5), true
+		return citadelSpecialThreeLaserZoneProfile(2*time.Second, 5), true
 	case "citadelspecialtwo.noun", "citadelspecialtwo_captain.noun":
-		return citadelSpecialTwoHomingStunProfile(12*time.Second, 5, 3.5), true
+		return citadelSpecialTwoHomingStunProfile(1, 12*time.Second, 5, 3.5), true
 	case "citadelspecialtwo_2.noun", "citadelspecialtwo_captain_2.noun":
-		return citadelSpecialTwoHomingStunProfile(10*time.Second, 7.5, 5), true
+		return citadelSpecialTwoHomingStunProfile(2, 10*time.Second, 7.5, 5), true
 	case "citadelspecialtwo_3.noun", "citadelspecialtwo_captain_3.noun":
-		return citadelSpecialTwoHomingStunProfile(8*time.Second, 10, 5), true
+		return citadelSpecialTwoHomingStunProfile(3, 8*time.Second, 10, 5), true
 	case "citadelspecificone.noun":
 		return citadelSpecificOneDischargeProfile(
 			3*time.Second, 12, 3, 5, 6, 4.5,
@@ -3951,11 +3992,11 @@ func ActionProfileForNoun(nounName string) (ActionProfile, bool) {
 	case "cryosbasicpoison_3.noun", "cryosbasicpoison_captain_3.noun":
 		return cryosPoisonMeleeProfile(50, 20*time.Second, 12, 7.5), true
 	case "cryosbasicfiery.noun":
-		return cryosBasicFieryMeleeProfile(2500*time.Millisecond, 3*time.Second), true
+		return cryosBasicFieryMeleeProfile(2500*time.Millisecond, 3), true
 	case "cryosbasicfiery_2.noun":
-		return cryosBasicFieryMeleeProfile(2*time.Second, 6*time.Second), true
+		return cryosBasicFieryMeleeProfile(2*time.Second, 6), true
 	case "cryosbasicfiery_3.noun":
-		return cryosBasicFieryMeleeProfile(1500*time.Millisecond, 9*time.Second), true
+		return cryosBasicFieryMeleeProfile(1500*time.Millisecond, 9), true
 	case "cryosbasicranged.noun":
 		return cryosBasicRangedProfile(3*time.Second, 14, 10, 10, 4.5, 3), true
 	case "cryosbasicranged_2.noun":
@@ -3981,11 +4022,11 @@ func ActionProfileForNoun(nounName string) (ActionProfile, bool) {
 			3*time.Second, 12, 16, 14, 10.5, 6.5, true,
 		), true
 	case "cryosbasicmelee.noun":
-		return cryosBasicLightningMeleeProfile(1500*time.Millisecond, 7.5, 6, false), true
+		return cryosBasicChainLightningProfile(1), true
 	case "cryosbasicmelee_2.noun":
-		return cryosBasicLightningMeleeProfile(1250*time.Millisecond, 7.5, 6, false), true
+		return cryosBasicChainLightningProfile(2), true
 	case "cryosbasicmelee_3.noun":
-		return cryosBasicLightningMeleeProfile(time.Second, 7.5, 6, false), true
+		return cryosBasicChainLightningProfile(3), true
 	case "cryosbasiclightningmelee.noun":
 		return cryosBasicLightningMeleeProfile(1500*time.Millisecond, 7, 5.5, true), true
 	case "cryosbasiclightningmelee_2.noun":
@@ -4014,11 +4055,11 @@ func ActionProfileForNoun(nounName string) (ActionProfile, bool) {
 			[]float32{40, 20, 5, 0, -5, -20, -40}, 10*time.Second, 10, 5.5,
 		), true
 	case "verdanthbasicdiseased.noun":
-		return verdanthBasicDiseasedPoisonCloudProfile(8, 6, 20), true
+		return verdanthBasicDiseasedPoisonCloudProfile(8, 6, 20, 1), true
 	case "verdanthbasicdiseased_2.noun":
-		return verdanthBasicDiseasedPoisonCloudProfile(12, 8, 50), true
+		return verdanthBasicDiseasedPoisonCloudProfile(12, 8, 50, 2), true
 	case "verdanthbasicdiseased_3.noun":
-		return verdanthBasicDiseasedPoisonCloudProfile(16, 10, 100), true
+		return verdanthBasicDiseasedPoisonCloudProfile(16, 10, 100, 3), true
 	case "cryoselementalspecialthree.noun", "cryoselementalspecialthree_captain.noun":
 		return cryosElementalSpecialThreeProfile(4*time.Second, 12, 40, 5.5, 4), true
 	case "cryoselementalspecialthree_2.noun", "cryoselementalspecialthree_captain_2.noun":
@@ -4032,11 +4073,11 @@ func ActionProfileForNoun(nounName string) (ActionProfile, bool) {
 	case "zelemspecialthree_3.noun", "zelemspecialthree_captain_3.noun":
 		return zelemSpecialThreeProjectileProfile(3*time.Second, 18, 55, 10.5, 5), true
 	case "citadelbasicshield.noun", "citadelbasicshield_captain.noun":
-		return citadelBasicShieldMeleeProfile(3*time.Second, 10, 12*time.Second), true
+		return citadelBasicShieldMeleeProfile(3*time.Second, 8*time.Second), true
 	case "citadelbasicshield_2.noun", "citadelbasicshield_captain_2.noun":
-		return citadelBasicShieldMeleeProfile(2500*time.Millisecond, 20, 10*time.Second), true
+		return citadelBasicShieldMeleeProfile(2500*time.Millisecond, 6*time.Second), true
 	case "citadelbasicshield_3.noun", "citadelbasicshield_captain_3.noun":
-		return citadelBasicShieldMeleeProfile(2*time.Second, 30, 8*time.Second), true
+		return citadelBasicShieldMeleeProfile(2*time.Second, 4*time.Second), true
 	case "nocturnaspecialmunch.noun", "nocturnaspecialmunch_captain.noun":
 		return nocturnaSpecialMunchMeleeProfile(2800*time.Millisecond, 6, 4.5), true
 	case "nocturnaspecialmunch_2.noun", "nocturnaspecialmunch_captain_2.noun":
@@ -4068,11 +4109,11 @@ func ActionProfileForNoun(nounName string) (ActionProfile, bool) {
 	case "sloth_3.noun":
 		return slothTailZapProfile(6.5, 4), true
 	case "nocturnabasicrangedsilence.noun":
-		return nocturnaBasicRangedSilenceProfile(6*time.Second, 12.5), true
+		return nocturnaBasicRangedSilenceProfile(6*time.Second, 12.5, 2, false), true
 	case "nocturnabasicrangedsilence_2.noun":
-		return nocturnaBasicRangedSilenceProfile(5*time.Second, 15), true
+		return nocturnaBasicRangedSilenceProfile(5*time.Second, 15, 4, true), true
 	case "nocturnabasicrangedsilence_3.noun":
-		return nocturnaBasicRangedSilenceProfile(4*time.Second, 17.5), true
+		return nocturnaBasicRangedSilenceProfile(4*time.Second, 17.5, 8, true), true
 	case "citadelbasicmelee.noun":
 		return citadelFireBreathProfile(3 * time.Second), true
 	case "citadelbasicmelee_2.noun":
@@ -4080,11 +4121,11 @@ func ActionProfileForNoun(nounName string) (ActionProfile, bool) {
 	case "citadelbasicmelee_3.noun":
 		return citadelFireBreathProfile(2 * time.Second), true
 	case "citadelbasicgunner.noun":
-		return citadelBasicGunnerShotProfile(8, false, 0, 5, 3.5, 250), true
+		return citadelBasicGunnerShotProfile(8, false, 0, 5, 3.5), true
 	case "citadelbasicgunner_2.noun":
-		return citadelBasicGunnerShotProfile(10, true, 0, 7.5, 4.5, 500), true
+		return citadelBasicGunnerShotProfile(10, true, 0, 7.5, 4.5), true
 	case "citadelbasicgunner_3.noun":
-		return citadelBasicGunnerShotProfile(12, true, 10, 10, 5.5, 750), true
+		return citadelBasicGunnerShotProfile(12, true, 10, 10, 5.5), true
 	case "citadelbasicranged.noun":
 		return citadelBasicRangedBoltProfile(
 			"ctd_minn_tc_1_chargeup_d1", 2*time.Second, 5*time.Second, 12, 24, 0, 4, 2.5,
@@ -4131,11 +4172,11 @@ func ActionProfileForNoun(nounName string) (ActionProfile, bool) {
 		return nomadSpecialOneChargeProfile(4*time.Second, 30, 8, 3.5), true
 	case "nocturnaspecialdrift.noun", "nocturnaspecialdrift_captain.noun":
 		return nocturnaSpecialDriftChargeProfile(
-			7*time.Second, 14, 500*time.Millisecond, 5, 3.5,
+			7*time.Second, 14, 0, 5, 3.5,
 		), true
 	case "nocturnaspecialdrift_2.noun", "nocturnaspecialdrift_captain_2.noun":
 		return nocturnaSpecialDriftChargeProfile(
-			6*time.Second, 16, time.Second, 7.5, 4.5,
+			6*time.Second, 16, 0, 7.5, 4.5,
 		), true
 	case "nocturnaspecialdrift_3.noun", "nocturnaspecialdrift_captain_3.noun":
 		return nocturnaSpecialDriftChargeProfile(
@@ -4242,11 +4283,11 @@ func ActionProfileForNoun(nounName string) (ActionProfile, bool) {
 	case "cryosbasiccharge_3.noun":
 		return cryosBasicChargeProfile(6*time.Second, 24, 8.5, 5), true
 	case "noctbasicghostcharger.noun":
-		return noctGhostChargeProfile(5*time.Second, 15, 0.4, 6.5, 5), true
+		return noctGhostChargeProfile(5*time.Second, 15, 40, 6.5, 5), true
 	case "noctbasicghostcharger_2.noun":
-		return noctGhostChargeProfile(4*time.Second, 17.5, 0.6, 9.5, 6.5), true
+		return noctGhostChargeProfile(4*time.Second, 17.5, 60, 9.5, 6.5), true
 	case "noctbasicghostcharger_3.noun":
-		return noctGhostChargeProfile(3*time.Second, 20, 0.8, 12.5, 8), true
+		return noctGhostChargeProfile(3*time.Second, 20, 80, 12.5, 8), true
 	case "verdanthbasicpicky.noun":
 		return verdanthBasicPickyChargeProfile(12 * time.Second), true
 	case "verdanthbasicpicky_2.noun":
@@ -4279,6 +4320,7 @@ func ActionProfileForNoun(nounName string) (ActionProfile, bool) {
 			HitDelay:      1350 * time.Millisecond, ReleaseDelay: 1700 * time.Millisecond,
 			Cooldown: 3500 * time.Millisecond, Range: 18, MovementSpeed: 5,
 			MinimumDamage: 10, MaximumDamage: 16, DamageCoefficient: 0.05,
+			DescriptorMask: 1<<7 | 1<<13, DamageType: 1, DamageSource: 1, IsDamageProfileKnown: true,
 			ModifierName: "RandomTeleport", ModifierDuration: 200 * time.Millisecond,
 			ProjectileNoun:   "Ability_Fireball.Noun",
 			TrailEffectName:  "spacetime_lieu_shot_projectile.ServerEventDef",
@@ -4333,6 +4375,7 @@ func ActionProfileForNoun(nounName string) (ActionProfile, bool) {
 			HitDelay:      260 * time.Millisecond, ReleaseDelay: 600 * time.Millisecond,
 			Cooldown: 1500 * time.Millisecond, Range: 0.75, MovementSpeed: 8,
 			MinimumDamage: 4, MaximumDamage: 7, IsFirstAggroDurationKnown: true,
+			DamageCoefficient: 0.05, DescriptorMask: 1 | 1<<1 | 1<<6, DamageType: 1, DamageSource: 0, IsDamageProfileKnown: true,
 		}, true
 	case "zelemspecialhaster.noun", "zelemspecialhaster_captain.noun":
 		return zelemSpecialHasterProfile(5.5, 4), true
@@ -4541,7 +4584,7 @@ func shooterPoisonSpitProfile(
 		Family: ActionProjectile, AbilityName: "PoisonSpit",
 		AnimationName:             "cast_poisonspit",
 		FirstAggroAnimationName:   "gen_aggro_su_voidzone",
-		FirstAggroEffectName:      "shadow_doppler_void_zone_effect.ServerEventDef",
+		FirstAggroEffectName:      shadowEntranceEffectName,
 		FirstAggroDelay:           1060 * time.Millisecond,
 		HitDelay:                  170 * time.Millisecond,
 		ReleaseDelay:              1900 * time.Millisecond,
@@ -4572,21 +4615,21 @@ func citadelBasicSuicideProfile(
 ) ActionProfile {
 	return ActionProfile{
 		Family: ActionDetonate, AbilityName: "CitadelMinionSuicide_Suicide",
-		AnimationName:             "ctd_minn_tc_2_explode",
-		PreAggroAnimationName:     "zlm_minn_tc_2_shutdown",
-		FirstAggroAbilityName:     "FirstAggro_ActivateRobot",
-		FirstAggroAnimationName:   "zlm_minn_tc_2_aggro",
-		FirstAggroDelay:           1300 * time.Millisecond,
-		HitDelay:                  1540 * time.Millisecond,
-		ReleaseDelay:              1540 * time.Millisecond,
-		Cooldown:                  3 * time.Second,
-		Range:                     5,
-		Radius:                    3,
-		MovementSpeed:             4,
-		NonCombatMovementSpeed:    2.5,
-		MinimumDamage:             12,
-		MaximumDamage:             24,
-		DescriptorMask:            1<<3 | 1<<7,
+		AnimationName:           "ctd_minn_tc_2_explode",
+		PreAggroAnimationName:   "zlm_minn_tc_2_shutdown",
+		FirstAggroAbilityName:   "FirstAggro_ActivateRobot",
+		FirstAggroAnimationName: "zlm_minn_tc_2_aggro",
+		FirstAggroDelay:         1300 * time.Millisecond,
+		HitDelay:                1540 * time.Millisecond,
+		ReleaseDelay:            1540 * time.Millisecond,
+		Cooldown:                3 * time.Second,
+		Range:                   5,
+		Radius:                  3,
+		MovementSpeed:           4,
+		NonCombatMovementSpeed:  2.5,
+		MinimumDamage:           12,
+		MaximumDamage:           24,
+		// The build-103 damage call reads lowercase descriptors, which is zero.
 		DamageType:                0,
 		DamageSource:              1,
 		ModifierName:              modifierName,
@@ -4599,7 +4642,7 @@ func citadelBasicSuicideProfile(
 	}
 }
 
-func scaldronBasicMonkFirebombProfile(tickCount uint32) ActionProfile {
+func scaldronBasicMonkFirebombProfile(maximumStack uint32) ActionProfile {
 	return ActionProfile{
 		Family: ActionDetonate, AbilityName: "ScaldronBasicMonk_Firebomb",
 		AnimationName:                 "sca_minn_el_02_explode",
@@ -4613,7 +4656,7 @@ func scaldronBasicMonkFirebombProfile(tickCount uint32) ActionProfile {
 		MinimumDamage:                 1,
 		MaximumDamage:                 1,
 		ModifierName:                  "ScaldronBasicFirebomb_FirebombDot",
-		ModifierDuration:              time.Duration(tickCount) * 2 * time.Second,
+		ModifierDuration:              10100 * time.Millisecond,
 		ModifierTickDuration:          2 * time.Second,
 		ModifierMinimumTickDamage:     8,
 		ModifierMaximumTickDamage:     12,
@@ -4622,7 +4665,7 @@ func scaldronBasicMonkFirebombProfile(tickCount uint32) ActionProfile {
 		ModifierDamageType:            3,
 		ModifierDamageSource:          1,
 		IsModifierDamageProfileKnown:  true,
-		ModifierMaximumStack:          3,
+		ModifierMaximumStack:          maximumStack,
 		TargetEffectName:              "ctd_minn_tc_2_countdownFlash.ServerEventDef",
 		EmergeDelay:                   1750 * time.Millisecond,
 		IsFirstAggroDurationKnown:     true,
@@ -4679,6 +4722,7 @@ func scaldronBasicNestleMeleeProfile(cooldown time.Duration) ActionProfile {
 }
 
 func ScaldronBasicNestleWanderProfile(nounName string) (ActionProfile, bool) {
+	const pause = time.Second
 	var duration time.Duration
 	switch strings.ToLower(strings.TrimSpace(nounName)) {
 	case "scaldronbasicnestle.noun":
@@ -4692,11 +4736,11 @@ func ScaldronBasicNestleWanderProfile(nounName string) (ActionProfile, bool) {
 	}
 	return ActionProfile{
 		AbilityName:            "ScaldronBasicNestle_Wander",
-		ReleaseDelay:           time.Second,
+		ReleaseDelay:           pause,
 		Cooldown:               8 * time.Second,
 		MinimumRange:           2.5,
 		Range:                  5,
-		ModifierDuration:       duration,
+		ModifierDuration:       duration - pause,
 		MovementSpeed:          7,
 		NonCombatMovementSpeed: 5.5,
 	}, true
@@ -4788,7 +4832,6 @@ func boomerDeathDetonationProfile(
 		HitDelay:             1300 * time.Millisecond,
 		MinimumDamage:        minimumDamage,
 		MaximumDamage:        maximumDamage,
-		DamageCoefficient:    0.05,
 		Radius:               10,
 		DescriptorMask:       1<<3 | 1<<7,
 		DamageType:           3,
@@ -4853,7 +4896,7 @@ func scaldronBasicBlinkAttackProfile(
 		MinimumDamage:             1,
 		MaximumDamage:             2,
 		DamageCoefficient:         0.05,
-		DescriptorMask:            1<<1 | 1<<6,
+		DescriptorMask:            1<<0 | 1<<6,
 		DamageType:                1,
 		DamageSource:              0,
 		ImpactEffectName:          "spacetime_bite_effect.ServerEventDef",
@@ -4937,41 +4980,39 @@ func scaldronBasicSinkholeWellProfile(
 }
 
 func citadelSpecialThreeLaserZoneProfile(
-	cooldown time.Duration, energyDefense float32, maximumTargetCount uint32,
+	cooldown time.Duration, maximumTargetCount uint32,
 ) ActionProfile {
 	return ActionProfile{
 		Family: ActionCone, AbilityName: "CitadelSpecialThree_LaserZone",
-		AnimationName:                  "ctd_lieu_tc_01_attack1",
-		PreAggroAnimationName:          "zlm_minn_tc_2_shutdown",
-		FirstAggroAbilityName:          "FirstAggro_ActivateRobot",
-		FirstAggroAnimationName:        "zlm_minn_tc_2_aggro",
-		FirstAggroDelay:                1300 * time.Millisecond,
-		HitDelay:                       433333337 * time.Nanosecond,
-		ReleaseDelay:                   time.Second,
-		Cooldown:                       cooldown,
-		Range:                          20,
-		Radius:                         50,
-		Angle:                          35,
-		MovementSpeed:                  5,
-		NonCombatMovementSpeed:         3.5,
-		MinimumDamage:                  3,
-		MaximumDamage:                  6,
-		DamageCoefficient:              0.05,
-		DescriptorMask:                 136,
-		DamageType:                     0,
-		DamageSource:                   1,
-		MaximumTargetCount:             maximumTargetCount,
-		TrailEffectName:                "ctd_lieu_tc_1_beam.ServerEventDef",
-		ImpactEffectName:               "ctd_lieu_tc_1_beam_hit.ServerEventDef",
-		PassiveEnergyDefense:           energyDefense,
-		PassiveDamageOverTimeReduction: 0.75,
-		IsDamageProfileKnown:           true,
-		IsFirstAggroDurationKnown:      true,
+		AnimationName:           "ctd_lieu_tc_01_attack1",
+		PreAggroAnimationName:   "zlm_minn_tc_2_shutdown",
+		FirstAggroAbilityName:   "FirstAggro_ActivateRobot",
+		FirstAggroAnimationName: "zlm_minn_tc_2_aggro",
+		FirstAggroDelay:         1300 * time.Millisecond,
+		// The stationary wait already passes the authored absolute hit time.
+		HitDelay:                  time.Second,
+		ReleaseDelay:              time.Second,
+		Cooldown:                  cooldown,
+		Range:                     20,
+		Radius:                    50,
+		Angle:                     35,
+		MovementSpeed:             5,
+		NonCombatMovementSpeed:    3.5,
+		MinimumDamage:             3,
+		MaximumDamage:             6,
+		DescriptorMask:            136,
+		DamageType:                0,
+		DamageSource:              1,
+		MaximumTargetCount:        maximumTargetCount,
+		TrailEffectName:           "ctd_lieu_tc_1_beam.ServerEventDef",
+		ImpactEffectName:          "ctd_lieu_tc_1_beam_hit.ServerEventDef",
+		IsDamageProfileKnown:      true,
+		IsFirstAggroDurationKnown: true,
 	}
 }
 
 func mgpLaserZoneProfile() ActionProfile {
-	profile := citadelSpecialThreeLaserZoneProfile(6*time.Second, 250, 3)
+	profile := citadelSpecialThreeLaserZoneProfile(6*time.Second, 3)
 	profile.PassiveCreateEffectName = "cyber_shield_generate_shield.ServerEventDef"
 	profile.PassiveEffectName = "citadelBasicShield_Shield.ServerEventDef"
 	return profile

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 )
 
@@ -16,6 +17,38 @@ type ControlImmunity struct {
 	Taunt   float32
 	Fear    float32
 	Banish  float32
+}
+
+// Build 103's knockback template rejects a root in every mode. Its
+// ImmuneToKnockback attribute check applies only in a chain game.
+func (e *Session) BlocksTemplateKnockback(objectID uint32, at time.Time, isChain bool) bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	actor, isFound := e.npcs[objectID]
+	if !isFound || actor.IsDefeated {
+		return true
+	}
+	status := actor.status
+	if at.Before(status.rootEnd()) || at.Before(status.bioEntangleExpiresAt) ||
+		at.Before(status.supportHealerRootExpiresAt) || at.Before(status.banishEnd()) {
+		return true
+	}
+	if !isChain {
+		return false
+	}
+	if actor.IsMutationKnockbackImmune() || at.Before(status.verdanthShieldExpiresAt) ||
+		at.Before(status.chargeProtectionEnd) || isStatusBlockedByShield(actor) {
+		return true
+	}
+	graph := actor.Plan.NPCProfile.AIGraph
+	if graph == nil || !graph.IsResolved || graph.PassiveAbility == nil {
+		return false
+	}
+	switch strings.TrimSuffix(strings.ToLower(*graph.PassiveAbility), ".ability") {
+	case "citadelbosspassive", "cryosbosspassive", "shadowbosspassive", "verdanthbosspassive", "zelembosspassive":
+		return true
+	}
+	return false
 }
 
 func (e Snapshot) ControlImmunity(at time.Time) ControlImmunity {
@@ -43,10 +76,18 @@ func (e Snapshot) ControlImmunity(at time.Time) ControlImmunity {
 	return immunity
 }
 
+func (e Snapshot) BlocksTerrify(at time.Time) bool {
+	return isStatusBlockedByShield(e) || e.ControlImmunity(at).Fear > 0
+}
+
+func (e Snapshot) IsBinaryBossPullImmune(at time.Time, isChain bool) bool {
+	return isChain && (e.HasAffixModifier("Surefooted_NPCAffixModifier") || at.Before(e.status.verdanthShieldExpiresAt))
+}
+
 // ApplyVerdanthShield owns modifier159's immunity lifetime separately from
 // generic damage reduction. Only callers that apply this modifier use it.
 func (e *Session) ApplyVerdanthShield(objectID uint32, reduction float32, expiresAt time.Time) error {
-	if e == nil || objectID == 0 || reduction <= 0 || reduction >= 1 ||
+	if e == nil || objectID == 0 || reduction <= 0 || reduction > 1 ||
 		math.IsNaN(float64(reduction)) || expiresAt.IsZero() {
 		return errors.New("invalid verdanth shield")
 	}

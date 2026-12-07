@@ -86,13 +86,13 @@ func AdditionalBurrowNovaProfile() ActionProfile {
 	profile.AbilityName = "StagnantNova"
 	profile.AnimationName = "burrow_attack1"
 	profile.HitDelay = 1299999952 * time.Nanosecond
-	profile.ReleaseDelay = 1299999952 * time.Nanosecond
+	profile.ReleaseDelay = 4 * time.Second
 	profile.NonCombatMovementSpeed = 3
 	return profile
 }
 
-// SelectAdditionalKitAction evaluates the named graph's ordered gambits. The
-// caller supplies current target distance; cooldown is paid only after admission.
+// SelectAdditionalKitAction uses the authored order for supported phases and
+// resolves the remaining kits through their existing action policies.
 func (e *Session) SelectAdditionalKitAction(objectID uint32, timestamp uint64, at time.Time, distance float32) (ActionProfile, bool, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -105,58 +105,27 @@ func (e *Session) SelectAdditionalKitAction(objectID uint32, timestamp uint64, a
 		return ActionProfile{}, false, nil
 	}
 	state := actor.AdditionalKit
-	slot := 0
-	switch strings.ToLower(actor.Plan.NounName) {
-	case "verdanthspecialone.noun", "verdanthspecialone_captain.noun",
-		"verdanthspecialone_2.noun", "verdanthspecialone_captain_2.noun",
-		"verdanthspecialone_3.noun", "verdanthspecialone_captain_3.noun":
-		// Build 103 VerdanthSpecialOne.Phase tries StagnantNovaAbove,
-		// then Burrow. Burrow.IsAbleToHit requires distance greater than
-		// eight; ordinary pursuit must not replace that digging action.
-		if distance > profile.Range {
-			profile.AbilityName = "Burrow"
-			profile.Range = 55
-			profile.Cooldown = [...]time.Duration{6 * time.Second, 5 * time.Second, 4 * time.Second}[EffectiveNPCRank(actor.Plan)-1]
-			slot = 1
-		}
-	case "babymortar.noun":
-		if distance <= 10 {
-			profile = biteProfile(5.5, 5.5)
-			slot = 1
-		}
-	case "creaturex.noun":
+	if profile.AbilityName == "InstantNova" {
 		profile.MovementSpeedBuff = -[...]float32{0.1, 0.15, 0.2}[EffectiveNPCRank(actor.Plan)-1]
-		if state.IsAllyDeathPending {
-			profile.AbilityName = "Flee"
-			profile.Range = 55
+	}
+	selected, gambitIndex, isAuthored := additionalKitGambit(actor, profile, timestamp, max(0, distance))
+	if isAuthored {
+		if gambitIndex >= 0 && at.IsZero() {
+			return ActionProfile{}, false, fmt.Errorf("additionalClock: unavailable")
+		}
+		if selected.AbilityName == "Flee" {
 			state.IsAllyDeathPending = false
 		}
-	case "stagnant.noun":
-		if distance > 8 && timestamp >= state.ReadyTimestamps[1] {
-			profile.AbilityName = "Burrow"
-			profile.Range = 55
-			profile.Cooldown = [...]time.Duration{6 * time.Second, 5 * time.Second, 4 * time.Second}[EffectiveNPCRank(actor.Plan)-1]
-			slot = 1
-		} else if timestamp < state.ReadyTimestamps[0] {
-			profile = shooterPoisonSpitProfile(3500*time.Millisecond, 14, 6, 6, 3, false)
-			profile.FirstAggroAnimationName, profile.FirstAggroEffectName = "", ""
-			profile.FirstAggroDelay = 0
-			slot = 2
+		actor.GraphState.CurrentGambitIndex = gambitIndex
+		actor.AdditionalKit = state
+		e.npcs[objectID] = actor
+		if gambitIndex < 0 {
+			return ActionProfile{}, true, nil
 		}
-	case "verdanthbosstest.noun":
-		for index, threshold := range [...]float32{0.75, 0.5, 0.25} {
-			mask := uint8(1 << index)
-			if state.HealThresholdMask&mask == 0 && actor.HitPoint <= actor.Plan.NPCProfile.HitPoint*threshold {
-				profile = AdditionalSelfHealProfile()
-				state.HealThresholdMask |= mask
-				break
-			}
-		}
+		return RankedActionProfile(selected, actor.Plan), true, nil
 	}
-	// Freeze the selected action's native rank before a deferred pursuit/cast.
-	// ApplyAffixTiming later consumes this profile without resolving rank twice.
-	profile = RankedActionProfile(profile, actor.Plan)
-	if timestamp < state.ReadyTimestamps[slot] && profile.AbilityName != "SelfHeal" && profile.AbilityName != "Flee" {
+	profile, state = fallbackAdditionalKitAction(actor.Plan, actor.HitPoint, profile, state, timestamp, distance)
+	if timestamp < state.ReadyTimestamps[additionalKitCooldownSlot(profile.AbilityName)] && profile.AbilityName != "SelfHeal" && profile.AbilityName != "Flee" {
 		return ActionProfile{}, true, nil
 	}
 	if at.IsZero() {
@@ -164,7 +133,62 @@ func (e *Session) SelectAdditionalKitAction(objectID uint32, timestamp uint64, a
 	}
 	actor.AdditionalKit = state
 	e.npcs[objectID] = actor
-	return profile, true, nil
+	// Freeze native rank before deferred pursuit or cast admission.
+	return RankedActionProfile(profile, actor.Plan), true, nil
+}
+
+func fallbackAdditionalKitAction(plan SpawnPlan, hitPoint float32, profile ActionProfile, state AdditionalKitState, timestamp uint64, distance float32) (ActionProfile, AdditionalKitState) {
+	switch strings.ToLower(plan.NounName) {
+	case "verdanthspecialone.noun", "verdanthspecialone_captain.noun",
+		"verdanthspecialone_2.noun", "verdanthspecialone_captain_2.noun",
+		"verdanthspecialone_3.noun", "verdanthspecialone_captain_3.noun":
+		// Build 103 VerdanthSpecialOne.Phase tries StagnantNovaAbove,
+		// then Burrow. Burrow.IsAbleToHit requires distance greater than
+		// eight; ordinary pursuit must not replace that digging action.
+		if distance > profile.Range {
+			profile = additionalKitBurrowProfile(profile, plan)
+		}
+	case "babymortar.noun":
+		if distance <= 10 {
+			profile = biteProfile(5.5, 5.5)
+		}
+	case "creaturex.noun":
+		if state.IsAllyDeathPending {
+			profile.AbilityName = "Flee"
+			profile.Range = 55
+			state.IsAllyDeathPending = false
+		}
+	case "stagnant.noun":
+		if distance > 8 && timestamp >= state.ReadyTimestamps[1] {
+			profile = additionalKitBurrowProfile(profile, plan)
+		} else if timestamp < state.ReadyTimestamps[0] {
+			profile = additionalKitPoisonSpitProfile()
+		}
+	case "verdanthbosstest.noun":
+		for index, threshold := range [...]float32{0.75, 0.5, 0.25} {
+			mask := uint8(1 << index)
+			if state.HealThresholdMask&mask == 0 && hitPoint <= plan.NPCProfile.HitPoint*threshold {
+				profile = AdditionalSelfHealProfile()
+				state.HealThresholdMask |= mask
+				break
+			}
+		}
+	}
+	return profile, state
+}
+
+func additionalKitBurrowProfile(profile ActionProfile, plan SpawnPlan) ActionProfile {
+	profile.AbilityName = "Burrow"
+	profile.Range = 55
+	profile.Cooldown = [...]time.Duration{6 * time.Second, 5 * time.Second, 4 * time.Second}[EffectiveNPCRank(plan)-1]
+	return profile
+}
+
+func additionalKitPoisonSpitProfile() ActionProfile {
+	profile := shooterPoisonSpitProfile(3500*time.Millisecond, 14, 6, 6, 3, false)
+	profile.FirstAggroAnimationName, profile.FirstAggroEffectName = "", ""
+	profile.FirstAggroDelay = 0
+	return profile
 }
 
 // Native AllyDied is a stimulus bit (chunk317). Dark Spin delivers the death
@@ -210,17 +234,21 @@ func (e *Session) PayAdditionalKitCooldown(objectID uint32, abilityName string, 
 	if !isFound {
 		return
 	}
-	slot := 0
+	actor.AdditionalKit.ReadyTimestamps[additionalKitCooldownSlot(abilityName)] = readyTimestamp
+	e.npcs[objectID] = actor
+}
+
+func additionalKitCooldownSlot(abilityName string) int {
 	switch abilityName {
 	case "Bite", "Burrow":
-		slot = 1
+		return 1
 	case "PoisonSpit":
-		slot = 2
+		return 2
 	case "StagnantNova":
-		slot = 3
+		return 3
+	default:
+		return 0
 	}
-	actor.AdditionalKit.ReadyTimestamps[slot] = readyTimestamp
-	e.npcs[objectID] = actor
 }
 
 func (e *Session) SetAdditionalKitHitAnimation(objectID uint32, isDisabled bool) {

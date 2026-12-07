@@ -11,11 +11,16 @@ import (
 // A status is selected once, at accepted contact, against the struck object.
 // Its existing modifier operation runs after the collision lock is released.
 type campaignNPCProjectileStatus struct {
-	plan      zonenpc.AttackPlan
-	timestamp uint64
-	isStun    bool
-	isSilence bool
-	isFear    bool
+	plan           zonenpc.AttackPlan
+	timestamp      uint64
+	isTimedControl bool
+	isSilence      bool
+	isFear         bool
+}
+
+func isTimedProjectileControl(modifierName string) bool {
+	return modifierName == "StalkerShock" || modifierName == "CitadelSpecialTwo_Snare" ||
+		modifierName == "CitadelSpecialTwo_StunModifier"
 }
 
 func (e campaignNPCProjectileStep) selectStatusLocked(
@@ -27,22 +32,22 @@ func (e campaignNPCProjectileStep) selectStatusLocked(
 	if e.schedule.runtime.isTargetStatusImmuneLocked(current, plan.TargetObjectID) {
 		return nil
 	}
-	isStun := plan.Profile.ModifierName == "StalkerShock"
+	isTimedControl := isTimedProjectileControl(plan.Profile.ModifierName)
 	isSilence := plan.Profile.ModifierName == "NocturnaBasicRanged_SilenceModifier"
 	isFear := plan.Profile.ModifierName == "NocturnaSpecialHomerFear"
-	if !isStun && !isSilence && !isFear && !isCampaignNPCDamageOverTimeProfile(plan.Profile) {
+	if !isTimedControl && !isSilence && !isFear && !isCampaignNPCDamageOverTimeProfile(plan.Profile) {
 		return nil
 	}
-	// StalkerShock always rolls its chance; damage-over-time profiles with no
+	// Timed control always rolls its chance; damage-over-time profiles with no
 	// positive chance apply unconditionally, preserving the existing rules.
-	if isStun || (!isSilence && !isFear && plan.Profile.ModifierChance > 0) {
+	if isTimedControl || (!isSilence && !isFear && plan.Profile.ModifierChance > 0) {
 		draw := current.zone.NPCRandom().Float64() * 100
 		if draw >= float64(plan.Profile.ModifierChance) {
 			return nil
 		}
 	}
 	return &campaignNPCProjectileStatus{
-		plan: plan, isStun: isStun, isSilence: isSilence, isFear: isFear,
+		plan: plan, isTimedControl: isTimedControl, isSilence: isSilence, isFear: isFear,
 		timestamp: e.schedule.timestamp + uint64(e.deadline/time.Millisecond),
 	}
 }
@@ -67,12 +72,12 @@ func (e campaignNPCProjectileStatus) apply(schedule campaignNPCProjectileSchedul
 		}
 		return packets, nil
 	}
-	if e.isStun {
+	if e.isTimedControl {
 		packets, err := schedule.runtime.applyCampaignNPCTimedModifier(
 			schedule.packet, schedule.sessionKey, schedule.generation, e.plan, e.timestamp,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("projectileStun: %w", err)
+			return nil, fmt.Errorf("projectileControl: %w", err)
 		}
 		return packets, nil
 	}

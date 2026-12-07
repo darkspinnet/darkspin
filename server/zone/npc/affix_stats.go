@@ -73,8 +73,5 @@ func (e SpawnPlan) flatArmor(difficulty uint32) float32 {
 	if baseArmor == 0 {
 		return 0
 	}
-	majorDifficulty := (difficulty-1)/4 + 1
-	minorDifficulty := (difficulty-1)%4 + 1
-	exponent := majorDifficulty*10 + minorDifficulty
-	return baseArmor * float32(math.Pow(1.034999966621399, float64(exponent)))
+	return baseArmor * float32(math.Pow(1.034999966621399, affixDifficultyExponent(difficulty)))
 }

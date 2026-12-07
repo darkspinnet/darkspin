@@ -19,6 +19,8 @@ type campaignInteractablePursuit struct {
 	motionRevision      uint64
 	command             raknet.ActionCommandData
 	destination         game.Vec3
+	targetPosition      game.Vec3
+	maximumDistance     float32
 	expiresAt           time.Time
 }
 
@@ -89,9 +91,9 @@ func (e gameplayPendingRuntime) pollInteractablePursuit(
 		e.registry.mutex.Unlock()
 		return nil, fmt.Errorf("interactableSample: %w", err)
 	}
-	// Wait for the validated exterior contact, rather than opening as soon as
-	// the broad script-use compatibility range is crossed.
-	if zonegeometry.Distance(game.Vec3(position), pursuit.destination) > campaignPlayerPursuitGoalTolerance {
+	// Check both the validated exterior contact and the authored use range.
+	if zonegeometry.Distance(game.Vec3(position), pursuit.destination) > campaignPlayerPursuitGoalTolerance ||
+		zonegeometry.Distance(game.Vec3(position), pursuit.targetPosition) > pursuit.maximumDistance {
 		e.registry.mutex.Unlock()
 		return nil, nil
 	}

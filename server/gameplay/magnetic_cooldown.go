@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"time"
 
-	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
@@ -37,7 +36,7 @@ func (e campaignNPCPushPullSchedule) selectedCooldownDelay(
 		return 0, true, nil
 	}
 	profile, err := zonenpc.ZelemSpecialTwoActionProfileForPlan(
-		enemy.Plan, zonegeometry.Distance(enemy.Plan.Position, target.Position),
+		enemy.Plan, campaignNPCSurfaceDistance(enemy.Plan, target.Position, target.ActorFootprintRadius),
 	)
 	if err != nil {
 		return 0, false, fmt.Errorf("cooldownProfile: %w", err)

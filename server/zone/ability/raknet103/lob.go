@@ -133,12 +133,13 @@ func tossLandingPresentation(
 	plan zoneability.TossPlan, projectileObjectID uint32,
 	impactEffectName string,
 ) ([]byte, []byte, error) {
-	effectPacket, err := raknet.MarshalApplication(
-		raknet.DropPresentationMessage{
-			Asset:    util.HashID(impactEffectName),
-			Position: positionVector(plan.Destination),
-		},
-	)
+	effectID := util.HashID(impactEffectName)
+	position := positionVector(plan.Destination)
+	var effect raknet.ApplicationMessage = raknet.DropPresentationMessage{Asset: effectID, Position: position}
+	if impactEffectName == "shadow_lob_impact_spawn_creature" {
+		effect = raknet.ServerEventContractMessage{SimpleSwarmEffectID: &effectID, Position: &position}
+	}
+	effectPacket, err := raknet.MarshalApplication(effect)
 	if err != nil {
 		return nil, nil, fmt.Errorf("tossImpact: %w", err)
 	}

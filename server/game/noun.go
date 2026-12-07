@@ -85,3 +85,13 @@ func (e CampaignDirector) IsProjectileNoun(nounName string) bool {
 	nounStem := strings.TrimSuffix(strings.ToLower(nounName), ".noun")
 	return e.NounProjectilesByInstance[util.HashID(nounStem)]
 }
+
+// IsClientOnlyPlacement follows build 103 9D3720's type-based marker mask.
+func (e NounType) IsClientOnlyPlacement() bool {
+	switch e {
+	case NounTypeObstacle, NounTypeWater, NounTypeLevelshopObject, NounTypeGrass, NounTypeTerrain, NounTypeDecal:
+		return true
+	default:
+		return false
+	}
+}

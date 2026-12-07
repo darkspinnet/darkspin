@@ -46,9 +46,8 @@ func (e campaignAbilityCommandRuntime) handleArenaAbility(
 	definition := ability.Definition
 	if command.Ability.Index == 0 {
 		definition, isFound = e.program.PlayerBasicAbility[creature.Noun]
-	} else {
-		definition = projectHeroAbilityRank(definition, command.Ability.Rank)
 	}
+	definition = projectHeroAbilityRank(definition, command.Ability.Rank)
 	if isFound && (ability.AssetName == "ClaymoreTrap" || ability.AssetName == "PipeBomb" || ability.AssetName == "TurretTrap") {
 		packets, err := e.handleArenaClaymore(packet, command, member, ability.ID, definition)
 		if err != nil {

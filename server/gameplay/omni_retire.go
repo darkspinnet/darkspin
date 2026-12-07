@@ -14,7 +14,7 @@ type omniShieldDelivery struct {
 
 type omniShieldRemoval struct {
 	world      *zone.Zone
-	run        *omniShieldRun
+	allocation interface{ releaseAllocation() }
 	packets    [][]byte
 	deliveries []*omniShieldDelivery
 }
@@ -144,8 +144,11 @@ func (e *gameplaySessionRegistry) retireOmniShieldRunLocked(member *gameplayPeer
 		run.releaseAllocation()
 		return
 	}
-	removal := &omniShieldRemoval{world: run.world, run: run, packets: packets}
-	for _, actor := range run.world.Snapshot().Members {
+	e.queueHeroShieldRemovalLocked(member, &omniShieldRemoval{world: run.world, allocation: run, packets: packets})
+}
+
+func (e *gameplaySessionRegistry) queueHeroShieldRemovalLocked(member *gameplayPeerSession, removal *omniShieldRemoval) {
+	for _, actor := range removal.world.Snapshot().Members {
 		if actor.IsServerBot {
 			continue
 		}
@@ -154,27 +157,27 @@ func (e *gameplaySessionRegistry) retireOmniShieldRunLocked(member *gameplayPeer
 	if member != nil {
 		delivery := removal.delivery(member.binding.UserID, member.generation)
 		if delivery != nil {
-			member.queueOmniShieldDeletion(packets, delivery)
+			member.queueOmniShieldDeletion(removal.packets, delivery)
 		}
 	}
 	for key, candidate := range e.sessions {
-		if candidate.zone != run.world {
+		if candidate.zone != removal.world {
 			continue
 		}
 		delivery := removal.delivery(candidate.binding.UserID, candidate.generation)
 		if delivery != nil && !delivery.isQueued {
-			candidate.queueOmniShieldDeletion(packets, delivery)
+			candidate.queueOmniShieldDeletion(removal.packets, delivery)
 			e.sessions[key] = candidate
 		}
 	}
 	for _, retained := range e.retainedSessions {
 		candidate := &retained.peerSession
-		if candidate.zone != run.world {
+		if candidate.zone != removal.world {
 			continue
 		}
 		delivery := removal.delivery(candidate.binding.UserID, candidate.generation)
 		if delivery != nil {
-			candidate.queueOmniShieldDeletion(packets, delivery)
+			candidate.queueOmniShieldDeletion(removal.packets, delivery)
 		}
 	}
 	e.omniShieldRemovals = append(e.omniShieldRemovals, removal)
@@ -211,7 +214,7 @@ func (e *gameplaySessionRegistry) commitOmniShieldRemovalsLocked() {
 		if isPending && !e.isClosed {
 			removals = append(removals, removal)
 		} else {
-			removal.run.releaseAllocation()
+			removal.allocation.releaseAllocation()
 		}
 	}
 	e.omniShieldRemovals = removals

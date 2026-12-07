@@ -40,7 +40,7 @@ func (e campaignTossSchedule) produceLaunch() ([][]byte, error) {
 	if !e.isCurrent(peerSession, isFound) || e.run.isLaunched {
 		return nil, nil
 	}
-	destination := e.plan.Destination
+	destination := sim.Position(e.plan.TargetPosition)
 	enemies := e.runtime.registry.abilityTargetsLocked(e.runtime, peerSession, e.plan.Definition, e.packet.SourceTime)
 	target, isTargetFound := enemies.NPC(e.plan.TargetObjectID)
 	if isTargetFound && !target.IsDefeated && target.HitPoint > 0 {
@@ -50,6 +50,13 @@ func (e campaignTossSchedule) produceLaunch() ([][]byte, error) {
 	plan, err := zoneability.RefreshTossLaunch(e.plan, destination, launchTime)
 	if err != nil {
 		return nil, fmt.Errorf("tossRefresh: %w", err)
+	}
+	if peerSession.zone != nil {
+		volume := e.runtime.program.ProjectileDefinition(plan.Definition.Toss.ProjectileNoun, 0).OtherVolume
+		plan, err = clipLobObstacles(peerSession.zone.Navigation(), plan, volume)
+		if err != nil {
+			return nil, fmt.Errorf("tossScenery: %w", err)
+		}
 	}
 	e.plan = plan
 	packets, err := abilityraknet.TossLaunch(e.plan, e.projectileObjectID, e.packet.SourceTime)

@@ -23,7 +23,15 @@ func hasZelemMeleePassive(plan SpawnPlan) bool {
 }
 
 func ZelemMeleeAOEResistance(plan SpawnPlan) float32 {
-	if !hasZelemMeleePassive(plan) {
+	isSpawnerPassive := false
+	if graph := plan.NPCProfile.AIGraph; graph != nil && graph.IsResolved {
+		isSpawnerPassive = graph.PassiveAbility != nil &&
+			strings.EqualFold(strings.TrimSuffix(*graph.PassiveAbility, ".Ability"), "ZelemSP1Passive")
+	} else {
+		species := nounSpecies(plan.NounName)
+		isSpawnerPassive = species == "zelemspecialone" || species == "zelembasicflyingmelee"
+	}
+	if !isSpawnerPassive && !hasZelemMeleePassive(plan) {
 		return 0
 	}
 	return [...]float32{0.75, 0.8, 0.9}[EffectivePassiveRank(plan)-1]

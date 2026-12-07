@@ -22,17 +22,23 @@ type teleporterContactSample struct {
 
 func (e *gameplayPeerSession) previousTeleporterSample(current game.Vec3) game.Vec3 {
 	sample := e.teleporterSample
-	if !sample.isSet || sample.zone != e.zone || sample.motion != e.playerMotion ||
-		sample.generation != e.generation ||
-		sample.transportGeneration != e.transportGeneration ||
-		sample.objectID != e.deployedObjectID ||
-		sample.creatureIndex != e.deployedCreatureIndex {
+	if !e.isTeleporterSampleCurrent() {
 		return current
 	}
 	return sample.position
 }
 
+func (e *gameplayPeerSession) isTeleporterSampleCurrent() bool {
+	sample := e.teleporterSample
+	return sample.isSet && sample.zone == e.zone && sample.motion == e.playerMotion &&
+		sample.generation == e.generation && sample.transportGeneration == e.transportGeneration &&
+		sample.objectID == e.deployedObjectID && sample.creatureIndex == e.deployedCreatureIndex
+}
+
 func (e *gameplayPeerSession) retainTeleporterSample(position game.Vec3) {
+	if !e.isTeleporterSampleCurrent() {
+		e.hordeGateContactMarkerID = 0
+	}
 	e.teleporterSample = teleporterContactSample{
 		position: position, zone: e.zone, motion: e.playerMotion,
 		generation: e.generation, transportGeneration: e.transportGeneration,

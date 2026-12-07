@@ -8,7 +8,6 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/sporenet"
-	"github.com/darkspinnet/darkspin/server/util"
 	"github.com/darkspinnet/darkspin/server/zone"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
@@ -34,8 +33,7 @@ func (e *gameplayPeerSession) pollCryosGeysers(runtime campaignNPCActionRuntime,
 			if e.cryosGeyserWarnings[state.ObjectID] == state.Cycle {
 				continue
 			}
-			asset := util.HashID("effect_Environment_Cryos_Geyser_Warning.ServerEventDef")
-			packet, marshalErr := raknet.MarshalApplication(raknet.ServerEventContractMessage{Asset: &asset, ObjectID: &state.ObjectID})
+			packet, marshalErr := cryosGeyserWarningPacket(state.ObjectID)
 			if marshalErr != nil {
 				return nil, stats, fmt.Errorf("geyserWarning: %w", marshalErr)
 			}
@@ -46,9 +44,7 @@ func (e *gameplayPeerSession) pollCryosGeysers(runtime campaignNPCActionRuntime,
 		if e.cryosGeyserSpouts[state.ObjectID] == state.Cycle {
 			continue
 		}
-		asset := uint32(0xa6120b9c)
-		position := raknet.Vector3(state.Position)
-		packet, marshalErr := raknet.MarshalApplication(raknet.ServerEventContractMessage{SimpleSwarmEffectID: &asset, Position: &position})
+		packet, marshalErr := cryosGeyserSpoutPacket(state.Position)
 		if marshalErr != nil {
 			return nil, stats, fmt.Errorf("geyserSpout: %w", marshalErr)
 		}
@@ -97,8 +93,7 @@ func (e *gameplayPeerSession) cryosGeyserHitsLocked(runtime campaignNPCActionRun
 		if !isApplied && runtime.logger != nil {
 			runtime.logger.Printf("RakNet geyser contact had no committed damage source=%d target=%d cycle=%d", state.ObjectID, target.ObjectID, state.Cycle)
 		}
-		asset := uint32(0x78da313e)
-		hit, err := raknet.MarshalApplication(raknet.ServerEventContractMessage{SimpleSwarmEffectID: &asset, ObjectID: &target.ObjectID})
+		hit, err := cryosGeyserContactPacket(target.ObjectID)
 		if err != nil {
 			return nil, stats, fmt.Errorf("geyserHit: %w", err)
 		}

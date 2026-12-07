@@ -246,6 +246,7 @@ func (e *GameplayJoin) BotBindings(
 			}
 		}
 		binding.ActivatedCreatures = nil
+		binding.DeckScore = e.partCatalog.deckScore(binding.Creatures)
 		binding.PlayerMask = instance.PlayerMask()
 		binding.ParticipantCount = instance.RosterParticipantCount()
 		binding.CombatParticipantCount = instance.CombatParticipantCount()

@@ -1,24 +1,48 @@
 package gameplay
 
 import (
-	"github.com/darkspinnet/darkspin/server/game"
+	"fmt"
+
 	"github.com/darkspinnet/darkspin/server/navigation"
 	"github.com/darkspinnet/darkspin/server/sim"
 )
 
-func clipProjectileObstacles(mesh *navigation.Mesh, segments []sim.ProjectileMotionSegment) []sim.ProjectileMotionSegment {
-	if mesh == nil {
-		return segments
+func clipProjectileObstacles(mesh *navigation.Mesh, segments []sim.ProjectileMotionSegment, volume sim.ProjectileVolume) ([]sim.ProjectileMotionSegment, error) {
+	if mesh == nil || volume.Kind == sim.ProjectileVolumeNone {
+		return segments, nil
 	}
 	for index, segment := range segments {
-		start := game.Vec3(segment.Position)
-		end := start.Add(game.Vec3(segment.Direction).Scale(segment.Distance))
-		fraction, isHit := mesh.FirstObstacleContact(navigation.Vec3(start), navigation.Vec3(end))
+		if segment.IsGroundCollisionIgnored {
+			continue
+		}
+		distance, isHit, err := mesh.FirstProjectileObstacleContact(
+			navigation.Vec3(segment.Position), navigation.Vec3(segment.Direction), segment.Distance, volume,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("obstacleSegment[%d]: %w", index, err)
+		}
 		if isHit {
-			segments[index].Distance *= fraction
+			segments[index].Distance = distance
 			segments[index].IsBlocked = true
-			return segments[:index+1]
+			return segments[:index+1], nil
 		}
 	}
-	return segments
+	return segments, nil
+}
+
+func predictProjectileObstacle(mesh *navigation.Mesh, start, direction sim.Position, distance float32, volume sim.ProjectileVolume) (*sim.Position, error) {
+	if mesh == nil || volume.Kind != sim.ProjectileVolumeSphere {
+		return nil, nil
+	}
+	travel, isHit, err := mesh.FirstStaticProjectileObstacleContact(
+		navigation.Vec3(start), navigation.Vec3(direction), distance, volume,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("predictObstacle: %w", err)
+	}
+	if !isHit {
+		return nil, nil
+	}
+	contact := sim.Position{X: start.X + direction.X*travel, Y: start.Y + direction.Y*travel, Z: start.Z + direction.Z*travel}
+	return &contact, nil
 }

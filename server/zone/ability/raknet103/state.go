@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
 )
 
@@ -15,6 +16,7 @@ type CooldownRequest struct {
 	AbilityID uint32
 	Duration  time.Duration
 	StartTime uint64
+	GlobalEnd uint64
 }
 
 type AcknowledgeRequest struct {
@@ -27,11 +29,16 @@ type AcknowledgeRequest struct {
 	SourceCommitMilliseconds uint64
 	// Accepted responses use wire +32 for the native ability cooldown end.
 	SourceEndMilliseconds uint64
+	NextAnimationIndex    *uint32
 }
 
 func Acknowledge(req AcknowledgeRequest) ([]byte, error) {
 	if req.ObjectID == 0 {
 		return nil, errors.New("ability acknowledge invalid")
+	}
+	userData := uint32(0xffffffff)
+	if req.ResponseType == raknet.ActionResponseAccepted && req.NextAnimationIndex != nil {
+		userData = *req.NextAnimationIndex
 	}
 	packet, err := raknet.MarshalApplication(raknet.ActionCommandResponseMessage{
 		SyncStamp: req.SyncStamp, ResponseType: req.ResponseType,
@@ -39,7 +46,7 @@ func Acknowledge(req AcknowledgeRequest) ([]byte, error) {
 		SourceStartMilliseconds:  req.SourceStartMilliseconds,
 		SourceCommitMilliseconds: req.SourceCommitMilliseconds,
 		SourceEndMilliseconds:    req.SourceEndMilliseconds,
-		UserData:                 0xffffffff,
+		UserData:                 userData,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("acknowledgeMarshal: %w", err)
@@ -53,8 +60,9 @@ func Cooldown(req CooldownRequest) ([]byte, error) {
 	}
 	packet, err := raknet.MarshalApplication(raknet.CooldownUpdateMessage{
 		ObjectID: req.ObjectID, AbilityKey: uint64(req.AbilityID),
-		DurationMilliseconds:    req.Duration.Milliseconds(),
-		SourceStartMilliseconds: int64(req.StartTime),
+		DurationMilliseconds:       req.Duration.Milliseconds(),
+		SourceStartMilliseconds:    int64(req.StartTime),
+		GlobalCooldownMilliseconds: int64(req.GlobalEnd),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("cooldownMarshal: %w", err)
@@ -92,12 +100,27 @@ func Mana(objectID uint32, manaPoint float32) ([]byte, error) {
 func Animation(
 	objectID uint32, animationName string, timestamp uint64,
 ) ([]byte, error) {
+	return marshalAnimation(objectID, animationName, timestamp, 0)
+}
+
+func ActionAnimation(objectID uint32, definition sim.AbilityDefinition, timestamp uint64, syncStamp uint8) ([]byte, error) {
+	return marshalAnimation(objectID, definition.AnimationName, timestamp, sequenceAnimationStamp(definition, syncStamp))
+}
+
+func sequenceAnimationStamp(definition sim.AbilityDefinition, syncStamp uint8) uint8 {
+	if definition.IsNativeAnimationSequence {
+		return syncStamp
+	}
+	return 0
+}
+
+func marshalAnimation(objectID uint32, animationName string, timestamp uint64, syncStamp uint8) ([]byte, error) {
 	if objectID == 0 || animationName == "" {
 		return nil, errors.New("ability animation invalid")
 	}
 	packet, err := raknet.MarshalApplication(raknet.SetAnimationStateMessage{
 		ObjectID: objectID, State: util.HashID(animationName),
-		Timestamp: timestamp, Scale: 1,
+		Timestamp: timestamp, Scale: 1, SyncStamp: syncStamp,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("animationMarshal: %w", err)

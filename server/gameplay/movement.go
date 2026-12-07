@@ -432,7 +432,7 @@ func (s *gameplayPeerSession) collectCampaignTeleportContacts(
 	if err != nil {
 		return nil, fmt.Errorf("teleportOrb: %w", err)
 	}
-	contactPackets, err := s.observeSecurityTeleporter(game.Vec3(destination), destination, now, timestamp, orientation)
+	contactPackets, err := s.observeSecurityTeleporter(game.Vec3(destination), destination, now, timestamp)
 	if err != nil {
 		return nil, fmt.Errorf("teleportContact: %w", err)
 	}
@@ -441,10 +441,10 @@ func (s *gameplayPeerSession) collectCampaignTeleportContacts(
 
 func (e *gameplayPeerSession) observeSecurityTeleporter(
 	previous game.Vec3, position raknet.Vector3, now time.Time,
-	timestamp uint64, orientation raknet.Quaternion,
+	timestamp uint64,
 ) ([][]byte, error) {
 	packets := make([][]byte, 0)
-	if e.securityTransfer != nil || e.zone == nil ||
+	if e.securityTransfer != nil || e.campaignTunnelTransfer != nil || e.zone == nil ||
 		e.zone.Security() == nil {
 		return packets, nil
 	}
@@ -455,7 +455,7 @@ func (e *gameplayPeerSession) observeSecurityTeleporter(
 	decision, err := e.zone.Security().ObserveMovement(
 		zonesecurity.MovementRequest{
 			Previous: previous, Current: current, Threats: threats,
-			FootprintRadius: e.deployedCampaignFootprintRadius(),
+			FootprintRadius: e.deployedCampaignActorFootprintRadius(),
 		},
 	)
 	if err != nil {
@@ -495,7 +495,7 @@ func (e *gameplayPeerSession) observeSecurityTeleporter(
 	if !decision.IsTeleport {
 		return packets, nil
 	}
-	securityPackets, err := e.applySecurityTeleport(decision, now, timestamp, orientation)
+	securityPackets, err := e.applySecurityTeleport(decision, now, timestamp)
 	if err != nil {
 		return nil, fmt.Errorf("teleportSecurityApply: %w", err)
 	}
@@ -504,46 +504,17 @@ func (e *gameplayPeerSession) observeSecurityTeleporter(
 
 func (e *gameplayPeerSession) applySecurityTeleport(
 	decision zonesecurity.MovementDecision, now time.Time,
-	timestamp uint64, orientation raknet.Quaternion,
+	timestamp uint64,
 ) ([][]byte, error) {
-	securityPackets, err := securityraknet.Teleport(
-		securityraknet.TeleportRequest{
-			ObjectID: e.deployedObjectID, Teleport: decision.Teleport,
-			Orientation: orientation, Timestamp: timestamp,
-		},
-	)
+	packets, err := e.beginCampaignPortal(game.CampaignTeleportRoute{
+		Source: decision.Teleport.Source, Destination: decision.Teleport.Destination,
+		IsSecurity: true, IsBoss: decision.Teleport.IsBoss,
+	}, timestamp, now)
 	if err != nil {
-		return nil, fmt.Errorf("teleportSecurityMarshal: %w", err)
+		return nil, fmt.Errorf("teleportSecurityStart: %w", err)
 	}
-	securityDestination := raknet.Vector3{
-		X: decision.Teleport.Destination.X,
-		Y: decision.Teleport.Destination.Y,
-		Z: decision.Teleport.Destination.Z,
-	}
-	err = e.teleportPlayer(now, securityDestination)
-	if err != nil {
-		return nil, fmt.Errorf("teleportSecurityMove: %w", err)
-	}
-	companionPackets, err := e.teleportOwnedCompanions(
-		game.Vec3(securityDestination),
-		game.Quaternion{
-			X: orientation.X, Y: orientation.Y,
-			Z: orientation.Z, W: orientation.W,
-		},
-	)
-	if err != nil {
-		return nil, fmt.Errorf("teleportSecurityCompanion: %w", err)
-	}
-	err = e.zone.Security().Advance(decision.RouteIndex)
-	if err != nil {
-		return nil, fmt.Errorf("teleportSecurityAdvance: %w", err)
-	}
-	e.playerMovementGoal = e.playerPosition
-	err = e.syncZoneHeroPose()
-	if err != nil {
-		return nil, fmt.Errorf("teleportSecurityPose: %w", err)
-	}
-	return append(securityPackets, companionPackets...), nil
+	e.campaignTunnelTransfer.securityRoute = decision.RouteIndex + 1
+	return packets, nil
 }
 
 type campaignMovementInterruption struct {
@@ -899,9 +870,8 @@ func (r campaignMovementCommandRuntime) handle(
 	var tutorialCreatureUnlock *unlockraknet.CreatureUnlockRun
 	var supportUnlockRun *unlockraknet.Run
 	var overdriveUnlock *unlockraknet.Run
-	encounterUnlockPackets := make([][]byte, 0)
 	securityTeleport := zonesecurity.Teleport{}
-	isSecurityTeleport := false
+	isSecurityTransitionStarted := false
 	securityTransferPackets := make([][]byte, 0)
 	securityActivationPackets := make([][]byte, 0)
 	securityDeactivationPackets := make([][]byte, 0)
@@ -919,9 +889,6 @@ func (r campaignMovementCommandRuntime) handle(
 	campaignOrbPackets := make([][]byte, 0)
 	missileTargetingPackets := make([][]byte, 0, 1)
 	campaignDNAPackets := make([][]byte, 0)
-	tutorialCapsulePackets := make([][]byte, 0)
-	tutorialHordePackets := make([][]byte, 0)
-	var tutorialHordeWave *tutorialHordeWaveStep
 	companionFollowPackets := make([][]byte, 0)
 	companionFollows := make([]zonecompanion.Follow, 0)
 	var companionOwnerFollow *campaignCompanionOwnerFollow
@@ -1005,7 +972,7 @@ func (r campaignMovementCommandRuntime) handle(
 		if isCampaignTunnel {
 			current = campaignTunnel.Destination
 			previous = current
-			arrivalPublications, arrivalErr := r.registry.advanceCampaignTriggersLocked(peerSession, current, current, movementNow)
+			arrivalPublications, arrivalErr := r.registry.advanceCampaignTriggersLocked(peerSession, current, current, movementNow, packet.SourceTime)
 			if arrivalErr != nil {
 				if r.logger != nil {
 					r.logger.Printf("RakNet campaign tunnel arrival trigger deferred for %s: %v", packet.Address, arrivalErr)
@@ -1082,9 +1049,6 @@ func (r campaignMovementCommandRuntime) handle(
 		}
 		campaignOrbPackets = encounterResult.orbPackets
 		campaignDNAPackets = encounterResult.dnaPackets
-		tutorialCapsulePackets = encounterResult.tutorialCapsulePackets
-		tutorialHordePackets = encounterResult.tutorialHordePackets
-		tutorialHordeWave = encounterResult.tutorialHordeWave
 		publications = encounterResult.publications
 		hordePlans = encounterResult.hordePlans
 		hordePackets = encounterResult.hordePackets
@@ -1098,7 +1062,6 @@ func (r campaignMovementCommandRuntime) handle(
 		tutorialCreatureUnlock = encounterResult.tutorialCreatureUnlock
 		supportUnlockRun = encounterResult.supportUnlockRun
 		overdriveUnlock = encounterResult.overdriveUnlock
-		encounterUnlockPackets = encounterResult.unlockPackets
 		populationResult, populationErr := peerSession.zone.AdvancePopulation(
 			zone.PopulationRequest{Position: current},
 		)
@@ -1167,8 +1130,8 @@ func (r campaignMovementCommandRuntime) handle(
 			decision, observationErr := peerSession.zone.Security().ObserveMovement(
 				zonesecurity.MovementRequest{
 					Previous: previous, Current: current, Threats: threats,
-					FootprintRadius:  peerSession.deployedCampaignFootprintRadius(),
-					IsTransferActive: peerSession.securityTransfer != nil,
+					FootprintRadius:  peerSession.deployedCampaignActorFootprintRadius(),
+					IsTransferActive: peerSession.securityTransfer != nil || peerSession.campaignTunnelTransfer != nil,
 				},
 			)
 			if observationErr != nil {
@@ -1221,36 +1184,27 @@ func (r campaignMovementCommandRuntime) handle(
 			}
 			if decision.IsTeleport {
 				securityTeleport = decision.Teleport
-				isSecurityTeleport = true
+				isSecurityTransitionStarted = true
 				securityTransferPackets, movementErr = peerSession.applySecurityTeleport(
-					decision, movementNow, packet.SourceTime, raknet.Quaternion{W: 1},
+					decision, movementNow, packet.SourceTime,
 				)
 				if movementErr != nil {
 					r.registry.mutex.Unlock()
 					return nil, fmt.Errorf("moveCampaignSecurityTransfer: %w", movementErr)
 				}
-				current = securityTeleport.Destination
 				publishedGoal = peerSession.playerPosition
-				aiPackets, followCount, followErr := r.registry.followPlayerAITeleporterLocked(
-					sessionKey, peerSession, game.CampaignTeleportRoute{
-						Source: securityTeleport.Source, Destination: securityTeleport.Destination,
-						IsSecurity: true, IsBoss: securityTeleport.IsBoss,
-					}, raknet.Quaternion{W: 1}, packet.SourceTime, movementNow,
-				)
-				securityTransferPackets = append(securityTransferPackets, aiPackets...)
-				if followErr != nil && r.logger != nil {
-					r.logger.Printf("RakNet security teleporter follow incomplete followers=%d: %v", followCount, followErr)
-				}
 			}
 		}
 		tutorialTeleporterPackets, isTutorialTeleport, movementErr =
 			peerSession.observeTutorialTeleporter(
-				previous, current, raknet.Quaternion{W: 1},
-				packet.SourceTime, movementNow,
+				previous, current, packet.SourceTime, movementNow,
 			)
 		if movementErr != nil {
 			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("moveTutorialTeleporter: %w", movementErr)
+		}
+		if peerSession.isCampaignPortalTransferActive() {
+			publishedGoal = peerSession.playerPosition
 		}
 		// These command-driven observers consumed the segment as well. Polling
 		// must continue from this pose rather than replaying an old gate contact.
@@ -1282,26 +1236,6 @@ func (r campaignMovementCommandRuntime) handle(
 	}
 	r.registry.mutex.Unlock()
 	publishPlayerFollowMovements(playerFollowPublications)
-	if tutorialHordeWave != nil {
-		err = scheduleTutorialHordeWave(packet, *tutorialHordeWave)
-		if err != nil {
-			r.registry.mutex.Lock()
-			currentSession, isFound := r.registry.sessions[sessionKey]
-			isCurrentSession := isFound &&
-				currentSession.generation == commandSession.generation &&
-				currentSession.tutorialHorde != nil
-			if isCurrentSession {
-				currentSession.tutorialHorde.rollbackStart()
-				r.registry.sessions[sessionKey] = currentSession
-			}
-			r.registry.mutex.Unlock()
-			return nil, fmt.Errorf("moveTutorialHordeSchedule: %w", err)
-		}
-		r.logger.Printf(
-			"RakNet tutorial horde entered for %s; first wave scheduled after %s",
-			packet.Address, tutorialHordeFirstWaveDelay,
-		)
-	}
 	if isMovementRejected {
 		response, marshalErr := marshalZonePlayerStop(
 			command.Common.ObjectID, rejectedPosition,
@@ -1355,7 +1289,7 @@ func (r campaignMovementCommandRuntime) handle(
 	if err != nil {
 		return nil, fmt.Errorf("moveDNAPresentation: %w", err)
 	}
-	// Pad state and the instant transfer presentation are shared, even though
+	// Pad state and transfer presentation are shared, even though
 	// movement itself has a separate projection.
 	teleportPackets := make([][]byte, 0)
 	teleportPackets = append(teleportPackets, securityDeactivationPackets...)
@@ -1450,7 +1384,7 @@ func (r campaignMovementCommandRuntime) handle(
 	if marshalErr != nil {
 		return nil, fmt.Errorf("moveCampaignMarshal: %w", marshalErr)
 	}
-	if !isCampaignTunnel && !isTutorialTeleport && !isSecurityTeleport {
+	if !isCampaignTunnel && !isTutorialTeleport && !isSecurityTransitionStarted {
 		correctionPackets, correctionErr := marshalAcceptedPlayerStopCorrection(
 			command, peerSession.playerPosition, peerSession.deployedCampaignNavigationRadius(),
 		)
@@ -1459,8 +1393,10 @@ func (r campaignMovementCommandRuntime) handle(
 		}
 		response = append(response, correctionPackets...)
 	}
+	partialGoal := game.Vec3(peerSession.playerPosition)
 	commandSession.zone.PublishHeroMovement(zoneprojection.HeroMovement{
 		ObjectID:           command.Common.ObjectID,
+		PartialGoal:        &partialGoal,
 		AnimationTimestamp: packet.SourceTime,
 		IsDanceStopped:     interruption.isDanceStopped,
 		Goal: game.Vec3{
@@ -1475,13 +1411,10 @@ func (r campaignMovementCommandRuntime) handle(
 	response = append(response, missileTargetingPackets...)
 	response = append(response, lavaPackets...)
 	response = append(response, campaignDNAPackets...)
-	response = append(response, tutorialCapsulePackets...)
-	response = append(response, tutorialHordePackets...)
 	response = append(response, companionFollowPackets...)
 	response = append(response, namedBossPackets...)
 	response = append(response, firstActionPackets...)
 	response = append(response, companionAttackPackets...)
-	response = append(response, encounterUnlockPackets...)
 	response = append(response, immediateUnlockPackets...)
 	response = append(response, immediateBossPackets...)
 	response = append(response, securityDeactivationPackets...)
@@ -1504,7 +1437,7 @@ func (r campaignMovementCommandRuntime) handle(
 			tutorialBossTeleport.Destination.Y, tutorialBossTeleport.Destination.Z,
 		)
 	}
-	if isSecurityTeleport {
+	if isSecurityTransitionStarted {
 		response = append(response, securityTransferPackets...)
 		r.logger.Printf("RakNet campaign security teleporter accepted for %s source=(%.3f,%.3f,%.3f) destination=(%.3f,%.3f,%.3f)",
 			packet.Address, securityTeleport.Source.X, securityTeleport.Source.Y,
@@ -1531,9 +1464,12 @@ func (r campaignMovementCommandRuntime) handle(
 func marshalZoneHeroMovement(
 	movement zoneprojection.HeroMovement,
 ) ([][]byte, error) {
-	packets, err := marshalZonePlayerMove(movement.ObjectID, raknet.Vector3{
-		X: movement.Goal.X, Y: movement.Goal.Y, Z: movement.Goal.Z,
-	})
+	goal := raknet.Vector3(movement.Goal)
+	partialGoal := goal
+	if movement.PartialGoal != nil {
+		partialGoal = raknet.Vector3(*movement.PartialGoal)
+	}
+	packets, err := marshalZonePlayerMoveWithPartialGoal(movement.ObjectID, goal, partialGoal)
 	if err != nil {
 		return nil, fmt.Errorf("heroMovement: %w", err)
 	}
@@ -1596,9 +1532,6 @@ type campaignEncounterAdvance struct {
 	gatePackets              [][]byte
 	orbPackets               [][]byte
 	dnaPackets               [][]byte
-	tutorialCapsulePackets   [][]byte
-	tutorialHordePackets     [][]byte
-	tutorialHordeWave        *tutorialHordeWaveStep
 	publications             []game.CampaignDirectorPublication
 	hordePlans               []zonenpc.SpawnPlan
 	hordePackets             [][]byte
@@ -1612,13 +1545,6 @@ type campaignEncounterAdvance struct {
 	tutorialCreatureUnlock   *unlockraknet.CreatureUnlockRun
 	supportUnlockRun         *unlockraknet.Run
 	overdriveUnlock          *unlockraknet.Run
-	unlockPackets            [][]byte
-}
-
-var initialChainSecondaryAbilityTrigger = sim.MarkerTrigger{
-	LevelID: 1, MarkerID: 0x11f01105,
-	Center: sim.Position{X: 645.392, Y: -2.394, Z: 15.106}, Radius: 8,
-	IsTriggerOnceOnly: true, IsServerOnly: true,
 }
 
 type campaignTutorialCreatureUnlockStep struct {
@@ -1822,32 +1748,6 @@ func (s campaignSupportUnlockStep) clear() {
 		s.runtime.registry.sessions[s.sessionKey] = peerSession
 	}
 	s.runtime.registry.mutex.Unlock()
-}
-
-type campaignFullAbilityUnlockStep struct {
-	runtime    campaignEncounterRuntime
-	zone       *zone.Zone
-	member     zone.Member
-	sessionKey string
-	slot       uint16
-}
-
-func (s campaignFullAbilityUnlockStep) produce() ([][]byte, error) {
-	packet, err := unlockraknet.AbilityCount(s.slot, zoneunlock.FullAbilityBoundary)
-	if err != nil {
-		return nil, fmt.Errorf("campaignSupportUnlockMarshal: %w", err)
-	}
-	isCurrent := s.zone.RaiseAbilityCount(
-		s.member, zoneunlock.FullAbilityBoundary,
-	)
-	if !isCurrent {
-		return nil, nil
-	}
-	s.runtime.logger.Printf(
-		"RakNet campaign squad support unlocked for %s boundary=%d",
-		s.sessionKey, zoneunlock.FullAbilityBoundary,
-	)
-	return [][]byte{packet}, nil
 }
 
 type campaignBossAdmissionStep struct {
@@ -2200,86 +2100,29 @@ func (r campaignEncounterRuntime) advance(
 	peerSession.tutorialActivationSourceTime = packet.SourceTime
 	result := campaignEncounterAdvance{current: current}
 	var err error
-	routeMovement, err := peerSession.zone.ConstrainRoute(previous, current)
+	routeMovement, err := peerSession.constrainTeleporterRoute(previous, current)
 	if err != nil {
 		return result, fmt.Errorf("moveCampaignRoute: %w", err)
 	}
 	result.current = routeMovement.Current
+	if peerSession.tutorialHorde != nil {
+		peerSession.tutorialHorde.observeMovement(result.current)
+	}
 	isTutorialAbilityMarkerEntered := false
 	isTutorialCreatureMarkerEntered := false
-	isTutorialCapsuleMarkerEntered := false
 	if routeMovement.GateContact.MarkerID != 0 {
-		result.gatePackets, err = peerSession.enterHordeGate(objectID, routeMovement.GateContact, movementNow)
+		result.gatePackets, result.current, err = peerSession.enterHordeGate(objectID, previous, routeMovement.GateContact, movementNow)
 		if err != nil {
 			return result, fmt.Errorf("moveCampaignHordeGate: %w", err)
 		}
 		r.logger.Printf("RakNet campaign horde gate repelled %s marker_set=%q marker=%d return=(%.3f,%.3f,%.3f)",
 			packet.Address, routeMovement.GateContact.MarkerSetName,
 			routeMovement.GateContact.MarkerID,
-			routeMovement.GateContact.ReturnPosition.X,
-			routeMovement.GateContact.ReturnPosition.Y,
-			routeMovement.GateContact.ReturnPosition.Z)
+			result.current.X, result.current.Y, result.current.Z)
 		result.isGateRepelled = true
 		return result, nil
 	}
-	if peerSession.binding.Mode == game.ModeTutorial &&
-		peerSession.tutorialHorde != nil &&
-		peerSession.tutorialHorde.reserveStart(previous, result.current) {
-		alertPacket, alertErr := marshalTutorialHordeAlert(
-			tutorialHordeIncomingClientEventID, objectID,
-		)
-		if alertErr != nil {
-			peerSession.tutorialHorde.rollbackStart()
-			return result, fmt.Errorf("moveTutorialHordeAlert: %w", alertErr)
-		}
-		step := tutorialHordeWaveStep{
-			registry: r.registry, npc: r.npc, logger: r.logger,
-			packet: packet, sessionKey: packet.Address.String(),
-			generation: peerSession.generation, timestamp: packet.SourceTime,
-			delay: tutorialHordeFirstWaveDelay,
-		}
-		result.tutorialHordeWave = &step
-		result.tutorialHordePackets = append(
-			result.tutorialHordePackets, alertPacket,
-		)
-	}
 	if routeMovement.IsAuthored {
-		if zoneunlock.IsFirstClear(peerSession.binding) {
-			movement := sim.MovementCommand{
-				ActorRole: "player",
-				From:      sim.Position{X: previous.X, Y: previous.Y, Z: previous.Z},
-				To: sim.Position{
-					X: result.current.X, Y: result.current.Y, Z: result.current.Z,
-				},
-			}
-			_, isSecondaryAbilityTriggerEntered := sim.MarkerEntered(
-				movement, initialChainSecondaryAbilityTrigger,
-			)
-			abilityCount, isAbilityCountFound := peerSession.zone.AbilityCount(
-				zoneResultMember(*peerSession),
-			)
-			if isSecondaryAbilityTriggerEntered && isAbilityCountFound &&
-				abilityCount == zoneunlock.RandomAbilityBoundary {
-				unlockPacket, marshalErr := unlockraknet.AbilityCount(
-					peerSession.binding.Slot, zoneunlock.FullAbilityBoundary,
-				)
-				if marshalErr != nil {
-					return result, fmt.Errorf(
-						"moveCampaignSecondaryAbilityMarshal: %w", marshalErr,
-					)
-				}
-				isRaised := peerSession.zone.RaiseAbilityCount(
-					zoneResultMember(*peerSession), zoneunlock.FullAbilityBoundary,
-				)
-				if isRaised {
-					result.unlockPackets = append(result.unlockPackets, unlockPacket)
-					r.logger.Printf(
-						"RakNet campaign secondary abilities unlocked for %s boundary=%d",
-						packet.Address, zoneunlock.FullAbilityBoundary,
-					)
-				}
-			}
-		}
 		if peerSession.binding.Mode == game.ModeTutorial {
 			movement := sim.MovementCommand{
 				ActorRole: "player",
@@ -2294,9 +2137,6 @@ func (r campaignEncounterRuntime) advance(
 			_, isTutorialCreatureMarkerEntered = sim.MarkerEntered(
 				movement, r.program.IntroSecondCreature.Trigger,
 			)
-			_, isTutorialCapsuleMarkerEntered = sim.MarkerEntered(
-				movement, r.program.IntroHealthAndPower,
-			)
 		}
 		err = peerSession.collectPickupContacts(
 			ctx, r.progression, r.registry, previousPosition,
@@ -2307,7 +2147,7 @@ func (r campaignEncounterRuntime) advance(
 			return result, fmt.Errorf("moveCampaignPickup: %w", err)
 		}
 		result.publications, err = r.registry.advanceCampaignTriggersLocked(
-			*peerSession, previous, result.current, movementNow,
+			*peerSession, previous, result.current, movementNow, packet.SourceTime,
 		)
 		if err != nil {
 			return result, fmt.Errorf("moveCampaignDirector: %w", err)
@@ -2407,13 +2247,6 @@ func (r campaignEncounterRuntime) advance(
 					return result, fmt.Errorf("moveTutorialCreatureUnlockRun: %w", unlockErr)
 				}
 				result.tutorialCreatureUnlock = creatureUnlock
-			}
-		}
-		if isTutorialCapsuleMarkerEntered {
-			result.tutorialCapsulePackets, err =
-				peerSession.unlockTutorialCapsules()
-			if err != nil {
-				return result, fmt.Errorf("moveTutorialCapsules: %w", err)
 			}
 		}
 	}

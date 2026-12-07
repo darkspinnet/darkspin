@@ -146,6 +146,10 @@ func (e campaignNPCProjectileStep) produce() ([][]byte, error) {
 		return packets, nil
 	}
 	var collision sim.ProjectileBoxCollision
+	volume := runtime.program.ProjectileDefinition(schedule.plan.Profile.ProjectileNoun, 0).CreatureVolumeFor(false)
+	geometry := zonenpc.ProjectileGeometry{
+		ProjectileVolume: volume, TargetMinimum: schedule.geometry.TargetMinimum, TargetMaximum: schedule.geometry.TargetMaximum,
+	}
 	isHomingActive := schedule.plan.Profile.IsHomingProjectile() &&
 		e.deadline-schedule.plan.Profile.HitDelay >= schedule.plan.Profile.HomingDelay
 	gravityTrajectory, isGravityDeflected :=
@@ -163,11 +167,7 @@ func (e campaignNPCProjectileStep) produce() ([][]byte, error) {
 		collision, err = zonenpc.ResolveProjectileCollision(
 			projectileSourcePosition, projectileTargetPosition,
 			currentTarget.Position, gravityTrajectory.Distance,
-			zonenpc.ProjectileGeometry{
-				ProjectileHalfExtent: schedule.geometry.ProjectileHalfExtent,
-				TargetMinimum:        schedule.geometry.TargetMinimum,
-				TargetMaximum:        schedule.geometry.TargetMaximum,
-			},
+			geometry,
 		)
 	} else if isHomingActive {
 		projectileLaunchPosition := campaignProjectileLaunchPosition(
@@ -181,11 +181,7 @@ func (e campaignNPCProjectileStep) produce() ([][]byte, error) {
 			projectileLaunchPosition, projectileTargetPosition,
 			currentTarget.Position,
 			zoneability.Distance(projectileLaunchPosition, projectileTargetPosition),
-			zonenpc.ProjectileGeometry{
-				ProjectileHalfExtent: schedule.geometry.ProjectileHalfExtent,
-				TargetMinimum:        schedule.geometry.TargetMinimum,
-				TargetMaximum:        schedule.geometry.TargetMaximum,
-			},
+			geometry,
 		)
 	} else {
 		projectileSourcePosition := schedule.source.Plan.Position
@@ -202,11 +198,7 @@ func (e campaignNPCProjectileStep) produce() ([][]byte, error) {
 			projectileLaunchPosition, projectileTargetPosition,
 			currentTarget.Position,
 			zoneability.Distance(projectileLaunchPosition, projectileTargetPosition),
-			zonenpc.ProjectileGeometry{
-				ProjectileHalfExtent: schedule.geometry.ProjectileHalfExtent,
-				TargetMinimum:        schedule.geometry.TargetMinimum,
-				TargetMaximum:        schedule.geometry.TargetMaximum,
-			},
+			geometry,
 		)
 	}
 	if err != nil {
@@ -298,10 +290,10 @@ func (e campaignNPCProjectileStep) produce() ([][]byte, error) {
 		runtime.registry.mutex.Unlock()
 		return schedule.fail("enemyProjectileDamage", err)
 	}
-	isStunApplied := false
-	if isStatusEligible && schedule.plan.Profile.ModifierName == "StalkerShock" {
+	isTimedControlApplied := false
+	if isStatusEligible && isTimedProjectileControl(schedule.plan.Profile.ModifierName) {
 		draw := current.zone.NPCRandom().Float64() * 100
-		isStunApplied = draw < float64(schedule.plan.Profile.ModifierChance)
+		isTimedControlApplied = draw < float64(schedule.plan.Profile.ModifierChance)
 	}
 	isDamageOverTimeApplied := isStatusEligible &&
 		isCampaignNPCDamageOverTimeProfile(schedule.plan.Profile)
@@ -312,14 +304,14 @@ func (e campaignNPCProjectileStep) produce() ([][]byte, error) {
 	}
 	runtime.registry.sessions[schedule.sessionKey] = current
 	runtime.registry.mutex.Unlock()
-	if isStunApplied {
+	if isTimedControlApplied {
 		modifierPackets, modifierErr := runtime.applyCampaignNPCTimedModifier(
 			schedule.packet, schedule.sessionKey, schedule.generation,
 			schedule.plan, schedule.timestamp+uint64(e.deadline/time.Millisecond),
 		)
 		if modifierErr != nil {
 			runtime.logger.Printf(
-				"RakNet campaign NPC projectile stun omitted object=%d: %v",
+				"RakNet campaign NPC projectile control omitted object=%d: %v",
 				schedule.sourceObjectID, modifierErr,
 			)
 		} else {

@@ -3,6 +3,7 @@ package gameplay
 import (
 	"fmt"
 
+	"github.com/darkspinnet/darkspin/server/combat"
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	zonecompanion "github.com/darkspinnet/darkspin/server/zone/companion"
@@ -48,7 +49,10 @@ func (e arenaAbilityTargets) combatPetSnapshot(objectID uint32) (zonenpc.Snapsho
 
 func (e *arenaAbilityTargets) hitCombatPetLocked(run *arenaCombatPetRun, actor zonecompanion.Actor, req zonenpc.HitRequest) (zonenpc.DamageResult, error) {
 	previousHealth := actor.HitPoint
-	damage := max(float32(0), min(req.Damage, previousHealth))
+	damage, flags, err := e.companionHitDamage(actor, req)
+	if err != nil {
+		return zonenpc.DamageResult{}, fmt.Errorf("arenaPetDefense: %w", err)
+	}
 	hitPoint := previousHealth - damage
 	healthPacket, err := raknet.MarshalApplication(raknet.CombatantDataDeltaMessage{
 		ObjectID: run.objectID, HitPoints: hitPoint, IsHitPointChanged: true,
@@ -82,9 +86,35 @@ func (e *arenaAbilityTargets) hitCombatPetLocked(run *arenaCombatPetRun, actor z
 			packets = append(packets, run.deletePacket)
 		}
 	}
-	e.hits[run.objectID] = arenaAbilityHit{sourceObjectID: req.SourceObjectID, packets: packets}
+	e.hits[run.objectID] = arenaAbilityHit{sourceObjectID: req.SourceObjectID, packets: packets, flags: flags}
 	return zonenpc.DamageResult{
 		ObjectID: run.objectID, PreviousHealth: previousHealth, HitPoint: hitPoint,
-		Damage: damage, ResolvedDamage: damage, IsDefeated: hitPoint <= 0,
+		Damage: damage, ResolvedDamage: damage, IsDefeated: hitPoint <= 0, IsDamageImmune: flags != 0,
 	}, nil
+}
+
+func (e *arenaAbilityTargets) companionHitDamage(actor zonecompanion.Actor, req zonenpc.HitRequest) (float32, uint16, error) {
+	damage := max(float32(0), min(req.Damage, actor.HitPoint))
+	if !actor.MirroredAttributes.IsMirrored {
+		return damage, 0, nil
+	}
+	match := e.runtime.registry.arenaMatches[e.source.binding.GameID]
+	if match == nil {
+		return damage, 0, nil
+	}
+	request := combat.DefenseRequest{Damage: req.Damage, DamageSource: uint8(req.Metadata.DamageSource),
+		IsSourceKnown: e.definition.IsDamageSourceFound, IsPeriodic: req.IsPeriodic}
+	profile := combat.DefenseProfile{DodgeRating: actor.MirroredAttributes.PhysicalDefense,
+		ResistRating: actor.MirroredAttributes.EnergyDefense}
+	isAvoided, err := combat.RollAvoidance(match.random, profile, request, e.source.binding.Difficulty, e.runtime.program.Critical.RatingConversions)
+	if err != nil {
+		return 0, 0, fmt.Errorf("companionAvoidance: %w", err)
+	}
+	if !isAvoided {
+		return damage, 0, nil
+	}
+	if request.DamageSource == energyDamageSource {
+		return 0, 0x80, nil
+	}
+	return 0, 0x20, nil
 }

@@ -126,6 +126,22 @@ func (r campaignAbilityCommandRuntime) applyTargetStatus(
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
+	if definition.Name == "PlasmaRandom" && definition.StatusKind == sim.AbilityStatusKindStun &&
+		definition.RootModifierID == util.HashID("PlasmaRandomModifier") {
+		r.registry.mutex.Unlock()
+		packets := make([][]byte, 0, len(targetObjectIDs))
+		for _, targetID := range targetObjectIDs {
+			creation, err := r.damage.admitNPCStun(packet, sessionKey, generation, sourceObjectID,
+				hitTimestamp, targetID, definition.RootModifierID, definition.StatusDuration)
+			if err != nil {
+				return packets, fmt.Errorf("meteorStun: %w", err)
+			}
+			if len(creation) != 0 {
+				packets = append(packets, creation)
+			}
+		}
+		return packets, nil
+	}
 	run.npc = peerSession.zone.NPCs()
 	for index, targetObjectID := range targetObjectIDs {
 		duration := definition.StatusDuration
@@ -242,6 +258,10 @@ func (r campaignAbilityCommandRuntime) applyTargetStatus(
 	return packets, nil
 }
 
+func shadowStingBonus(definition sim.AbilityDefinition, creature game.GameplayCreature, damage float32) float32 {
+	return min(10+creature.Dexterity*0.25, damage*definition.StatusPhysicalIncrease)
+}
+
 func applyAcceptedHitNPCStatus(
 	npc *zonenpc.Session, objectID, instanceID uint32, expiresAt time.Time,
 	definition sim.AbilityDefinition,
@@ -254,7 +274,7 @@ func applyAcceptedHitNPCStatus(
 		)
 	case sim.AbilityStatusKindPhysicalVulnerability:
 		return npc.ApplyPhysicalDamageVulnerability(
-			objectID, definition.StatusPhysicalIncrease, expiresAt,
+			objectID, definition.StatusPhysicalFlat, expiresAt,
 		)
 	default:
 		return errors.New("unsupported accepted-hit status")
@@ -310,6 +330,8 @@ func (e *heroStatusAreaRun) Stop() {
 }
 
 type heroStatusAreaSchedule struct {
+	tick                uint32
+	isPaymentOnly       bool
 	runtime             campaignAbilityCommandRuntime
 	packet              raknet.Packet
 	sessionKey          string
@@ -321,6 +343,7 @@ type heroStatusAreaSchedule struct {
 	center              raknet.Vector3
 	definition          sim.AbilityDefinition
 	run                 *heroStatusAreaRun
+	payment             *targetedAreaPayment
 	cooldownReservation zoneability.CooldownReservation
 	releaseReservation  zoneaction.ReleaseReservation
 	releasePacket       []byte
@@ -340,11 +363,32 @@ func (e heroStatusAreaSchedule) apply() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
+	var paymentPackets [][]byte
+	if e.payment != nil && !e.payment.isPaid && e.tick == 0 {
+		var payErr error
+		paymentPackets, payErr = e.payment.payAtImpact(e.runtime, &peerSession, e.sourceObjectID, e.creatureIndex)
+		if payErr != nil {
+			delete(peerSession.heroStatusAreas, e.abilityID)
+			peerSession.abilityReleaseSession().Rollback(e.releaseReservation)
+			e.runtime.registry.sessions[e.sessionKey] = peerSession
+			e.runtime.registry.mutex.Unlock()
+			e.run.Stop()
+			e.runtime.logger.Printf("RakNet %s impact payment stopped: %v", e.definition.Name, payErr)
+			return targetedAreaInterruptedPackets(e.sourceObjectID,
+				e.packet.SourceTime+uint64(e.definition.HitDelay/time.Millisecond), e.releasePacket)
+		}
+		e.runtime.registry.sessions[e.sessionKey] = peerSession
+	}
+	if e.isPaymentOnly {
+		e.runtime.registry.mutex.Unlock()
+		return paymentPackets, nil
+	}
 	if peerSession.binding.Mode == game.ModeArena && e.definition.Name == "VoodooTempestSupport" {
 		return e.applyArenaVoodooLocked(peerSession)
 	}
 	if peerSession.binding.Mode == game.ModeArena && e.definition.Name == "SpacetimeRandom" {
-		return e.applyArenaBanishLocked(peerSession)
+		packets, err := e.applyArenaBanishLocked(peerSession)
+		return append(paymentPackets, packets...), err
 	}
 	targets := make([]zonenpc.Snapshot, 0)
 	for _, target := range peerSession.zone.NPCs().LiveSnapshots() {
@@ -363,15 +407,28 @@ func (e heroStatusAreaSchedule) apply() ([][]byte, error) {
 		targets = append(targets, target)
 	}
 	messages := make([]raknet.ApplicationMessage, 0, len(targets)+1)
-	messages = append(messages, raknet.DropPresentationMessage{
-		Asset: util.HashID(e.definition.ActivationEffectName), Position: e.center,
-	})
+	if e.tick == 0 || !e.definition.IsTargetedAreaTemplate {
+		messages = append(messages, raknet.DropPresentationMessage{
+			Asset: util.HashID(e.definition.ActivationEffectName), Position: e.center,
+		})
+	}
 	for index, target := range targets {
+		at := e.runtime.now()
 		duration := e.definition.Duration
+		var control zonenpc.PlayerControlAdmission
 		if e.definition.StatusKind == sim.AbilityStatusKindBanish {
 			duration = zonenpc.CrowdControlDuration(target.Plan, duration)
+			if e.definition.Name == "SpacetimeRandom" && e.definition.RootModifierID == util.HashID("BanishedModifier") {
+				var isAdmitted bool
+				control, isAdmitted = peerSession.zone.NPCs().PlanPlayerControl(target.Plan.ObjectID,
+					zonenpc.HardControlCategory, at, duration)
+				if !isAdmitted {
+					continue
+				}
+				duration = control.Duration
+			}
 		}
-		expiresAt := e.runtime.now().Add(duration)
+		expiresAt := at.Add(duration)
 		instanceID, err := e.runtime.modifierPool.Allocate()
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
@@ -382,7 +439,7 @@ func (e heroStatusAreaSchedule) apply() ([][]byte, error) {
 		case sim.AbilityStatusKindBanish:
 			var isAdmitted bool
 			reaction, isAdmitted, err = e.runtime.registry.admitLaserControlModifierLocked(
-				&peerSession, target.Plan.ObjectID, instanceID, sim.AbilityStatusKindBanish, e.runtime.now(), expiresAt,
+				&peerSession, target.Plan.ObjectID, instanceID, sim.AbilityStatusKindBanish, at, expiresAt,
 			)
 			if err == nil && !isAdmitted {
 				releaseErr := e.runtime.modifierPool.Release(instanceID)
@@ -455,12 +512,13 @@ func (e heroStatusAreaSchedule) apply() ([][]byte, error) {
 			NPCAffixAssetID: 0,
 		})
 		if e.definition.StatusKind == sim.AbilityStatusKindBanish {
+			peerSession.zone.NPCs().RecordPlayerControl(control)
 			e.runtime.registry.queueLaserControlReactionLocked(e.sessionKey, &peerSession, reaction)
 		}
 	}
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
-	packets := make([][]byte, 0, len(messages))
+	packets := paymentPackets
 	for index, message := range messages {
 		packet, err := raknet.MarshalApplication(message)
 		if err != nil {
@@ -514,11 +572,13 @@ func (e heroStatusAreaSchedule) fail(scheduleErr error) {
 	isCurrent := e.isCurrent(peerSession, isFound)
 	if isCurrent {
 		delete(peerSession.heroStatusAreas, e.abilityID)
-		_ = peerSession.setCampaignCharacterManaPoints(
-			e.creatureIndex, e.previousManaPoint,
-		)
-		peerSession.abilityCooldownSession().Rollback(e.cooldownReservation)
-		peerSession.abilityReleaseSession().Rollback(e.releaseReservation)
+		if e.payment == nil {
+			_ = peerSession.setCampaignCharacterManaPoints(e.creatureIndex, e.previousManaPoint)
+			peerSession.abilityCooldownSession().Rollback(e.cooldownReservation)
+		}
+		if e.payment == nil || !e.payment.isPaid {
+			peerSession.abilityReleaseSession().Rollback(e.releaseReservation)
+		}
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 	}
 	e.runtime.registry.mutex.Unlock()
@@ -566,14 +626,18 @@ func (r campaignAbilityCommandRuntime) handleHeroStatusArea(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("statusAreaTiming: %w", err)
 	}
-	if projected.IsAreaDurationScaled {
+	if projected.IsTargetedAreaTemplate {
+		projected.NumberOfTicks, err = game.ResolveTargetedAreaTickCount(
+			projected.NumberOfTicks, creature.AreaDurationIncrease,
+		)
+	} else if projected.IsAreaDurationScaled {
 		projected.NumberOfTicks, err = game.ResolveAreaDurationCount(
 			projected.NumberOfTicks, creature.AreaDurationIncrease,
 		)
-		if err != nil {
-			r.registry.mutex.Unlock()
-			return nil, fmt.Errorf("statusAreaDuration: %w", err)
-		}
+	}
+	if err != nil {
+		r.registry.mutex.Unlock()
+		return nil, fmt.Errorf("statusAreaDuration: %w", err)
 	}
 	manaCost, err := game.ResolveAbilityManaCost(
 		projected.ManaCost, creature.DamageProfile.PrimaryAttribute,
@@ -589,33 +653,39 @@ func (r campaignAbilityCommandRuntime) handleHeroStatusArea(
 	}
 	remainingManaPoint := peerSession.deployedManaPoint() - manaCost
 	previousManaPoint := peerSession.deployedManaPoint()
+	cooldownKey := zoneability.HeroAbilityCooldown(activeAbilityID)
+	payment := newTargetedAreaPayment(projected, activeAbilityID, cooldownKey, manaCost, abilityStartTime, req.packet.SourceTime)
+	if payment != nil && !peerSession.abilityCooldownSession().IsReady(cooldownKey, abilityStartTime) {
+		r.registry.mutex.Unlock()
+		return req.reject("status area cooldown unavailable")
+	}
 	start, err := abilityraknet.StartAreaBasic(abilityraknet.AreaBasicStartRequest{
 		SyncStamp: req.command.Common.Unknown[0], SourceID: req.command.Common.ObjectID,
 		AbilityID: activeAbilityID, AbilityIndex: req.command.Ability.Index,
 		SourceTime: req.packet.SourceTime, AnimationName: projected.AnimationName,
 		MuzzleEffectName: projected.MuzzleEffectName,
 		HitDelay:         projected.HitDelay, ReleaseDelay: projected.ReleaseDelay,
-		Cooldown: projected.Cooldown,
+		Cooldown: projected.Cooldown, IsPaymentDeferred: payment != nil,
 	})
 	if err != nil {
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("statusAreaStart: %w", err)
 	}
-	manaPacket, err := abilityraknet.Mana(
-		req.command.Common.ObjectID, remainingManaPoint,
-	)
-	if err != nil {
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("statusAreaManaPacket: %w", err)
-	}
-	cooldownReservation, isCooldownReserved :=
-		peerSession.abilityCooldownSession().Reserve(
-			zoneability.HeroAbilityCooldown(activeAbilityID),
-			abilityStartTime, projected.Cooldown,
-		)
-	if !isCooldownReserved {
-		r.registry.mutex.Unlock()
-		return req.reject("status area cooldown unavailable")
+	var manaPacket []byte
+	var cooldownReservation zoneability.CooldownReservation
+	if payment == nil {
+		manaPacket, err = abilityraknet.Mana(req.command.Common.ObjectID, remainingManaPoint)
+		if err != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("statusAreaManaPacket: %w", err)
+		}
+		var isCooldownReserved bool
+		cooldownReservation, isCooldownReserved = peerSession.abilityCooldownSession().Reserve(cooldownKey,
+			abilityStartTime, projected.Cooldown)
+		if !isCooldownReserved {
+			r.registry.mutex.Unlock()
+			return req.reject("status area cooldown unavailable")
+		}
 	}
 	releaseReservation, isReleaseReserved :=
 		peerSession.abilityReleaseSession().Reserve(
@@ -627,7 +697,7 @@ func (r campaignAbilityCommandRuntime) handleHeroStatusArea(
 		return req.reject("status area release unavailable")
 	}
 	err = peerSession.stopPlayerMovement(abilityStartTime)
-	if err == nil {
+	if err == nil && payment == nil {
 		err = peerSession.setDeployedManaPoints(remainingManaPoint)
 	}
 	if err != nil {
@@ -655,15 +725,26 @@ func (r campaignAbilityCommandRuntime) handleHeroStatusArea(
 		abilityID: activeAbilityID, creatureIndex: creatureIndex,
 		previousManaPoint: previousManaPoint, center: center,
 		definition: projected, run: run,
+		payment:             payment,
 		cooldownReservation: cooldownReservation,
 		releaseReservation:  releaseReservation, releasePacket: start.Release,
 	}
 	tickCount := max(uint32(1), projected.NumberOfTicks)
+	if projected.IsTargetedAreaTemplate {
+		tickCount = projected.NumberOfTicks
+	}
 	producers := make([]raknet.ScheduledPacketProducer, 0, tickCount+2)
+	if tickCount == 0 && payment != nil {
+		paymentStep := schedule
+		paymentStep.isPaymentOnly = true
+		producers = append(producers, raknet.ScheduledPacketProducer{Delay: projected.HitDelay, Produce: paymentStep.apply})
+	}
 	for tick := uint32(0); tick < tickCount; tick++ {
+		pulse := schedule
+		pulse.tick = tick
 		producers = append(producers, raknet.ScheduledPacketProducer{
 			Delay:   projected.HitDelay + time.Duration(tick)*projected.TickDuration,
-			Produce: schedule.apply,
+			Produce: pulse.apply,
 		})
 	}
 	producers = append(producers,
@@ -671,7 +752,7 @@ func (r campaignAbilityCommandRuntime) handleHeroStatusArea(
 			Delay: projected.ReleaseDelay, Produce: schedule.release,
 		},
 		raknet.ScheduledPacketProducer{
-			Delay: projected.HitDelay + time.Duration(tickCount-1)*
+			Delay: projected.HitDelay + max(0, time.Duration(tickCount)-1)*
 				projected.TickDuration + projected.Duration,
 			Produce: schedule.expire,
 		},
@@ -696,6 +777,10 @@ func (r campaignAbilityCommandRuntime) handleHeroStatusArea(
 		"RakNet hero status area accepted ability=%s source=%d center=(%g,%g,%g)",
 		projected.Name, req.command.Common.ObjectID, center.X, center.Y, center.Z,
 	)
-	packets := append([][]byte{start.Acknowledge, manaPacket}, start.Presentation...)
+	packets := [][]byte{start.Acknowledge}
+	if manaPacket != nil {
+		packets = append(packets, manaPacket)
+	}
+	packets = append(packets, start.Presentation...)
 	return packets, nil
 }

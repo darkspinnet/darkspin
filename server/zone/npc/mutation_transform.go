@@ -93,7 +93,7 @@ func (e SpawnPlan) permanentHealthMultiplier() float32 {
 }
 
 func (e Snapshot) MutationBodyScale() float32 {
-	return e.Plan.PermanentBodyScale() + 0.1*float32(e.status.oozeGrowthStack)
+	return e.Plan.BodyScaleAttribute(0.1 * float32(e.status.oozeGrowthStack))
 }
 
 // beginMutationTransform is called with Session.mu held by the mutation

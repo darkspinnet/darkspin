@@ -63,6 +63,10 @@ func (e *corruptorDeathRun) deleteJobLocked() ([]byte, error) {
 	err = e.world.RecordNPCDeathObjectives(e.world.Context(), []zonenpc.DeathEvent{{
 		Kind: zonenpc.DeathDelete, TargetObjectID: e.job.ObjectID}})
 	e.isJobRetired = true
+	clearErr := e.clearJobDisplayLocked()
+	if clearErr != nil {
+		return packet, fmt.Errorf("deathJobDisplayRetire: %w", errors.Join(err, clearErr))
+	}
 	if err != nil {
 		return packet, fmt.Errorf("deathJobRecord: %w", err)
 	}

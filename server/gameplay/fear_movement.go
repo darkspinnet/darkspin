@@ -3,14 +3,64 @@ package gameplay
 import (
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/zone"
 	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
 )
 
 const heroFearMovementInterval = 600 * time.Millisecond
+const authoredFearSpeedBonus = float32(0.5)
+
+func authoredFearDestination(source game.Vec3, random func() float64,
+	project func(game.Vec3) (game.Vec3, bool, error),
+) (game.Vec3, bool, error) {
+	// The template makes one attempt and three retries, all measured from
+	// the current position. Bounded path searches keep the registry responsive.
+	for range 4 {
+		angle := random() * 2 * math.Pi
+		distance := 5 + float32(random()*5)
+		candidate := source.Add(game.Vec3{X: float32(math.Cos(angle)) * distance, Y: float32(math.Sin(angle)) * distance})
+		destination, isFound, err := project(candidate)
+		if err != nil {
+			return game.Vec3{}, false, fmt.Errorf("fearGoalProject: %w", err)
+		}
+		if isFound && destination != source {
+			return destination, true, nil
+		}
+	}
+	return source, false, nil
+}
+
+func heroFearPosition(member gameplayPeerSession, at time.Time) (game.Vec3, error) {
+	if member.playerMotion == nil {
+		return game.Vec3(member.playerPosition), nil
+	}
+	position, err := member.playerMotion.SamplePosition(at)
+	if err != nil {
+		return game.Vec3{}, fmt.Errorf("fearMotionSample: %w", err)
+	}
+	return game.Vec3(position), nil
+}
+
+func heroFearNeedsGoal(member gameplayPeerSession, position game.Vec3) bool {
+	if member.playerMotion == nil || !member.playerMotion.Snapshot().Movement().IsMoving {
+		return true
+	}
+	return game.Vec3(member.playerMovementGoal).Sub(position).Length() <= 1.5*max(float32(0.1), member.deployedCampaignActorFootprintRadius())
+}
+
+func (e *campaignNPCFearRun) usesTemplateFearSpeed() bool {
+	switch e.modifierName {
+	case "FearNova", "Fear", "NocturnaSpecialHomerFear", "ShadowPanic", "Modifier_ScaldronBoss_ShadowPanic":
+		return true
+	default:
+		return false
+	}
+}
 
 // Only an accepted campaign fear movement owns this one terminal handoff.
 // Status holds may ask for repeated stops, but cannot repeat the correction.
@@ -32,54 +82,107 @@ func (e *gameplayPeerSession) retainHeroFearMovementPose() error {
 	return nil
 }
 
-// Refresh the goal without player input, always around the initial fear location.
-// Revision and deployment checks prevent an old fear from moving a new hero.
+// Refresh the current fear's movement goal without player input. Revision
+// and deployment checks prevent a stale fear from moving a replacement hero.
 func (e campaignNPCFearExpiryStep) move() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	defer e.runtime.registry.mutex.Unlock()
-	member, isFound := e.runtime.registry.sessions[e.sessionKey]
+	source, isFound := e.runtime.registry.sessions[e.sessionKey]
 	now := e.runtime.now()
-	if !isFound || member.generation != e.generation || member.isZoneTerminal() ||
-		member.zone == nil || member.zone.NPCRandom() == nil ||
-		member.campaignNPCFears[e.run.targetObjectID] != e.run ||
-		e.run.revision != e.revision || member.deployedObjectID != e.run.targetObjectID ||
-		member.deployedHitPoint() <= 0 || !member.isEnemyFearActive(now) {
+	if !isFound || source.generation != e.generation || source.isZoneTerminal() ||
+		source.zone == nil || source.zone.NPCRandom() == nil ||
+		source.campaignNPCFears[e.run.targetObjectID] != e.run || e.run.revision != e.revision {
 		return nil, nil
+	}
+	member, memberKey := e.runtime.campaignFearRecipientLocked(&source, e.run)
+	if member == nil || member.deployedHitPoint() <= 0 || !member.isEnemyFearActive(now) {
+		return nil, nil
+	}
+	if memberKey == "" {
+		memberKey = e.sessionKey
+	}
+	var speedPackets [][]byte
+	if e.run.usesTemplateFearSpeed() && member.enemyFearSpeedExpiresAt.Before(e.run.expiresAt) {
+		isSpeedBoosted := now.Before(member.enemyFearSpeedExpiresAt)
+		member.enemyFearSpeedExpiresAt = e.run.expiresAt
+		e.runtime.registry.sessions[memberKey] = *member
+		if !isSpeedBoosted {
+			packet, err := marshalGraviticSpeed(*member)
+			if err != nil {
+				return nil, fmt.Errorf("fearSpeedAttribute: %w", err)
+			}
+			speedPackets = append(speedPackets, packet)
+		}
 	}
 	if member.isEnemyStunActive(now) || member.isEnemySleepActive(now) ||
 		member.isEnemyRootActive(now) || member.isOperativeCaged(now) {
 		packets, err := member.stopHeroFearMovement(now)
-		e.runtime.registry.sessions[e.sessionKey] = member
+		e.runtime.registry.sessions[memberKey] = *member
 		if err != nil {
 			return nil, fmt.Errorf("fearHeld: %w", err)
 		}
-		return packets, nil
+		return append(speedPackets, packets...), nil
 	}
-	destination, isDestinationFound, err := zonenavigation.RandomTeleportDestination(
-		member.zone.Navigation(), member.zone.NPCRandom(),
-		zonenavigation.RandomTeleportRequest{
-			SourcePosition: e.run.origin, FootprintRadius: member.deployedCampaignNavigationRadius(),
-			MinimumDistance: 1, NormalDistance: 4, MaximumDistance: 6,
-		},
-	)
+	position, err := heroFearPosition(*member, now)
 	if err != nil {
-		return nil, fmt.Errorf("fearDestination: %w", err)
+		return speedPackets, fmt.Errorf("fearPosition: %w", err)
+	}
+	if member.enemyFearMovementPose.objectID == member.deployedObjectID && !heroFearNeedsGoal(*member, position) {
+		return speedPackets, nil
+	}
+	destination, isDestinationFound, err := e.destination(*member, position)
+	if err != nil {
+		return speedPackets, fmt.Errorf("fearDestination: %w", err)
 	}
 	if !isDestinationFound {
-		return nil, nil
+		return speedPackets, nil
 	}
 	err = member.startEnemyFearMovement(
-		now, raknet.Vector3(destination), e.runtime.registry.passiveMovementIncrease(member),
+		now, raknet.Vector3(destination), e.runtime.registry.passiveMovementIncrease(*member),
 	)
-	e.runtime.registry.sessions[e.sessionKey] = member
+	e.runtime.registry.sessions[memberKey] = *member
 	if err != nil {
-		return nil, fmt.Errorf("fearMotion: %w", err)
+		return speedPackets, fmt.Errorf("fearMotion: %w", err)
 	}
-	packets, err := marshalHeroFearMovement(member, true)
+	packets, err := marshalHeroFearMovement(*member, true)
 	if err != nil {
-		return nil, fmt.Errorf("fearMoveMarshal: %w", err)
+		return speedPackets, fmt.Errorf("fearMoveMarshal: %w", err)
 	}
-	return packets, nil
+	return append(speedPackets, packets...), nil
+}
+
+func (e campaignNPCFearExpiryStep) destination(member gameplayPeerSession, position game.Vec3) (game.Vec3, bool, error) {
+	isPanic := e.run.modifierName == "ShadowPanic" || e.run.modifierName == "Modifier_ScaldronBoss_ShadowPanic"
+	caster, isCasterFound := member.zone.NPCs().LiveNPC(e.run.sourceObjectID)
+	if isPanic && isCasterFound && caster.HitPoint > 0 {
+		target, isTargetFound := member.campaignNPCTarget(member.generation, e.run.targetObjectID)
+		if !isTargetFound {
+			return game.Vec3{}, false, nil
+		}
+		direction := caster.Plan.Position.Sub(position)
+		length := direction.Length()
+		gap := campaignNPCSurfaceDistance(caster.Plan, position, target.ActorFootprintRadius)
+		if gap < .1 || length <= 0 {
+			return position, true, nil
+		}
+		direction = direction.Scale(1 / length)
+		lateral := game.Vec3{X: direction.Y, Y: -direction.X}.Scale(float32(member.zone.NPCRandom().Float64()*4 - 2))
+		desired := position.Add(direction.Scale(min(gap, 3))).Add(lateral)
+		goal, isFound, err := zonenavigation.DirectMovementDestination(member.zone.Navigation(), position, desired,
+			member.deployedCampaignNavigationRadius())
+		if err != nil {
+			return game.Vec3{}, false, fmt.Errorf("panicMotionGoal: %w", err)
+		}
+		return goal, isFound, nil
+	}
+	destination, isFound, err := authoredFearDestination(position, member.zone.NPCRandom().Float64,
+		func(candidate game.Vec3) (game.Vec3, bool, error) {
+			return zonenavigation.DirectMovementDestination(member.zone.Navigation(), position, candidate, member.deployedCampaignNavigationRadius())
+		})
+	if err != nil {
+		return game.Vec3{}, false, fmt.Errorf("fearRandomDestination: %w", err)
+	}
+	return destination, isFound, nil
 }
 
 func marshalHeroFearMovement(member gameplayPeerSession, isMoving bool) ([][]byte, error) {
@@ -89,7 +192,7 @@ func marshalHeroFearMovement(member gameplayPeerSession, isMoving bool) ([][]byt
 		flags, goal = 0x20, member.playerPosition
 	}
 	targetObjectID := uint32(0)
-	stopDistance := float32(0.1)
+	stopDistance := 1.5 * max(float32(0.1), member.deployedCampaignActorFootprintRadius())
 	// ObjectPlayerMove is ignored by the locally controlled hero. Reliable
 	// locomotion reflection changes its goal just as it does for /follow.
 	packet, err := raknet.MarshalApplication(raknet.LocomotionUpdateContractMessage{

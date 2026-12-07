@@ -46,6 +46,7 @@ type heroChargeRun struct {
 	isEffectAttached   bool
 	isAnimationActive  bool
 	isSpeedActive      bool
+	movement           *heroChargeMovement
 	animationStartTime time.Time
 	animationTimestamp uint64
 	cancel             raknet.CancelSchedule
@@ -65,6 +66,8 @@ type heroChargeRun struct {
 	timer              zone.Timer
 	retiredPet         zonecompanion.Actor
 }
+
+const beastPetChargeSpeed = float32(24.75)
 
 func (e *heroChargeRun) Stop() [][]byte {
 	if e == nil {
@@ -200,6 +203,7 @@ type heroChargeSchedule struct {
 	destination         raknet.Vector3
 	targetPosition      raknet.Vector3
 	startPosition       raknet.Vector3
+	chargeSpeed         float32
 	impactDelay         time.Duration
 	petImpactDelay      time.Duration
 	finishDelay         time.Duration
@@ -423,6 +427,7 @@ func (e heroChargeSchedule) commitBeastPetTerminal(
 			fmt.Errorf("damage: %w", err)
 	}
 	selectedDamage *= 1 + pet.DamageBuff
+	selectedDamage += companionDirectAttackBonus(e.definition, pet.DirectAttackDamage)
 	critical, err := sim.ResolveCriticalDamage(
 		peerSession.zone.NPCRandom(), selectedDamage, peerSession.binding.Difficulty,
 		sim.CriticalProfile{
@@ -484,9 +489,7 @@ func beastPetChargeArrivalPackets(pet zonecompanion.Actor) ([][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("positionMarshal: %w", err)
 	}
-	speedPacket, err := heroChargeSpeedPacket(
-		pet.ObjectID, zonecompanion.CompatibilityMovementSpeed,
-	)
+	speedPacket, err := companionraknet.MovementSpeed(pet)
 	if err != nil {
 		return nil, fmt.Errorf("speedRestore: %w", err)
 	}
@@ -503,7 +506,9 @@ func (e heroChargeSchedule) isCurrent(
 func (e heroChargeSchedule) impact() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
-	if !e.isCurrent(peerSession, isFound) {
+	isPhantom := e.definition.Name == "PhantomCharge"
+	if !e.isCurrent(peerSession, isFound) || (isPhantom &&
+		(peerSession.zone == nil || peerSession.deployedObjectID != e.sourceObjectID || peerSession.deployedHitPoint() <= 0)) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -515,14 +520,31 @@ func (e heroChargeSchedule) impact() ([][]byte, error) {
 	if e.definition.Name == "BioRandom2" {
 		return e.impactRoar(&peerSession)
 	}
-	target := e.damageTargets(peerSession.zone.NPCs())
+	npcSession := peerSession.zone.NPCs()
+	var targets []zonenpc.Snapshot
+	casterRadius := float32(0)
+	now := e.runtime.now()
+	if isPhantom {
+		casterRadius = peerSession.deployedCampaignActorFootprintRadius()
+		if casterRadius <= 0 {
+			casterRadius = phantomChargeFootprint(e.runtime.program, e.creature.Noun, e.definition.Radius/phantomChargeTriggerMultiplier)
+		}
+		for _, candidate := range npcSession.LiveSnapshots() {
+			if phantomChargeCampaignTarget(npcSession, candidate, now) &&
+				phantomChargePassedTarget(game.Vec3(e.startPosition), game.Vec3(e.destination), candidate, casterRadius, candidate.Plan.ActorFootprintRadius()) {
+				targets = append(targets, candidate)
+			}
+		}
+	} else {
+		targets = e.damageTargets(npcSession)
+	}
 	plan := zoneability.AreaPlan{
 		SourceObjectID: e.sourceObjectID,
 		AbilityID:      e.abilityID,
 		Definition:     e.definition,
 		Damage:         e.damage,
 		Center:         game.Vec3(e.destination),
-		Target:         target,
+		Target:         targets,
 	}
 	results, err := zoneability.CommitArea(
 		peerSession.zone.Population().Random(), peerSession.zone.NPCs(), plan,
@@ -545,7 +567,18 @@ func (e heroChargeSchedule) impact() ([][]byte, error) {
 	modifierPackets := make([][]byte, 0, len(statusTargets))
 	for _, npc := range statusTargets {
 		duration := zonenpc.CrowdControlDuration(npc.Plan, e.definition.StatusDuration)
-		expiresAt := e.runtime.now().Add(duration)
+		at := e.runtime.now()
+		var control zonenpc.PlayerControlAdmission
+		if e.definition.Name == "EntanglingRush" && e.definition.RootModifierID == util.HashID("EntanglingRushModifier") ||
+			e.definition.Name == "PhantomCharge" && e.definition.RootModifierID == util.HashID("PhantomSilence") {
+			var isAdmitted bool
+			control, isAdmitted = peerSession.zone.NPCs().PlanPlayerControl(npc.Plan.ObjectID, zonenpc.RootControlCategory, at, duration)
+			if !isAdmitted {
+				continue
+			}
+			duration = control.Duration
+		}
+		expiresAt := at.Add(duration)
 		instanceID, allocateErr := e.runtime.modifierPool.Allocate()
 		if allocateErr != nil {
 			e.runtime.registry.mutex.Unlock()
@@ -591,15 +624,26 @@ func (e heroChargeSchedule) impact() ([][]byte, error) {
 			e.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("chargeCommit: %w", commitErr)
 		}
+		peerSession.zone.NPCs().RecordPlayerControl(control)
 		e.runtime.registry.queueLaserControlReactionLocked(e.sessionKey, &peerSession, reaction)
+	}
+	if isPhantom && e.targetObjectID != 0 {
+		endpointResults, endpointTransitions := e.phantomChargeEndpointLocked(&peerSession, plan, casterRadius, now)
+		results = append(results, endpointResults...)
+		transitions = append(transitions, endpointTransitions...)
 	}
 	if e.definition.Name == "BeastCharge" {
 		e.run.mutex.Lock()
 		e.run.isHeroImpacted = true
 		e.run.mutex.Unlock()
 	}
+	e.run.movement.end()
+	speedPacket, speedErr := peerSession.chargeMovementPacket(e.runtime.registry, e.sourceObjectID)
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
+	if speedErr != nil {
+		return nil, fmt.Errorf("heroChargeSpeedRestore: %w", speedErr)
+	}
 
 	positionPacket, err := raknet.MarshalApplication(raknet.ObjectUpdateMessage{
 		ObjectID: e.sourceObjectID, PositionX: e.destination.X,
@@ -612,12 +656,10 @@ func (e heroChargeSchedule) impact() ([][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("heroChargeStopMarshal: %w", err)
 	}
-	speedPacket, err := heroChargeSpeedPacket(e.sourceObjectID, zonePlayerMoveSpeed)
-	if err != nil {
-		return nil, fmt.Errorf("heroChargeSpeedRestore: %w", err)
-	}
 	var effect func(zoneability.AreaResult) ([]byte, error)
-	if e.definition.HitEffectName != "" {
+	if isPhantom {
+		effect = phantomChargeSlideEffect
+	} else if e.definition.HitEffectName != "" {
 		impact := campaignPointBlankImpact{
 			assetName: e.definition.HitEffectName, attackerID: e.sourceObjectID,
 			source: e.destination,
@@ -764,8 +806,13 @@ func (e heroChargeSchedule) impactRoar(
 	}
 	peerSession.roarReductionObjectID = e.sourceObjectID
 	peerSession.roarReductionExpiresAt = now.Add(e.definition.StatusDuration)
+	e.run.movement.end()
+	speedPacket, speedErr := peerSession.chargeMovementPacket(e.runtime.registry, e.sourceObjectID)
 	e.runtime.registry.sessions[e.sessionKey] = *peerSession
 	e.runtime.registry.mutex.Unlock()
+	if speedErr != nil {
+		return nil, fmt.Errorf("heroRoarSpeedRestore: %w", speedErr)
+	}
 
 	positionPacket, err := raknet.MarshalApplication(raknet.ObjectUpdateMessage{
 		ObjectID: e.sourceObjectID, PositionX: e.destination.X,
@@ -773,10 +820,6 @@ func (e heroChargeSchedule) impactRoar(
 	})
 	if err != nil {
 		return nil, fmt.Errorf("heroRoarPositionMarshal: %w", err)
-	}
-	speedPacket, err := heroChargeSpeedPacket(e.sourceObjectID, zonePlayerMoveSpeed)
-	if err != nil {
-		return nil, fmt.Errorf("heroRoarSpeedRestore: %w", err)
 	}
 	plan := make([]zonenpc.SpawnPlan, 0, len(acquired))
 	for _, npc := range acquired {
@@ -935,7 +978,7 @@ func (e heroChargeSchedule) statusTargets(
 	if e.definition.Name != "EntanglingRush" {
 		target := make([]zonenpc.Snapshot, 0, len(results))
 		for _, result := range results {
-			if !result.Damage.IsDamageImmune && !result.Damage.IsDefeated {
+			if !result.Damage.IsDefeated && (e.definition.Name == "PhantomCharge" || !result.Damage.IsDamageImmune) {
 				target = append(target, result.Snapshot)
 			}
 		}
@@ -1053,7 +1096,7 @@ func prepareBeastPetCharge(
 	if distance > centerRange {
 		reserved, isReserved, err := companion.ReserveActorForcedPursuit(
 			pet.ObjectID, []zonenpc.Snapshot{target}, 0.2, 125,
-			zonePlayerMoveSpeed*3, capturedTimes...,
+			beastPetChargeSpeed, capturedTimes...,
 		)
 		if err != nil {
 			return zonecompanion.Pursuit{}, game.DamageRange{}, nil,
@@ -1072,7 +1115,7 @@ func prepareBeastPetCharge(
 				fmt.Errorf("beastPetChargeMove: %w", err)
 		}
 		speedPacket, err := heroChargeSpeedPacket(
-			pet.ObjectID, zonePlayerMoveSpeed*3,
+			pet.ObjectID, beastPetChargeSpeed,
 		)
 		if err != nil {
 			companion.CancelPursuit(
@@ -1126,12 +1169,12 @@ func (r campaignAbilityCommandRuntime) handleHeroCharge(
 		target.Faction == zonenpc.FactionNonPlayerAligned
 	isCursorDirected := definition.Name == "EntanglingRush" ||
 		definition.Name == "PhantomCharge" ||
-		(definition.Name == "BeastCharge" && !isTargetAvailable)
+		((definition.Name == "BeastCharge" || definition.Name == "BioRandom2") && !isTargetAvailable)
 	if !isTargetAvailable && !isCursorDirected {
 		r.registry.mutex.Unlock()
 		return req.reject("charge target unavailable")
 	}
-	if !isTargetAvailable || definition.Name == "PhantomCharge" {
+	if !isTargetAvailable && definition.Name != "PhantomCharge" {
 		targetObjectID = 0
 	}
 	projected, err := zoneability.ProjectTiming(creature, definition)
@@ -1151,6 +1194,12 @@ func (r campaignAbilityCommandRuntime) handleHeroCharge(
 	}
 	startPosition := peerSession.playerPosition
 	targetPosition := req.command.Ability.CursorPosition
+	if definition.Name == "BioRandom2" && isCursorDirected {
+		targetObjectID = 0
+		if isReportedZonePosition(req.command.Ability.TargetPosition) {
+			targetPosition = req.command.Ability.TargetPosition
+		}
+	}
 	if !isCursorDirected {
 		targetPosition = raknet.Vector3(target.Plan.Position)
 	} else if !isReportedZonePosition(targetPosition) {
@@ -1167,6 +1216,12 @@ func (r campaignAbilityCommandRuntime) handleHeroCharge(
 		return req.reject("charge target out of range")
 	}
 	stopDistance := projected.Distance
+	if projected.Name == "BioRandom2" {
+		stopDistance = peerSession.deployedCampaignActorFootprintRadius() * 0.5
+		if isTargetAvailable {
+			stopDistance = target.Plan.ActorFootprintRadius()
+		}
+	}
 	if projected.Name == "BeastCharge" {
 		stopDistance = peerSession.deployedCampaignActorFootprintRadius() * 0.5
 		if isTargetAvailable {
@@ -1175,7 +1230,7 @@ func (r campaignAbilityCommandRuntime) handleHeroCharge(
 		}
 	}
 	destination := chargeDestination(startPosition, targetPosition, stopDistance)
-	if projected.Name == "BeastCharge" && !isTargetAvailable {
+	if (projected.Name == "BeastCharge" || projected.Name == "BioRandom2") && !isTargetAvailable {
 		clipped, isReachable, clipErr := navigationClippedMovementDestination(
 			peerSession.zone.Navigation(), game.Vec3(startPosition), game.Vec3(destination),
 			peerSession.deployedCampaignNavigationRadius(),
@@ -1194,9 +1249,10 @@ func (r campaignAbilityCommandRuntime) handleHeroCharge(
 		// The sliding branch of the client template uses the exact cursor point.
 		destination = targetPosition
 	}
+	chargeSpeed := peerSession.chargeTravelSpeed(r.registry, projected)
 	travelDelay := time.Duration(
 		float64(chargeDistance(startPosition, destination)) /
-			float64(zonePlayerMoveSpeed*projected.MovementSpeedMultiplier) *
+			float64(chargeSpeed) *
 			float64(time.Second),
 	)
 	impactDelay := projected.HitDelay + max(travelDelay, 50*time.Millisecond)
@@ -1275,10 +1331,8 @@ func (r campaignAbilityCommandRuntime) handleHeroCharge(
 			return nil, fmt.Errorf("heroChargeMove: %w", err)
 		}
 	}
-	speedPacket, err := heroChargeSpeedPacket(
-		req.command.Common.ObjectID,
-		zonePlayerMoveSpeed*projected.MovementSpeedMultiplier,
-	)
+	peerSession.chargeMovement = &heroChargeMovement{objectID: req.command.Common.ObjectID, increase: projected.MovementSpeedMultiplier}
+	speedPacket, err := peerSession.chargeMovementPacket(r.registry, req.command.Common.ObjectID)
 	if err != nil {
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("heroChargeSpeed: %w", err)
@@ -1358,6 +1412,7 @@ func (r campaignAbilityCommandRuntime) handleHeroCharge(
 		isEffectAttached:   chargeEffectPacket != nil,
 		isAnimationActive:  projected.Name == "PhantomCharge",
 		isSpeedActive:      true,
+		movement:           peerSession.chargeMovement,
 		animationStartTime: abilityStartTime, animationTimestamp: req.packet.SourceTime,
 		zone: peerSession.zone, userID: peerSession.binding.UserID,
 		generation: peerSession.generation, ownerObjectID: req.command.Common.ObjectID,
@@ -1402,7 +1457,7 @@ func (r campaignAbilityCommandRuntime) handleHeroCharge(
 		abilityID:      activeAbilityID,
 		targetObjectID: targetObjectID, creatureIndex: creatureIndex,
 		previousManaPoint: previousManaPoint, destination: destination,
-		startPosition: startPosition, impactDelay: impactDelay,
+		startPosition: startPosition, chargeSpeed: chargeSpeed, impactDelay: impactDelay,
 		targetPosition: targetPosition,
 		petImpactDelay: petImpactDelay, finishDelay: finishDelay,
 		creature: creature, definition: projected, damage: damage,
@@ -1505,15 +1560,20 @@ func preparePhantomChargeEffect(
 }
 
 func heroChargeSpeedPacket(objectID uint32, speed float32) ([]byte, error) {
-	if objectID == 0 || speed <= 0 || math.IsNaN(float64(speed)) ||
-		math.IsInf(float64(speed), 0) {
-		return nil, errors.New("hero charge speed invalid")
+	return marshalHeroMovementSpeeds(objectID, speed, speed)
+}
+
+func marshalHeroMovementSpeeds(objectID uint32, nonCombatSpeed, combatSpeed float32) ([]byte, error) {
+	if objectID == 0 || nonCombatSpeed <= 0 || combatSpeed <= 0 ||
+		math.IsNaN(float64(nonCombatSpeed)) || math.IsNaN(float64(combatSpeed)) ||
+		math.IsInf(float64(nonCombatSpeed), 0) || math.IsInf(float64(combatSpeed), 0) {
+		return nil, errors.New("hero movement speeds invalid")
 	}
 	packet, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
-		ObjectID: objectID, Value: map[uint8]float32{11: speed, 12: speed},
+		ObjectID: objectID, Value: map[uint8]float32{11: nonCombatSpeed, 12: combatSpeed},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("heroChargeSpeedMarshal: %w", err)
+		return nil, fmt.Errorf("heroMoveSpeedMarshal: %w", err)
 	}
 	return packet, nil
 }

@@ -37,6 +37,8 @@ type Update struct {
 	Medal             uint8
 	Token             [3]uint32
 	IsObeliskAccessed bool
+	IsProgressShown   bool
+	IsFinal           bool
 }
 
 func NewSessionState(
@@ -454,6 +456,9 @@ func (s *Session) Complete(
 			))
 			continue
 		}
+		for index := range current {
+			current[index].IsFinal = true
+		}
 		updates = append(updates, current...)
 	}
 	return updates, errors.Join(completionErrors...)
@@ -555,6 +560,9 @@ func applyProgram(
 		if err != nil {
 			return nil, fmt.Errorf("objectiveData[%d]: %w", stepIndex, err)
 		}
+		if !intent.Flags[0] {
+			continue
+		}
 		current, err := Updates(state, intent)
 		if err != nil {
 			return nil, fmt.Errorf("objectiveUpdate[%d]: %w", stepIndex, err)
@@ -593,6 +601,10 @@ func Updates(
 		}
 	}
 	updates := make([]Update, 0, len(playerIndex))
+	isProgressShown := intent.Flags[0] && intent.Flags[1] &&
+		(intent.ObjectiveID == defeatAllMonstersID || intent.ObjectiveID == damageOftenID ||
+			intent.ObjectiveID == hugeDamageID || intent.ObjectiveID == LootCrystalsID ||
+			intent.ObjectiveID == healthObeliskID)
 	for _, index := range playerIndex {
 		token := [3]uint32{}
 		for tokenIndex, integer := range objective.Token[index] {
@@ -600,7 +612,7 @@ func Updates(
 		}
 		updates = append(updates, Update{
 			ObjectiveID: intent.ObjectiveID, PlayerIndex: index,
-			Medal: objective.State[index], Token: token,
+			Medal: objective.State[index], Token: token, IsProgressShown: isProgressShown,
 		})
 	}
 	return updates, nil

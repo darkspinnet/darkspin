@@ -5,6 +5,14 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 )
 
+// Build 103 preserves the resource fraction when an attribute changes its maximum.
+func rescaledResource(current, oldMaximum, newMaximum float32) float32 {
+	if oldMaximum > 0 && oldMaximum != newMaximum {
+		current = (current / oldMaximum) * newMaximum
+	}
+	return max(0, min(current, newMaximum))
+}
+
 func campaignHeroResourceStateMessages(
 	objectID uint32, creature game.GameplayCreature,
 ) []raknet.ApplicationMessage {
@@ -28,6 +36,16 @@ func campaignHeroResourceStateMessages(
 	}
 	attributes := make(map[uint8]float32)
 	for index, amount := range creature.PartAttribute {
+		switch index {
+		case 23:
+			amount = min(amount, game.MaximumAttackSpeed)
+		case 24:
+			amount = min(amount, game.MaximumCooldownReduction)
+		case 92:
+			amount = min(amount, game.MaximumChannelReduction)
+		case int(game.AttributeBodyScale):
+			amount = min(amount, game.MaximumBodyScaleBonus)
+		}
 		if amount != 0 {
 			attributes[uint8(index)] = amount
 		}
@@ -39,16 +57,17 @@ func campaignHeroResourceStateMessages(
 	attributes[0], attributes[1], attributes[2] = creature.Strength, creature.Dexterity, creature.Mind
 	attributes[4], attributes[5] = maximumHitPoint, maximumPowerPoint
 	attributes[7], attributes[9], attributes[10] = creature.PhysicalDefense, creature.EnergyDefense, creature.CriticalRating
-	attributes[111], attributes[112] = creature.MinimumWeaponDamage, creature.MaximumWeaponDamage
-	if attributes[11] == 0 {
-		attributes[11] = 8.25
-	}
-	if attributes[12] == 0 {
-		attributes[12] = 7.5
-	}
+	attributes[11], attributes[12] = creature.MovementSpeeds()
 	attributes[109] = creature.PartAttribute[109]
 	return []raknet.ApplicationMessage{
 		raknet.CombatantDataUpdateMessage{ObjectID: objectID, HitPoints: hitPoint, ManaPoints: powerPoint},
-		raknet.AttributeDataUpdateMessage{ObjectID: objectID, Value: attributes},
+		raknet.AttributeDataUpdateMessage{
+			ObjectID: objectID,
+			Value:    attributes,
+			CachedWeaponDamage: &raknet.CachedWeaponDamage{
+				Minimum: creature.MinimumWeaponDamage,
+				Maximum: creature.MaximumWeaponDamage,
+			},
+		},
 	}
 }

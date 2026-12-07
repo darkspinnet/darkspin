@@ -20,17 +20,13 @@ func isArenaNativeModifierDuration(definition sim.AbilityDefinition, duration ti
 		//28 has alternating6/4s duration ranks and the same SpeedTemplate.
 		return definition.StatusKind == sim.AbilityStatusKindSlow &&
 			definition.RootModifierID == 0x95917802 && (duration == 6*time.Second || duration == 4*time.Second)
-	case "PlasmaRandom":
-		//549 authors duration{3,2}, descriptors=IsDebuff and WaitForever.
-		return definition.StatusKind == sim.AbilityStatusKindStun &&
-			definition.RootModifierID == util.HashID("PlasmaRandomModifier") &&
-			(duration == 3*time.Second || duration == 2*time.Second)
 	case "ShadowRavagerActive":
 		//858's six-second native duration also uses IsDebuff despite lacking
 		// a crowd-control debuff tag. Native93 still scales this duration.
 		return definition.StatusKind == sim.AbilityStatusKindPhysicalVulnerability &&
 			definition.RootModifierID == util.HashID("ShadowRavagerPhysicalVulnerabilityModifier") && duration == 6*time.Second
 	default:
-		return false
+		_, isKnown := arenaControlCategory(definition, duration)
+		return isKnown
 	}
 }

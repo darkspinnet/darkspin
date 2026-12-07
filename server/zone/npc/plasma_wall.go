@@ -12,6 +12,9 @@ import (
 func PlasmaWallProfile() ActionProfile {
 	return ActionProfile{Family: ActionMelee, AbilityName: "PlasmaWall",
 		IsSelfTargeted: true, MovementSpeed: 5, NonCombatMovementSpeed: 5,
+		FirstAggroAbilityName:     "FirstAggro_CryosBoss_Minion",
+		FirstAggroAnimationName:   "cry_el_boss_minion_spawn",
+		FirstAggroDelay:           1800 * time.Millisecond,
 		PassiveEffectName:         "fire_wall_minion_onfire_effect.ServerEventDef",
 		IsFirstAggroDurationKnown: true}
 }

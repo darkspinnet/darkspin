@@ -22,13 +22,15 @@ func (e heroStatusAreaSchedule) applyArenaBanishLocked(source gameplayPeerSessio
 		return nil, nil
 	}
 	timestamp := e.packet.SourceTime + uint64(e.definition.HitDelay/time.Millisecond)
-	effectPacket, err := raknet.MarshalApplication(raknet.DropPresentationMessage{
-		Asset: util.HashID(e.definition.ActivationEffectName), Position: e.center,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("arenaBanishEffect: %w", err)
+	if e.tick == 0 {
+		effectPacket, err := raknet.MarshalApplication(raknet.DropPresentationMessage{
+			Asset: util.HashID(e.definition.ActivationEffectName), Position: e.center,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("arenaBanishEffect: %w", err)
+		}
+		e.runtime.registry.queueFieldMedicRealmPacketsLocked(nil, source.binding.GameID, [][]byte{effectPacket})
 	}
-	e.runtime.registry.queueFieldMedicRealmPacketsLocked(nil, source.binding.GameID, [][]byte{effectPacket})
 	targets := e.runtime.registry.abilityTargetsLocked(e.runtime, source, e.definition, timestamp).(*arenaAbilityTargets)
 	objectIDs := make([]uint32, 0)
 	for _, target := range targets.LiveSnapshots() {
@@ -38,12 +40,12 @@ func (e heroStatusAreaSchedule) applyArenaBanishLocked(source gameplayPeerSessio
 	}
 	plan := zoneability.AreaPlan{SourceObjectID: e.sourceObjectID, AbilityID: e.abilityID,
 		Definition: e.definition, Center: game.Vec3(e.center)}
-	_, err = e.runtime.applyArenaTargetStatusLocked(e.sessionKey, e.generation,
+	statusPackets, err := e.runtime.applyArenaTargetStatusLocked(e.sessionKey, e.generation,
 		e.sourceObjectID, timestamp, plan, objectIDs)
 	if err != nil {
 		return nil, fmt.Errorf("arenaBanishStatus: %w", err)
 	}
-	return nil, nil
+	return statusPackets, nil
 }
 
 // Called with the registry locked by the shared status-area schedule. Curse

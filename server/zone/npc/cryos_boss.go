@@ -10,6 +10,38 @@ import (
 
 const cryosBossFirstAggroDuration = 12433334350 * time.Nanosecond
 
+func IsMerakNoun(nounName string) bool {
+	return cryosBossRank(nounName) != 0
+}
+
+func (e Snapshot) MerakReadyAt(abilityName string) time.Time {
+	if abilityName == "ChainLightningBolt" {
+		return e.merakBoltReadyAt
+	}
+	return e.merakMeleeReadyAt
+}
+
+// Merak's Manual abilities pay after the windup, once per accepted hit step.
+func (e *Session) PayMerakCooldown(plan AttackPlan, at time.Time) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	actor, isFound := e.npcs[plan.SourceObjectID]
+	if !isFound || actor.IsDefeated || actor.HitPoint <= 0 || !actor.IsActionStarted || actor.ActionGeneration != plan.ActionGeneration ||
+		cryosBossRank(actor.Plan.NounName) == 0 || at.Before(actor.MerakReadyAt(plan.Profile.AbilityName)) {
+		return false
+	}
+	switch plan.Profile.AbilityName {
+	case "ChainLightningBolt":
+		actor.merakBoltReadyAt = at.Add(plan.Profile.Cooldown)
+	case "CryosBossMelee":
+		actor.merakMeleeReadyAt = at.Add(plan.Profile.Cooldown)
+	default:
+		return false
+	}
+	e.npcs[plan.SourceObjectID] = actor
+	return true
+}
+
 func CryosBossChainLightningProfile(nounName string) (ActionProfile, bool) {
 	rank := cryosBossRank(nounName)
 	if rank == 0 {
@@ -38,9 +70,9 @@ func CryosBossChainLightningProfile(nounName string) (ActionProfile, bool) {
 		DamageType:                  3,
 		DamageSource:                1,
 		ModifierName:                "CryosBossShock",
-		ModifierDuration:            2 * time.Second,
+		ModifierDuration:            2500 * time.Millisecond,
 		ModifierChance:              100,
-		MaximumTargetCount:          5,
+		MaximumTargetCount:          6,
 		TrailEffectName:             "cryos_boss_chain_lightning_attack_beam_effect.ServerEventDef",
 		SecondaryTrailEffectName:    "cryos_boss_chain_lightning_link_effect.ServerEventDef",
 		TargetEffectName:            "cryos_boss_chain_lightning_attack_beam_effect_target.ServerEventDef",
@@ -74,6 +106,7 @@ func CryosBossMeleeProfile(nounName string) (ActionProfile, bool) {
 		NonCombatMovementSpeed:      3,
 		MinimumDamage:               14,
 		MaximumDamage:               20,
+		DamageCoefficient:           0.05,
 		DescriptorMask:              1 | 1<<1 | 1<<6,
 		DamageType:                  3,
 		DamageSource:                0,

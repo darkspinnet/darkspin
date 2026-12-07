@@ -28,26 +28,47 @@ func (e *RoomManager) LeaveRoom(req RoomLeaveRequest) (RoomLeaveResult, error) {
 	if room == nil {
 		return RoomLeaveResult{}, ErrRoomLeaveNotFound
 	}
-	room.mu.Lock()
+	return room.leave(req.User), nil
+}
+
+// LeaveRooms clears every membership of the exact profile instance and
+// returns the members who still need its departure in each room.
+func (e *RoomManager) LeaveRooms(user *User) []RoomLeaveResult {
+	if user == nil {
+		return nil
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	var departures []RoomLeaveResult
+	for _, room := range e.rooms {
+		departure := room.leave(user)
+		if departure.IsMemberRemoved {
+			departures = append(departures, departure)
+		}
+	}
+	return departures
+}
+
+func (e *Room) leave(user *User) RoomLeaveResult {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	result := RoomLeaveResult{
-		RoomID: room.ID, CategoryID: room.CategoryID,
-		MemberID: req.User.Account.ID,
+		RoomID: e.ID, CategoryID: e.CategoryID,
+		MemberID: user.Account.ID,
 	}
-	if room.users[req.User.Account.ID] != req.User {
-		room.mu.Unlock()
-		return result, nil
+	if e.users[result.MemberID] != user {
+		return result
 	}
-	result.RecipientIDs = make([]int64, 0, len(room.users))
-	for memberID := range room.users {
+	result.RecipientIDs = make([]int64, 0, len(e.users))
+	for memberID := range e.users {
 		result.RecipientIDs = append(result.RecipientIDs, memberID)
 	}
-	delete(room.users, req.User.Account.ID)
+	delete(e.users, result.MemberID)
 	result.IsMemberRemoved = true
-	room.mu.Unlock()
-	req.User.mu.Lock()
-	if req.User.RoomID == req.RoomID {
-		req.User.RoomID = 0
+	user.mu.Lock()
+	if user.RoomID == e.ID {
+		user.RoomID = 0
 	}
-	req.User.mu.Unlock()
-	return result, nil
+	user.mu.Unlock()
+	return result
 }

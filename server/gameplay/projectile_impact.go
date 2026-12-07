@@ -133,7 +133,7 @@ func (e campaignProjectileStep) produceElectronImpact(
 	enemies := schedule.runtime.registry.abilityTargetsLocked(schedule.runtime, peerSession, schedule.definition,
 		schedule.packet.SourceTime+uint64(e.deadline/time.Millisecond))
 	liveNPC, isLiveFound := enemies.NPC(schedule.targetObjectID)
-	if schedule.targetObjectID == 0 || !isLiveFound {
+	if schedule.targetObjectID == 0 || !isLiveFound || liveNPC.IsIntangibleAt(schedule.runtime.now()) {
 		launchPosition := campaignProjectileLaunchPosition(
 			schedule.sourcePosition, game.Vec3(schedule.targetPosition),
 			schedule.actorFootprint,
@@ -202,6 +202,9 @@ func (e campaignProjectileStep) produceElectronContact(
 	schedule := e.schedule
 	enemies := schedule.runtime.registry.abilityTargetsLocked(schedule.runtime, peerSession, schedule.definition,
 		schedule.packet.SourceTime+uint64(e.deadline/time.Millisecond))
+	if arenaTargets, isArena := enemies.(*arenaAbilityTargets); isArena && arenaTargets.isGhostFormTarget(liveNPC.Plan.ObjectID) {
+		return e.finishGhostContactLocked(liveNPC.Plan.ObjectID, sim.Position(impactPosition))
+	}
 	launchPosition := campaignProjectileLaunchPosition(schedule.sourcePosition, game.Vec3(schedule.targetPosition), schedule.actorFootprint)
 	err := schedule.run.SetImpactTarget(liveNPC.Plan.ObjectID, sim.Position(liveNPC.Plan.Position))
 	if err != nil {
@@ -317,7 +320,7 @@ func (e campaignProjectileStep) produceDirectImpact(
 	livePlan := schedule.plan
 	liveNPC, isLiveFound :=
 		targets.NPC(schedule.targetObjectID)
-	if !isLiveFound || liveNPC.IsDefeated || liveNPC.HitPoint <= 0 ||
+	if !isLiveFound || liveNPC.IsDefeated || liveNPC.HitPoint <= 0 || liveNPC.IsIntangibleAt(schedule.runtime.now()) ||
 		schedule.definition.Name == "SupportHealerBasic" &&
 			!isSupportHealerBasicImpactTarget(liveNPC) {
 		packets, err := schedule.run.ResolveCollision(
@@ -380,15 +383,22 @@ func (e campaignProjectileStep) produceContact(
 	livePlan zoneability.BasicPlan, collision sim.ProjectileBoxCollision,
 ) ([][]byte, error) {
 	schedule := e.schedule
-	if schedule.definition.Name == "MissileTempestBasic" {
-		return e.produceMissileExplosion(peerSession, collision.Position, liveNPC.Plan.ObjectID)
+	targets := schedule.runtime.registry.abilityTargetsLocked(schedule.runtime, peerSession, schedule.definition, schedule.packet.SourceTime+uint64(e.deadline/time.Millisecond))
+	if arenaTargets, isArena := targets.(*arenaAbilityTargets); isArena && arenaTargets.isGhostFormTarget(liveNPC.Plan.ObjectID) {
+		return e.finishGhostContactLocked(liveNPC.Plan.ObjectID, collision.Position)
+	}
+	if schedule.isAreaImpact() {
+		packets, err := e.produceProjectileAreaImpact(peerSession, collision.Position, livePlan.Damage)
+		if err != nil {
+			return nil, fmt.Errorf("projectileAreaContact: %w", err)
+		}
+		return packets, nil
 	}
 	err := schedule.run.SetImpactTarget(liveNPC.Plan.ObjectID, sim.Position(liveNPC.Plan.Position))
 	if err != nil {
 		schedule.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("projectileTarget: %w", err)
 	}
-	targets := schedule.runtime.registry.abilityTargetsLocked(schedule.runtime, peerSession, schedule.definition, schedule.packet.SourceTime+uint64(e.deadline/time.Millisecond))
 	random, randomErr := schedule.runtime.registry.abilityRandomLocked(peerSession)
 	if randomErr != nil {
 		schedule.runtime.registry.mutex.Unlock()

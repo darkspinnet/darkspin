@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
@@ -16,29 +17,43 @@ type campaignCitadelSpecialFourState struct {
 }
 
 type campaignCitadelSpecialFourRequest struct {
-	runtime    campaignNPCActionRuntime
-	packet     raknet.Packet
-	sessionKey string
-	generation uint64
-	objectID   uint32
-	timestamp  uint64
+	runtime          campaignNPCActionRuntime
+	packet           raknet.Packet
+	sessionKey       string
+	generation       uint64
+	objectID         uint32
+	actionGeneration uint64
+	timestamp        uint64
 }
 
 func (e campaignCitadelSpecialFourRequest) fail(
 	step string, err error,
 ) ([][]byte, error) {
-	e.runtime.releaseAction(e.sessionKey, e.generation, e.objectID)
+	e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.objectID, e.actionGeneration)
 	return nil, fmt.Errorf("%s: %w", step, err)
 }
 
 func (e campaignCitadelSpecialFourRequest) resume(
 	timestamp uint64,
 ) ([][]byte, error) {
-	packets, _, err := e.runtime.produceCitadelSpecialFour(
+	e.runtime.registry.mutex.RLock()
+	member, isFound := e.runtime.registry.sessions[e.sessionKey]
+	isCurrent := isFound && member.isCampaignNPCSourceGenerationActive(e.generation, e.objectID, e.actionGeneration)
+	e.runtime.registry.mutex.RUnlock()
+	if !isCurrent {
+		return nil, nil
+	}
+	packets, isHandled, err := e.runtime.produceCitadelSpecialFour(
 		e.packet, e.sessionKey, e.generation, e.objectID, timestamp,
 	)
 	if err != nil {
 		return e.fail("citadelSpecialFourResume", err)
+	}
+	if !isHandled {
+		packets, err = e.runtime.produceEnemyCone(e.packet, e.sessionKey, e.generation, e.objectID, timestamp)
+		if err != nil {
+			return e.fail("citadelSpecialFourFallback", err)
+		}
 	}
 	return packets, nil
 }
@@ -63,8 +78,8 @@ func (e campaignCitadelRepairSchedule) produce() ([][]byte, error) {
 	}
 	runtime.registry.mutex.Lock()
 	peerSession, isFound := runtime.registry.sessions[e.request.sessionKey]
-	isCurrent := isFound && peerSession.isCampaignNPCSourceActive(
-		e.request.generation, e.request.objectID,
+	isCurrent := isFound && peerSession.isCampaignNPCSourceGenerationActive(
+		e.request.generation, e.request.objectID, e.request.actionGeneration,
 	)
 	if !isCurrent {
 		runtime.registry.mutex.Unlock()
@@ -73,9 +88,6 @@ func (e campaignCitadelRepairSchedule) produce() ([][]byte, error) {
 	npc, isNPCFound := peerSession.zone.NPCs().NPC(e.request.objectID)
 	if !isNPCFound || npc.IsDefeated || npc.HitPoint <= 0 {
 		runtime.registry.mutex.Unlock()
-		runtime.releaseAction(
-			e.request.sessionKey, e.request.generation, e.request.objectID,
-		)
 		return nil, nil
 	}
 	maximumHitPoint := npc.Plan.NPCProfile.HitPoint
@@ -87,12 +99,14 @@ func (e campaignCitadelRepairSchedule) produce() ([][]byte, error) {
 		)
 	}
 	timestamp := e.request.timestamp + uint64(e.profile.TickDuration/time.Millisecond)
-	if npc.HitPoint/maximumHitPoint >= 0.9 {
+	// RoboRepair checks its cutoff before waiting, then commits that tick.
+	projected, err := runtime.projectNPCHealing(peerSession, e.profile)
+	if err != nil {
 		runtime.registry.mutex.Unlock()
-		return e.finish(timestamp)
+		return e.request.fail("citadelRepairProject", err)
 	}
 	healed, healedAmount, err := peerSession.zone.NPCs().Heal(
-		e.request.objectID, e.profile.MinimumHealing,
+		e.request.objectID, projected,
 	)
 	if err != nil {
 		runtime.registry.mutex.Unlock()
@@ -193,6 +207,7 @@ func (r campaignNPCActionRuntime) produceCitadelSpecialFour(
 	if !isEnemyFound || !isFamilyFound {
 		return nil, false, nil
 	}
+	request.actionGeneration = enemy.ActionGeneration
 	repairProfile = zonenpc.ApplyAffixTiming(repairProfile, enemy.Plan)
 	if isSilenced {
 		return nil, false, nil
@@ -209,18 +224,14 @@ func (r campaignNPCActionRuntime) produceCitadelSpecialFour(
 	}
 	r.registry.mutex.Lock()
 	peerSession, isFound = r.registry.sessions[sessionKey]
-	isCurrent = isFound && peerSession.isCampaignNPCSourceActive(generation, objectID)
+	isCurrent = isFound && peerSession.isCampaignNPCSourceGenerationActive(generation, objectID, request.actionGeneration)
 	if !isCurrent {
 		r.registry.mutex.Unlock()
 		return nil, true, nil
 	}
 	enemy, isEnemyFound = peerSession.zone.NPCs().NPC(objectID)
-	target, isTargetFound := peerSession.campaignNPCTarget(
-		generation, enemy.TargetObjectID,
-	)
-	if !isEnemyFound || enemy.IsDefeated || !isTargetFound {
+	if !isEnemyFound || enemy.IsDefeated {
 		r.registry.mutex.Unlock()
-		r.releaseAction(sessionKey, generation, objectID)
 		return nil, true, nil
 	}
 	if peerSession.campaignNPCCitadelSpecialFourStates == nil {
@@ -230,7 +241,7 @@ func (r campaignNPCActionRuntime) produceCitadelSpecialFour(
 	}
 	state := peerSession.campaignNPCCitadelSpecialFourStates[objectID]
 	maximumHitPoint := enemy.Plan.NPCProfile.HitPoint
-	isRepairReady := maximumHitPoint > 0 && enemy.HitPoint/maximumHitPoint <= 0.5 &&
+	isRepairReady := maximumHitPoint > 0 && enemy.HitPoint/maximumHitPoint <= citadelRepairHealthFraction(enemy) &&
 		timestamp >= state.nextRepairTimestamp
 	if isRepairReady {
 		previousState := state
@@ -239,7 +250,7 @@ func (r campaignNPCActionRuntime) produceCitadelSpecialFour(
 		r.registry.sessions[sessionKey] = peerSession
 		r.registry.mutex.Unlock()
 		packets, startErr := r.startCitadelSpecialFourRepair(
-			request, repairProfile,
+			request, repairProfile, enemy,
 		)
 		if startErr != nil {
 			r.restoreCitadelSpecialFourState(
@@ -249,6 +260,18 @@ func (r campaignNPCActionRuntime) produceCitadelSpecialFour(
 			return packets, true, failErr
 		}
 		return packets, true, nil
+	}
+	target, isTargetFound := peerSession.campaignNPCTarget(generation, enemy.TargetObjectID)
+	if !isTargetFound || target.HitPoint <= 0 {
+		r.registry.mutex.Unlock()
+		r.releaseActionGeneration(sessionKey, generation, objectID, request.actionGeneration)
+		return nil, true, nil
+	}
+	target, err = r.registry.sampleNPCTargetLocked(peerSession.zone, target, r.now())
+	if err != nil {
+		r.registry.mutex.Unlock()
+		packets, failErr := request.fail("citadelAttackTarget", err)
+		return packets, true, failErr
 	}
 	slamProfile, isSlamProfileFound := zonenpc.CitadelSpecialFourGroundSlamProfile(enemy.Plan.NounName)
 	if !isSlamProfileFound {
@@ -321,10 +344,35 @@ func (r campaignNPCActionRuntime) produceCitadelSpecialFour(
 	return packets, true, nil
 }
 
+func citadelRepairHealthFraction(source zonenpc.Snapshot) float32 {
+	const defaultHealthFraction = 0.5
+	context, err := source.GraphState.Resolve(source.Plan.NPCProfile.AIGraph)
+	if err != nil || context.Phase == nil || context.Phase.PhaseType != game.AIPhasePrioritizedList ||
+		len(context.Phase.Gambits) == 0 {
+		return defaultHealthFraction
+	}
+	repair := context.Phase.Gambits[0]
+	if repair.Ability == nil || *repair.Ability != "RoboRepair" || repair.Condition == nil || *repair.Condition != "LowHealth" {
+		return defaultHealthFraction
+	}
+	for _, property := range repair.ConditionProps {
+		if property.Name == "HealthPercent" && property.Runtime.Kind == "float" &&
+			property.Runtime.Float >= 0 && property.Runtime.Float <= 100 {
+			return property.Runtime.Float / 100
+		}
+	}
+	return defaultHealthFraction
+}
+
 func (r campaignNPCActionRuntime) startCitadelSpecialFourRepair(
 	request campaignCitadelSpecialFourRequest,
 	profile zonenpc.ActionProfile,
+	source zonenpc.Snapshot,
 ) ([][]byte, error) {
+	packets, err := npcraknet.StopAtPose(request.objectID, source.Plan.Position, source.Facing)
+	if err != nil {
+		return nil, fmt.Errorf("citadelRepairStop: %w", err)
+	}
 	animationPacket, err := npcraknet.AnimationState(
 		request.objectID, profile.AnimationName, request.timestamp,
 	)
@@ -345,7 +393,7 @@ func (r campaignNPCActionRuntime) startCitadelSpecialFourRepair(
 	if err != nil {
 		return nil, fmt.Errorf("citadelRepairSchedule: %w", err)
 	}
-	return [][]byte{animationPacket}, nil
+	return append(packets, animationPacket), nil
 }
 
 func (r campaignNPCActionRuntime) startCitadelSpecialFourSlam(

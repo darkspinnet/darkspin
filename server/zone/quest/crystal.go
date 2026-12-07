@@ -15,8 +15,6 @@ import (
 const CrystalNoun = "loot_questCrystal.Noun"
 const PickupAbility = "PickUpQuestCrystal"
 const PickupRange = float32(2)
-const CastTime = 300000011 * time.Nanosecond
-const ReleaseTime = time.Second
 
 // State retains accepted emissions, including collected identities. A replayed
 // objective outbox entry must never recreate a previously collected crystal.

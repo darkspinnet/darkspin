@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
@@ -15,15 +14,18 @@ import (
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
+const campaignResurrectionWindup = time.Second
+
 type campaignResurrectionSchedule struct {
-	runtime        campaignNPCActionRuntime
-	packet         raknet.Packet
-	sessionKey     string
-	generation     uint64
-	sourceObjectID uint32
-	targetObjectID uint32
-	timestamp      uint64
-	profile        zonenpc.ActionProfile
+	runtime          campaignNPCActionRuntime
+	packet           raknet.Packet
+	sessionKey       string
+	generation       uint64
+	actionGeneration uint64
+	sourceObjectID   uint32
+	targetObjectID   uint32
+	timestamp        uint64
+	profile          zonenpc.ActionProfile
 }
 
 type campaignRezzerFleeStep struct {
@@ -184,6 +186,53 @@ func (e campaignResurrectionSchedule) fail(
 	return nil, fmt.Errorf("%s: %w", step, err)
 }
 
+func isRezzerCorpseEligible(member gameplayPeerSession, source, corpse zonenpc.Snapshot) bool {
+	objectID := corpse.Plan.ObjectID
+	if objectID == source.Plan.ObjectID || !corpse.IsDefeated || !corpse.IsPublished ||
+		corpse.Faction != source.Faction || corpse.Plan.IsFixture || zonenpc.IsResurrectionBlocked(corpse.Plan) ||
+		member.zone.NPCs().IsCorpseFading(objectID) {
+		return false
+	}
+	return hasRetainedNoncriticalCorpse(member, objectID)
+}
+
+func (e campaignResurrectionSchedule) cast() ([][]byte, error) {
+	e.runtime.registry.mutex.RLock()
+	member, isFound := e.runtime.registry.sessions[e.sessionKey]
+	isCurrent := isFound && member.isCampaignNPCSourceGenerationActive(e.generation, e.sourceObjectID, e.actionGeneration)
+	isAbleToCast := isCurrent && member.isCampaignNPCActionActiveAt(e.generation, e.sourceObjectID, e.runtime.now()) &&
+		member.zone.NPCs().SilenceRemaining(e.sourceObjectID, e.runtime.now()) == 0
+	e.runtime.registry.mutex.RUnlock()
+	if !isCurrent {
+		return nil, nil
+	}
+	nextDelay := max(e.profile.HitDelay, e.profile.ReleaseDelay) - campaignResurrectionWindup
+	if !isAbleToCast {
+		err := scheduleNPCProducer(e.runtime.registry, e.packet, nextDelay, e.next)
+		if err != nil {
+			return e.fail("resurrectInterrupted", err)
+		}
+		return nil, nil
+	}
+	packets, err := npcraknet.ResurrectionCast(e.sourceObjectID, e.targetObjectID, e.profile,
+		e.timestamp+uint64(campaignResurrectionWindup/time.Millisecond))
+	if err != nil {
+		return e.fail("enemyResurrectCast", err)
+	}
+	producers := []raknet.ScheduledPacketProducer{
+		{Delay: e.profile.HitDelay - campaignResurrectionWindup, Produce: e.hit},
+		{Delay: nextDelay, Produce: e.next},
+	}
+	cancel, err := scheduleNPCProducers(e.runtime.registry, e.packet, producers)
+	if err == nil && cancel == nil {
+		err = errors.New("nil cancellation")
+	}
+	if err != nil {
+		return e.fail("resurrectHitSchedule", err)
+	}
+	return packets, nil
+}
+
 func (e campaignResurrectionSchedule) hit() ([][]byte, error) {
 	isDeferred, err := e.runtime.pursuit.deferCommit(
 		e.packet, e.sessionKey, e.generation, e.sourceObjectID, e.hit,
@@ -196,9 +245,17 @@ func (e campaignResurrectionSchedule) hit() ([][]byte, error) {
 	}
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
-	isCurrent := isFound && peerSession.generation == e.generation &&
-		peerSession.isCampaignNPCSourceActive(e.generation, e.sourceObjectID)
+	isCurrent := isFound && peerSession.isCampaignNPCSourceGenerationActive(
+		e.generation, e.sourceObjectID, e.actionGeneration,
+	)
 	if !isCurrent {
+		e.runtime.registry.mutex.Unlock()
+		return nil, nil
+	}
+	source, isSourceFound := peerSession.zone.NPCs().NPC(e.sourceObjectID)
+	corpse, isCorpseFound := peerSession.zone.NPCs().NPC(e.targetObjectID)
+	if !isSourceFound || !isCorpseFound || !isRezzerCorpseEligible(peerSession, source, corpse) ||
+		zonegeometry.Distance(source.Plan.Position, corpse.Plan.Position) > e.profile.Range {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -337,19 +394,18 @@ func (r campaignNPCActionRuntime) produceResurrection(
 			packet, sessionKey, generation, objectID, timestamp,
 		)
 	}
-	candidate := peerSession.zone.NPCs().DefeatedCandidates(
-		source.Plan.Position, profile.Range,
+	const rezzerCorpseSearchRadius = 20
+	candidates := peerSession.zone.NPCs().DefeatedCandidates(
+		source.Plan.Position, min(rezzerCorpseSearchRadius, profile.Range),
 	)
-	eligible := candidate[:0]
-	for _, defeated := range candidate {
-		if strings.EqualFold(
-			defeated.Plan.MarkerSetName, source.Plan.MarkerSetName,
-		) {
-			eligible = append(eligible, defeated)
+	corpseID := uint32(0)
+	for _, corpse := range candidates {
+		if isRezzerCorpseEligible(peerSession, source, corpse) {
+			corpseID = corpse.Plan.ObjectID
+			break
 		}
 	}
-	candidate = eligible
-	if len(candidate) != 0 {
+	if corpseID != 0 {
 		peerSession.campaignNPCResurrectionReadiness[objectID] =
 			timestamp + uint64(profile.Cooldown/time.Millisecond)
 		r.registry.sessions[sessionKey] = peerSession
@@ -358,35 +414,18 @@ func (r campaignNPCActionRuntime) produceResurrection(
 	schedule := campaignResurrectionSchedule{
 		runtime: r, packet: packet, sessionKey: sessionKey,
 		generation: generation, sourceObjectID: objectID,
-		timestamp: timestamp, profile: profile,
+		actionGeneration: source.ActionGeneration, timestamp: timestamp, profile: profile,
 	}
-	nextDelay := max(profile.HitDelay, profile.ReleaseDelay)
-	producer := []raknet.ScheduledPacketProducer{{
-		Delay: nextDelay, Produce: schedule.next,
-	}}
-	if len(candidate) == 0 {
+	if corpseID == 0 {
 		return r.produceRezzerFallback(
 			packet, sessionKey, generation, objectID, timestamp,
 		)
 	}
-	schedule.targetObjectID = candidate[0].Plan.ObjectID
-	castPackets, err := npcraknet.ResurrectionCast(
-		objectID, schedule.targetObjectID, profile, timestamp,
-	)
-	if err != nil {
-		r.releaseAction(sessionKey, generation, objectID)
-		return nil, fmt.Errorf("enemyResurrectCast: %w", err)
-	}
-	producer = append([]raknet.ScheduledPacketProducer{{
-		Delay: profile.HitDelay, Produce: schedule.hit,
-	}}, producer...)
-	cancel, err := scheduleNPCProducers(r.registry, packet, producer)
-	if err == nil && cancel == nil {
-		err = errors.New("nil cancellation")
-	}
+	schedule.targetObjectID = corpseID
+	err := scheduleNPCProducer(r.registry, packet, campaignResurrectionWindup, schedule.cast)
 	if err != nil {
 		r.releaseAction(sessionKey, generation, objectID)
 		return nil, fmt.Errorf("enemyResurrectSchedule: %w", err)
 	}
-	return castPackets, nil
+	return nil, nil
 }

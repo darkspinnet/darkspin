@@ -1,7 +1,10 @@
 package game
 
 import (
+	"context"
+	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -9,25 +12,54 @@ import (
 	"github.com/darkspinnet/darkspin/server/sporenet"
 )
 
-type leaderboardPlayer struct {
-	view sporenet.UserView
+type leaderboardDirectory interface {
+	LeaderboardEntries(context.Context) ([]sporenet.LeaderboardEntry, error)
 }
 
-func leaderboardResponse(
-	currentUser *sporenet.User, activeUsers []*sporenet.User, query url.Values,
-) string {
-	players := make([]leaderboardPlayer, 0, len(activeUsers))
-	if strings.EqualFold(query.Get("varient"), "friends") {
-		if currentUser != nil {
-			players = append(players, leaderboardPlayer{view: currentUser.View()})
+func (e *API) writeLeaderboard(writer http.ResponseWriter, req *http.Request, currentUser *sporenet.User, query url.Values) {
+	isFriendsBoard := strings.EqualFold(query.Get("varient"), "friends")
+	if isFriendsBoard && currentUser == nil {
+		writeXML(writer, http.StatusOK, leaderboardResponse(nil, query, 0))
+		return
+	}
+	directory, isSupported := e.userManager.(leaderboardDirectory)
+	if !isSupported {
+		writeXML(writer, http.StatusOK, xmlResponse(false))
+		return
+	}
+	entries, err := directory.LeaderboardEntries(req.Context())
+	if err != nil {
+		if e.logger != nil {
+			e.logger.Printf("leaderboard profile read failed: %v", err)
 		}
-	} else {
-		for _, candidate := range activeUsers {
-			if candidate != nil {
-				players = append(players, leaderboardPlayer{view: candidate.View()})
+		writeXML(writer, http.StatusOK, xmlResponse(false))
+		return
+	}
+	if isFriendsBoard {
+		view := currentUser.View()
+		friends := view.Associations[sporenet.FriendAssociationList]
+		friendIDs := make(map[int64]struct{}, len(friends))
+		for _, friend := range friends {
+			if friend.ID > 0 && friend.ID != view.Account.ID {
+				friendIDs[friend.ID] = struct{}{}
 			}
 		}
+		friendEntries := make([]sporenet.LeaderboardEntry, 0, len(friendIDs))
+		for _, entry := range entries {
+			if _, isFriend := friendIDs[entry.ID]; isFriend {
+				friendEntries = append(friendEntries, entry)
+			}
+		}
+		entries = friendEntries
 	}
+	centeredUserID := int64(0)
+	if currentUser != nil && strings.EqualFold(query.Get("varient"), "centered") {
+		centeredUserID = currentUser.Account.ID
+	}
+	writeXML(writer, http.StatusOK, leaderboardResponse(entries, query, centeredUserID))
+}
+
+func leaderboardResponse(players []sporenet.LeaderboardEntry, query url.Values, centeredUserID int64) string {
 	sortLeaderboardPlayers(players, query.Get("name"))
 	start := leaderboardNonNegativeInt(query.Get("start"), 0)
 	count := leaderboardNonNegativeInt(query.Get("count"), 15)
@@ -37,7 +69,16 @@ func leaderboardResponse(
 	if start > len(players) {
 		start = len(players)
 	}
-	end := min(start+count, len(players))
+	if centeredUserID > 0 {
+		center := slices.IndexFunc(players, func(entry sporenet.LeaderboardEntry) bool { return entry.ID == centeredUserID })
+		if center >= 0 {
+			// Build 103 pages with the requested start. In centered mode it is
+			// an offset from the first window around the authenticated player.
+			centeredStart := min(max(0, center-count/2), max(0, len(players)-count))
+			start += min(centeredStart, len(players)-start)
+		}
+	}
+	end := start + min(count, len(players)-start)
 	players = players[start:end]
 	isPVP := strings.HasPrefix(strings.ToLower(query.Get("name")), "pvp_")
 	categoryNames := []string{
@@ -52,14 +93,13 @@ func leaderboardResponse(
 	}
 	playerNodes := make([]string, 0, len(players))
 	for _, entry := range players {
-		view := entry.view
-		statNode := leaderboardPVEStats(view)
+		statNode := leaderboardPVEStats(entry)
 		if isPVP {
-			statNode = leaderboardPVPStats(view)
+			statNode = leaderboardPVPStats(entry)
 		}
 		playerNodes = append(playerNodes, xmlNode("player",
-			xmlText("id", strconv.FormatInt(view.Account.ID, 10)),
-			xmlText("name", view.DisplayName), xmlNode("stats", statNode...),
+			xmlText("id", strconv.FormatInt(entry.ID, 10)),
+			xmlText("name", entry.DisplayName), xmlNode("stats", statNode...),
 		))
 	}
 	return xmlResponse(true,
@@ -69,11 +109,11 @@ func leaderboardResponse(
 	)
 }
 
-func leaderboardPVEStats(view sporenet.UserView) []string {
-	stats := view.Stats
+func leaderboardPVEStats(entry sporenet.LeaderboardEntry) []string {
+	stats := entry.Stats
 	return []string{
-		xmlText("progression", number(leaderboardProgression(view.Account))),
-		xmlText("xp", number(view.Account.XP)),
+		xmlText("progression", number(leaderboardProgression(entry))),
+		xmlText("xp", number(entry.XP)),
 		xmlText("totalKills", number(stats.PVETotalKill)),
 		xmlText("deaths", number(stats.PVEDeath)),
 		xmlText("killDeathRatio", profileKillDeathRatio(stats.PVETotalKill, stats.PVEDeath)),
@@ -82,14 +122,14 @@ func leaderboardPVEStats(view sporenet.UserView) []string {
 	}
 }
 
-func leaderboardProgression(account sporenet.Account) uint32 {
+func leaderboardProgression(entry sporenet.LeaderboardEntry) uint32 {
 	// Build 103 reads campaign progression from the upper word and star rank
 	// from the lower word before formatting the leaderboard level.
-	return account.ChainProgression<<16 | account.StarLevel&0xffff
+	return entry.ChainProgression<<16 | entry.StarLevel&0xffff
 }
 
-func leaderboardPVPStats(view sporenet.UserView) []string {
-	stats := view.Stats
+func leaderboardPVPStats(entry sporenet.LeaderboardEntry) []string {
+	stats := entry.Stats
 	return []string{
 		xmlText("wins", number(stats.PVPWin)),
 		xmlText("playerKills", number(stats.PVPPlayerKill)),
@@ -98,23 +138,27 @@ func leaderboardPVPStats(view sporenet.UserView) []string {
 	}
 }
 
-func sortLeaderboardPlayers(players []leaderboardPlayer, name string) {
+func sortLeaderboardPlayers(players []sporenet.LeaderboardEntry, name string) {
 	sort.SliceStable(players, func(leftIndex, rightIndex int) bool {
-		left := leaderboardSortNumber(players[leftIndex].view, name)
-		right := leaderboardSortNumber(players[rightIndex].view, name)
+		left := leaderboardSortNumber(players[leftIndex], name)
+		right := leaderboardSortNumber(players[rightIndex], name)
 		if left == right {
-			return strings.ToLower(players[leftIndex].view.DisplayName) <
-				strings.ToLower(players[rightIndex].view.DisplayName)
+			leftName := strings.ToLower(players[leftIndex].DisplayName)
+			rightName := strings.ToLower(players[rightIndex].DisplayName)
+			if leftName == rightName {
+				return players[leftIndex].ID < players[rightIndex].ID
+			}
+			return leftName < rightName
 		}
 		return left > right
 	})
 }
 
-func leaderboardSortNumber(view sporenet.UserView, name string) float64 {
-	stats := view.Stats
+func leaderboardSortNumber(entry sporenet.LeaderboardEntry, name string) float64 {
+	stats := entry.Stats
 	switch name {
 	case "progression":
-		return float64(view.Account.ChainProgression)
+		return float64(entry.ChainProgression)
 	case "kills":
 		return float64(stats.PVETotalKill)
 	case "ratio":
@@ -132,7 +176,7 @@ func leaderboardSortNumber(view sporenet.UserView, name string) float64 {
 	case "pvp_healing":
 		return stats.PVPHealingMaximum
 	default:
-		return float64(view.Account.XP)
+		return float64(entry.XP)
 	}
 }
 

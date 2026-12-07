@@ -21,14 +21,23 @@ func (e Plan) MarkerID() uint32 {
 }
 
 type ObjectPublication struct {
-	ObjectID           uint32
-	NounName           string
-	Position           game.Vec3
-	Rotation           game.Vec3
-	Scale              float32
-	IsCollisionEnabled bool
-	IsVisible          bool
+	ObjectID             uint32
+	NounName             string
+	Position             game.Vec3
+	Rotation             game.Vec3
+	Scale                float32
+	IsCollisionEnabled   bool
+	IsVisible            bool
+	DefaultGraphicsState uint32
 }
+
+type State uint8
+
+const (
+	StateInitial State = iota
+	StateClosed
+	StateOpened
+)
 
 func PlanSets(
 	barrierSets []game.CampaignHordeBarrierSet, firstObjectID uint32,
@@ -71,16 +80,15 @@ func CreatePublication(plans []Plan) ([]ObjectPublication, error) {
 			!zonepopulation.IsFinitePosition(plan.marker.Position) || plan.marker.Scale <= 0 {
 			return nil, fmt.Errorf("hordeBarrierCreate[%d]: invalid", planIndex)
 		}
-		// Markers describe the initially open placement. Native CloseDoor
-		// enables collision when the horde starts (127 sub_A3FC00).
 		publication = append(publication, ObjectPublication{
-			ObjectID:           plan.objectID,
-			NounName:           plan.marker.NounName,
-			Position:           plan.marker.Position,
-			Rotation:           plan.marker.Rotation,
-			Scale:              plan.marker.Scale,
-			IsCollisionEnabled: true,
-			IsVisible:          plan.marker.IsVisible,
+			ObjectID:             plan.objectID,
+			NounName:             plan.marker.NounName,
+			Position:             plan.marker.Position,
+			Rotation:             plan.marker.Rotation,
+			Scale:                plan.marker.Scale,
+			IsCollisionEnabled:   plan.marker.IsCollisionEnabled,
+			IsVisible:            plan.marker.IsVisible,
+			DefaultGraphicsState: plan.marker.DefaultGraphicsState,
 		})
 	}
 	return publication, nil

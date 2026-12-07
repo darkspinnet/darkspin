@@ -26,7 +26,9 @@ func (e heroAuraAreaSchedule) reconcileArenaControlAuraLocked(
 			continue
 		}
 		key, member, isFound := targets.member(target.Plan.ObjectID)
-		if !isFound || member.isHeroDebuffImmune(target.Plan.ObjectID) || member.isOverdriveActiveAt(e.runtime.now()) {
+		at := e.runtime.now()
+		if !isFound || member.isHeroDebuffImmune(target.Plan.ObjectID) || member.isOverdriveActiveAt(at) ||
+			(e.definition.Name == "Psistorm" && member.isHeroIntangible(at)) {
 			continue
 		}
 		liveTargets[target.Plan.ObjectID] = key
@@ -142,6 +144,14 @@ func (e heroAuraAreaSchedule) tickArenaPsistormLocked(
 			e.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("arenaPsiPlan: %w", err)
 		}
+		at := e.runtime.now()
+		eligibleTargets := plan.Target[:0]
+		for _, target := range plan.Target {
+			if !targets.isIntangible(target.Plan.ObjectID, at) {
+				eligibleTargets = append(eligibleTargets, target)
+			}
+		}
+		plan.Target = eligibleTargets
 		random, err := e.runtime.registry.abilityRandomLocked(peerSession)
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()

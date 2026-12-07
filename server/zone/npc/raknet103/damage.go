@@ -4,10 +4,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	deathraknet "github.com/darkspinnet/darkspin/server/zone/death/raknet103"
-	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
 )
 
 type DamageRequest struct {
@@ -41,20 +39,8 @@ func Immune(sourceObjectID uint32, targetObjectID uint32) ([]byte, error) {
 
 func Damage(req DamageRequest) (DamagePublication, error) {
 	if req.Target.ObjectID == 0 || req.SourceObjectID == 0 ||
-		req.Damage <= 0 || req.EffectPool == nil {
+		!isFiniteScalar(req.Damage) || req.Damage <= 0 || req.EffectPool == nil {
 		return DamagePublication{}, errors.New("invalid npc damage publication")
-	}
-	textPacket, err := effectraknet.CombatText(effectraknet.CombatTextRequest{
-		ObjectID: req.Target.ObjectID,
-		Position: game.Vec3{
-			X: req.Target.Position.X,
-			Y: req.Target.Position.Y,
-			Z: req.Target.Position.Z,
-		},
-		Amount: req.Damage, IsCritical: req.IsCritical,
-	})
-	if err != nil {
-		return DamagePublication{}, fmt.Errorf("combatText: %w", err)
 	}
 	if req.IsDefeated {
 		deathRun, packets, err := deathraknet.NewRun(
@@ -64,7 +50,6 @@ func Damage(req DamageRequest) (DamagePublication, error) {
 		if err != nil {
 			return DamagePublication{}, fmt.Errorf("deathSimulation: %w", err)
 		}
-		packets = append(packets, textPacket)
 		return DamagePublication{Packet: packets, DeathRun: deathRun}, nil
 	}
 	flags := uint16(0x0001)
@@ -87,6 +72,6 @@ func Damage(req DamageRequest) (DamagePublication, error) {
 		return DamagePublication{}, fmt.Errorf("healthMarshal: %w", err)
 	}
 	return DamagePublication{
-		Packet: [][]byte{eventPacket, healthPacket, textPacket},
+		Packet: [][]byte{eventPacket, healthPacket},
 	}, nil
 }

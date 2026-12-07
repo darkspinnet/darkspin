@@ -3,10 +3,13 @@ package gameplay
 import (
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	zone "github.com/darkspinnet/darkspin/server/zone"
+	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	zonedifficulty "github.com/darkspinnet/darkspin/server/zone/difficulty"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
@@ -136,17 +139,16 @@ func (e campaignOrcusConsumeSchedule) hit() ([][]byte, error) {
 	objectIDs := make([]uint32, 0, len(candidates))
 	healedAmount := float32(0)
 	healPackets := make([][]byte, 0, len(candidates)*2)
-	random := peerSession.zone.NPCRandom()
 	for _, candidate := range candidates {
 		liveServant, isFound := peerSession.zone.NPCs().NPC(candidate.Plan.ObjectID)
 		if !isFound || liveServant.IsDefeated || liveServant.HitPoint <= 0 {
 			continue
 		}
 		objectIDs = append(objectIDs, candidate.Plan.ObjectID)
-		selectedHealing := e.profile.MinimumHealing
-		if random != nil && e.profile.MaximumHealing > e.profile.MinimumHealing {
-			selectedHealing += float32(random.Float64()) *
-				(e.profile.MaximumHealing - e.profile.MinimumHealing)
+		selectedHealing, err := e.request.runtime.projectNPCHealing(peerSession, e.profile)
+		if err != nil {
+			e.request.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("orcusConsumeHealProject: %w", err)
 		}
 		orcus, amount, healErr := peerSession.zone.NPCs().Heal(e.request.objectID, selectedHealing)
 		if healErr != nil {
@@ -227,10 +229,33 @@ func (e campaignOrcusServantStep) spawn() ([][]byte, error) {
 		IsEncounterAuxiliary: true, NPCProfile: e.definition.ServantProfile,
 		ActionProfile: e.definition.ServantAction, IsActionKnown: true,
 	}
-	plan, err := peerSession.zone.NPCs().AdmitOne(plan, orcus.TargetObjectID)
+	angle := peerSession.zone.NPCRandom().Float64() * 2 * math.Pi
+	desired := orcus.Plan.Position.Add(game.Vec3{
+		X: e.definition.ServantDistance * float32(math.Cos(angle)),
+		Y: e.definition.ServantDistance * float32(math.Sin(angle)),
+	})
+	// The authored BallRoll starts at the hidden child's birth pose. Use the
+	// available direct ground route and retain the birth pose on a failed probe.
+	position, isPlaced, err := zoneaction.NPCDirectMovementDestination(
+		peerSession.zone.Navigation(), plan.Position, desired, plan.ActorFootprintRadius(),
+	)
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("orcusServantPlacement: %w", err)
+	}
+	if isPlaced {
+		plan.Position = position
+	}
+	plan, err = peerSession.zone.NPCs().AdmitOne(plan, orcus.TargetObjectID)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("orcusServantAdd: %w", err)
+	}
+	packets, err := npcraknet.TargetedSpawn(plan, orcus.TargetObjectID)
+	if err != nil {
+		rollbackErr := peerSession.zone.NPCs().RollbackAdd([]zonenpc.SpawnPlan{plan})
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("orcusServantMarshal: %w", errors.Join(err, rollbackErr))
 	}
 	err = peerSession.zone.PublishNPCSpawn(zoneprojection.NPCSpawn{
 		Plans: []zonenpc.SpawnPlan{plan}, TargetObjectID: orcus.TargetObjectID,
@@ -242,10 +267,6 @@ func (e campaignOrcusServantStep) spawn() ([][]byte, error) {
 	}
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
-	packets, err := npcraknet.TargetedSpawn(plan, orcus.TargetObjectID)
-	if err != nil {
-		return nil, fmt.Errorf("orcusServantMarshal: %w", err)
-	}
 	actionPackets, err := e.runtime.scheduleFirstActions(
 		e.packet, e.sessionKey, e.generation,
 		[]zonenpc.SpawnPlan{plan}, e.timestamp,
@@ -424,6 +445,7 @@ func (r campaignNPCActionRuntime) produceOrcusAbility(
 		r.registry.mutex.Unlock()
 		return nil, false, nil
 	}
+	profile = zonenpc.RankedActionProfile(profile, orcus.Plan)
 	plan, planErr := r.planOrcusAbility(orcus, target, profile, isGroundSlam)
 	if planErr != nil {
 		r.registry.mutex.Unlock()
@@ -526,7 +548,7 @@ func (r campaignNPCActionRuntime) startOrcusAbility(
 			return nil, errors.New("Orcus ground slam source unavailable")
 		}
 		err = peerSession.zone.NPCs().ApplyVerdanthShield(
-			request.objectID, 0.75, reductionExpiresAt,
+			request.objectID, plan.Profile.SelfDamageReduction, reductionExpiresAt,
 		)
 		if err == nil {
 			r.registry.sessions[request.sessionKey] = peerSession
@@ -553,18 +575,14 @@ func (r campaignNPCActionRuntime) startOrcusAbility(
 		end := campaignOrcusReductionEnd{
 			request: request, expiresAt: reductionExpiresAt,
 		}
-		producers = append(producers,
-			raknet.ScheduledPacketProducer{Delay: plan.Profile.HitDelay, Produce: schedule.hit},
-			raknet.ScheduledPacketProducer{Delay: plan.Profile.ReleaseDelay, Produce: end.produce},
-		)
-	} else {
-		for delay := plan.Profile.HitDelay; delay < plan.Profile.ReleaseDelay; delay += 500 * time.Millisecond {
+		for _, delay := range [...]time.Duration{plan.Profile.HitDelay, 3250 * time.Millisecond, 4300 * time.Millisecond, 5200 * time.Millisecond} {
 			pulse := schedule
 			pulse.hitDelay = delay
-			producers = append(producers, raknet.ScheduledPacketProducer{
-				Delay: delay, Produce: pulse.hit,
-			})
+			producers = append(producers, raknet.ScheduledPacketProducer{Delay: delay, Produce: pulse.hit})
 		}
+		producers = append(producers, raknet.ScheduledPacketProducer{Delay: plan.Profile.ReleaseDelay, Produce: end.produce})
+	} else {
+		producers = append(producers, schedule.diseasePulses()...)
 	}
 	producers = append(producers, raknet.ScheduledPacketProducer{
 		Delay: plan.Profile.ReleaseDelay, Produce: schedule.next,

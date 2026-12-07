@@ -16,8 +16,11 @@ type arenaRoundEndJob struct {
 	registry     *gameplaySessionRegistry
 	modifierPool *modifierPool
 	effectPool   *attachedEffectPool
+	match        *arenaMatchState
 	gameID       uint32
 	roundIndex   int
+	winnerTeam   uint32
+	endDelay     time.Duration
 }
 
 func (e campaignAbilityCommandRuntime) commitArenaVictory(
@@ -41,22 +44,34 @@ func (e campaignAbilityCommandRuntime) commitArenaVictory(
 		}
 	}
 	celebration := e.arenaVictoryDanceLocked(match, target, winnerTeam)
-	e.registry.completeArenaResultLocked(gameID, winnerTeam)
+	job := e.registry.finishArenaRoundLocked(gameID, winnerTeam, e.modifierPool)
 	if celebration != nil && match.result.isCompleted {
 		celebration.scheduleLocked()
 	}
-	e.registry.retireArenaForcePulsesLocked(gameID)
-	e.registry.retireArenaClaymoresLocked(gameID)
-	e.registry.retireArenaChargesLocked(gameID)
-	e.registry.retireArenaRidesLocked(gameID)
-	e.registry.retireArenaQuantumBlinksLocked(gameID)
-	for key, member := range e.registry.sessions {
+	e.registry.mutex.Unlock()
+	job.schedule()
+}
+
+func (e *gameplaySessionRegistry) finishArenaRoundLocked(gameID uint32, winnerTeam uint32, pool *modifierPool) arenaRoundEndJob {
+	match := e.arenaMatches[gameID]
+	e.completeArenaResultLocked(gameID, winnerTeam)
+	e.retireArenaForcePulsesLocked(gameID)
+	e.retireArenaClaymoresLocked(gameID)
+	e.retireArenaChargesLocked(gameID)
+	e.retireArenaRidesLocked(gameID)
+	e.retireArenaQuantumBlinksLocked(gameID)
+	for key, member := range e.sessions {
 		if member.binding.GameID != gameID || member.binding.Mode != game.ModeArena {
 			continue
 		}
+		if member.heroDeployShield != nil {
+			member.heroDeployShield.retireLocked(nil)
+			member = e.sessions[key]
+			member.heroDeployShield = nil
+		}
 		member.retireArenaHitStatuses()
 		member.clearScenarioHeroAbilityRank()
-		flakPacket, flakErr := stopMissileFlak(&member, e.modifierPool)
+		flakPacket, flakErr := stopMissileFlak(&member, pool)
 		if flakErr != nil && e.logger != nil {
 			e.logger.Printf("Arena round Flak cleanup failed: %v", flakErr)
 		}
@@ -66,39 +81,45 @@ func (e campaignAbilityCommandRuntime) commitArenaVictory(
 		member.isArenaCombatActive = false
 		member.isArenaSquadAccepted = false
 		member.arenaWinningTeam = winnerTeam
-		e.registry.clearActionLeasesLocked(key, member.transportGeneration)
-		e.registry.sessions[key] = member
+		e.clearActionLeasesLocked(key, member.transportGeneration)
+		e.sessions[key] = member
 	}
-	job := arenaRoundEndJob{registry: e.registry, modifierPool: e.modifierPool, effectPool: match.effectPool, gameID: gameID, roundIndex: match.result.roundIndex}
-	overlayDuration := arenaRoundOverlayDuration
+	endDelay := arenaRoundOverlayDuration
 	if match.result.isCompleted {
-		overlayDuration = arenaVictoryOverlayDuration
+		endDelay = arenaVictoryOverlayDuration
 	}
-	e.registry.mutex.Unlock()
+	return arenaRoundEndJob{
+		registry: e, modifierPool: pool, effectPool: match.effectPool, match: match,
+		gameID: gameID, roundIndex: match.result.roundIndex, winnerTeam: winnerTeam, endDelay: endDelay,
+	}
+}
+
+func (e arenaRoundEndJob) schedule() {
+	logger := e.registry.logger
 	// Persistence is independent of both the presentation timer and Continue.
-	err := e.registry.saveArenaStats(context.Background(), gameID)
-	if err != nil && e.logger != nil {
-		e.logger.Printf("Arena completed-match statistics will retry game=%d: %v", gameID, err)
+	err := e.registry.saveArenaStats(context.Background(), e.gameID)
+	if err != nil && logger != nil {
+		logger.Printf("Arena completed-match statistics will retry game=%d: %v", e.gameID, err)
 	}
-	cancel, err := e.registry.timer.Schedule(overlayDuration, job.execute)
+	cancel, err := e.registry.timer.Schedule(e.endDelay, e.execute)
 	if err == nil && cancel == nil {
 		err = errors.New("arena round timer returned no cancellation")
 	}
 	if err != nil {
-		if e.logger != nil {
-			e.logger.Printf("Arena round transition schedule failed game=%d: %v", gameID, err)
+		if logger != nil {
+			logger.Printf("Arena round transition schedule failed game=%d: %v", e.gameID, err)
 		}
 		return
 	}
 	e.registry.mutex.Lock()
-	if e.registry.arenaMatches[gameID] == match {
-		match.cancel = cancel
-	} else if cancel != nil {
+	if !e.registry.isClosed && e.registry.arenaMatches[e.gameID] == e.match && e.match.result.roundIndex == e.roundIndex {
+		e.match.cancel = cancel
+	} else {
 		cancel()
 	}
 	e.registry.mutex.Unlock()
-	if e.logger != nil {
-		e.logger.Printf("Arena round completed game=%d round=%d winner_team=%d overlay=%s", gameID, job.roundIndex+1, winnerTeam, overlayDuration)
+	if logger != nil {
+		logger.Printf("Arena round completed game=%d round=%d winner_team=%d overlay=%s", e.gameID, e.roundIndex+1, e.winnerTeam, e.endDelay)
 	}
 }
 
@@ -111,7 +132,7 @@ func (e arenaRoundEndJob) execute() {
 	e.registry.mutex.Lock()
 	defer e.registry.mutex.Unlock()
 	match := e.registry.arenaMatches[e.gameID]
-	if e.registry.isClosed || match == nil || !match.result.isRoundComplete || match.result.roundIndex != e.roundIndex {
+	if e.registry.isClosed || match != e.match || !match.result.isRoundComplete || match.result.roundIndex != e.roundIndex {
 		return
 	}
 	branchPacket, err := raknet.MarshalApplication(raknet.ArenaGameBranchMessage{IsAlternate: match.result.isCompleted})
@@ -182,7 +203,7 @@ func (e arenaRoundEndJob) retryStatistics(cause error) {
 	}
 	e.registry.mutex.Lock()
 	match := e.registry.arenaMatches[e.gameID]
-	if !e.registry.isClosed && match != nil && match.result.roundIndex == e.roundIndex {
+	if !e.registry.isClosed && match == e.match && match.result.roundIndex == e.roundIndex {
 		match.cancel = cancel
 	} else {
 		cancel()

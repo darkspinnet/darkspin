@@ -9,7 +9,7 @@ import (
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
-// pollPassiveBehaviors admits authored, targetless behavior through the same
+// pollPassiveBehaviors admits targetless behavior through the same
 // actor-owned lease as combat idle. It never reserves an attack or a target.
 func (r gameplayPendingRuntime) pollPassiveBehaviors(packet raknet.Packet) ([][]byte, error) {
 	sessionKey := packet.Address.String()
@@ -33,15 +33,7 @@ func (r gameplayPendingRuntime) pollPassiveBehaviors(packet raknet.Packet) ([][]
 		if !isActorFound || !isPassiveBehaviorActorEligible(actor) {
 			continue
 		}
-		// Dark Spin phase policy: pre-aggro until an actor has begun its first
-		// action, passive after losing its combat target. The native phase
-		// transition order is not established by the authored field names.
-		choice, isSelected := npcSession.SelectPassiveIdle(actor.Plan.ObjectID, actor.IsFirstActionStarted, now)
-		if !isSelected && !actor.IsFirstActionStarted {
-			// An empty pre-aggro field may still have an explicit passive
-			// behavior. Empty graphs do not acquire a synthetic wander.
-			choice, isSelected = npcSession.SelectPassiveIdle(actor.Plan.ObjectID, true, now)
-		}
+		choice, isSelected := npcSession.SelectPassiveIdle(actor.Plan.ObjectID, now)
 		if !isSelected {
 			continue
 		}

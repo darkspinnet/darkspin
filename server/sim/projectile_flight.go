@@ -12,7 +12,7 @@ import (
 type ProjectileFlight struct {
 	position        Position
 	direction       Position
-	halfExtent      Position
+	volume          ProjectileVolume
 	speed           float32
 	acceleration    float32
 	maximumDistance float32
@@ -26,6 +26,7 @@ type ProjectileFlightInput struct {
 	Position        Position
 	Direction       Position
 	HalfExtent      Position
+	Volume          ProjectileVolume
 	Speed           float32
 	Acceleration    float32
 	MaximumDistance float32
@@ -51,12 +52,13 @@ type ProjectileFlightResult struct {
 // direction or speed. Collision must sweep each segment, not the chord between
 // the first and last positions of a deflected projectile.
 type ProjectileMotionSegment struct {
-	Position     Position
-	Direction    Position
-	Distance     float32
-	Speed        float32
-	Acceleration float32
-	IsBlocked    bool
+	Position                 Position
+	Direction                Position
+	Distance                 float32
+	Speed                    float32
+	Acceleration             float32
+	IsBlocked                bool
+	IsGroundCollisionIgnored bool
 }
 
 // AdvanceMotion consumes the same travel that drives projectile presentation.
@@ -99,12 +101,12 @@ func (e *ProjectileFlight) AdvanceMotion(
 				if target.ObjectID == 0 {
 					return ProjectileFlightResult{}, errors.New("invalid collision target")
 				}
-				collision, err := ResolveProjectileBoxCollision(ProjectileBoxCollisionInput{
+				collision, err := ResolveProjectileVolumeCollision(ProjectileBoxCollisionInput{
 					ProjectilePosition: segment.Position, ProjectileDirection: segment.Direction,
-					ProjectileHalfExtent: e.halfExtent, TargetPosition: target.Position,
-					TargetMinimum: target.Minimum, TargetMaximum: target.Maximum,
+					TargetPosition: target.Position,
+					TargetMinimum:  target.Minimum, TargetMaximum: target.Maximum,
 					MaximumDistance: e.maximumDistance - travelled,
-				})
+				}, e.volume)
 				if err != nil {
 					return ProjectileFlightResult{}, fmt.Errorf("motionTarget[%d]: %w", target.ObjectID, err)
 				}
@@ -144,9 +146,16 @@ func (e *ProjectileFlight) Duration() time.Duration {
 }
 
 func NewProjectileFlight(req ProjectileFlightInput) (*ProjectileFlight, error) {
-	if !isFinitePosition(req.Position) || !isFinitePosition(req.HalfExtent) ||
-		req.HalfExtent.X <= 0 || req.HalfExtent.Y <= 0 || req.HalfExtent.Z <= 0 {
-		return nil, errors.New("invalid projectile shape")
+	if !isFinitePosition(req.Position) {
+		return nil, errors.New("invalid projectile position")
+	}
+	volume := req.Volume
+	if volume == (ProjectileVolume{}) {
+		volume.HalfExtent = req.HalfExtent
+	}
+	err := volume.validate()
+	if err != nil {
+		return nil, fmt.Errorf("flightVolume: %w", err)
 	}
 	if req.Speed <= 0 || req.Acceleration < 0 || req.MaximumDistance <= 0 ||
 		math.IsNaN(float64(req.Speed)) || math.IsInf(float64(req.Speed), 0) ||
@@ -166,7 +175,7 @@ func NewProjectileFlight(req ProjectileFlightInput) (*ProjectileFlight, error) {
 		return nil, errors.New("projectile lifetime overflow")
 	}
 	return &ProjectileFlight{
-		position: req.Position, direction: direction, halfExtent: req.HalfExtent,
+		position: req.Position, direction: direction, volume: volume,
 		speed: req.Speed, acceleration: req.Acceleration, maximumDistance: req.MaximumDistance,
 		duration: time.Duration(nanoseconds),
 	}, nil
@@ -207,12 +216,12 @@ func (e *ProjectileFlight) Advance(
 			if target.ObjectID == 0 {
 				return ProjectileFlightResult{}, errors.New("invalid collision target")
 			}
-			collision, err := ResolveProjectileBoxCollision(ProjectileBoxCollisionInput{
+			collision, err := ResolveProjectileVolumeCollision(ProjectileBoxCollisionInput{
 				ProjectilePosition: e.position, ProjectileDirection: e.direction,
-				ProjectileHalfExtent: e.halfExtent, TargetPosition: target.Position,
-				TargetMinimum: target.Minimum, TargetMaximum: target.Maximum,
+				TargetPosition: target.Position,
+				TargetMinimum:  target.Minimum, TargetMaximum: target.Maximum,
 				MaximumDistance: e.maximumDistance - e.distance,
-			})
+			}, e.volume)
 			if err != nil {
 				return ProjectileFlightResult{}, fmt.Errorf("flightTarget[%d]: %w", target.ObjectID, err)
 			}

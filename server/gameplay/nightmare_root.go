@@ -28,9 +28,9 @@ func isNightmareVineRoot(nounName string) bool {
 }
 
 func (e gameplayPeerSession) nightmareVineRootObjectIDs(
-	vinePosition game.Vec3,
+	deathEventHash uint32,
 ) ([]uint32, error) {
-	if e.zone == nil {
+	if e.zone == nil || deathEventHash == 0 {
 		return nil, nil
 	}
 	objectIDs := make([]uint32, 0)
@@ -39,8 +39,7 @@ func (e gameplayPeerSession) nightmareVineRootObjectIDs(
 		if err != nil {
 			return nil, fmt.Errorf("rootPublication[%d]: %w", index, err)
 		}
-		if !isNightmareVineRoot(publication.NounName) ||
-			publication.Position.Sub(vinePosition).Length() > 10 {
+		if !isNightmareVineRoot(publication.NounName) || !slices.Contains(publication.TreeDeathEventHashes, deathEventHash) {
 			continue
 		}
 		objectIDs = append(objectIDs, publication.ObjectID)
@@ -61,7 +60,7 @@ func (e gameplayPeerSession) nightmareVineDeadRootPackets(
 		) {
 			continue
 		}
-		rootObjectIDs, err := e.nightmareVineRootObjectIDs(fixture.Plan.Position)
+		rootObjectIDs, err := e.nightmareVineRootObjectIDs(fixture.Plan.DeathEventHash)
 		if err != nil {
 			return nil, fmt.Errorf("deadRootObjects: %w", err)
 		}
@@ -107,6 +106,7 @@ func (e gameplayPendingRuntime) pollNightmareVineRootsLocked(
 		peerSession.nightmareRootDamageReadyAts = make(map[uint32]time.Time)
 	}
 	liveRoots := make(map[uint32]struct{})
+	var vinesByDeathEvent map[uint32]zonenpc.Snapshot
 	packets := make([][]byte, 0)
 	for _, plan := range peerSession.zone.ScriptObjectPlans() {
 		publication, err := zoneobject.PublishScript(plan)
@@ -115,21 +115,28 @@ func (e gameplayPendingRuntime) pollNightmareVineRootsLocked(
 		}
 		// TreeRootPassive passes its radius directly to CreateTriggerVolume;
 		// the root's visual scale is not an input to that volume.
-		if !isNightmareVineRoot(publication.NounName) {
+		if !isNightmareVineRoot(publication.NounName) || len(publication.TreeDeathEventHashes) == 0 {
 			continue
 		}
+		if vinesByDeathEvent == nil {
+			vinesByDeathEvent = nightmareVinesByDeathEvent(peerSession.zone.NPCs().Snapshots())
+		}
 		var source zonenpc.Snapshot
-		isSourceFound := false
-		for _, candidate := range peerSession.zone.NPCs().LiveSnapshots() {
-			if !strings.EqualFold(candidate.Plan.NounName, nightmareVineNounName) ||
-				candidate.Plan.Position.Sub(publication.Position).Length() > 10 {
+		isRootRetired := false
+		for _, eventHash := range publication.TreeDeathEventHashes {
+			candidate, isFound := vinesByDeathEvent[eventHash]
+			if !isFound {
 				continue
 			}
-			source = candidate
-			isSourceFound = true
-			break
+			if candidate.IsDefeated {
+				isRootRetired = true
+				break
+			}
+			if source.Plan.ObjectID == 0 && !candidate.IsBirthPending {
+				source = candidate
+			}
 		}
-		if !isSourceFound {
+		if isRootRetired || source.Plan.ObjectID == 0 {
 			continue
 		}
 		liveRoots[publication.ObjectID] = struct{}{}
@@ -159,6 +166,21 @@ func (e gameplayPendingRuntime) pollNightmareVineRootsLocked(
 		}
 	}
 	return packets, nil
+}
+
+func nightmareVinesByDeathEvent(fixtures []zonenpc.Snapshot) map[uint32]zonenpc.Snapshot {
+	vinesByDeathEvent := make(map[uint32]zonenpc.Snapshot)
+	for _, fixture := range fixtures {
+		deathEventHash := fixture.Plan.DeathEventHash
+		if deathEventHash == 0 || !strings.EqualFold(fixture.Plan.NounName, nightmareVineNounName) {
+			continue
+		}
+		previous, isFound := vinesByDeathEvent[deathEventHash]
+		if !isFound || fixture.IsDefeated || (!previous.IsDefeated && previous.IsBirthPending && !fixture.IsBirthPending) {
+			vinesByDeathEvent[deathEventHash] = fixture
+		}
+	}
+	return vinesByDeathEvent
 }
 
 func (e gameplayPendingRuntime) applyNightmareRootDamageLocked(

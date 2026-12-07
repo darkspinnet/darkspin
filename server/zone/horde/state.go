@@ -51,10 +51,13 @@ type Snapshot struct {
 }
 
 type GateContact struct {
-	MarkerSetName  string
-	MarkerID       uint32
-	Position       game.Vec3
-	ReturnPosition game.Vec3
+	MarkerSetName        string
+	MarkerID             uint32
+	Position             game.Vec3
+	ContactPosition      game.Vec3
+	ReturnPosition       game.Vec3
+	IsDisplacementCapped bool
+	IsPreviousInside     bool
 }
 
 type encounter struct {
@@ -69,15 +72,15 @@ type encounter struct {
 }
 
 type Session struct {
-	mu                          sync.RWMutex
-	areMutationAgentsEnabled    bool
-	policy                      Policy
-	waveSeed                    uint64
-	encountersByMarkerSet       map[string]*encounter
-	wavesByMarkerSet            map[string]*WaveSequence
-	navigationMesh              *navigation.Mesh
-	barrierMarkerIDsByMarkerSet map[string][]uint32
-	linkMarkerIDsByMarkerSet    map[string][]uint32
+	mu                       sync.RWMutex
+	areMutationAgentsEnabled bool
+	policy                   Policy
+	waveSeed                 uint64
+	encountersByMarkerSet    map[string]*encounter
+	wavesByMarkerSet         map[string]*WaveSequence
+	navigationMesh           *navigation.Mesh
+	barrierMarkerIDs         []uint32
+	linkMarkerIDs            []uint32
 }
 
 // IsActive includes the delay between waves, while a horde still owns its
@@ -240,7 +243,7 @@ func (s *Session) AdmitFirstWave(
 		waveCount:       s.encounterPolicy(publication).WaveCount,
 		mutationAgentID: mutationAgentID,
 	}
-	s.setNavigationEnabled(key, true)
+	s.setNavigationEnabled(true)
 	return nil
 }
 
@@ -329,7 +332,7 @@ func (s *Session) Defeat(
 	encounter.phase = PhaseComplete
 	clear(encounter.liveObjectIDs)
 	encounter.isGateActive = false
-	s.setNavigationEnabled(key, false)
+	s.setNavigationEnabled(s.areGatesActive())
 	encounter.completion = Completion{
 		MarkerSetName: encounter.publication.MarkerSetName,
 		EventName:     "horde complete", TriggerMarkerID: encounter.publication.TriggerMarkerID,
@@ -570,7 +573,7 @@ func (s *Session) IsCheckpointSafe() bool {
 }
 
 func (s *Session) ConstrainMovement(
-	director game.CampaignDirector, previous game.Vec3, current game.Vec3,
+	director game.CampaignDirector, previous game.Vec3, current game.Vec3, footprints ...float32,
 ) (game.Vec3, GateContact, error) {
 	if s == nil {
 		return current, GateContact{}, errors.New("horde gate: nil session")
@@ -579,15 +582,28 @@ func (s *Session) ConstrainMovement(
 		return current, GateContact{}, errors.New("horde gate: invalid position")
 	}
 	for _, link := range s.GateLinks(director) {
-		if !link.Route.CrossesTrigger(previous, current) {
+		if !link.Route.CrossesTrigger(previous, current, footprints...) {
 			continue
 		}
-		return link.Route.Destination, GateContact{
+		destination, isCapped := GateDisplacement(current, link.Route.Destination)
+		return destination, GateContact{
 			MarkerSetName: link.MarkerSetName, MarkerID: link.Route.MarkerID,
-			Position: link.Route.Source, ReturnPosition: link.Route.Destination,
+			Position: link.Route.Source, ContactPosition: current, ReturnPosition: destination,
+			IsDisplacementCapped: isCapped,
+			IsPreviousInside:     link.Route.CrossesTrigger(previous, previous, footprints...),
 		}, nil
 	}
 	return current, GateContact{}, nil
+}
+
+func GateDisplacement(current game.Vec3, destination game.Vec3) (game.Vec3, bool) {
+	const maximumDisplacement = 7
+	delta := destination.Sub(current)
+	distance := delta.Length()
+	if distance <= maximumDisplacement {
+		return destination, false
+	}
+	return current.Add(delta.Scale(maximumDisplacement / distance)), true
 }
 
 func clonePublication(

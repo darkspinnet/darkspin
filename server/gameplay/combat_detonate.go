@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sporenet"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
@@ -82,6 +83,15 @@ func (e campaignExploderScarabSchedule) hit() ([][]byte, error) {
 		return nil, nil
 	}
 	isFirebomb := profile.AbilityName == "ScaldronBasicMonk_Firebomb"
+	var firebombDamage game.DamageRange
+	if isFirebomb {
+		var projectErr error
+		firebombDamage, projectErr = zonenpc.ResolveModifierTickDamage(source, profile)
+		if projectErr != nil {
+			runtime.registry.mutex.Unlock()
+			return e.fail("firebombSnapshot", projectErr)
+		}
+	}
 	packets := make([][]byte, 0, 1)
 	if profile.ImpactEffectName != "" {
 		impactPacket, impactErr := npcraknet.PositionedEffect(
@@ -178,8 +188,8 @@ func (e campaignExploderScarabSchedule) hit() ([][]byte, error) {
 		var modifierPackets [][]byte
 		var modifierErr error
 		if isFirebomb {
-			modifierPackets, modifierErr = runtime.applyCampaignNPCPoison(
-				req.packet, req.sessionKey, req.generation, plan, hitTimestamp,
+			modifierPackets, modifierErr = runtime.applyCampaignNPCDisease(
+				nil, req.packet, req.sessionKey, req.generation, plan, hitTimestamp, firebombDamage,
 			)
 		} else {
 			modifierPackets, modifierErr = runtime.applyCampaignNPCTimedModifier(

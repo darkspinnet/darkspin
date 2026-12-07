@@ -312,7 +312,8 @@ func (e *LuaAuraRuntime) hostileTarget(arguments []luaValue) ([]luaValue, error)
 	if err != nil {
 		return nil, fmt.Errorf("auraHostileObject: %w", err)
 	}
-	return []luaValue{booleanLuaValue(object.IsAlive && float64(object.Team) != arguments[0].number)}, nil
+	isHostile := object.IsAlive && !object.IsIntangible && float64(object.Team) != arguments[0].number
+	return []luaValue{booleanLuaValue(isHostile)}, nil
 }
 
 func (e *LuaAuraRuntime) requestModifier(arguments []luaValue) ([]luaValue, error) {

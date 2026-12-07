@@ -35,6 +35,7 @@ const (
 type CreatureParts uint16
 
 const minimumCreatureGearScore float32 = 0
+const startingCreatureItemPoints float32 = 300
 
 const (
 	CreaturePartsAll CreatureParts = iota
@@ -73,6 +74,12 @@ type AbilityProperty struct {
 	Evidence        string
 }
 
+type AbilityHeadline struct {
+	DisplayType uint8
+	TableName   string
+	Delegate    string
+}
+
 // TemplateCreature is one immutable creature definition.
 type TemplateCreature struct {
 	Noun                 uint32                       `json:"id"`
@@ -99,6 +106,7 @@ type TemplateCreature struct {
 	AbilitySpecial2Asset string                       `json:"abilitySpecial2Asset"`
 	AbilityLocale        map[uint32]AbilityLocale     `json:"-"`
 	AbilityProperty      map[uint32][]AbilityProperty `json:"-"`
+	AbilityHeadlines     map[uint32]AbilityHeadline   `json:"-"`
 	AreHandsPresent      bool                         `json:"hasHands"`
 	AreFeetPresent       bool                         `json:"hasFeet"`
 	Type                 CreatureType
@@ -107,6 +115,7 @@ type TemplateCreature struct {
 	Stats                []Stat
 	StatCaps             [8]float32 `json:"-"`
 	StatCapScales        []float32  `json:"-"`
+	SharedAbilityOffset  [3]float32 `json:"-"`
 }
 
 // TemplateDatabase indexes creature definitions by name and noun ID.
@@ -213,7 +222,7 @@ type Creature struct {
 }
 
 func NewCreature(template *TemplateCreature) *Creature {
-	creature := &Creature{Template: template, Version: 1, GearScore: minimumCreatureGearScore, ItemPoints: 300}
+	creature := &Creature{Template: template, Version: 1, GearScore: minimumCreatureGearScore, ItemPoints: startingCreatureItemPoints}
 	if template != nil {
 		creature.TemplateName = template.Name
 		if template.GearScore > creature.GearScore {

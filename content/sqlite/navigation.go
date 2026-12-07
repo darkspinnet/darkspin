@@ -4,12 +4,29 @@ import (
 	"bytes"
 	"compress/zlib"
 	"context"
+	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 )
 
 const bfxNavigationType = uint32(0x1999ae0b)
+
+type navigationAssetKey struct {
+	instanceID uint64
+	groupID    uint32
+}
+
+func levelNavigationKey(payload []byte) (navigationAssetKey, bool) {
+	if len(payload) < 36 || binary.LittleEndian.Uint32(payload[28:32]) != bfxNavigationType {
+		return navigationAssetKey{}, false
+	}
+	return navigationAssetKey{
+		instanceID: uint64(binary.LittleEndian.Uint32(payload[24:28])),
+		groupID:    binary.LittleEndian.Uint32(payload[32:36]),
+	}, true
+}
 
 func (s *Store) LevelNavigation(ctx context.Context, levelName string) ([]byte, error) {
 	if s == nil || s.database == nil || levelName == "" {
@@ -28,6 +45,30 @@ func (s *Store) LevelNavigation(ctx context.Context, levelName string) ([]byte, 
 		LIMIT 1`,
 		levelName,
 	).Scan(&decodedSize, &compression, &compressed)
+	if errors.Is(err, sql.ErrNoRows) {
+		// A legacy cache may have indexed this image under another level, even
+		// though the requested level already retains the correct resource key.
+		var levelPayload []byte
+		levelErr := s.database.QueryRowContext(ctx, `
+			SELECT level.source_payload FROM level
+			JOIN level_alias ON level_alias.level_id=level.id
+			WHERE level_alias.alias=? COLLATE NOCASE`, levelName).Scan(&levelPayload)
+		if levelErr != nil {
+			return nil, fmt.Errorf("navigationLevel: %w", levelErr)
+		}
+		payload, decodeErr := decompressContent(levelPayload)
+		if decodeErr != nil {
+			return nil, fmt.Errorf("navigationLevelDecode: %w", decodeErr)
+		}
+		key, isFound := levelNavigationKey(payload)
+		if !isFound {
+			return nil, fmt.Errorf("navigationKey: %w", sql.ErrNoRows)
+		}
+		err = s.database.QueryRowContext(ctx, `
+			SELECT decoded_size, decoded_compression, decoded_payload FROM level_navigation
+			WHERE type_id=? AND group_id=? AND instance_id=? ORDER BY level_id LIMIT 1`,
+			bfxNavigationType, key.groupID, key.instanceID).Scan(&decodedSize, &compression, &compressed)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("navigationRead: %w", err)
 	}

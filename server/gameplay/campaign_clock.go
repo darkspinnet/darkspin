@@ -35,10 +35,14 @@ func campaignElapsedMilliseconds(currentZone *zone.Zone, now time.Time) uint64 {
 }
 
 func campaignGameType(binding game.GameplayBinding) raknet.GameType {
-	if binding.Mode == game.ModeArena {
+	switch binding.Mode {
+	case game.ModeTutorial:
+		return raknet.GameTypeTutorial
+	case game.ModeArena:
 		return raknet.GameTypeArena
+	default:
+		return raknet.GameTypeChain
 	}
-	return raknet.GameTypeChain
 }
 
 func marshalCampaignClock(

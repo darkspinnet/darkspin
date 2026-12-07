@@ -7,6 +7,11 @@ import (
 	"time"
 )
 
+type ProjectileLaunchPose struct {
+	Position  Position
+	Direction Position
+}
+
 type PoisonCloudInput struct {
 	ActorRole                   Role
 	TargetRole                  Role
@@ -21,6 +26,7 @@ type PoisonCloudInput struct {
 	ActorPosition               Position
 	TargetPosition              Position
 	ActorFacing                 Position
+	LaunchPose                  *ProjectileLaunchPose
 	FootprintRadius             float32
 	ShotDelay                   time.Duration
 	ReleaseDelay                time.Duration
@@ -31,6 +37,7 @@ type PoisonCloudInput struct {
 	CollisionDelay              time.Duration
 	HomingDelay                 time.Duration
 	IsHoming                    bool
+	ExpectedGeometryCollision   *Position
 	IsCollisionExternallyDriven bool
 	ImpactPosition              Position
 	Damage                      float32
@@ -123,6 +130,13 @@ func StartPoisonCloud(simulator *Simulator, scope CancelScope, input PoisonCloud
 		!isFinitePosition(input.ActorFacing) || !isFinitePosition(input.ImpactPosition) {
 		return nil, errors.New("non-finite poison input")
 	}
+	if input.LaunchPose != nil {
+		pose := *input.LaunchPose
+		if !isFinitePosition(pose.Position) || !isFinitePosition(pose.Direction) || pose.Direction == (Position{}) {
+			return nil, errors.New("invalid explicit projectile launch pose")
+		}
+		input.LaunchPose = &pose
+	}
 	if !simulator.isScopeActive(scope) {
 		return nil, errors.New("inactive scope")
 	}
@@ -170,8 +184,7 @@ func StartPoisonCloud(simulator *Simulator, scope CancelScope, input PoisonCloud
 }
 
 func (b *PoisonCloudBehavior) shot() error {
-	launchPosition := addPosition(b.input.ActorPosition, scalePosition(b.input.ActorFacing, b.input.FootprintRadius))
-	direction, err := normalizePosition(subtractPosition(b.input.TargetPosition, launchPosition))
+	launchPosition, direction, err := b.launchTrajectory()
 	if err != nil {
 		return fmt.Errorf("directionNormalize: %w", err)
 	}
@@ -182,7 +195,11 @@ func (b *PoisonCloudBehavior) shot() error {
 		targetRole = b.input.TargetRole
 	}
 	intents := make([]Intent, 0, 4)
-	if b.input.MuzzleEffectName != "" {
+	if b.input.MuzzleEffectName != "" && b.input.LaunchPose != nil {
+		intents = append(intents, PositionedEffectIntent{
+			EffectName: b.input.MuzzleEffectName, Position: launchPosition, Facing: direction,
+		})
+	} else if b.input.MuzzleEffectName != "" {
 		intents = append(intents, EffectIntent{
 			Role: b.input.ActorRole, EffectName: b.input.MuzzleEffectName,
 		})
@@ -215,6 +232,7 @@ func (b *PoisonCloudBehavior) shot() error {
 		Acceleration: b.input.ProjectileAcceleration,
 		Distance:     distance, RangeIncrease: b.input.RangeIncrease,
 		HomingDelay: b.input.HomingDelay, IsHoming: b.input.IsHoming,
+		ExpectedGeometryCollision: b.input.ExpectedGeometryCollision,
 	})
 	for index, intent := range intents {
 		err = b.emit(intent)
@@ -242,6 +260,18 @@ func (b *PoisonCloudBehavior) shot() error {
 	return nil
 }
 
+func (b *PoisonCloudBehavior) launchTrajectory() (Position, Position, error) {
+	if b.input.LaunchPose != nil {
+		return b.input.LaunchPose.Position, b.input.LaunchPose.Direction, nil
+	}
+	position := addPosition(b.input.ActorPosition, scalePosition(b.input.ActorFacing, b.input.FootprintRadius))
+	direction, err := normalizePosition(subtractPosition(b.input.TargetPosition, position))
+	if err != nil {
+		return Position{}, Position{}, fmt.Errorf("trajectoryDirection: %w", err)
+	}
+	return position, direction, nil
+}
+
 func (b *PoisonCloudBehavior) release() error {
 	if b.input.IsReleaseSuppressed {
 		return nil
@@ -256,9 +286,7 @@ func (b *PoisonCloudBehavior) impact() error {
 	b.isImpactStarted = true
 	position := b.input.ImpactPosition
 	if !b.input.IsDirectHit && !b.input.IsCollisionExternallyDriven {
-		launchPosition := addPosition(b.input.ActorPosition,
-			scalePosition(b.input.ActorFacing, b.input.FootprintRadius))
-		direction, err := normalizePosition(subtractPosition(b.input.TargetPosition, launchPosition))
+		launchPosition, direction, err := b.launchTrajectory()
 		if err != nil {
 			return fmt.Errorf("missDirection: %w", err)
 		}

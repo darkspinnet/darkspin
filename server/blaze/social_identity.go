@@ -2,6 +2,7 @@ package blaze
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -64,17 +65,20 @@ func lookupSocialIdentity(ctx context.Context, userManager UserManager, fields [
 
 func isSocialUserOnline(request *Request, userID int64) bool {
 	return request != nil && request.Session != nil && request.Session.server != nil &&
-		len(request.Session.server.sessionsForUser(userID)) != 0
+		request.Session.server.isPresenceUserOnline(userID)
 }
 
-func storedAssociationMembers(user *sporenet.User, listType uint32, fields []tdf.Field) ([]sporenet.AssociationMember, bool) {
+func storedAssociationMembers(user *sporenet.User, listType uint32, fields []tdf.Field) ([]sporenet.AssociationMember, error) {
 	requested, isFound := tdf.Find(fields, "BIDL")
-	if !isFound || requested.Type != tdf.List {
-		return nil, false
+	if !isFound || requested.Type != tdf.List || len(requested.Items) == 0 {
+		return nil, errors.New("association removal missing members")
 	}
 	storedMembers := user.AssociationSnapshot(listType)
 	members := make([]sporenet.AssociationMember, 0, len(requested.Items))
 	for _, item := range requested.Items {
+		if item.Type != tdf.Struct {
+			return nil, errors.New("association removal invalid member")
+		}
 		memberFields := item.Fields
 		info, hasInfo := tdf.Find(memberFields, "INFO")
 		if hasInfo && info.Type == tdf.Struct {
@@ -86,9 +90,12 @@ func storedAssociationMembers(user *sporenet.User, listType uint32, fields []tdf
 		}
 		id := fieldInteger(memberFields, "BLID")
 		name := strings.TrimSpace(fieldString(memberFields, "PNAM"))
+		if id > math.MaxInt64 || id == 0 && name == "" {
+			return nil, errors.New("association removal invalid identity")
+		}
 		isMatched := false
 		for _, member := range storedMembers {
-			if (id != 0 && id <= math.MaxInt64 && member.ID == int64(id)) ||
+			if (id != 0 && member.ID == int64(id)) ||
 				(id == 0 && name != "" && strings.EqualFold(member.Name, name)) {
 				members = append(members, member)
 				isMatched = true
@@ -96,8 +103,8 @@ func storedAssociationMembers(user *sporenet.User, listType uint32, fields []tdf
 			}
 		}
 		if !isMatched {
-			return nil, false
+			return nil, fmt.Errorf("associationMember: %w", sporenet.ErrAssociationMemberMissing)
 		}
 	}
-	return members, len(members) != 0
+	return members, nil
 }

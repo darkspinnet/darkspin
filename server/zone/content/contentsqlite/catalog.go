@@ -134,7 +134,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			IsDescriptorFound: true, IsDamageTypeFound: true, IsDamageSourceFound: true,
 			HitEffectName: "cyber_energy_arcweld_hit.ServerEventDef",
 			ChainLightning: sim.ChainLightningDefinition{
-				LeapRadius: 10, UpgradedLeapRadius: 10, MaximumHopCount: 4, DamageIncrease: 0.25, HopDelay: 100 * time.Millisecond,
+				LeapRadius: 7, UpgradedLeapRadius: 10, MaximumHopCount: 4, DamageIncrease: 0.25, HopDelay: 100 * time.Millisecond,
 				EffectNames: []string{"cyber_energy_arcweld_beam1.ServerEventDef", "cyber_energy_arcweld_beam2.ServerEventDef", "cyber_energy_arcweld_beam3.ServerEventDef", "cyber_energy_arcweld_beam4.ServerEventDef"},
 			},
 		},
@@ -163,7 +163,8 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 		},
 		"BinarySentinelSupport": {
 			Name: "BinarySentinelSupport", Kind: sim.AbilityKindCone,
-			Cooldown: 10 * time.Second, Radius: 10, Angle: 150,
+			GlobalCooldown: sim.GlobalCooldownPolicy{IsKnown: true, IsManual: true},
+			Cooldown:       10 * time.Second, Radius: 10, Angle: 150,
 			AnimationName: "cast_binarysentinelsupport",
 			HitDelay:      230 * time.Millisecond, ReleaseDelay: time.Second,
 			MinimumDamage: 30, MaximumDamage: 30, DamageCoefficient: 0.05,
@@ -187,9 +188,10 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 		},
 		"FireTempestActive": {
 			Name: "FireTempestActive", Kind: sim.AbilityKindSummonBuff,
-			Cooldown:      8 * time.Second,
-			AnimationName: "cast_firetempestactive",
-			HitDelay:      300 * time.Millisecond, ReleaseDelay: 1300 * time.Millisecond,
+			GlobalCooldown: sim.GlobalCooldownPolicy{IsKnown: true, IsManual: true},
+			Cooldown:       8 * time.Second,
+			AnimationName:  "cast_firetempestactive",
+			HitDelay:       300 * time.Millisecond, ReleaseDelay: 1300 * time.Millisecond,
 			ManaCost:               20,
 			ManaCoefficient:        0.10,
 			Duration:               300 * time.Second,
@@ -224,7 +226,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			ReleaseDelay:           3533333 * time.Microsecond,
 			ManaCost:               24, ManaCoefficient: 0.12,
 			MinimumDamage: 16, MaximumDamage: 24, DamageCoefficient: 0.05,
-			DescriptorMask: 8264, DamageType: 2, DamageSource: 0,
+			DescriptorMask: 1128, DamageType: 1, DamageSource: 0,
 			IsDescriptorFound: true, IsDamageTypeFound: true,
 			IsDamageSourceFound:  true,
 			Duration:             2 * time.Second,
@@ -260,8 +262,8 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			Duration:             8 * time.Second,
 			AnimationName:        "sp_quantumRavager_support",
 			HitDelay:             200 * time.Millisecond,
-			ReleaseDelay:         500 * time.Millisecond,
-			RootModifierID:       util.HashID("QuantumStateBuff"),
+			ReleaseDelay:         700 * time.Millisecond,
+			RootModifierID:       util.HashID("QuantumStateModifier"),
 			ActivationEffectName: "spacetime_quantumform_shader_effect.ServerEventDef",
 		},
 		"QuantumBlink": {
@@ -328,6 +330,8 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			Speed: 20, Radius: 2,
 			AnimationName: "missiletempest_active_cast",
 			MinimumDamage: 7, MaximumDamage: 11, DamageCoefficient: 0.05,
+			DescriptorMask: 1160, DamageType: 0, DamageSource: 1,
+			IsDescriptorFound: true, IsDamageTypeFound: true, IsDamageSourceFound: true,
 			ManaCost: 30, ManaCoefficient: 0.15,
 			ProjectileNoun:   "Ability_Fireball.Noun",
 			TrailEffectName:  "cyber_missile_barrage_projectile.ServerEventDef",
@@ -346,7 +350,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			ReleaseDelay:           950 * time.Millisecond,
 			MinimumDamage:          10, MaximumDamage: 16, DamageCoefficient: 0.05,
 			ManaCost: 8, ManaCoefficient: 0.04,
-			DescriptorMask: 72, DamageType: 3, DamageSource: 0,
+			DescriptorMask: 64, DamageType: 3, DamageSource: 0,
 			IsDescriptorFound: true, IsDamageTypeFound: true, IsDamageSourceFound: true,
 			ProjectileNoun:       "Ability_Fireball.Noun",
 			TrailEffectName:      "el_fireravager_support_projectile.ServerEventDef",
@@ -387,7 +391,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			Duration: 15 * time.Second, TickDuration: 200 * time.Millisecond,
 			MinimumDamage: 15, MaximumDamage: 21, DamageCoefficient: 0.05,
 			ManaCost: 12, ManaCoefficient: 0.06,
-			DescriptorMask: 136, DamageType: 0, DamageSource: 1,
+			DescriptorMask: 128, DamageType: 0, DamageSource: 1,
 			IsDescriptorFound: true, IsDamageTypeFound: true, IsDamageSourceFound: true,
 			SpawnNoun:           "ClaymoreTrap.Noun",
 			ImpactEffectName:    "claymore_explode.ServerEventDef",
@@ -406,7 +410,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			Duration:      10 * time.Second,
 			MinimumDamage: 3, MaximumDamage: 5, DamageCoefficient: 0.05,
 			ManaCost: 18, ManaCoefficient: 0.09,
-			DescriptorMask: 136, DamageType: 0, DamageSource: 1,
+			DescriptorMask: 128, DamageType: 0, DamageSource: 1,
 			IsDescriptorFound: true, IsDamageTypeFound: true,
 			IsDamageSourceFound: true, IsShouldPursue: true,
 			SpawnNoun:        "TurretTrap.Noun",
@@ -415,7 +419,9 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			ImpactEffectName: "cyber_trapper_autoturret_repack.ServerEventDef",
 		},
 		"PipeBomb": {
-			Name: "PipeBomb", Kind: sim.AbilityKindTrap,
+			GlobalCooldown: sim.GlobalCooldownPolicy{IsKnown: true},
+			Name:           "PipeBomb", Kind: sim.AbilityKindTrap,
+			ManaCost: 24, ManaCoefficient: 0.12,
 			Cooldown: 12 * time.Second, Range: 4, Radius: 8,
 			AnimationName: "trapper_active_support",
 			HitDelay:      300 * time.Millisecond,
@@ -437,7 +443,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 		},
 		"NecroRandom": {
 			Name: "NecroRandom", Kind: sim.AbilityKindChannelDrain,
-			Cooldown: 12 * time.Second, Range: 12,
+			Cooldown: 12 * time.Second, Range: 10, MaximumDrainDistance: 12,
 			AnimationName: "su_random01_loop", OutAnimationName: "su_random01_end",
 			HitDelay:             300 * time.Millisecond,
 			ReleaseDelay:         7066667 * time.Microsecond,
@@ -445,7 +451,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			MinimumHealingPerTick: 10, MaximumHealingPerTick: 10,
 			DamageCoefficient: 0.05, HealingCoefficient: 0.05,
 			ManaCost: 20, ManaCoefficient: 0.10,
-			DescriptorMask: 148, DamageType: 2, DamageSource: 1,
+			DescriptorMask: 1156, DamageType: 4, DamageSource: 1,
 			IsDescriptorFound: true, IsDamageTypeFound: true, IsDamageSourceFound: true,
 			TickDuration: time.Second, NumberOfTicks: 6,
 			StatusDamageReduction: 0.50,
@@ -500,8 +506,9 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			HealEffectName: "Shroom_Cloud.ServerEventDef",
 		},
 		"FieldMedicSupport": {
-			Name: "FieldMedicSupport", Kind: sim.AbilityKindHealingTicks,
-			Cooldown: 5 * time.Second, Range: 10, IsTargeted: true,
+			GlobalCooldown: sim.GlobalCooldownPolicy{IsKnown: true, IsManual: true},
+			Name:           "FieldMedicSupport", Kind: sim.AbilityKindHealingTicks,
+			Cooldown: 5 * time.Second, IsTargeted: true,
 			AnimationName: "cast_fieldmedicsupport_self",
 			HitDelay:      400 * time.Millisecond,
 			ReleaseDelay:  3400 * time.Millisecond,
@@ -525,7 +532,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			ReleaseDelay:  time.Second,
 			Duration:      5 * time.Second,
 			TickDuration:  time.Second, NumberOfTicks: 6,
-			MinimumDamage: 7, MaximumDamage: 7, DamageCoefficient: 0.05,
+			MinimumDamage: 5, MaximumDamage: 7, DamageCoefficient: 0.05,
 			ManaCost: 18, ManaCoefficient: 0.09,
 			DescriptorMask: 140, DamageType: 4, DamageSource: 1,
 			IsDescriptorFound: true, IsDamageTypeFound: true,
@@ -560,7 +567,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			ReleaseDelay:     1133334 * time.Microsecond,
 			MinimumDamage:    8, MaximumDamage: 14, DamageCoefficient: 0.05,
 			ManaCost: 16, ManaCoefficient: 0.08,
-			DescriptorMask: 132, DamageType: 3, DamageSource: 1,
+			DescriptorMask: 136, DamageType: 1, DamageSource: 1,
 			IsDescriptorFound: true, IsDamageTypeFound: true,
 			IsDamageSourceFound:       true,
 			StatusKind:                sim.AbilityStatusKindStun,
@@ -576,10 +583,9 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			Name: "RepulsionWave", Kind: sim.AbilityKindRepulsion,
 			Cooldown: 6 * time.Second, Radius: 8,
 			AnimationName: "cast_repulsionwave",
-			HitDelay:      466667 * time.Microsecond,
 			ReleaseDelay:  833333 * time.Microsecond,
 			ManaCost:      10, ManaCoefficient: 0.05,
-			DescriptorMask: 132, DamageType: 3, DamageSource: 1,
+			DescriptorMask: 136, DamageType: 1, DamageSource: 1,
 			IsDescriptorFound: true, IsDamageTypeFound: true,
 			IsDamageSourceFound: true,
 			Speed:               11, Distance: 2,
@@ -598,10 +604,10 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 				time.Second, time.Second, time.Second, time.Second,
 				time.Second, time.Second, time.Second, time.Second,
 			},
-			ReleaseDelay:  1800 * time.Millisecond,
+			ReleaseDelay:  time.Second,
 			MinimumDamage: 6, MaximumDamage: 30, DamageCoefficient: 0.05,
 			ManaCost: 24, ManaCoefficient: 0.12,
-			DescriptorMask: 8332, DamageType: 3, DamageSource: 1,
+			DescriptorMask: 9352, DamageType: 3, DamageSource: 1,
 			IsDescriptorFound: true, IsDamageTypeFound: true,
 			IsDamageSourceFound: true,
 			ProjectileNoun:      "Ability_Fireball.Noun",
@@ -676,8 +682,9 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			BurstTargeting: sim.ProjectileBurstTargetingRetargetChannel,
 		},
 		"Terrify": {
-			Name: "Terrify", Kind: sim.AbilityKindProjectileStatus,
-			Cooldown: 8 * time.Second, Range: 35,
+			Name: "Terrify", Kind: sim.AbilityKindTargetedStatus,
+			GlobalCooldown: sim.GlobalCooldownPolicy{IsKnown: true, IsManual: true},
+			Cooldown:       8 * time.Second, Range: 35,
 			AnimationName: "cast_terrifybolt",
 			HitDelay:      170 * time.Millisecond,
 			ReleaseDelay:  600 * time.Millisecond,
@@ -691,14 +698,10 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			DescriptorMask: 164, DamageType: 4, DamageSource: 1,
 			IsDescriptorFound: true, IsDamageTypeFound: true,
 			IsDamageSourceFound: true,
-			ProjectileNoun:      "Ability_Fireball.Noun",
 			MuzzleEffectName:    "Terrifying_Curse_muzzle.ServerEventDef",
-			TrailEffectName:     "status_terrified.ServerEventDef",
-			ImpactEffectName:    "shadow_bolt_impact.ServerEventDef",
-			MissEffectName:      "ineffective_common_small.ServerEventDef",
-			Speed:               40, Distance: 50,
-			StatusKind:     sim.AbilityStatusKindFear,
-			RootModifierID: util.HashID("TerrifyDebuff"),
+			ImpactEffectName:    "terrifying_curse_impact.ServerEventDef",
+			StatusKind:          sim.AbilityStatusKindFear,
+			RootModifierID:      util.HashID("TerrifyDebuff"),
 		},
 		"AfflictionBolt": {
 			Name: "AfflictionBolt", Kind: sim.AbilityKindProjectileStatus,
@@ -732,7 +735,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			HitDelay:         233333 * time.Microsecond, ReleaseDelay: 600 * time.Millisecond,
 			MinimumDamage: 18, MaximumDamage: 28, DamageCoefficient: 0.05,
 			ManaCost: 18, ManaCoefficient: 0.09,
-			DescriptorMask: 65, DamageType: 2, DamageSource: 0,
+			DescriptorMask: 64, DamageType: 2, DamageSource: 0,
 			IsDescriptorFound: true, IsDamageTypeFound: true, IsDamageSourceFound: true,
 			MovementSpeedMultiplier: 4,
 			HitEffectName:           "beastSentinel_charge_hit.ServerEventDef",
@@ -747,12 +750,12 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			HitDelay:         233333 * time.Microsecond,
 			ReleaseDelay:     1290 * time.Millisecond,
 			ManaCost:         15, ManaCoefficient: 0.075,
-			MovementSpeedMultiplier: 2, Distance: 2,
-			ActivationEffectName: "roar_of_derision_cast.ServerEventDef",
-			RootModifierID:       util.HashID("RoarTaunt"),
-			SecondaryModifierID:  util.HashID("RoarBuff"),
-			TickDuration:         5 * time.Second,
-			StatusDuration:       6 * time.Second,
+			MovementSpeedMultiplier: 2,
+			ActivationEffectName:    "roar_of_derision_cast.ServerEventDef",
+			RootModifierID:          util.HashID("RoarTaunt"),
+			SecondaryModifierID:     util.HashID("RoarBuff"),
+			TickDuration:            5 * time.Second,
+			StatusDuration:          6 * time.Second,
 		},
 		"EntanglingRush": {
 			Name: "EntanglingRush", Kind: sim.AbilityKindCharge,
@@ -762,7 +765,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			ReleaseDelay:     time.Second,
 			MinimumDamage:    20, MaximumDamage: 30, DamageCoefficient: 0.05,
 			ManaCost: 15, ManaCoefficient: 0.075,
-			DescriptorMask: 65, DamageType: 2, DamageSource: 0,
+			DescriptorMask: 64, DamageType: 2, DamageSource: 0,
 			IsDescriptorFound: true, IsDamageTypeFound: true, IsDamageSourceFound: true,
 			MovementSpeedMultiplier: 1.6, Distance: 2,
 			MuzzleEffectName: "entangling_rush_cast.ServerEventDef",
@@ -795,13 +798,15 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			NumberOfTicks: 15,
 			MinimumDamage: 3, MaximumDamage: 3, DamageCoefficient: 0.05,
 			ManaCost: 18, ManaCoefficient: 0.09,
-			DescriptorMask: 152, DamageType: 3, DamageSource: 1,
+			DescriptorMask: 140, DamageType: 3, DamageSource: 1,
 			IsDescriptorFound: true, IsDamageTypeFound: true,
 			IsDamageSourceFound:  true,
 			ActivationEffectName: "el_plasma_sentinel_support.ServerEventDef",
 		},
 		"SpacetimeRandom": {
 			Name: "SpacetimeRandom", Kind: sim.AbilityKindStatusArea,
+			GlobalCooldown:         sim.GlobalCooldownPolicy{IsKnown: true, IsManual: true},
+			IsTargetedAreaTemplate: true, NumberOfTicks: 1,
 			Cooldown: 15 * time.Second, Range: 20, Radius: 6,
 			AnimationName: "sp_random01_dimensional_rift",
 			HitDelay:      170 * time.Millisecond,
@@ -825,12 +830,14 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			IsDescriptorFound: true, IsDamageTypeFound: true,
 			IsDamageSourceFound:       true,
 			IsAlwaysUseCursorPosition: true,
+			IsAreaRadiusScaled:        true,
 			MuzzleEffectName:          "Comets_Muzzle.ServerEventDef",
 			HitEffectName:             "spacetime_random04_summon_effect.ServerEventDef",
 		},
 		"VoodooTempestSupport": {
 			Name: "VoodooTempestSupport", Kind: sim.AbilityKindStatusArea,
-			Cooldown: 20 * time.Second, Range: 35, Radius: 8,
+			IsTargetedAreaTemplate: true,
+			Cooldown:               20 * time.Second, Range: 35, Radius: 8,
 			AnimationName: "voodootempest_support",
 			HitDelay:      170 * time.Millisecond,
 			ReleaseDelay:  700 * time.Millisecond,
@@ -853,14 +860,15 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			HitDelay:      233333330 * time.Nanosecond, ReleaseDelay: 500 * time.Millisecond,
 			MinimumDamage: 20, MaximumDamage: 30, DamageCoefficient: 0.05,
 			ManaCost: 12, ManaCoefficient: 0.06,
-			DescriptorMask: 136, DamageType: 4, DamageSource: 1,
+			DescriptorMask: 136, DamageType: 0, DamageSource: 1,
 			IsDescriptorFound: true, IsDamageTypeFound: true, IsDamageSourceFound: true,
 			IsAlwaysUseCursorPosition: true,
 			ImpactEffectName:          "cyber_randomAbility_1.ServerEventDef",
 			HitEffectName:             "cyber_common_hit_large.ServerEventDef",
 		},
 		"TechRandom2": {
-			Name: "TechRandom2", Kind: sim.AbilityKindModifier,
+			GlobalCooldown: sim.GlobalCooldownPolicy{IsKnown: true, IsManual: true},
+			Name:           "TechRandom2", Kind: sim.AbilityKindModifier,
 			Cooldown:      20 * time.Second,
 			AnimationName: "tc_random03_omni_shield",
 			HitDelay:      100 * time.Millisecond, ReleaseDelay: 800 * time.Millisecond,
@@ -935,7 +943,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			SecondaryMinimumDamage: 10, SecondaryMaximumDamage: 16,
 			SecondaryDamageCoefficient: 0.025,
 			ManaCost:                   12, ManaCoefficient: 0.06,
-			DescriptorMask: 136, DamageType: 4, DamageSource: 0,
+			DescriptorMask: 136, DamageType: 0, DamageSource: 0,
 			IsDescriptorFound: true, IsDamageTypeFound: true, IsDamageSourceFound: true,
 			IsAlwaysUseCursorPosition: true,
 			HitEffectName:             "cyber_shield_concussiveblast.ServerEventDef",
@@ -949,7 +957,9 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 		},
 		"FireTempestSupport": {
 			Name: "FireTempestSupport", Kind: sim.AbilityKindTargetedAOE,
-			Cooldown: 14 * time.Second, Range: 35, Radius: 6,
+			GlobalCooldown:         sim.GlobalCooldownPolicy{IsKnown: true, IsManual: true},
+			IsTargetedAreaTemplate: true,
+			Cooldown:               14 * time.Second, Range: 35, Radius: 6,
 			AnimationName: "cast_sphereoftransfusion",
 			HitDelay:      170 * time.Millisecond, ReleaseDelay: 800 * time.Millisecond,
 			MinimumDamage: 9, MaximumDamage: 18,
@@ -987,6 +997,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 		},
 		"ShadowRavagerSupport": {
 			Name: "ShadowRavagerSupport", Kind: sim.AbilityKindModifier,
+			Cooldown: 15 * time.Second, ManaCost: 14, ManaCoefficient: 0.07,
 			AnimationName:  "su_shadowRavager_support",
 			ReleaseDelay:   600 * time.Millisecond,
 			Duration:       6 * time.Second,
@@ -1073,6 +1084,10 @@ func Load(store *contentstore.Store) (zonecontent.Programs, error) {
 	if !isAvailable {
 		return zonecontent.Programs{}, nil
 	}
+	projectileDefinitions, err := loadProjectileDefinitions(ctx, store)
+	if err != nil {
+		return zonecontent.Programs{}, fmt.Errorf("projectileDefinitions: %w", err)
+	}
 	chainLevel, err := store.ChainLevelReferences(ctx)
 	if err != nil {
 		return zonecontent.Programs{}, fmt.Errorf("chainLevel: %w", err)
@@ -1130,10 +1145,15 @@ func Load(store *contentstore.Store) (zonecontent.Programs, error) {
 	}
 	nonPlayerDefenses := make(map[uint32]game.CampaignNPCProfile, len(defenseProfiles))
 	nonPlayerAggroRanges := make(map[uint32]float32, len(defenseProfiles))
+	mirrorTuning, err := store.AttributeMirrorTuning(ctx)
+	if err != nil {
+		return zonecontent.Programs{}, fmt.Errorf("companionMirrorTuning: %w", err)
+	}
 	for _, profile := range defenseProfiles {
 		nonPlayerAggroRanges[util.HashID(profile.NounName)] = profile.AggroRange
 		nonPlayerDefenses[util.HashID(profile.NounName)] = game.CampaignNPCProfile{
 			DodgeRating: profile.DodgeRating, ResistRating: profile.ResistRating,
+			ClassAttributeBases: profile.ClassAttributeBases, AreClassAttributeBasesKnown: profile.IsClassKnown,
 		}
 	}
 	nonPlayerCritical := make(map[uint32]sim.CriticalProfile, len(nonPlayerClasses))
@@ -1167,9 +1187,9 @@ func Load(store *contentstore.Store) (zonecontent.Programs, error) {
 	if orbitErr != nil {
 		return zonecontent.Programs{}, fmt.Errorf("nounOrbits: %w", orbitErr)
 	}
-	orbitDefinitionsByNoun := make(map[uint32]zonecontent.OrbitDefinition, len(orbits))
+	orbitDefinitionsByInstance := make(map[uint32]zonecontent.OrbitDefinition, len(orbits))
 	for _, orbit := range orbits {
-		orbitDefinitionsByNoun[util.HashID(orbit.NounName)] = zonecontent.OrbitDefinition{
+		orbitDefinitionsByInstance[orbit.InstanceID] = zonecontent.OrbitDefinition{
 			Height: orbit.Height, Radius: orbit.Radius, Speed: orbit.Speed,
 		}
 	}
@@ -1192,6 +1212,10 @@ func Load(store *contentstore.Store) (zonecontent.Programs, error) {
 	npcCriticalDeathAnimations, err := store.NPCCriticalDeathAnimations(ctx)
 	if err != nil {
 		return zonecontent.Programs{}, fmt.Errorf("npcCriticalDeaths: %w", err)
+	}
+	heroCriticalDeathStates, err := store.HeroCriticalDeathStates(ctx)
+	if err != nil {
+		return zonecontent.Programs{}, fmt.Errorf("heroCriticalDeaths: %w", err)
 	}
 	nounPhysics := make(map[string]zonecontent.NounPhysics, len(nounPhysicsCatalog))
 	nounPhysicsByID := make(map[uint32]zonecontent.NounPhysics, len(nounPhysicsCatalog))
@@ -1802,25 +1826,30 @@ func Load(store *contentstore.Store) (zonecontent.Programs, error) {
 		objectiveInput = append(objectiveInput, loadedInput)
 	}
 	return zonecontent.Programs{
-		ChainLevel:                   chainLevel,
-		ArenaLevels:                  arenaLevels,
-		Critical:                     critical,
-		Difficulty:                   difficulty,
-		PlayerBasicAbility:           playerBasicAbility,
-		PlayerBasicUnsupported:       playerBasicUnsupported,
-		HeroKits:                     heroKits,
-		NonPlayerHitPoint:            nonPlayerHitPoint,
-		NonPlayerDefenses:            nonPlayerDefenses,
+		ChainLevel:             chainLevel,
+		ArenaLevels:            arenaLevels,
+		Critical:               critical,
+		Difficulty:             difficulty,
+		PlayerBasicAbility:     playerBasicAbility,
+		PlayerBasicUnsupported: playerBasicUnsupported,
+		HeroKits:               heroKits,
+		NonPlayerHitPoint:      nonPlayerHitPoint,
+		NonPlayerDefenses:      nonPlayerDefenses,
+		CompanionMirrorTuning: game.AttributeMirrorTuning{
+			GlobalBaseMaximums: mirrorTuning.GlobalBaseMaximums, GlobalMaximums: mirrorTuning.GlobalMaximums, IsKnown: true,
+		},
 		NonPlayerAggroRanges:         nonPlayerAggroRanges,
 		NonPlayerCritical:            nonPlayerCritical,
 		NounPhysics:                  nounPhysics,
 		NounPhysicsByID:              nounPhysicsByID,
 		NavigationFootprintsByNoun:   navigationFootprintsByNoun,
-		OrbitDefinitionsByNoun:       orbitDefinitionsByNoun,
+		OrbitDefinitionsByInstance:   orbitDefinitionsByInstance,
 		SpawnExtentsByNoun:           spawnExtentsByNoun,
 		NPCDeathAnimations:           npcDeathAnimations,
 		NPCCriticalDeathAnimations:   npcCriticalDeathAnimations,
+		HeroCriticalDeathStates:      heroCriticalDeathStates,
 		ProjectileHalfExtent:         projectileHalfExtent,
+		ProjectileDefinitions:        projectileDefinitions,
 		QuadraFirstAggro:             program,
 		LightningBasic:               lightningBasic,
 		ElectronSphere:               electronSphere,
@@ -1997,8 +2026,8 @@ func loadPlayerBasicAbilities(
 			definition.Kind = sim.AbilityKindMelee
 			definition.RandomMeleeDamagePolicies = []sim.MeleeDamagePolicy{
 				{
-					MinimumMultiplier: 0.33,
-					MaximumMultiplier: 1,
+					MinimumMultiplier: 1,
+					MaximumMultiplier: 0.33,
 					EffectName:        "spacetime_quantum_bite.ServerEventDef",
 				},
 				{
@@ -2129,7 +2158,8 @@ func loadHeroKits(
 			definition, isDefinitionKnown := definitionsByAsset[active.assetName]
 			compileError, isErrorKnown := compileErrorsByAsset[active.assetName]
 			if !isDefinitionKnown && !isErrorKnown {
-				compiledDefinition, compileErr := loadLuaAbilityDefinition(ctx, store, active.assetName)
+				recovered := recoveredDefinitions[active.assetName]
+				compiledDefinition, compileErr := loadLuaAbilityWithFallback(ctx, store, active.assetName, &recovered)
 				if compileErr != nil {
 					definition, isDefinitionKnown = recoveredDefinitions[active.assetName]
 					if !isDefinitionKnown {
@@ -2149,16 +2179,19 @@ func loadHeroKits(
 			// hitEffect otherwise classifies it as melee, losing its self animation,
 			// muzzle effect, and Enrage modifier identity.
 			// NecroRandom's protective modifier likewise masks its drain channel.
+			cooldownPolicy := definition.GlobalCooldown
+			isTemplateRadiusScaled := definition.IsAreaRadiusScaled
+			isTargetedAreaTemplate := definition.IsTargetedAreaTemplate
 			switch active.assetName {
 			case "BinarySentinelActive", "BinarySentinelSupport",
-				"CastEnrage", "RootingPlague", "Sporogenesis", "FieldMedicSupport",
+				"CastEnrage", "RootingPlague", "Sporogenesis", "FieldMedicSupport", "FireTempestActive",
 				"Psistorm", "SleepingCloud", "SoulRavagerActive", "SpacetimeRandom2", "NecroRandom",
 				"Terrify", "TimeRavagerSupport", "TurretTrap", "RepulsionWave",
 				"GravityStorm", "QuantumBlink", "QuantumState",
 				"PlasmaRandom_WebbedLightning",
 				"SoulRavagerSupport", "AfflictionBolt", "BeastCharge", "BioRandom2",
 				"SummonSprite", "SpacetimeRandom3", "LightspeedTempestActive",
-				"EntanglingRush", "PhantomCharge", "TechRandom3":
+				"EntanglingRush", "PhantomCharge", "TechRandom3", "ShadowRavagerSupport":
 				recovered, isRecovered := recoveredDefinitions[active.assetName]
 				if isRecovered {
 					definition = recovered
@@ -2190,7 +2223,7 @@ func loadHeroKits(
 					"shadow_sting_explode_effect.ServerEventDef"
 				definition.StatusKind = sim.AbilityStatusKindPhysicalVulnerability
 				definition.StatusDuration = 6 * time.Second
-				definition.StatusPhysicalIncrease = 0.50
+				definition.StatusPhysicalIncrease = 0.25
 				definition.RootModifierID = util.HashID(
 					"ShadowRavagerPhysicalVulnerabilityModifier",
 				)
@@ -2204,7 +2237,24 @@ func loadHeroKits(
 					definition.Radius = *definition.HitArcLength
 				}
 				definition.HitEffectName = "cyber_cleave_hit.ServerEventDef"
+				definition.StatusDuration = 4 * time.Second
 			}
+			if cooldownPolicy.IsKnown {
+				definition.GlobalCooldown = cooldownPolicy
+			}
+			switch active.assetName {
+			case "PlasmaRandom_WebbedLightning", "LightningTempest_Active",
+				"MissileTempestActive", "FireRavagerSupport", "SoulRavagerActive", "SoulRavagerSupport":
+				// These installed callbacks pay manually after their first shot wait.
+				definition.GlobalCooldown.IsKnown = true
+				definition.GlobalCooldown.IsManual = true
+			case "NecroRandom", "VoodooTempestActive":
+				// The channel callbacks pay after their windup.
+				definition.GlobalCooldown.IsKnown = true
+				definition.GlobalCooldown.IsManual = true
+			}
+			definition.IsAreaRadiusScaled = definition.IsAreaRadiusScaled || isTemplateRadiusScaled
+			definition.IsTargetedAreaTemplate = definition.IsTargetedAreaTemplate || isTargetedAreaTemplate
 			definition = applyRecoveredAreaRadiusPolicy(definition)
 			definition = applyRecoveredAreaDurationPolicy(definition)
 			definitionsByAsset[active.assetName] = definition
@@ -2293,6 +2343,16 @@ func simulationContentDuration(seconds float32) time.Duration {
 func loadLuaAbilityDefinition(
 	ctx context.Context, store *contentstore.Store, abilityName string,
 ) (sim.AbilityDefinition, error) {
+	definition, err := loadLuaAbilityWithFallback(ctx, store, abilityName, nil)
+	if err != nil {
+		return sim.AbilityDefinition{}, fmt.Errorf("abilityLoad: %w", err)
+	}
+	return definition, nil
+}
+
+func loadLuaAbilityWithFallback(
+	ctx context.Context, store *contentstore.Store, abilityName string, recovered *sim.AbilityDefinition,
+) (sim.AbilityDefinition, error) {
 	roots, err := store.LuaChunksByStringConstant(ctx, abilityName)
 	if err != nil {
 		return sim.AbilityDefinition{}, fmt.Errorf("rootLookup: %w", err)
@@ -2326,10 +2386,11 @@ func loadLuaAbilityDefinition(
 			}
 		}
 		candidate, compileErr := sim.CompileLuaAbilityDefinition(sim.LuaAbilityInput{
+			RecoveredDefinition: recovered,
 			Root: sim.LuaBytecode{
 				ChunkID: root.ID, SHA256: root.SHA256, Contents: root.Bytecode,
 			},
-			Modules: modules, Role: "contentActor",
+			Modules: modules, IsModuleClosureComplete: true, Role: "contentActor",
 		})
 		if compileErr != nil {
 			compileError = append(compileError, fmt.Errorf("candidateCompile[%d/%d]: %w", index, root.ID, compileErr))

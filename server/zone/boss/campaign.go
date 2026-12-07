@@ -1,6 +1,8 @@
 package boss
 
 import (
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/darkspinnet/darkspin/server/game"
@@ -35,7 +37,7 @@ func campaignEndingLeader(director game.CampaignDirector, stage uint32) (string,
 	default:
 		return "", false
 	}
-	return eligiblePlanetLeader(director, family)
+	return eligiblePlanetLeader(director, family, stage)
 }
 
 func isDestructorEnding(director game.CampaignDirector, stage uint32) bool {
@@ -50,12 +52,15 @@ func isDestructorEnding(director game.CampaignDirector, stage uint32) bool {
 	}
 	// Recreate a private stream so preparation, admission and rejoin agree
 	// without consuming map-layout, population or loot draws.
-	seed := uint32(director.RunSeed) ^ uint32(director.RunSeed>>32) ^
-		stage*0x9e3779b9 ^ util.HashID(strings.ToLower(director.Level)) ^ 0x424f5353
-	return sim.NewSimulatorRandom(seed).Float64() < 0.2
+	return sim.NewSimulatorRandom(replayBossSeed(director, stage)).Float64() < 0.2
 }
 
-func eligiblePlanetLeader(director game.CampaignDirector, family string) (string, bool) {
+func replayBossSeed(director game.CampaignDirector, stage uint32) uint32 {
+	return uint32(director.RunSeed) ^ uint32(director.RunSeed>>32) ^
+		stage*0x9e3779b9 ^ util.HashID(strings.ToLower(director.Level)) ^ 0x424f5353
+}
+
+func eligiblePlanetLeader(director game.CampaignDirector, family string, stage uint32) (string, bool) {
 	nouns := make(map[string]string)
 	for _, pool := range director.ExternalPools {
 		if !strings.EqualFold(pool.ConfigurationName, director.PlanetConfigName) ||
@@ -78,11 +83,19 @@ func eligiblePlanetLeader(director game.CampaignDirector, family string) (string
 			nouns[strings.ToLower(entry.NounName)] = entry.NounName
 		}
 	}
-	if len(nouns) != 1 {
+	if len(nouns) == 0 || (!director.IsReplay && len(nouns) > 1) {
 		return "", false
 	}
-	for _, noun := range nouns {
-		return noun, true
+	nounKeys := slices.Sorted(maps.Keys(nouns))
+	if len(nounKeys) == 1 {
+		return nouns[nounKeys[0]], true
 	}
-	return "", false
+	// Build 103 can choose either variant at an authored overlap. Use a
+	// separate replay draw so the variant is stable across director lookups.
+	random := sim.NewSimulatorRandom(replayBossSeed(director, stage) ^ 0x56415249)
+	index, err := random.Index(uint32(len(nounKeys)))
+	if err != nil {
+		return "", false
+	}
+	return nouns[nounKeys[index]], true
 }

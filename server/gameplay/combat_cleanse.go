@@ -6,26 +6,28 @@ import (
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
-	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
 type campaignMaserCleanseStep struct {
-	runtime    campaignNPCActionRuntime
-	packet     raknet.Packet
-	sessionKey string
-	generation uint64
-	objectID   uint32
-	timestamp  uint64
-	profile    zonenpc.ActionProfile
+	runtime          campaignNPCActionRuntime
+	packet           raknet.Packet
+	sessionKey       string
+	generation       uint64
+	actionGeneration uint64
+	objectID         uint32
+	timestamp        uint64
+	profile          zonenpc.ActionProfile
 }
+
+const maserCleanseChance = 0.0075
 
 func (e campaignMaserCleanseStep) hit() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
-	isCurrent := isFound && peerSession.isCampaignNPCSourceActive(
-		e.generation, e.objectID,
+	isCurrent := isFound && peerSession.isCampaignNPCSourceGenerationActive(
+		e.generation, e.objectID, e.actionGeneration,
 	)
 	if !isCurrent {
 		e.runtime.registry.mutex.Unlock()
@@ -53,52 +55,19 @@ func (e campaignMaserCleanseStep) hit() ([][]byte, error) {
 	}
 	packets = append(packets, novaPacket)
 	for _, ally := range allies {
-		fixturePackets, fixtureErr := e.runtime.registry.retireFixtureBurnsLocked(peerSession.zone.NPCs(), ally.Plan.ObjectID, e.runtime.modifierPool)
-		packets = append(packets, fixturePackets...)
-		if fixtureErr != nil {
-			e.runtime.registry.mutex.Unlock()
-			return packets, fmt.Errorf("fixtureCleanse: %w", fixtureErr)
-		}
-		cloudPackets, cloudErr := e.runtime.registry.retireCloudPoisonLocked(peerSession.zone.NPCs(), ally.Plan.ObjectID, e.runtime.modifierPool)
-		packets = append(packets, cloudPackets...)
-		if cloudErr != nil {
-			e.runtime.registry.mutex.Unlock()
-			return packets, fmt.Errorf("cloudCleanse: %w", cloudErr)
-		}
-		isFirePurged, fireErr := e.runtime.registry.retireFireVulnerabilityLocked(peerSession.zone, ally.Plan.ObjectID)
-		peerSession = e.runtime.registry.sessions[e.sessionKey]
-		if fireErr != nil {
-			e.runtime.registry.mutex.Unlock()
-			return packets, fmt.Errorf("fireCleanse: %w", fireErr)
-		}
-		isAuraPurged, auraErr := e.runtime.registry.retireTargetAuraModifiersLocked(peerSession.zone, ally.Plan.ObjectID)
-		// Aura removal queues to every peer, including this working owner.
-		peerSession = e.runtime.registry.sessions[e.sessionKey]
-		if auraErr != nil {
-			e.runtime.registry.mutex.Unlock()
-			return packets, fmt.Errorf("auraCleanse: %w", auraErr)
-		}
-		isPurged := peerSession.zone.NPCs().PurgeDebuffs(ally.Plan.ObjectID)
-		e.runtime.registry.reconcileNPCChronoLocked(peerSession.zone, ally.Plan.ObjectID)
-		if !isPurged && !isAuraPurged && !isFirePurged && len(cloudPackets) == 0 && len(fixturePackets) == 0 {
+		if ally.Faction != source.Faction {
 			continue
 		}
-		packets = append(packets, e.runtime.registry.retireTargetInfectionRootsLocked(peerSession.zone.NPCs(), ally.Plan.ObjectID)...)
-		beastPacket, beastErr := e.runtime.registry.retireBeastVulnerabilityLocked(
-			peerSession.zone.NPCs(), peerSession.zone.Effect(), ally.Plan.ObjectID, e.runtime.modifierPool,
-		)
-		if beastErr != nil {
+		purge, cleanseErr := e.runtime.registry.purgeCampaignNPCDebuffsLocked(peerSession, ally.Plan.ObjectID, e.runtime.modifierPool)
+		packets = append(packets, purge.packets...)
+		// Shared debuff removal can update the owner's queued packets.
+		peerSession = e.runtime.registry.sessions[e.sessionKey]
+		if cleanseErr != nil {
 			e.runtime.registry.mutex.Unlock()
-			return packets, fmt.Errorf("beastCleanse: %w", beastErr)
+			return packets, fmt.Errorf("maserCleansePurge: %w", cleanseErr)
 		}
-		if beastPacket != nil {
-			packets = append(packets, beastPacket)
-		}
-		basicPackets, basicErr := e.runtime.registry.retireTargetBasicModifiersLocked(peerSession, ally.Plan.ObjectID, e.runtime.modifierPool, true)
-		packets = append(packets, basicPackets...)
-		if basicErr != nil {
-			e.runtime.registry.mutex.Unlock()
-			return packets, fmt.Errorf("basicCleanse: %w", basicErr)
+		if !purge.isPurged {
+			continue
 		}
 		hitPacket, hitErr := npcraknet.PositionedEffect(
 			e.profile.ImpactEffectName, ally.Plan.Position,
@@ -115,10 +84,21 @@ func (e campaignMaserCleanseStep) hit() ([][]byte, error) {
 }
 
 func (e campaignMaserCleanseStep) next() ([][]byte, error) {
-	timestamp := e.timestamp + uint64(e.profile.Cooldown/time.Millisecond)
-	return e.runtime.produceEnemyCone(
+	e.runtime.registry.mutex.RLock()
+	member, isFound := e.runtime.registry.sessions[e.sessionKey]
+	isCurrent := isFound && member.isCampaignNPCSourceGenerationActive(e.generation, e.objectID, e.actionGeneration)
+	e.runtime.registry.mutex.RUnlock()
+	if !isCurrent {
+		return nil, nil
+	}
+	timestamp := e.timestamp + uint64(e.profile.ReleaseDelay/time.Millisecond)
+	packets, err := e.runtime.produceEnemyCone(
 		e.packet, e.sessionKey, e.generation, e.objectID, timestamp,
 	)
+	if err != nil {
+		return nil, fmt.Errorf("maserCleanseNext: %w", err)
+	}
+	return packets, nil
 }
 
 func (r campaignNPCActionRuntime) produceScaldronBasicMaserCleanse(
@@ -147,6 +127,17 @@ func (r campaignNPCActionRuntime) produceScaldronBasicMaserCleanse(
 		return nil, false, nil
 	}
 	profile = zonenpc.ApplyAffixTiming(profile, source.Plan)
+	random := peerSession.zone.NPCRandom()
+	if random == nil {
+		r.registry.mutex.Unlock()
+		return nil, false, errors.New("maser cleanse random unavailable")
+	}
+	// Phase 8907 supplies Radius 5 and inherits the condition's 0.0075
+	// Randomness default. The condition draws before looking for an ally.
+	if random.Float64() >= maserCleanseChance {
+		r.registry.mutex.Unlock()
+		return nil, false, nil
+	}
 	allies, err := peerSession.zone.NPCs().ActorsInSphere(zonenpc.SphereRequest{
 		Center: source.Plan.Position, Radius: profile.Radius,
 	})
@@ -157,10 +148,8 @@ func (r campaignNPCActionRuntime) produceScaldronBasicMaserCleanse(
 	isNeeded := false
 	now := r.now()
 	for _, ally := range allies {
-		if (peerSession.zone.NPCs().HasDebuff(ally.Plan.ObjectID, now) ||
-			r.registry.hasCloudPoisonLocked(peerSession.zone.NPCs(), ally.Plan.ObjectID) ||
-			r.registry.hasFixtureBurnLocked(peerSession.zone.NPCs(), ally.Plan.ObjectID)) &&
-			zonegeometry.Distance(source.Plan.Position, ally.Plan.Position) <= profile.Radius {
+		if ally.Faction == source.Faction &&
+			r.registry.hasCampaignNPCDebuffLocked(peerSession, ally.Plan.ObjectID, now) {
 			isNeeded = true
 			break
 		}
@@ -189,12 +178,12 @@ func (r campaignNPCActionRuntime) produceScaldronBasicMaserCleanse(
 	}
 	step := campaignMaserCleanseStep{
 		runtime: r, packet: packet, sessionKey: sessionKey,
-		generation: generation, objectID: objectID, timestamp: timestamp,
-		profile: profile,
+		generation: generation, actionGeneration: source.ActionGeneration,
+		objectID: objectID, timestamp: timestamp, profile: profile,
 	}
 	cancel, err := scheduleNPCProducers(r.registry, packet, []raknet.ScheduledPacketProducer{
 		{Delay: profile.HitDelay, Produce: step.hit},
-		{Delay: profile.Cooldown, Produce: step.next},
+		{Delay: profile.ReleaseDelay, Produce: step.next},
 	})
 	if err == nil && cancel == nil {
 		err = errors.New("nil cancellation")

@@ -52,6 +52,7 @@ type GameplayBinding struct {
 	AvatarID                    uint32
 	AvatarLevel                 uint32
 	AvatarXP                    float32
+	DeckScore                   uint32
 	StartingAvatarXP            float32
 	ChainProgression            uint32
 	PartyCompletedStages        []uint32
@@ -75,6 +76,7 @@ type GameplayBinding struct {
 	MemberLimit                 uint16
 	ParticipantCount            uint16
 	CombatParticipantCount      uint16
+	SidekickRule                *SidekickRule
 	SquadID                     uint32
 	Creatures                   [3]GameplayCreature
 	ActivatedCreatures          []GameplayCreature
@@ -102,6 +104,7 @@ func (e GameplayBinding) IsFirstRunLevel() bool {
 type GameplayRoster struct {
 	AvatarLevel         uint32
 	AvatarXP            float32
+	DeckScore           uint32
 	ChainProgression    uint32
 	IsOverdriveUnlocked bool
 	DNA                 uint32
@@ -111,6 +114,7 @@ type GameplayRoster struct {
 func (e GameplayBinding) Roster() GameplayRoster {
 	return GameplayRoster{
 		AvatarLevel: e.AvatarLevel, AvatarXP: e.AvatarXP,
+		DeckScore:        e.DeckScore,
 		ChainProgression: e.ChainProgression, DNA: e.DNA,
 		IsOverdriveUnlocked: e.IsOverdriveUnlocked,
 		Creatures:           e.Creatures,
@@ -127,6 +131,9 @@ type GameplayCreature struct {
 	Version                    uint32
 	AppearanceVersion          uint32
 	PassiveAbility             uint32
+	AbilityRanks               [gameplayCharacterAbilitySlots]int32
+	SharedAbilityOffset        Vec3
+	EquipmentGrants            EquipmentGrant
 	ElementType                string
 	ClassType                  string
 	HitPoint                   float32
@@ -134,6 +141,7 @@ type GameplayCreature struct {
 	MaximumHitPoint            float32
 	MaximumPowerPoint          float32
 	GearScore                  float32
+	ItemPoints                 float32
 	FlattenedGearScore         float32
 	FunctionalItemCount        uint32
 	IgnoredFunctionalItemCount uint32
@@ -142,7 +150,8 @@ type GameplayCreature struct {
 	MaximumFunctionalItemLevel uint32
 	WeaponItemLevel            uint32
 	WeaponDamageModifier       float32
-	PartAttribute              [111]float32
+	SidekickDamageRatio        float32
+	PartAttribute              [partAttributeCount]float32
 	Strength                   float32
 	Dexterity                  float32
 	Mind                       float32
@@ -188,6 +197,9 @@ type GameplayJoin struct {
 	tutorialEndPublisher TutorialEndPublisher
 	inventoryPublisher   InventoryPublisher
 	systemChatPublisher  SystemChatPublisher
+	kickPublisher        CampaignKickPublisher
+	kickCheckpoint       CampaignKickCheckpoint
+	partyDirectory       PartyDirectory
 	appearanceStore      AppearanceStore
 }
 
@@ -427,7 +439,6 @@ func (o *GameplayJoin) Execute(ctx context.Context, userID int64) (GameplayBindi
 	if instance.Info.Mode == ModeArena {
 		squadID = view.Account.DefaultDeckPVPID
 	}
-	creatures := selectedGameplayCreatures(view, o.partCatalog.forGameplayMode(instance.Info.Mode), squadID)
 	difficulty, err := resolveGameplayDifficulty(instance.Info)
 	if err != nil {
 		return GameplayBinding{}, fmt.Errorf("joinDifficulty: %w", err)
@@ -451,9 +462,14 @@ func (o *GameplayJoin) Execute(ctx context.Context, userID int64) (GameplayBindi
 		IsNoReplay:             instance.Info.IsNoReplay,
 		IsCheckpointRestore:    instance.IsCheckpointRestore(),
 		SquadID:                squadID,
-		Creatures:              creatures,
-		ActivatedCreatures:     activatedGameplayCreatures(view, o.partCatalog.forGameplayMode(instance.Info.Mode)),
 	}
+	binding.SidekickRule = o.partCatalog.sidekickRule()
+	matchCatalog := o.partCatalog.forGameplayBinding(binding)
+	binding.Creatures = selectedGameplayCreatures(view, matchCatalog, squadID)
+	if binding.Mode != ModeTutorial {
+		binding.DeckScore = matchCatalog.deckScore(binding.Creatures)
+	}
+	binding.ActivatedCreatures = activatedGameplayCreatures(view, matchCatalog)
 	if binding.Mode == ModeChain && binding.Level != "" {
 		selectedLevel, isSelected := o.gameManager.ChainLevelForSelection(binding.Difficulty)
 		if (binding.IsWarped || binding.IsReplayRandomized) && !isSelected {
@@ -550,7 +566,9 @@ func (o *GameplayJoin) SelectCampaignSquad(
 			max(uint32(1), view.Account.UnlockPVEDecks), ErrGameplaySquadInvalid,
 		)
 	}
-	creatures := selectedGameplayCreatures(view, o.partCatalog.forGameplayMode(binding.Mode), squadID)
+	binding.SidekickRule = o.partCatalog.sidekickRule()
+	matchCatalog := o.partCatalog.forGameplayBinding(binding)
+	creatures := selectedGameplayCreatures(view, matchCatalog, squadID)
 	for index := range creatures {
 		if creatures[index].ID == 0 || creatures[index].Noun == 0 {
 			return GameplayBinding{}, fmt.Errorf(
@@ -569,7 +587,8 @@ func (o *GameplayJoin) SelectCampaignSquad(
 		}
 	}
 	binding.Creatures = creatures
-	activatedCreatures := activatedGameplayCreatures(view, o.partCatalog.forGameplayMode(binding.Mode))
+	binding.DeckScore = matchCatalog.deckScore(creatures)
+	activatedCreatures := activatedGameplayCreatures(view, matchCatalog)
 	for index := range activatedCreatures {
 		for _, previous := range binding.ActivatedCreatures {
 			if activatedCreatures[index].ID == previous.ID {
@@ -650,9 +669,11 @@ func gameplayCreature(
 		ID: creature.ID, Name: creature.Name(), Noun: creature.Noun(),
 		IsModBound: view.Settings["mod.binding."+strconv.FormatUint(uint64(creature.Noun()), 10)] != "",
 		Version:    creature.Version,
-		GearScore:  creature.GearScore, FlattenedGearScore: creature.FlattenedGearScore(),
+		GearScore:  creature.GearScore, ItemPoints: creature.ItemPoints, FlattenedGearScore: creature.FlattenedGearScore(),
 	}
 	if creature.Template != nil {
+		offset := creature.Template.SharedAbilityOffset
+		selected.SharedAbilityOffset = Vec3{X: offset[0], Y: offset[1], Z: offset[2]}
 		selected.PassiveAbility = creature.Template.AbilityPassive
 		selected.ElementType = strings.ToLower(creature.Template.ElementType)
 		selected.ClassType = strings.ToLower(creature.Template.ClassType)
@@ -662,6 +683,7 @@ func gameplayCreature(
 	partAttribute := [partAttributeCount]float32{}
 	weaponDamageModifier := float32(0)
 	maximumUnclassifiedItemLevel := uint32(0)
+	maximumUnclassifiedDamageLevel := uint32(0)
 	equippedParts, ignoredPartCount := gameplayEquippedParts(view.Parts, creature.ID)
 	selected.IgnoredFunctionalItemCount = ignoredPartCount
 	for index := range equippedParts {
@@ -671,6 +693,7 @@ func gameplayCreature(
 			continue
 		}
 		selected.FunctionalItemCount++
+		partCatalog.applyAbilityAffixes(&selected, creature.Template, part)
 		partLevel := uint32(part.Level)
 		if selected.MinimumFunctionalItemLevel == 0 ||
 			partLevel < selected.MinimumFunctionalItemLevel {
@@ -682,6 +705,7 @@ func gameplayCreature(
 		definition, isDefinitionFound := partCatalog.ByRigblock(part.RigblockAssetID)
 		if !isDefinitionFound {
 			maximumUnclassifiedItemLevel = max(maximumUnclassifiedItemLevel, partLevel)
+			maximumUnclassifiedDamageLevel = max(maximumUnclassifiedDamageLevel, partCatalog.effectiveItemLevel(partLevel, part.Rarity))
 		}
 		if isDefinitionFound && definition.SlotType == "weapon" {
 			selected.FunctionalWeaponItemCount++
@@ -705,42 +729,64 @@ func gameplayCreature(
 	if weaponDamageModifier <= 0 && maximumUnclassifiedItemLevel > 0 {
 		selected.FunctionalWeaponItemCount = 1
 		selected.WeaponItemLevel = maximumUnclassifiedItemLevel
-		weaponDamageModifier = partCatalog.weaponDamageModifier(selected.WeaponItemLevel)
+		weaponDamageModifier = partCatalog.weaponDamageModifier(maximumUnclassifiedDamageLevel)
 	}
 	if weaponDamageModifier <= 0 {
 		weaponDamageModifier = 1
+	}
+	sidekickRatio := float32(1)
+	if creature.Template != nil && len(creature.Template.Stats) != 0 {
+		sidekickRatio = partCatalog.sidekickRatio(selected.FlattenedGearScore)
+	}
+	if sidekickRatio < 1 {
+		selected.SidekickDamageRatio = sidekickRatio
+		for _, index := range [...]int{102, 103, 104, 105, 108} {
+			partAttribute[index] *= sidekickRatio
+		}
 	}
 	selected.WeaponDamageModifier = weaponDamageModifier
 	selected.MinimumWeaponDamage, selected.MaximumWeaponDamage = equippedWeaponDamageRange(
 		selected.MinimumWeaponDamage, selected.MaximumWeaponDamage,
 		weaponDamageModifier, partAttribute,
 	)
-	stats := gameplayCreatureStats(creature, partAttribute, view.Account.UnlockStats)
+	isArena := partCatalog != nil && partCatalog.isArena
+	var sidekick *heroStatSidekick
+	if sidekickRatio < 1 {
+		sidekick = &heroStatSidekick{ratio: sidekickRatio}
+	}
+	stats := gameplayCreatureStatsForMatch(creature, partAttribute, view.Account.UnlockStats, isArena, sidekick)
 	for _, stat := range stats {
+		amount := float32(stat.Maximum)
+		attribute, isKnown := gameplayCorePartAttribute(stat.Name)
+		if sidekick != nil && isKnown {
+			amount = sidekick.attributes[attribute]
+		}
 		switch stat.Name {
 		case "STR":
-			selected.Strength = float32(stat.Maximum)
+			selected.Strength = amount
 		case "DEX":
-			selected.Dexterity = float32(stat.Maximum)
+			selected.Dexterity = amount
 		case "MIND":
-			selected.Mind = float32(stat.Maximum)
+			selected.Mind = amount
 		case "HLTH":
-			selected.HitPoint = float32(stat.Maximum)
+			selected.HitPoint = amount
 			selected.MaximumHitPoint = selected.HitPoint
 		case "MANA":
-			selected.PowerPoint = float32(stat.Maximum)
+			selected.PowerPoint = amount
 			selected.MaximumPowerPoint = selected.PowerPoint
 		case "CRTR":
-			selected.CriticalRating = float32(stat.Maximum)
+			selected.CriticalRating = amount
 		case "PDEF":
-			selected.PhysicalDefense = float32(stat.Maximum)
+			selected.PhysicalDefense = amount
 		case "EDEF":
-			selected.EnergyDefense = float32(stat.Maximum)
+			selected.EnergyDefense = amount
 		}
 	}
 	selected.PetDamage += partAttribute[63]
 	// Equipment refresh applies movement deltas to this same baseline. Include
 	// the initial loadout too, so ordinary movement and slow recovery agree.
+	// LabsTuning 0x93b7e2b5 caps the equipment baseline before live buffs.
+	partAttribute[48] = min(partAttribute[48], 1)
 	selected.PassiveMovementIncrease += partAttribute[48]
 	selected.PetHealthIncrease += partAttribute[64]
 	selected.RangeIncrease += partAttribute[67]
@@ -751,12 +797,23 @@ func gameplayCreature(
 	selected.AutoCrit += partAttribute[19]
 	selected.CriticalDamageIncrease += partAttribute[22]
 	selected.PlayerExperienceIncrease += partAttribute[111]
-	copy(selected.PartAttribute[:], partAttribute[:len(selected.PartAttribute)])
+	selected.PartAttribute = partAttribute
 	if creature.Template != nil {
 		primaryAttribute, isPrimaryAttributeFound := profilePrimaryAttribute(creature.Template, stats)
+		if sidekick != nil && isPrimaryAttributeFound {
+			index, isKnown := gameplayCorePartAttribute(profilePrimaryAttributeStat(creature.Template.Class))
+			if isKnown {
+				primaryAttribute = float64(sidekick.attributes[index])
+			}
+		}
 		selected.DamageProfile = damageProfile(
 			float32(primaryAttribute), isPrimaryAttributeFound, partAttribute,
 		)
+		if sidekickRatio < 1 {
+			selected.DamageProfile.sidekickRatio = sidekickRatio
+			selected.DamageProfile.minimumBaseWeaponDamage = float32(creature.Template.WeaponMinDamage)
+			selected.DamageProfile.maximumBaseWeaponDamage = float32(creature.Template.WeaponMaxDamage)
+		}
 		selected.HealingProfile = healingProfile(
 			float32(primaryAttribute), isPrimaryAttributeFound, partAttribute,
 		)
@@ -827,15 +884,31 @@ func gameplayCreatureStats(
 	creature *sporenet.Creature, partAttributes [partAttributeCount]float32,
 	unlockRanks ...uint32,
 ) []sporenet.Stat {
-	if creature == nil {
-		return nil
-	}
 	unlockRank := uint32(0)
 	if len(unlockRanks) > 0 {
 		unlockRank = unlockRanks[0]
 	}
+	return gameplayCreatureStatsForMatch(creature, partAttributes, unlockRank, false, nil)
+}
+
+func gameplayCreatureStatsForMatch(
+	creature *sporenet.Creature, partAttributes [partAttributeCount]float32, unlockRank uint32, isArena bool, sidekick *heroStatSidekick,
+) []sporenet.Stat {
+	if creature == nil {
+		return nil
+	}
 	if creature.Template == nil || len(creature.Template.Stats) == 0 {
-		return cappedHeroStats(creature.Stats, creature.Template, unlockRank)
+		stats := cappedHeroStats(creature.Stats, creature.Template, unlockRank)
+		if isArena {
+			for index := range stats {
+				stat := &stats[index]
+				base := limitArenaHeroStat(float32(stat.Maximum), creature.Template, stat.Name)
+				total := limitArenaHeroStat(float32(stat.Maximum)+float32(stat.Current), creature.Template, stat.Name)
+				stat.Maximum = uint32(base)
+				stat.Current = uint32(max(float32(0), total-base))
+			}
+		}
+		return stats
 	}
 	// Native 103 derives secondary attributes from the capped core attributes,
 	// so excess equipment strength must not still grant uncapped health.
@@ -846,6 +919,9 @@ func gameplayCreatureStats(
 		}
 		base := float32(stat.Maximum)
 		amount := limitHeroStat(base+partAttributes[attributeIndex], creature.Template, stat.Name, unlockRank)
+		if isArena && attributeIndex <= 2 {
+			amount = limitArenaHeroStat(amount, creature.Template, stat.Name)
+		}
 		partAttributes[attributeIndex] = amount - base
 	}
 	// Native 103 sub_9E2580 derives health, energy,
@@ -864,6 +940,13 @@ func gameplayCreatureStats(
 			continue
 		}
 		maximum := limitHeroStat(float32(stats[index].Maximum)+partAttributes[attributeIndex], creature.Template, stats[index].Name, unlockRank)
+		if isArena {
+			maximum = limitArenaHeroStat(maximum, creature.Template, stats[index].Name)
+		}
+		if sidekick != nil {
+			maximum = scaleSidekickStat(float32(stats[index].Maximum), maximum, sidekick.ratio)
+			sidekick.attributes[attributeIndex] = maximum
+		}
 		stats[index].Maximum = uint32(maximum)
 		// The legacy Stat field names describe neither health nor resources:
 		// build 103 serializes this pair as base plus bonus. This total already
@@ -934,7 +1017,7 @@ func applyPassiveProperties(selected *GameplayCreature, properties []sporenet.Ab
 			selected.PassiveKillDamageIncrease = amount
 		case "percentOfDefense":
 			if property.SourceTableName == "nModifier_BinarySentinel_Passive" {
-				selected.DamageProfile.BasicDefenseBoost += amount
+				selected.DamageProfile.PhysicalDefenseDamageBoost += amount
 			}
 		case "maxSlots":
 			if amount > 0 && amount == float32(uint32(amount)) {
@@ -968,7 +1051,7 @@ func applyRecoveredPassiveProperties(selected *GameplayCreature) {
 		selected.PassiveMaximumStack = max(selected.PassiveMaximumStack, 5)
 		selected.PassiveStackPerKill = max(selected.PassiveStackPerKill, 1)
 	case util.HashID("BinarySentinelPassive"):
-		selected.DamageProfile.BasicDefenseBoost = max(selected.DamageProfile.BasicDefenseBoost, 0.01)
+		selected.DamageProfile.PhysicalDefenseDamageBoost = max(selected.DamageProfile.PhysicalDefenseDamageBoost, 0.01)
 	case util.HashID("LightningTempest_Passive"):
 		selected.PassiveAuraRadius = max(selected.PassiveAuraRadius, 30)
 	case util.HashID("VoodooTempestPassive"):

@@ -41,8 +41,7 @@ func (e campaignLeapSchedule) launchHopper(
 			return e.fail("hopperJumpRandom", errors.New("npc random unavailable"))
 		}
 		angle := random.Float64()*2 - 1
-		jumpDistance = e.plan.Profile.MinimumRange *
-			(0.75 + 0.3*float32(random.Float64()))
+		jumpDistance = campaignHopperMaxJumpDistance * (0.3 + 0.4*float32(random.Float64()))
 		sine, cosine := math.Sincos(angle)
 		rotated := game.Vec3{
 			X: -forward.X*float32(cosine) + forward.Y*float32(sine),

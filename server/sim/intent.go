@@ -249,8 +249,8 @@ type ObjectiveIntent struct {
 func (ObjectiveIntent) intentDomain() Domain { return DomainAuthority }
 
 // ObjectiveDataIntent preserves one authored SetObjectiveIntData mutation.
-// PlayerIndex 255 is the native kAllPlayers selector. Flags remain opaque until
-// their individual meanings are recovered from build 103.
+// PlayerIndex 255 is the native kAllPlayers selector. Flags request publication
+// and a visible progress notification, in that order.
 type ObjectiveDataIntent struct {
 	ObjectiveID uint32
 	PlayerIndex uint8

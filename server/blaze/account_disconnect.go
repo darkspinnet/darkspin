@@ -130,7 +130,7 @@ func (e *Server) prepareAccountPartyLeave(ctx context.Context, userID int64) (*R
 	}
 	before, isFound := owner.partyService.PartyForMember(userID)
 	if isFound {
-		response, err := completePlaygroupLeave(ctx, req, owner.partyService, owner.networkRegistry, before, userID)
+		response, err := completePlaygroupLeave(ctx, req, owner.partyService, owner.networkRegistry, before, userID, playgroupDisconnected)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("forcePartyLeave: %w", err))
 		} else if response != nil && response.ErrorCode != 0 && response.ErrorCode != 0x0006 {

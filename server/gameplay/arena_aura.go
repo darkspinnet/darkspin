@@ -59,7 +59,7 @@ func (e *heroAuraAreaRun) refreshArenaSphereMotionLocked(member *gameplayPeerSes
 	}
 	increase := max(float32(-0.9),
 		e.runtime.registry.passiveMovementIncrease(*member)+member.enemyMovementSpeedBuff())
-	err := member.playerMotion.SetSpeed(e.runtime.now(), zonePlayerMoveSpeed*(1+increase))
+	err := member.playerMotion.SetSpeed(e.runtime.now(), member.heroMovementSpeed()*(1+increase))
 	if err != nil {
 		return fmt.Errorf("sphereMotion: %w", err)
 	}

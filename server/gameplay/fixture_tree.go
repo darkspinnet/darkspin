@@ -13,7 +13,7 @@ import (
 const explodingTreeDelay = 200 * time.Millisecond
 
 func isExplodingTree(nounName string) bool {
-	return strings.EqualFold(nounName, "exploding_tree.Noun")
+	return strings.EqualFold(nounName, "exploding_tree.Noun") || strings.EqualFold(nounName, nightmareVineNounName)
 }
 
 func explodingTreeDeathProfile() zonenpc.ActionProfile {
@@ -29,7 +29,9 @@ func withExplodingTreeDeath(snapshot zonenpc.Snapshot, definition zoneNPCDeathDe
 		return definition
 	}
 	definition.isRemnantRetained = true
-	definition.isCollisionRetained = true
+	if !strings.EqualFold(snapshot.Plan.NounName, nightmareVineNounName) {
+		definition.isCollisionRetained = true
+	}
 	definition.isDeathAnimationSuppressed = true
 	definition.ordinaryDeathAnimation = ""
 	definition.corpseFadeDelay = 0
@@ -40,10 +42,7 @@ func withExplodingTreeDeath(snapshot zonenpc.Snapshot, definition zoneNPCDeathDe
 	return definition
 }
 
-func (e campaignFixtureBlastStep) treeFear(target zonenpc.Snapshot) ([][]byte, error) {
-	if target.Plan.IsFixture {
-		return nil, nil
-	}
+func (e campaignFixtureBlastStep) applyFixtureFear(target zonenpc.Snapshot, profile zonenpc.ActionProfile) ([][]byte, error) {
 	// Build103 A0B670 calls the constant-true E224A0 stub and returns
 	// (true, 0, false) for a valid target, including authored zero damage.
 	// Do not turn this acceptance condition into positive damage or a hit event.
@@ -56,12 +55,11 @@ func (e campaignFixtureBlastStep) treeFear(target zonenpc.Snapshot) ([][]byte, e
 		registry: e.runtime.registry, modifierPool: npcRuntime.modifierPool,
 		npc: npcRuntime, now: npcRuntime.now, logger: e.runtime.logger,
 	}
-	profile := explodingTreeDeathProfile()
 	packets, err := runtime.applyNPCFear(e.packet, e.sessionKey, e.generation,
 		target.Plan.ObjectID, e.source.Plan.ObjectID, profile.ModifierDuration,
 		e.timestamp, profile.ModifierName, true)
 	if err != nil {
-		return packets, fmt.Errorf("treeFearApply: %w", err)
+		return packets, fmt.Errorf("fixtureFearApply: %w", err)
 	}
 	return packets, nil
 }

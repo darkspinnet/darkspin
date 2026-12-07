@@ -99,7 +99,7 @@ func (e *Zone) ReserveExperienceCommit(userID uint64) (ExperienceCommit, bool) {
 }
 
 // CommitExperience records the persisted cumulative account result.
-func (e *Zone) CommitExperience(userID uint64, cumulativeXP uint32, level uint32) bool {
+func (e *Zone) CommitExperience(userID uint64, cumulativeXP uint32, level uint32, awardedXP uint32) bool {
 	if e == nil || userID == 0 || level == 0 {
 		return false
 	}
@@ -111,6 +111,7 @@ func (e *Zone) CommitExperience(userID uint64, cumulativeXP uint32, level uint32
 	}
 	current.CumulativeXP = cumulativeXP
 	current.Level = level
+	current.Amount = awardedXP
 	current.IsReserved = false
 	current.IsCommitted = true
 	e.experienceCommits[userID] = current

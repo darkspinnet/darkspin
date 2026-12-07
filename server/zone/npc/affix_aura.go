@@ -79,7 +79,7 @@ type AffixChange struct {
 }
 
 // RefreshAffixEffects re-evaluates friendly proximity effects and cached timing
-// attributes. A surviving supplying source retains its unique child instance.
+// attributes. A supplying source retains its unique child until it is removed.
 func (e *Session) RefreshAffixEffects(playerCount uint32) []AffixChange {
 	if e == nil {
 		return nil
@@ -95,10 +95,15 @@ func (e *Session) RefreshAffixEffects(playerCount uint32) []AffixChange {
 	sourcesByModifier := make(map[string][]Snapshot, len(affixAuraDefinitions))
 	for _, objectID := range e.objectIDs {
 		source := e.npcs[objectID]
-		if !isSwiftActorActive(source) {
+		if !isAffixAuraSourceAvailable(source) {
 			continue
 		}
 		for _, definition := range affixAuraDefinitions {
+			// The Persistent aura deactivates on death. Leech is a separate AI passive.
+			if (definition.ModifierName == "ResurrectModifier" || definition.ModifierName == "NocturnaSpecialLeech_HealModifier") &&
+				!isSwiftActorActive(source) {
+				continue
+			}
 			if source.Plan.BossIdentity.HasModifier(definition.SourceModifierName) {
 				sourcesByModifier[definition.SourceModifierName] = append(sourcesByModifier[definition.SourceModifierName], source)
 			}
@@ -169,6 +174,31 @@ func (e *Session) RefreshAffixEffects(playerCount uint32) []AffixChange {
 			PreviousHelperCount: previousPlan.PackflyHelperCount})
 	}
 	return changes
+}
+
+func isAffixAuraSourceAvailable(source Snapshot) bool {
+	return source.IsPublished && !source.Plan.IsIntroductionHidden && !source.status.isAffixAuraSourceRetired
+}
+
+// RecordAffixAuraDeletions retires the trigger when its supporting corpse is deleted.
+func (e *Session) RecordAffixAuraDeletions(deaths []DeathEvent) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, death := range deaths {
+		if death.Kind != DeathDelete {
+			continue
+		}
+		source, isFound := e.npcs[death.TargetObjectID]
+		if !isFound || !source.IsDefeated {
+			continue
+		}
+		source.status.isAffixAuraSourceRetired = true
+		e.npcs[death.TargetObjectID] = source
+		e.affixRefreshAt = time.Time{}
+	}
 }
 
 func (e *Session) PrepareAffixPlans(plans []SpawnPlan) []SpawnPlan {

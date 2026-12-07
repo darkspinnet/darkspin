@@ -120,7 +120,11 @@ func (e *corruptorCinematicRun) deferDirectPassiveLocked(sessionKey string, memb
 	shouldPrepare := !now.Before(setupAt) && !e.directSetup.isPrepared
 	var prepareErr error
 	if shouldPrepare {
-		prepareErr = e.prepareDirectPortalsLocked(sessionKey, &member, boss)
+		prepareErr = e.runtime.clearCorruptorDisplayLocked(e.zone, boss.Plan.ObjectID)
+		if prepareErr == nil {
+			member = e.runtime.registry.sessions[sessionKey]
+			prepareErr = e.prepareDirectPortalsLocked(sessionKey, &member, boss)
+		}
 	}
 	e.isResuming = true
 	e.runtime.registry.mutex.Unlock()

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/darkspinnet/darkspin/server/util"
 )
@@ -41,6 +42,9 @@ type CampaignNPCIdentity struct {
 // CampaignNPCProfile is the transport- and storage-neutral authored
 // baseline for one director noun.
 type CampaignNPCProfile struct {
+	FirstAggroAnimation         CampaignAggroAnimation
+	PreAggroIdleState           uint32
+	PassiveIdleEntryState       uint32
 	NativeNavigationMode        NativeNavigationMode
 	ClassAttributeBases         [22]float32
 	AreClassAttributeBasesKnown bool
@@ -78,6 +82,11 @@ type CampaignNPCProfile struct {
 	// stage. Zero preserves legacy/test profiles and is interpreted as one.
 	DifficultyDamageMultiplier float32
 	IsKnown                    bool
+}
+
+type CampaignAggroAnimation struct {
+	Name     string
+	Duration time.Duration
 }
 
 // CampaignFallbackChallenge returns the documented emergency campaign-part
@@ -147,6 +156,7 @@ type CampaignDirectorMarker struct {
 	IsVisible               bool
 	IsCollisionEnabled      bool
 	TargetMarkerID          uint32
+	DefaultGraphicsState    uint32
 	TeleporterTriggerRadius float32
 	SpatialRadius           float32
 	ExclusionRadius         float32
@@ -185,6 +195,7 @@ type CampaignDirectorTrigger struct {
 	Interactable      *CampaignInteractableDefinition
 	Combatant         *CampaignCombatantDefinition
 	SpawnTrigger      *CampaignSpawnTriggerDefinition
+	SharedTrigger     *CampaignTriggerVolumeDefinition
 	EventListener     *CampaignEventListenerDefinition
 	ExclusionRadius   float32
 	IsExclusionVolume bool
@@ -266,6 +277,7 @@ type CampaignScriptObject struct {
 	InteractableUseLimit  int32
 	InteractableChallenge int32
 	CallbackNames         []string
+	TreeDeathEventHashes  []uint32
 }
 
 // CampaignDirector is the immutable level input accepted by campaign setup.
@@ -295,11 +307,15 @@ type CampaignDirector struct {
 	PlanetConfigName              string
 	PrimaryType                   uint32
 	SecondaryType                 uint32
-	TertiaryType                  uint32
-	QuaternaryType                uint32
-	Difficulty                    uint32
-	CompositionTuning             CampaignCompositionTuning
-	OrbDifficultyScales           []float32
+	// Roster policy supplies additional sciences. Static campaign uses the
+	// default Cyber value and later replay stages draw seeded alternatives.
+	TertiaryType               uint32
+	QuaternaryType             uint32
+	Difficulty                 uint32
+	DifficultyHealthMultiplier float32
+	DifficultyParticipantCount uint16
+	CompositionTuning          CampaignCompositionTuning
+	OrbDifficultyScales        []float32
 	// IsFirstClear retains the requesting player's personal campaign state.
 	IsFirstClear bool
 	// IsReplay selects the shared randomized replay roster and seeded ending.
@@ -312,23 +328,25 @@ type CampaignDirector struct {
 	// that at least one first-time minion qualifies for the full stage number.
 	IsFirstTimeRosterSelected bool
 	// IsInitialLayoutSelected identifies the map's native placement choices.
-	IsInitialLayoutSelected   bool
-	CameraYawOverride         float32
-	MapVariantSeed            uint32
-	EntryPositions            []Vec3
-	Pools                     []CampaignDirectorPool
-	ExternalPools             []CampaignDirectorPool
-	SectionBuckets            []CampaignSectionBucket
-	StandaloneBossEntries     []CampaignDirectorEntry
-	MarkerSets                []CampaignDirectorMarkerSet
-	Scripts                   []CampaignScriptBinding
-	NPCProfilesByNoun         map[string]CampaignNPCProfile
-	NounFootprintsByNoun      map[uint32]NavigationFootprint
-	NounFootprintsByInstance  map[uint32]NavigationFootprint
-	NounTypesByInstance       map[uint32]NounType
-	NounProjectilesByInstance map[uint32]bool
-	StaticBlockersByInstance  map[uint32]bool
-	NPCIdentitiesByNoun       map[string]CampaignNPCIdentity
+	IsInitialLayoutSelected        bool
+	CameraYawOverride              float32
+	MapVariantSeed                 uint32
+	EntryPositions                 []Vec3
+	Pools                          []CampaignDirectorPool
+	ExternalPools                  []CampaignDirectorPool
+	SectionBuckets                 []CampaignSectionBucket
+	StandaloneBossEntries          []CampaignDirectorEntry
+	MarkerSets                     []CampaignDirectorMarkerSet
+	Scripts                        []CampaignScriptBinding
+	NPCProfilesByNoun              map[string]CampaignNPCProfile
+	NounFootprintsByNoun           map[uint32]NavigationFootprint
+	NounFootprintsByInstance       map[uint32]NavigationFootprint
+	NounTypesByInstance            map[uint32]NounType
+	NounAIGraphsByInstance         map[uint32]*CampaignAIGraph
+	NounProjectilesByInstance      map[uint32]bool
+	StaticBlockersByInstance       map[uint32]bool
+	DestructibleBlockersByInstance map[uint32]bool
+	NPCIdentitiesByNoun            map[string]CampaignNPCIdentity
 }
 
 // CampaignCompositionTuning supplies authored group-cost settings without
@@ -391,12 +409,6 @@ func (d CampaignDirector) TutorialActors() ([]CampaignDirectorMarker, error) {
 				return nil, fmt.Errorf("tutorialActorProfile[%s]: missing", marker.NounName)
 			}
 			marker.AuthoredNounName = marker.NounName
-			switch strings.ToLower(marker.NounName) {
-			case "tutorialbasicpoisonnoorbs.noun":
-				marker.NounName = "TutorialBasicPoison.Noun"
-			case "tutorialspecialone_intro.noun":
-				marker.NounName = "TutorialSpecialOne.Noun"
-			}
 			markers = append(markers, marker)
 		}
 	}
@@ -501,30 +513,16 @@ func (d CampaignDirector) InitialChainFirstClearFixtures() ([]CampaignDirectorMa
 	return fixtures, nil
 }
 
-// HordeBarriers returns the exact placed blockers owned by authored horde
-// marker sets. Runtime policy owns when they are replicated.
+// HordeBarriers records the selected placements listening to the shared horde
+// events. The placement's marker set is retained for deterministic ordering.
 func (d CampaignDirector) HordeBarriers() ([]CampaignHordeBarrierSet, error) {
 	barriers := make([]CampaignHordeBarrierSet, 0)
 	for _, markerSet := range d.MarkerSets {
-		isHordeMarkerSet := false
-		for _, trigger := range markerSet.Triggers {
-			for _, event := range trigger.Events {
-				if event.CallbackName == "HordeTrigger_OnEnterPlayer" &&
-					event.EventName == "horde triggered" && event.TriggerRadius > 0 {
-					isHordeMarkerSet = true
-					break
-				}
-			}
-			if isHordeMarkerSet {
-				break
-			}
-		}
-		if !isHordeMarkerSet {
-			continue
-		}
 		selected := make([]CampaignDirectorMarker, 0)
 		for _, marker := range markerSet.Markers {
-			if strings.EqualFold(marker.NounName, "TestDoor_design_blockin_horde_open.Noun") {
+			if strings.EqualFold(marker.NounName, "TestDoor_design_blockin_horde_open.Noun") &&
+				marker.EventListener.Handles("horde triggered", "CloseDoor") &&
+				marker.EventListener.Handles("horde complete", "OpenDoor") {
 				selected = append(selected, marker)
 			}
 		}
@@ -541,7 +539,7 @@ func (d CampaignDirector) HordeBarriers() ([]CampaignHordeBarrierSet, error) {
 			}
 		}
 		barriers = append(barriers, CampaignHordeBarrierSet{
-			MarkerSetName: markerSet.Name, Markers: slices.Clone(selected),
+			MarkerSetName: markerSet.Name, Markers: selected,
 		})
 	}
 	return barriers, nil
@@ -709,7 +707,7 @@ func (d CampaignDirector) InitialChainFirstClearInteractables() ([]CampaignScrip
 // CampaignInteractables uses the selected layout when available. Legacy
 // callers retain an independently weighted interactable variant for a match.
 func (d CampaignDirector) CampaignInteractables(matchID uint32) ([]CampaignScriptObject, error) {
-	objects, err := d.obeliskObjects()
+	objects, err := d.campaignInteractableObjects()
 	if err != nil {
 		return nil, fmt.Errorf("interactableObjects: %w", err)
 	}
@@ -721,7 +719,7 @@ func (d CampaignDirector) CampaignInteractables(matchID uint32) ([]CampaignScrip
 			continue
 		}
 		switch object.InteractableAbility {
-		case "InteractWithObelisk", "InteractHealthObelisk":
+		case "InteractWithObelisk", "InteractHealthObelisk", SecuritySwitchAbility:
 		default:
 			return nil, fmt.Errorf("interactableAbility[%d]: %q",
 				object.MarkerID, object.InteractableAbility)

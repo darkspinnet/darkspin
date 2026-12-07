@@ -482,14 +482,11 @@ func (e *sporogenesisHot) healLocked() ([][]byte, error) {
 			if err != nil {
 				return nil, fmt.Errorf("sporogenesisHeroFeedback: %w", err)
 			}
-			isGameOver, setErr := member.setCampaignCharacterHitPoints(e.target.creatureIndex, hitPoint)
+			overflowPackets, setErr := member.commitHeroHealing(e.target.creatureIndex, character.HitPoints, hitPoint, healing)
 			if setErr != nil {
 				return nil, fmt.Errorf("sporogenesisHero: %w", setErr)
 			}
-			if isGameOver {
-				return nil, errors.New("hero healing ended squad")
-			}
-			member.queueCampaignPackets([][]byte{resourcePacket})
+			member.queueCampaignPackets(append([][]byte{resourcePacket}, overflowPackets...))
 			member.zone.PublishHeroResourceTo(member.binding.UserID, member.generation)
 		}
 		member.queueStatDelta(sporenet.PlayerStatDelta{PVEHealingReceived: float64(amount)})

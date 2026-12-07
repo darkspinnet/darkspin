@@ -27,6 +27,7 @@ type MeleeInput struct {
 	TargetManaPoint        float32
 	ActorTeam              uint8
 	SourceTime             uint64
+	ActionSyncStamp        uint8
 	HitDelays              []time.Duration
 	IsUnreliableStopNeeded bool
 }
@@ -68,6 +69,7 @@ func NewMeleeRun(input MeleeInput) (*MeleeRun, [][]byte, error) {
 	resolver := timedMeleeRoleResolver{
 		timedMeleeActorRole: {
 			ObjectID: input.ActorObjectID, Position: input.ActorPosition, Team: input.ActorTeam,
+			AnimationSyncStamp: sequenceAnimationStamp(input.Ability, input.ActionSyncStamp),
 		},
 		timedMeleeTargetRole: {
 			ObjectID: input.TargetObjectID, Position: input.TargetPosition, ManaPoints: input.TargetManaPoint,

@@ -8,6 +8,37 @@ import (
 	"github.com/darkspinnet/darkspin/server/sim"
 )
 
+func (e *BurstRun) HomingShotSnapshot(index int, now time.Time) ProjectileSnapshot {
+	if e == nil || e.behavior == nil || now.IsZero() || now.Before(e.startedAt) {
+		return ProjectileSnapshot{}
+	}
+	shot := e.behavior.HomingShotSnapshot(index, now.Sub(e.startedAt))
+	if !shot.IsActive {
+		return ProjectileSnapshot{}
+	}
+	return ProjectileSnapshot{
+		ObjectID: e.projectileObjectIDs[index], SourceObjectID: e.sourceObjectID,
+		TargetObjectID: e.targetObjectIDs[index], Position: shot.Position, IsActive: true,
+	}
+}
+
+func (e *BurstRun) SetDeferredHomingShotTarget(index int, targetObjectID uint32, target sim.Position) ([]byte, error) {
+	if e == nil || index < 0 || index >= len(e.deferredHomingTargetIDs) {
+		return nil, errors.New("deferred burst target unavailable")
+	}
+	var packet []byte
+	if e.deferredHomingTargetIDs[index] != targetObjectID {
+		var err error
+		packet, err = marshalHomingTargetUpdate(e.projectileObjectIDs[index], targetObjectID, target)
+		if err != nil {
+			return nil, fmt.Errorf("burstHomingTarget: %w", err)
+		}
+		e.deferredHomingTargetIDs[index] = targetObjectID
+	}
+	e.targetObjectIDs[index] = targetObjectID
+	return packet, nil
+}
+
 // SampleHomingShot returns swept travel before steering toward the next target sample.
 func (e *BurstRun) SampleHomingShot(index int, now time.Time, target sim.Position, isTargetValid bool) (ProjectileSnapshot, []sim.ProjectileMotionSegment, error) {
 	if e == nil || e.behavior == nil || now.IsZero() || now.Before(e.startedAt) {

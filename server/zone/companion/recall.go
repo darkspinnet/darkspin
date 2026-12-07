@@ -18,6 +18,7 @@ func (e *Session) Recall(objectID uint32, at time.Time, until time.Time, animati
 		return errors.New("companion recall actor unavailable")
 	}
 	actor.Position = actor.followPosition(at)
+	actor.clearForcedJump()
 	actor.clearFollow()
 	actor.FollowRevision = e.nextFollowRevision()
 	actor.clearPursuit()

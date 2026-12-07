@@ -54,7 +54,10 @@ func (e arenaAbilityTargets) spriteSnapshot(objectID uint32) (zonenpc.Snapshot, 
 
 func (e *arenaAbilityTargets) hitSpriteLocked(run *arenaSpriteRun, actor zonecompanion.Actor, req zonenpc.HitRequest) (zonenpc.DamageResult, error) {
 	previousHealth := actor.HitPoint
-	damage := max(float32(0), min(req.Damage, previousHealth))
+	damage, flags, err := e.companionHitDamage(actor, req)
+	if err != nil {
+		return zonenpc.DamageResult{}, fmt.Errorf("arenaSpriteDefense: %w", err)
+	}
 	hitPoint := previousHealth - damage
 	healthPacket, err := raknet.MarshalApplication(raknet.CombatantDataDeltaMessage{
 		ObjectID: run.objectID, HitPoints: hitPoint, IsHitPointChanged: true,
@@ -78,9 +81,9 @@ func (e *arenaAbilityTargets) hitSpriteLocked(run *arenaSpriteRun, actor zonecom
 		}
 		packets = append(packets, run.deletePacket)
 	}
-	e.hits[run.objectID] = arenaAbilityHit{sourceObjectID: req.SourceObjectID, packets: packets}
+	e.hits[run.objectID] = arenaAbilityHit{sourceObjectID: req.SourceObjectID, packets: packets, flags: flags}
 	return zonenpc.DamageResult{
 		ObjectID: run.objectID, PreviousHealth: previousHealth, HitPoint: hitPoint,
-		Damage: damage, ResolvedDamage: damage, IsDefeated: hitPoint <= 0,
+		Damage: damage, ResolvedDamage: damage, IsDefeated: hitPoint <= 0, IsDamageImmune: flags != 0,
 	}, nil
 }

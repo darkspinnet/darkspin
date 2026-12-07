@@ -9,6 +9,7 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/sim"
+	zonecallback "github.com/darkspinnet/darkspin/server/zone/callback"
 	zonehorde "github.com/darkspinnet/darkspin/server/zone/horde"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	zoneobject "github.com/darkspinnet/darkspin/server/zone/object"
@@ -17,7 +18,10 @@ import (
 
 const (
 	InitialMarkerSetName   = "zelems_1_design_spawners.Markerset"
-	InitialTriggerCallback = "nTutorial_SoloSupportUnlockClient.main"
+	InitialTriggerCallback = zonecallback.SoloSupportUnlock
+	initialBossMarkerID    = uint32(223774364)
+	initialBossEvent       = "boss triggered"
+	initialClientMarkerID  = uint32(3299474850)
 	// The native delay after ActivateHordeSpawn is not recovered. Immediate
 	// local admission is a separate server policy, not a script wait.
 	InitialAdmissionDelay  = time.Duration(0)
@@ -58,8 +62,7 @@ func PlanInitialEncounter(
 	publication game.CampaignDirectorPublication,
 	firstObjectID uint32, gameID uint32, chainLevelIndex uint32,
 ) ([]zonenpc.SpawnPlan, uint32, error) {
-	if !strings.EqualFold(publication.MarkerSetName, InitialMarkerSetName) ||
-		publication.CallbackName != InitialTriggerCallback {
+	if !isInitialPublication(publication) {
 		return nil, firstObjectID, nil
 	}
 	if publication.TriggerMarkerID == 0 || firstObjectID == 0 ||
@@ -138,9 +141,11 @@ func PlanInitialSecondWave(
 	publication game.CampaignDirectorPublication,
 	firstObjectID uint32, gameID uint32,
 ) ([]zonenpc.SpawnPlan, uint32, error) {
-	if !strings.EqualFold(publication.MarkerSetName, InitialMarkerSetName) ||
-		publication.CallbackName != InitialTriggerCallback ||
-		publication.TriggerMarkerID == 0 || firstObjectID == 0 ||
+	// Previously saved encounters retain their already-accepted client marker.
+	isRetainedLegacy := strings.EqualFold(publication.MarkerSetName, InitialMarkerSetName) &&
+		(publication.TriggerMarkerID == initialClientMarkerID || publication.TriggerMarkerID == initialBossMarkerID) &&
+		publication.CallbackName == zonecallback.SoloSupportClient
+	if (!isInitialPublication(publication) && !isRetainedLegacy) || firstObjectID == 0 ||
 		firstObjectID > zoneobject.ProjectileIDStart-2 {
 		return nil, firstObjectID, errors.New("boss second plan: invalid")
 	}
@@ -196,7 +201,7 @@ func InitialDeveloperPublication(
 		bossMarker = initialBossAnchor(markerSet)
 		for _, trigger := range markerSet.Triggers {
 			for _, event := range trigger.Events {
-				if event.CallbackName != InitialTriggerCallback {
+				if trigger.MarkerID != initialBossMarkerID || event.CallbackName != InitialTriggerCallback {
 					continue
 				}
 				if selected.TriggerMarkerID != 0 {
@@ -220,9 +225,16 @@ func InitialDeveloperPublication(
 		TriggerOrdinal:   bossMarker.Ordinal,
 		TriggerMarkerID:  bossMarker.MarkerID,
 		TriggerName:      bossMarker.Name,
-		EventName:        "boss triggered",
+		EventName:        initialBossEvent,
 		CallbackName:     InitialTriggerCallback,
 	}, nil
+}
+
+// IsInitialTriggerEvent identifies both records of the authored boss entry.
+// The Lua callback and paired event share one volume and one activation.
+func IsInitialTriggerEvent(publication game.CampaignDirectorPublication) bool {
+	return strings.EqualFold(publication.MarkerSetName, InitialMarkerSetName) &&
+		publication.TriggerMarkerID == initialBossMarkerID && publication.EventName == initialBossEvent
 }
 
 func ValidateInitialOrder(hordeSession *zonehorde.Session) error {
@@ -331,7 +343,7 @@ func isInitialAddMarker(marker game.CampaignDirectorMarker) bool {
 		return false
 	}
 	for _, event := range marker.Events {
-		if event.EventName == "boss triggered" &&
+		if event.EventName == initialBossEvent &&
 			event.CallbackName == "HordeSpawner_Register" {
 			return true
 		}

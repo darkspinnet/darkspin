@@ -37,28 +37,30 @@ func arborealMightDamagePerStack(rank int32) float32 {
 }
 
 type heroModifierRun struct {
-	abilityID        uint32
-	modifierID       uint32
-	creatureIndex    uint32
-	instanceID       uint32
-	objectID         uint32
-	stackCount       uint32
-	damageBuff       float32
-	autoCrit         float32
-	isDamageImmune   bool
-	isDebuffImmune   bool
-	isSoulLink       bool
-	isQuantumState   bool
-	isArborealMight  bool
-	isAbilityBreak   bool
-	isShadowStealth  bool
-	isReplaced       bool
-	effectSlot       uint8
-	isEffectAttached bool
-	expiresAt        time.Time
-	duration         time.Duration
-	quantum          quantumStateRuntime
-	cancel           raknet.CancelSchedule
+	abilityID              uint32
+	modifierID             uint32
+	creatureIndex          uint32
+	instanceID             uint32
+	objectID               uint32
+	stackCount             uint32
+	damageBuff             float32
+	autoCrit               float32
+	bodyScaleBase          float32
+	isDamageImmune         bool
+	isDebuffImmune         bool
+	isSoulLink             bool
+	isQuantumState         bool
+	isArborealMight        bool
+	shadowCloak            *shadowCloakRuntime
+	isShadowStealth        bool
+	isReplaced             bool
+	effectSlot             uint8
+	isEffectAttached       bool
+	equipmentDeathRevision uint64
+	expiresAt              time.Time
+	duration               time.Duration
+	quantum                quantumStateRuntime
+	cancel                 raknet.CancelSchedule
 }
 
 func (e gameplayPeerSession) setShadowRavagerStealth(
@@ -68,10 +70,11 @@ func (e gameplayPeerSession) setShadowRavagerStealth(
 		return nil, nil, errors.New("shadow stealth target unavailable")
 	}
 	var acquired []zonenpc.Snapshot
+	isTrapperStealthed := e.isTrapperStealthed && e.deployedObjectID == objectID
 	if e.zone != nil {
 		var err error
 		acquired, err = e.zone.SetHeroStealthed(
-			e.binding.UserID, e.generation, objectID, isStealthed,
+			e.binding.UserID, e.generation, objectID, isStealthed || isTrapperStealthed,
 		)
 		if err != nil {
 			return nil, nil, fmt.Errorf("shadowStealthTargeting: %w", err)
@@ -82,6 +85,8 @@ func (e gameplayPeerSession) setShadowRavagerStealth(
 	stealth := uint8(0)
 	if isStealthed {
 		stealth = shadowRavagerSupernaturalStealth
+	} else if isTrapperStealthed {
+		stealth = trapperTechnologyStealth
 	}
 	packet, err := raknet.MarshalApplication(raknet.HeroStealthMessage{
 		ObjectID: objectID, Stealth: stealth,
@@ -148,6 +153,16 @@ func acceptedAbilityID(packets [][]byte) (uint32, bool) {
 func (r campaignAbilityCommandRuntime) breakHeroModifierOnAcceptedAbility(
 	packet raknet.Packet, sessionKey string, generation uint64, packets [][]byte,
 ) ([][]byte, error) {
+	breakPackets, err := r.updateStealthOnAcceptedAbility(packet, sessionKey, generation, packets, true)
+	if err != nil {
+		return breakPackets, fmt.Errorf("abilityStealth: %w", err)
+	}
+	return breakPackets, nil
+}
+
+func (r campaignAbilityCommandRuntime) updateStealthOnAcceptedAbility(
+	packet raknet.Packet, sessionKey string, generation uint64, packets [][]byte, isTrapperBreak bool,
+) ([][]byte, error) {
 	abilityID, isAccepted := acceptedAbilityID(packets)
 	if !isAccepted {
 		return nil, nil
@@ -159,57 +174,35 @@ func (r campaignAbilityCommandRuntime) breakHeroModifierOnAcceptedAbility(
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
-	packets, err := peerSession.breakTrapperStealth()
-	if err != nil {
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("heroModifierTrapperBreak: %w", err)
-	}
-	run := peerSession.shadowStealthModifier()
-	isHeroModifierBreak := run != nil && run.isAbilityBreak && run.abilityID != abilityID
-	if !isHeroModifierBreak {
-		r.registry.sessions[sessionKey] = peerSession
-		r.registry.mutex.Unlock()
-		return packets, nil
-	}
-	modifierPacket, err := effectraknet.ModifierDelete(run.objectID, run.instanceID)
-	if err != nil {
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("heroModifierBreakDelete: %w", err)
-	}
-	run.Remove(&peerSession)
-	acquired := []zonenpc.Snapshot(nil)
-	stealthPacket := []byte(nil)
-	if run.isShadowStealth {
-		acquired, stealthPacket, err = peerSession.setShadowRavagerStealth(
-			run.objectID, false,
-		)
+	var breakPackets [][]byte
+	if isTrapperBreak {
+		var err error
+		breakPackets, err = peerSession.breakTrapperStealth()
 		if err != nil {
 			r.registry.mutex.Unlock()
-			return nil, fmt.Errorf("heroModifierBreakStealth: %w", err)
+			return nil, fmt.Errorf("heroModifierTrapperBreak: %w", err)
 		}
 	}
-	peerSession.forgetHeroModifier(run)
+	run := peerSession.shadowCloakModifier()
+	if run == nil || run.abilityID == abilityID {
+		r.registry.sessions[sessionKey] = peerSession
+		r.registry.mutex.Unlock()
+		return breakPackets, nil
+	}
+	cloakPackets, acquired, err := peerSession.dismissShadowCloak(run, !run.isShadowStealth)
 	r.registry.sessions[sessionKey] = peerSession
 	r.registry.mutex.Unlock()
-
-	run.Cancel()
-	_ = r.modifierPool.Release(run.instanceID)
-	r.logger.Printf(
-		"RakNet hero modifier ended on accepted ability source=%d modifier=%d ability=%d",
-		run.objectID, run.abilityID, abilityID,
-	)
+	breakPackets = append(breakPackets, cloakPackets...)
+	if err != nil {
+		return breakPackets, fmt.Errorf("heroModifierCloakBreak: %w", err)
+	}
 	targetPackets, err := scheduleShadowRavagerTargets(
 		r.npc, packet, sessionKey, generation, acquired,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("heroModifierBreakTarget: %w", err)
+		return breakPackets, fmt.Errorf("heroModifierBreakTarget: %w", err)
 	}
-	packets = append(packets, modifierPacket)
-	if stealthPacket != nil {
-		packets = append(packets, stealthPacket)
-	}
-	packets = append(packets, targetPackets...)
-	return packets, nil
+	return append(breakPackets, targetPackets...), nil
 }
 
 func (e *heroModifierRun) Cancel() {
@@ -220,8 +213,8 @@ func (e *heroModifierRun) Cancel() {
 	e.cancel = nil
 }
 
-func (e *heroModifierRun) IsDamageImmune() bool {
-	return e != nil && e.isDamageImmune
+func (e *heroModifierRun) IsDamageImmune(at time.Time) bool {
+	return e != nil && e.isDamageImmune && at.Before(e.expiresAt)
 }
 
 func (e *heroModifierRun) IsDebuffImmune() bool {
@@ -265,7 +258,7 @@ func (e *heroModifierRun) stopPresentation(
 	}
 	if e.isArborealMight {
 		scalePacket, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
-			ObjectID: e.objectID, Value: map[uint8]float32{113: 0},
+			ObjectID: e.objectID, Value: map[uint8]float32{uint8(game.AttributeBodyScale): e.bodyScale(0)},
 		})
 		if err != nil {
 			cleanupErrs = append(cleanupErrs, fmt.Errorf("modifierScale: %w", err))
@@ -372,7 +365,7 @@ func (e heroModifierExpiryStep) produce() ([][]byte, error) {
 		attributePacket, marshalErr := raknet.MarshalApplication(
 			raknet.AttributeDataUpdateMessage{
 				ObjectID: e.run.objectID,
-				Value:    map[uint8]float32{113: 0},
+				Value:    map[uint8]float32{uint8(game.AttributeBodyScale): e.run.bodyScale(0)},
 			},
 		)
 		if marshalErr != nil {
@@ -390,6 +383,7 @@ type heroModifierScheduleFailure struct {
 	generation          uint64
 	run                 *heroModifierRun
 	previousRun         *heroModifierRun
+	immunityRun         *heroModifierRun
 	previousManaPoint   float32
 	cooldownReservation zoneability.CooldownReservation
 	releaseReservation  zoneaction.ReleaseReservation
@@ -401,6 +395,22 @@ func (e heroModifierScheduleFailure) handle(scheduleErr error) {
 	var expiredRun *heroModifierRun
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
+	if isFound && peerSession.generation == e.generation && peerSession.isHeroModifierCurrent(e.immunityRun) {
+		peerSession.forgetHeroModifier(e.immunityRun)
+		e.runtime.registry.sessions[e.sessionKey] = peerSession
+		immunityPackets, immunityErr := e.immunityRun.stopPresentation(e.runtime.effectPool)
+		if peerSession.binding.Mode == game.ModeArena {
+			e.runtime.registry.queueFieldMedicRealmPacketsLocked(nil, peerSession.binding.GameID, immunityPackets)
+		} else {
+			e.runtime.registry.queueChannelRemovalsLocked(peerSession.zone, immunityPackets)
+		}
+		releaseErr := e.runtime.modifierPool.Release(e.immunityRun.instanceID)
+		cleanupErr := errors.Join(immunityErr, releaseErr)
+		if cleanupErr != nil && e.runtime.logger != nil {
+			e.runtime.logger.Printf("Shadow Cloak immunity rollback cleanup failed: %v", cleanupErr)
+		}
+		peerSession = e.runtime.registry.sessions[e.sessionKey]
+	}
 	isCurrent := isFound && peerSession.generation == e.generation &&
 		peerSession.isHeroModifierCurrent(e.run)
 	if isCurrent {
@@ -452,6 +462,8 @@ func (e heroModifierScheduleFailure) handle(scheduleErr error) {
 			}
 		}
 	}
+	isPreviousShadowStealth := previousRun != nil && previousRun.isShadowStealth
+	isShadowStealth := e.run.isShadowStealth
 	e.runtime.registry.mutex.Unlock()
 	if expiredRun != nil {
 		expiredRun.Cancel()
@@ -459,12 +471,11 @@ func (e heroModifierScheduleFailure) handle(scheduleErr error) {
 	if !isCurrent {
 		return
 	}
-	isPreviousShadowStealth := previousRun != nil && previousRun.isShadowStealth
-	if e.run.isShadowStealth || isPreviousShadowStealth {
+	if isShadowStealth || isPreviousShadowStealth {
 		acquired := []zonenpc.Snapshot(nil)
 		stealthPacket := []byte(nil)
 		var err error
-		if e.run.isShadowStealth {
+		if isShadowStealth {
 			acquired, stealthPacket, err = peerSession.setShadowRavagerStealth(
 				e.run.objectID, false,
 			)
@@ -581,7 +592,7 @@ func (r campaignAbilityCommandRuntime) handleHeroSelfModifier(
 	if definition.Name == "ArborealMight" {
 		// Build-103 modifier312 owns a native duration and IsBuff descriptor.
 		// Its Tick waits forever; native expiry owns the effect's lifetime.
-		definition.Duration, err = projectRecipientModifierDuration(definition.Duration, 1<<4, creature)
+		definition.Duration, err = projectRecipientModifierDuration(definition.Duration, 1<<4, creature, 0)
 		if err != nil {
 			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("arborealDuration: %w", err)
@@ -604,6 +615,7 @@ func (r campaignAbilityCommandRuntime) handleHeroSelfModifier(
 	}
 
 	previousRun := peerSession.heroModifier(definition.RootModifierID)
+	isPreviousShadowStealth := previousRun != nil && previousRun.isShadowStealth
 	stackCount := uint32(1)
 	instanceID := uint32(0)
 	isInstanceAllocated := false
@@ -638,26 +650,27 @@ func (r campaignAbilityCommandRuntime) handleHeroSelfModifier(
 		damageBuff = float32(stackCount) *
 			arborealMightDamagePerStack(abilityRank)
 	}
-	if definition.Name == "ShadowRavagerSupport" {
+	isShadowCloak := definition.Name == "ShadowRavagerSupport"
+	if isShadowCloak {
 		autoCrit = 1
 	}
 	run := &heroModifierRun{
 		abilityID: ability.ID, modifierID: definition.RootModifierID, creatureIndex: creatureIndex,
 		instanceID: instanceID, objectID: req.command.Common.ObjectID,
 		stackCount: stackCount, damageBuff: damageBuff, autoCrit: autoCrit,
-		isDamageImmune: definition.Name == "TechRandom2" ||
-			definition.Name == "ShadowRavagerSupport",
-		isDebuffImmune:  definition.Name == "TechRandom2",
+		bodyScaleBase:   creature.PartAttribute[game.AttributeBodyScale],
 		isSoulLink:      definition.Name == "CastSoulLink",
 		isQuantumState:  definition.Name == "QuantumState",
 		isArborealMight: definition.Name == "ArborealMight",
-		isAbilityBreak:  definition.Name == "ShadowRavagerSupport",
-		isShadowStealth: definition.Name == "ShadowRavagerSupport",
+		isShadowStealth: isShadowCloak,
 		expiresAt:       req.startTime.Add(definition.Duration),
 		duration:        definition.Duration,
 	}
-	if isArborealAtMaximum {
-		run.expiresAt = previousRun.expiresAt
+	if isShadowCloak {
+		run.shadowCloak = &shadowCloakRuntime{
+			npc: r.npc, modifierPool: r.modifierPool,
+			packet: gameplaySchedulePacket(req.packet), sessionKey: sessionKey,
+		}
 	}
 	if run.isQuantumState {
 		run.quantum = quantumStateRuntime{
@@ -758,7 +771,7 @@ func (r campaignAbilityCommandRuntime) handleHeroSelfModifier(
 	if run.isArborealMight && !isArborealAtMaximum {
 		messages = append(messages, raknet.AttributeDataUpdateMessage{
 			ObjectID: run.objectID,
-			Value:    map[uint8]float32{113: float32(stackCount) * 0.06},
+			Value:    map[uint8]float32{uint8(game.AttributeBodyScale): run.bodyScale(float32(stackCount) * 0.06)},
 		})
 	}
 	modifierStart := req.packet.SourceTime
@@ -774,7 +787,7 @@ func (r campaignAbilityCommandRuntime) handleHeroSelfModifier(
 			StackCount:           stackCount, StartMilliseconds: modifierStart,
 			NPCAffixAssetID: 0,
 		})
-	} else if !isArborealAtMaximum {
+	} else {
 		messages = append(messages, raknet.ModifierUpdatedMessage{
 			TargetID: run.objectID, InstanceID: instanceID,
 			StartMilliseconds: int64(req.packet.SourceTime),
@@ -793,6 +806,35 @@ func (r campaignAbilityCommandRuntime) handleHeroSelfModifier(
 			return nil, fmt.Errorf("heroModifierMarshal[%d]: %w", index, marshalErr)
 		}
 		startPackets = append(startPackets, packet)
+	}
+	var immunityRun, previousImmunityRun *heroModifierRun
+	isImmunityCommitted := false
+	if isShadowCloak {
+		var immunityPacket []byte
+		immunityRun, immunityPacket, err = r.prepareShadowCloakImmunity(run, req.startTime, req.packet.SourceTime)
+		if err != nil {
+			run.releaseEffect(r.effectPool)
+			if isInstanceAllocated {
+				_ = r.modifierPool.Release(instanceID)
+			}
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("shadowCloakImmunity: %w", err)
+		}
+		defer releaseUncommittedShadowCloakImmunity(r.modifierPool, immunityRun, &isImmunityCommitted)
+		previousImmunityRun = peerSession.heroModifier(immunityRun.modifierID)
+		if previousImmunityRun != nil {
+			removePacket, removeErr := effectraknet.ModifierDelete(previousImmunityRun.objectID, previousImmunityRun.instanceID)
+			if removeErr != nil {
+				run.releaseEffect(r.effectPool)
+				if isInstanceAllocated {
+					_ = r.modifierPool.Release(instanceID)
+				}
+				r.registry.mutex.Unlock()
+				return nil, fmt.Errorf("shadowCloakImmunityReplace: %w", removeErr)
+			}
+			startPackets = append(startPackets, removePacket)
+		}
+		startPackets = append(startPackets, immunityPacket)
 	}
 
 	cooldownReservation, isCooldownReserved :=
@@ -842,6 +884,16 @@ func (r campaignAbilityCommandRuntime) handleHeroSelfModifier(
 	profile.DamageBuff += damageBuff
 	peerSession.binding.Creatures[creatureIndex].AutoCrit += autoCrit
 	peerSession.putHeroModifier(run)
+	if immunityRun != nil {
+		peerSession.putHeroModifier(immunityRun)
+		isImmunityCommitted = true
+		if previousImmunityRun != nil {
+			releaseErr := r.modifierPool.Release(previousImmunityRun.instanceID)
+			if releaseErr != nil {
+				r.logger.Printf("Shadow Cloak previous immunity release failed: %v", releaseErr)
+			}
+		}
+	}
 	generation := peerSession.generation
 	r.registry.sessions[sessionKey] = peerSession
 	r.registry.mutex.Unlock()
@@ -855,9 +907,6 @@ func (r campaignAbilityCommandRuntime) handleHeroSelfModifier(
 		generation: generation, run: run,
 	}
 	expiryDelay := definition.Duration
-	if isArborealAtMaximum {
-		expiryDelay = max(time.Millisecond, run.expiresAt.Sub(req.startTime))
-	}
 	if run.isQuantumState {
 		expiryDelay += definition.HitDelay
 	}
@@ -865,11 +914,18 @@ func (r campaignAbilityCommandRuntime) handleHeroSelfModifier(
 		{Delay: definition.ReleaseDelay, Produce: releaseStep.produce},
 		{Delay: expiryDelay, Produce: expiryStep.produce},
 	}
+	if immunityRun != nil {
+		immunityExpiry := heroModifierExpiryStep{
+			runtime: r, packet: req.packet, sessionKey: sessionKey,
+			generation: generation, run: immunityRun,
+		}
+		producers = append(producers, raknet.ScheduledPacketProducer{Delay: immunityRun.duration, Produce: immunityExpiry.produce})
+	}
 	producers = r.registry.producerGuard.scheduledProducers(sessionKey, producers)
 	rollback := heroModifierScheduleFailure{
 		runtime: r, packet: req.packet,
 		sessionKey: sessionKey, generation: generation,
-		run: run, previousRun: previousRun,
+		run: run, previousRun: previousRun, immunityRun: immunityRun,
 		previousManaPoint:   previousManaPoint,
 		cooldownReservation: cooldownReservation,
 		releaseReservation:  releaseReservation,
@@ -886,7 +942,7 @@ func (r campaignAbilityCommandRuntime) handleHeroSelfModifier(
 		return nil, fmt.Errorf("heroModifierSchedule: %w", err)
 	}
 	run.cancel = cancel
-	if run.isShadowStealth {
+	if isShadowCloak {
 		acquired, stealthPacket, stealthErr := peerSession.setShadowRavagerStealth(
 			run.objectID, true,
 		)
@@ -905,7 +961,7 @@ func (r campaignAbilityCommandRuntime) handleHeroSelfModifier(
 			return nil, fmt.Errorf("heroModifierStealthTarget: %w", targetErr)
 		}
 		startPackets = append(startPackets, targetPackets...)
-	} else if previousRun != nil && previousRun.isShadowStealth {
+	} else if isPreviousShadowStealth {
 		acquired, stealthPacket, stealthErr := peerSession.setShadowRavagerStealth(
 			previousRun.objectID, false,
 		)

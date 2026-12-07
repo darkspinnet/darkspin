@@ -78,6 +78,7 @@ func WithRetainedIntroduction(profile ActionProfile, timing IntroductionTiming) 
 	profile.IsFirstAggroDurationKnown = intro.IsFirstAggroDurationKnown
 	profile.IsFirstAggroFacingSuppressed = intro.IsFirstAggroFacingSuppressed
 	profile.PreAggroAnimationName = intro.PreAggroAnimationName
+	profile.FirstAggroIdleState = intro.FirstAggroIdleState
 	return profile
 }
 

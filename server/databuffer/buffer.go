@@ -129,19 +129,19 @@ func (b *Buffer) EncodeTDFInteger(value uint64) {
 	b.WriteBytes([]byte{byte(value)})
 }
 
-// DecodeTDFInteger reads Blaze's variable-length unsigned integer encoding.
+// DecodeTDFInteger reads Blaze's sign-magnitude encoding. Signed callers can
+// interpret the returned bits as int64 while unsigned IDs retain their range.
 func (b *Buffer) DecodeTDFInteger() (uint64, error) {
 	first, err := b.ReadBytes(1)
 	if err != nil {
 		return 0, fmt.Errorf("tdfFirst: %w", err)
 	}
-	value := uint64(first[0])
-	if value < 0x80 {
-		return value, nil
-	}
-
-	value &= 0x3f
-	for index := uint(1); index < 10; index++ {
+	value := uint64(first[0] & 0x3f)
+	isContinued := first[0]&0x80 != 0
+	for index := uint(1); isContinued; index++ {
+		if index >= 10 {
+			return 0, errors.New("decode TDF integer: too many bytes")
+		}
 		next, readErr := b.ReadBytes(1)
 		if readErr != nil {
 			return 0, fmt.Errorf("tdfByte[%d]: %w", index+1, readErr)
@@ -152,11 +152,15 @@ func (b *Buffer) DecodeTDFInteger() (uint64, error) {
 			return 0, errors.New("decode TDF integer: overflow")
 		}
 		value |= chunk << shift
-		if next[0] < 0x80 {
-			return value, nil
-		}
+		isContinued = next[0]&0x80 != 0
 	}
-	return 0, errors.New("decode TDF integer: too many bytes")
+	if first[0]&0x40 != 0 {
+		if value > 1<<63 {
+			return 0, errors.New("decode TDF integer: negative overflow")
+		}
+		return 0 - value, nil
+	}
+	return value, nil
 }
 
 func (b *Buffer) PeekUint16LE() (uint16, error)   { return b.peekUint16(binary.LittleEndian) }

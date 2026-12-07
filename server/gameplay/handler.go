@@ -35,7 +35,6 @@ import (
 	zonedeath "github.com/darkspinnet/darkspin/server/zone/death"
 	zonedifficulty "github.com/darkspinnet/darkspin/server/zone/difficulty"
 	zoneeffect "github.com/darkspinnet/darkspin/server/zone/effect"
-	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
 	zoneencounter "github.com/darkspinnet/darkspin/server/zone/encounter"
 	zonehero "github.com/darkspinnet/darkspin/server/zone/hero"
 	zoneinteract "github.com/darkspinnet/darkspin/server/zone/interact"
@@ -76,7 +75,6 @@ func newModifierPool() *modifierPool {
 	return zoneeffect.NewModifierPool()
 }
 
-const campaignInteractableCompatibilityRange = float32(12)
 const campaignPrepareFallbackDelay = zoneresult.VoteDuration
 
 var initialChainSpawnPosition = raknet.Vector3{X: -123.8707, Y: -151.64705, Z: 10.037109}
@@ -268,7 +266,7 @@ func (r gameplayActionRuntime) handleCommand(
 	}
 	r.registry.recordDiagnosticDecision(decision)
 	if isSessionFound && !isAutonomous && (command.Common.Type == raknet.ActionMovement ||
-		command.Common.Type == raknet.ActionStopMovement) {
+		command.Common.Type == raknet.ActionStopMovement) && peerSession.activeFistTaunt(startedAt) == nil {
 		r.registry.cancelPlayerAI(packet.Address.String(), peerSession.transportGeneration)
 	}
 	if isSessionFound && peerSession.isOperativeCaged(startedAt) {
@@ -359,7 +357,18 @@ func (r gameplayActionRuntime) handleCommand(
 		if peerSession.isOperativeCaged(r.now()) {
 			return nil, nil
 		}
-		if isAutonomous && !peerSession.playerAI.isEnabled {
+		requestedTaunt, isFistTaunt := ctx.Value(fistTauntCommandKey{}).(*campaignNPCModifierRun)
+		activeTaunt := peerSession.activeFistTaunt(r.now())
+		if isFistTaunt && requestedTaunt != activeTaunt {
+			return nil, nil
+		}
+		if activeTaunt != nil && !isFistTaunt && command.Common.ObjectID == peerSession.deployedObjectID {
+			switch command.Common.Type {
+			case raknet.ActionMovement, raknet.ActionStopMovement, raknet.ActionUseCharacterAbility, raknet.ActionUseSquadAbility:
+				return r.reject(packet, command, r.now().Sub(startedAt), errors.New("hero taunted"))
+			}
+		}
+		if isAutonomous && !peerSession.playerAI.isEnabled && !isFistTaunt {
 			return nil, nil
 		}
 		if !isAutonomous && (command.Common.Type == raknet.ActionMovement ||
@@ -388,6 +397,12 @@ func (r gameplayActionRuntime) handleCommand(
 		}()
 	}
 	disposition := &gameplayActionDisposition{}
+	ability := r.globalCooldownAbility(peerSession, command)
+	policy := ability.Definition.GlobalCooldown
+	activationTime := r.now()
+	if isSessionFound && policy.IsKnown && !policy.IsExempt && !policy.IsBasic && r.isGlobalCooldownActive(packet.Address.String(), peerSession, activationTime) {
+		return r.reject(packet, command, activationTime.Sub(startedAt), errors.New("global cooldown active"))
+	}
 	var cloudListeners []*heroAuraAreaRun
 	if isSessionFound && command.Common.Type == raknet.ActionUseCharacterAbility && command.Ability != nil {
 		cloudListeners = r.registry.sleepingCloudListeners(packet.Address.String(), peerSession.generation)
@@ -450,6 +465,11 @@ func (r gameplayActionRuntime) handleCommand(
 		return protected, err
 	}
 	scheduleSet.seal()
+	if command.Ability != nil && !disposition.isBasicRetained {
+		r.publishGlobalCooldown(packet, peerSession, ability.ID, policy, command.Common.Unknown[0], activationTime, protected)
+		procPackets := r.publishEquipmentAbilityProcs(packet, peerSession, ability, command.Common.Unknown[0], protected)
+		protected = append(protected, procPackets...)
+	}
 	if len(cloudListeners) != 0 && command.Common.Type == raknet.ActionUseCharacterAbility && !disposition.isBasicRetained {
 		abilityID, isAccepted := acceptedAbilityID(protected)
 		if isAccepted && abilityID != 0 {
@@ -1015,7 +1035,7 @@ func (r gameplayCrystalRuntime) handle(packet raknet.Packet) ([][]byte, error) {
 			X: command.WorldPosition.X, Y: command.WorldPosition.Y, Z: command.WorldPosition.Z,
 		}
 	} else {
-		destination.X++
+		destination = peerSession.crystalDropDestination(source)
 	}
 	lob, err := sim.BuildDropLob(time.Duration(packet.SourceTime)*time.Millisecond, source, destination)
 	if err != nil {
@@ -1124,9 +1144,13 @@ func (r gameplayCrystalRuntime) acceptedResult(
 func (r gameplayCrystalRuntime) result(
 	command raknet.CrystalDragCommand, isAccepted bool,
 ) ([][]byte, error) {
+	destinationSlot := command.DestinationSlot
+	if command.Operation == raknet.CrystalDragIntoWorld {
+		destinationSlot = -1
+	}
 	packet, err := raknet.MarshalApplication(raknet.CrystalMoveResultMessage{
 		IsAccepted: isAccepted, SourceSlot: command.SourceSlot,
-		DestinationSlot: command.DestinationSlot,
+		DestinationSlot: destinationSlot,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("crystalMoveMarshal: %w", err)
@@ -1364,6 +1388,8 @@ func newGameplayHandlerWithDependencies(
 	zoneRegistry := zone.NewRegistry()
 	modifierInstancePool := newModifierPool()
 	attachedEffectPool := newAttachedEffectPool()
+	sessionRegistry.deployModifierPool = modifierInstancePool
+	sessionRegistry.deployEffectPool = attachedEffectPool
 	sessionRegistry.configureScenarioHeroPools(modifierInstancePool, attachedEffectPool)
 	lootProgression, isLootProgression := progression.(campaignLootProgression)
 	if !isLootProgression {
@@ -1414,6 +1440,7 @@ func newGameplayHandlerWithDependencies(
 		registry: sessionRegistry, progression: lootProgression,
 		crystalPickup: program.CrystalPickup, logger: logger,
 		gameplayJoin: gameplayJoin, now: dependency.now,
+		timer:                 dependency.zoneTimer,
 		interactWithObelisk:   program.InteractWithObelisk,
 		interactHealthObelisk: program.InteractHealthObelisk,
 		crystalDefinitions:    program.CrystalDefinitions,
@@ -1483,7 +1510,7 @@ func newGameplayHandlerWithDependencies(
 		publishEvent: dependency.publishCampaignEvent,
 	}
 	resultRuntime := campaignResultRuntime{
-		registry: sessionRegistry, stats: statsRecorder, chain: chainProgression,
+		registry: sessionRegistry, chain: chainProgression,
 		cashOutProgression: cashOutProgression, gameplayJoin: gameplayJoin,
 		ratingConversions: program.Critical.RatingConversions,
 		modifierPool:      modifierInstancePool, effectPool: attachedEffectPool,
@@ -1898,10 +1925,12 @@ func marshalCampaignPlayer(
 	for index := 1; index < len(creatures); index++ {
 		if creatures[index].Noun == 0 {
 			creatures[index] = creatures[0]
+			clear(creatures[index].AbilityRanks[:])
 		}
 	}
 	message := raknet.LabsPlayerStatusMessage{
 		OnlineID: binding.UserID, AvatarLevel: binding.AvatarLevel, AvatarXP: binding.AvatarXP,
+		DeckScore:        binding.DeckScore,
 		ChainProgression: binding.ChainProgression, DNA: binding.DNA,
 		Slot: uint8(binding.Slot), Team: uint8(binding.Team),
 		Status: status.Status, Progress: status.Progress,
@@ -1941,6 +1970,7 @@ func marshalZoneHeroRoster(
 		Team:                roster.Team,
 		AvatarLevel:         roster.Roster.AvatarLevel,
 		AvatarXP:            roster.Roster.AvatarXP,
+		DeckScore:           roster.Roster.DeckScore,
 		ChainProgression:    roster.Roster.ChainProgression,
 		IsOverdriveUnlocked: roster.Roster.IsOverdriveUnlocked,
 		DNA:                 roster.Roster.DNA, Creatures: roster.Roster.Creatures,
@@ -2094,6 +2124,9 @@ func campaignCharacterResources(
 			Health: hitPoint, MaxHealth: maximumHitPoint, Mana: manaPoint, MaxMana: maximumManaPoint,
 			GearScore: creature.GearScore, FlattenedGearScore: creature.FlattenedGearScore,
 			PartAttribute: creature.PartAttribute,
+		}
+		for slot := range resources[index].AbilityRanks {
+			resources[index].AbilityRanks[slot] = uint32(game.GameplayAbilityRank(creatures[:], uint32(index), uint32(slot)))
 		}
 	}
 	return resources
@@ -2707,6 +2740,15 @@ func (r gameplayPendingRuntime) pollWorld(
 	// Operator commands must not wait behind continuously queued world
 	// publications or a failing NPC recovery loop. Rejoin and baseline delivery
 	// above still establish the objects needed by their responses first.
+	if isFound {
+		prompts, err := r.result.kickPrompt(packet, peerSession)
+		if err != nil {
+			return nil, fmt.Errorf("votePoll: %w", err)
+		}
+		if len(prompts) > 0 {
+			return prompts, nil
+		}
+	}
 	commandPackets, isCommandHandled, commandErr := r.consumePlayerEventCommand(ctx, packet)
 	if commandErr != nil {
 		return nil, fmt.Errorf("eventPoll: %w", commandErr)
@@ -2873,6 +2915,16 @@ func (r gameplayPendingRuntime) pollWorld(
 				return nil, fmt.Errorf("passiveFieldPoll: %w", passiveFieldErr)
 			}
 		}
+		passiveAuraErr := r.pollPassiveAuraRecipientsLocked(&peerSession, packet.SourceTime)
+		if passiveAuraErr != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("passiveAuraRecipients: %w", passiveAuraErr)
+		}
+		passiveAttachmentErr := r.syncHeroPassiveAttachmentsLocked(packet.Address.String(), &peerSession, r.now())
+		if passiveAttachmentErr != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("heroPassiveAttachment: %w", passiveAttachmentErr)
+		}
 		r.registry.sessions[packet.Address.String()] = peerSession
 	}
 	rootHazardPackets = append(rootHazardPackets, graviticPackets...)
@@ -2915,6 +2967,9 @@ func (r gameplayPendingRuntime) pollWorld(
 	}
 	if isFound && peerSession.zone != nil {
 		r.registry.sessions[packet.Address.String()] = peerSession
+		if peerSession.dungeonSetup.IsCommitted() && !peerSession.isRejoinPending && !peerSession.isZoneTerminal() {
+			r.pollDrainerWarningsLocked(peerSession.zone)
+		}
 		traversalErr := r.registry.queueNavigationTeleportsLocked(peerSession.zone)
 		if traversalErr != nil {
 			r.registry.mutex.Unlock()
@@ -3065,7 +3120,7 @@ func (r gameplayPendingRuntime) pollWorld(
 		return nil, fmt.Errorf("projectionPoll: %w", err)
 	}
 	if len(projected) != 0 {
-		return projected, nil
+		return r.appendRemoteHeroPositions(packet, projected), nil
 	}
 	combatIdlePackets, err := r.pollCombatIdleBehaviors(packet)
 	if err != nil {
@@ -3145,7 +3200,15 @@ func (r gameplayPendingRuntime) pollWorld(
 	if err != nil {
 		return nil, fmt.Errorf("arenaSagePoll: %w", err)
 	}
-	return append(responses, sagePackets...), nil
+	err = r.pollArenaFireVents(packet)
+	if err != nil {
+		return nil, fmt.Errorf("arenaVentPoll: %w", err)
+	}
+	err = r.pollArenaCryosGeysers(packet)
+	if err != nil {
+		return nil, fmt.Errorf("arenaGeyserPoll: %w", err)
+	}
+	return r.appendRemoteHeroPositions(packet, append(responses, sagePackets...)), nil
 }
 
 func (r gameplayPendingRuntime) persistOverdriveUnlock(
@@ -3537,6 +3600,7 @@ func (r gameplayPendingRuntime) completeDeveloperTutorialVictory(
 	currentSession, isFound := r.registry.sessions[packet.Address.String()]
 	isCurrent := isFound && currentSession.generation == queuedSession.generation &&
 		currentSession.binding.Mode == game.ModeTutorial &&
+		queuedSession.tutorialHorde != nil &&
 		!currentSession.isZoneTerminal()
 	r.registry.mutex.RUnlock()
 	if !isCurrent {
@@ -3548,7 +3612,7 @@ func (r gameplayPendingRuntime) completeDeveloperTutorialVictory(
 		}
 		return nil, false, errors.New("tutorial victory session replaced")
 	}
-	alertPacket, alertErr := marshalTutorialHordeAlert(
+	alertPacket, alertErr := queuedSession.tutorialHorde.marshalAlert(
 		tutorialHordeDefeatedClientEventID, queuedSession.deployedObjectID,
 	)
 	if alertErr != nil {
@@ -3800,7 +3864,7 @@ func campaignObjectiveMessages(
 	), nil
 }
 
-func marshalCampaignObjectivesComplete(state *sim.ObjectiveState) ([]byte, error) {
+func marshalCampaignObjectivesComplete(state *sim.ObjectiveState, medalCounts [4]zoneresult.MedalCount) ([]byte, error) {
 	publication, err := zoneobjective.CompletionPublication(state)
 	if err != nil {
 		return nil, fmt.Errorf("campaignObjectiveCompletionPublication: %w", err)
@@ -3810,6 +3874,11 @@ func marshalCampaignObjectivesComplete(state *sim.ObjectiveState) ([]byte, error
 	}
 	for _, objectiveRecord := range publication {
 		message.Record = append(message.Record, campaignObjectiveRecord(objectiveRecord))
+	}
+	for slot, medals := range medalCounts {
+		message.ResultField[slot] = [4]uint8{
+			0, uint8(min(medals.Gold, 255)), uint8(min(medals.Silver, 255)), uint8(min(medals.Bronze, 255)),
+		}
 	}
 	packet, err := raknet.MarshalApplication(message)
 	if err != nil {
@@ -4030,6 +4099,12 @@ func (r gameplayProjectionRuntime) commitProjectionDelivery(
 
 func marshalCampaignProjection(event zoneprojection.Event) ([][]byte, error) {
 	switch event.Kind {
+	case zoneprojection.EventPlacedDoor:
+		packets, err := marshalPlacedDoor(event.PlacedDoor.State, event.PlacedDoor.Timestamp)
+		if err != nil {
+			return nil, fmt.Errorf("placedDoorMarshal: %w", err)
+		}
+		return packets, nil
 	case zoneprojection.EventObjective:
 		packets, err := objectiveraknet.UpdatePackets([]zoneobjective.Update{event.Objective})
 		if err != nil {
@@ -4072,14 +4147,7 @@ func marshalCampaignProjection(event zoneprojection.Event) ([][]byte, error) {
 			// is no health damage number to display. Retain the health state.
 			return [][]byte{healthPacket}, nil
 		}
-		textPacket, err := effectraknet.CombatText(effectraknet.CombatTextRequest{
-			ObjectID: damage.TargetObjectID, Position: damage.Position,
-			Amount: damage.Damage, IsCritical: damage.IsCritical,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("damageCombatText[%d/%g]: %w", damage.TargetObjectID, damage.Damage, err)
-		}
-		return [][]byte{eventPacket, healthPacket, textPacket}, nil
+		return [][]byte{eventPacket, healthPacket}, nil
 	case zoneprojection.EventNPCDeath:
 		return marshalCampaignDeathProjection(event.Death)
 	case zoneprojection.EventNPCSpawn:
@@ -4146,11 +4214,17 @@ func marshalCampaignProjection(event zoneprojection.Event) ([][]byte, error) {
 		action := event.Action
 		switch action.Kind {
 		case zonenpc.ActionEventBossActive:
-			activePacket, err := bossraknet.Active(action.Plan.ObjectID, true)
+			activePacket, err := bossraknet.ActiveWithDisplayedBoss(action.DisplayedBossObjectID, true)
 			if err != nil {
 				return nil, fmt.Errorf("bossIntroActive: %w", err)
 			}
 			return [][]byte{activePacket}, nil
+		case zonenpc.ActionEventAnimationState:
+			packet, err := npcraknet.AnimationStateID(action.Plan.ObjectID, action.AnimationState, action.Timestamp)
+			if err != nil {
+				return nil, fmt.Errorf("npcActionAnimation: %w", err)
+			}
+			return [][]byte{packet}, nil
 		case zonenpc.ActionEventAggro:
 			packet, err := npcraknet.FirstAggro(
 				action.Plan, action.Timestamp,
@@ -4319,6 +4393,13 @@ func marshalCampaignProjection(event zoneprojection.Event) ([][]byte, error) {
 		return [][]byte{healthPacket, attributePacket}, nil
 	case zoneprojection.EventNPCForcedMovement:
 		movement := event.ForcedMovement
+		if movement.IsLanding {
+			packet, err := npcraknet.ResetAnimation(movement.Plan.TargetObjectID, movement.Timestamp)
+			if err != nil {
+				return nil, fmt.Errorf("npcForcedLanding: %w", err)
+			}
+			return [][]byte{packet}, nil
+		}
 		packet, err := npcraknet.ForcedMovement(
 			movement.Plan, movement.Destination, movement.Timestamp,
 		)
@@ -4360,16 +4441,30 @@ func marshalCampaignProjection(event zoneprojection.Event) ([][]byte, error) {
 		}
 		return append(packets, packet), nil
 	case zoneprojection.EventHeroLeave:
+		leave := event.HeroLeave
+		packets := make([][]byte, 0, 3)
+		if leave.IsHumanDeparture {
+			// Build 103 resolves the departing player's name through their slot.
+			// Publish the chat event while that player still exists in the roster.
+			playerSlot := uint32(leave.PlayerSlot)
+			announcement, err := raknet.MarshalApplication(raknet.ClientEventMessage{
+				ClientEventID: 0x459e0873, TextValue: &playerSlot,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("heroLeaveAnnouncement: %w", err)
+			}
+			packets = append(packets, announcement)
+		}
 		packet, err := raknet.MarshalApplication(
-			raknet.ObjectDeleteMessage{ObjectID: event.HeroLeave.ObjectIDs},
+			raknet.ObjectDeleteMessage{ObjectID: leave.ObjectIDs},
 		)
 		if err != nil {
 			return nil, fmt.Errorf("heroLeave: %w", err)
 		}
-		packets := [][]byte{packet}
-		if event.HeroLeave.IsMemberRemoved {
+		packets = append(packets, packet)
+		if leave.IsMemberRemoved {
 			departedPacket, departureErr := raknet.MarshalApplication(raknet.PlayerSlotMessage{
-				ID: raknet.PlayerDeparted, Slot: uint8(event.HeroLeave.PlayerSlot),
+				ID: raknet.PlayerDeparted, Slot: uint8(leave.PlayerSlot),
 			})
 			if departureErr != nil {
 				return nil, fmt.Errorf("heroDepart: %w", departureErr)
@@ -4400,14 +4495,7 @@ func marshalCampaignDeathProjection(
 		if err != nil {
 			return nil, fmt.Errorf("deathDamageMarshal: %w", err)
 		}
-		textPacket, err := effectraknet.CombatText(effectraknet.CombatTextRequest{
-			ObjectID: death.TargetObjectID, Position: death.Position,
-			Amount: death.Damage, IsCritical: death.IsCritical,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("deathCombatText: %w", err)
-		}
-		return [][]byte{eventPacket, textPacket}, nil
+		return [][]byte{eventPacket}, nil
 	case zonenpc.DeathHitPoint:
 		message = raknet.CombatantDataDeltaMessage{
 			ObjectID: death.TargetObjectID, HitPoints: death.HitPoint,
@@ -4467,7 +4555,11 @@ func marshalCampaignDeathProjection(
 			},
 			Facing: raknet.Vector3{X: death.Facing.X, Y: death.Facing.Y, Z: death.Facing.Z},
 		}
-		if death.IsFacingOmitted {
+		if death.IsSimpleSwarmEffect {
+			asset := util.HashID(death.EffectName)
+			position := raknet.Vector3{X: death.Position.X, Y: death.Position.Y, Z: death.Position.Z}
+			message = raknet.ServerEventContractMessage{SimpleSwarmEffectID: &asset, Position: &position}
+		} else if death.IsFacingOmitted {
 			message = raknet.DropPresentationMessage{
 				Asset:    util.HashID(death.EffectName),
 				Position: raknet.Vector3{X: death.Position.X, Y: death.Position.Y, Z: death.Position.Z},
@@ -4498,7 +4590,7 @@ func campaignCharacterBeam(creature game.GameplayCreature, isBeamIn bool) string
 	case "chrono":
 		return "character_beam_" + direction + "_spacetime"
 	default:
-		return "character_beam_" + direction + "_plasma_electric"
+		return "character_beam_" + direction + "_plasma_flame"
 	}
 }
 
@@ -4564,6 +4656,13 @@ func stopGameplayPeerRuntime(
 	if peerSession == nil {
 		return
 	}
+	if peerSession.missionBeamOutModifier != nil {
+		_, err := peerSession.missionBeamOutModifier.release(modifierInstancePool)
+		if err != nil {
+			log.Printf("RakNet Beam Out modifier cleanup failed user=%d: %v", peerSession.binding.UserID, err)
+		}
+		peerSession.missionBeamOutModifier = nil
+	}
 	if peerSession.binding.Mode == game.ModeArena && peerSession.arenaEffectPool != nil {
 		effectPool = peerSession.arenaEffectPool
 	}
@@ -4573,7 +4672,6 @@ func stopGameplayPeerRuntime(
 		log.Printf("Sinkhole wind cleanup user=%d: %v", peerSession.binding.UserID, sinkholeErr)
 	}
 	peerSession.queueCampaignPackets(sinkholePackets)
-	peerSession.sinkholeMovementBuff = 0
 	for objectID := range peerSession.campaignNPCSinkholeEffectSlots {
 		packet, err := peerSession.stopCampaignSinkholeEffect(objectID, effectPool)
 		if err != nil {
@@ -4829,9 +4927,11 @@ func resetGameplayPeerRuntime(
 	peerSession.zonePresentationRuntime = zonePresentationRuntime{}
 	peerSession.controlledHeroPresentation = controlledHeroPresentation{}
 	peerSession.graviticSlowObjectID = 0
+	peerSession.graviticSlow = graviticSlow{}
 	peerSession.graviticModifierID = 0
 	peerSession.isGraviticEffectAttached = false
 	peerSession.graviticProjectiles = nil
+	peerSession.nomadDragContacts = nil
 	peerSession.isGraviticSpeedPresented = false
 	peerSession.heroControls = nil
 	peerSession.enemySilenceExpiresAt = time.Time{}
@@ -4925,9 +5025,17 @@ func marshalZoneChainVote(
 }
 
 func marshalZonePlayerMove(objectID uint32, goal raknet.Vector3) ([][]byte, error) {
+	packets, err := marshalZonePlayerMoveWithPartialGoal(objectID, goal, goal)
+	if err != nil {
+		return nil, fmt.Errorf("playerMoveGoal: %w", err)
+	}
+	return packets, nil
+}
+
+func marshalZonePlayerMoveWithPartialGoal(objectID uint32, goal, partialGoal raknet.Vector3) ([][]byte, error) {
 	messages := []raknet.ApplicationMessage{
 		raknet.ObjectPlayerMoveMessage{ObjectID: objectID, GoalFlags: 0x01, GoalPosition: goal},
-		raknet.LocomotionUnreliableMessage{ObjectID: objectID, GoalPosition: goal},
+		raknet.LocomotionUnreliableMessage{ObjectID: objectID, GoalPosition: partialGoal},
 	}
 	packets := make([][]byte, 0, len(messages))
 	for index, message := range messages {
@@ -5388,6 +5496,11 @@ func (r gameplaySetupRuntime) publishCampaign(
 		return nil, false, fmt.Errorf("pingCampaignRemnants: %w", err)
 	}
 	response = append(response, remnantPackets...)
+	doorPackets, err := marshalPlacedDoorStates(peerSession.zone, packet.SourceTime)
+	if err != nil {
+		return nil, false, fmt.Errorf("pingPlacedDoors: %w", err)
+	}
+	response = append(response, doorPackets...)
 	objectiveMessages, err := campaignObjectiveMessages(
 		peerSession.zone.Objective().State(), uint8(peerSession.binding.Slot),
 	)
@@ -5406,6 +5519,13 @@ func (r gameplaySetupRuntime) publishCampaign(
 		return nil, false, fmt.Errorf("pingTutorialTeleporterState: %w", err)
 	}
 	response = append(response, tutorialTeleporterPackets...)
+	if peerSession.binding.Mode == game.ModeTutorial {
+		capsulePackets, capsuleErr := marshalGameplayRejoinPickups(peerSession, packet.SourceTime)
+		if capsuleErr != nil {
+			return nil, false, fmt.Errorf("pingTutorialCapsules: %w", capsuleErr)
+		}
+		response = append(response, capsulePackets...)
+	}
 	securitySnapshot := zonesecurity.Snapshot{}
 	if peerSession.zone.Security() != nil {
 		securitySnapshot = peerSession.zone.Security().Snapshot()
@@ -5431,6 +5551,11 @@ func (r gameplaySetupRuntime) publishCampaign(
 		return nil, false, fmt.Errorf("pingCampaignTeleporterState: %w", err)
 	}
 	response = append(response, campaignTeleporterPackets...)
+	barrierPackets, err := marshalCampaignHordeBarriers(peerSession.zone)
+	if err != nil {
+		return nil, false, fmt.Errorf("pingCampaignBarriers: %w", err)
+	}
+	response = append(response, barrierPackets...)
 	if isCheckpointBaseline {
 		restoredPackets, restoreErr := marshalRestoredZoneNPCs(peerSession.zone)
 		if restoreErr != nil {
@@ -5552,7 +5677,8 @@ func (r gameplaySetupRuntime) publishCampaign(
 	arrival := heroArrivalCommit{
 		registry: r.registry, sessionKey: packet.Address.String(),
 		generation: peerSession.generation, objectID: peerSession.deployedObjectID,
-		now: r.now,
+		timestamp: packet.SourceTime,
+		now:       r.now,
 	}
 	err = packet.AfterResponseCommit(arrival.commit)
 	if err != nil {
@@ -5856,8 +5982,14 @@ func (r gameplaySetupRuntime) publishArena(
 	if err != nil {
 		return nil, false, fmt.Errorf("arenaInitialShield: %w", err)
 	}
+	arenaLevel := r.program.ArenaLevels[peerSession.binding.Level]
+	markers := slices.Concat(arenaLevel.FireVents, arenaLevel.CryosGeyserMarkers(peerSession.binding.GameID))
+	hazardPlans, err := zoneobject.PlanScenery(markers)
+	if err != nil {
+		return nil, false, fmt.Errorf("arenaHazardPlans: %w", err)
+	}
 	packets, err := marshalCampaignDungeonSetup(
-		peerSession.binding, nil, nil, nil, peerSession.passiveModifierInstance,
+		peerSession.binding, nil, hazardPlans, nil, peerSession.passiveModifierInstance,
 		entryPosition, packet.SourceTime, 0,
 		peerSession.deployedCreatureIndex, true,
 	)
@@ -5910,7 +6042,7 @@ func (r gameplaySetupRuntime) publishArena(
 	r.registry.sessions[packet.Address.String()] = peerSession
 	r.registry.mutex.Unlock()
 	countdownErr := r.registry.scheduleArenaCountdown(
-		r.program, peerSession.binding.GameID, packet.SourceTime, arenaNav,
+		r.program, r.modifierPool, peerSession.binding.GameID, packet.SourceTime, arenaNav,
 	)
 	if countdownErr != nil && r.logger != nil {
 		r.logger.Printf(
@@ -6205,6 +6337,10 @@ func (p campaignPreparation) initialize(
 		return fmt.Errorf("statusChainDirector: %w", setupErr)
 	}
 	peerSession.recordScenarioFixtureSelection(director)
+	fixtureMarkers, takeoverObjectIDs, removalOnlyObjectIDs, fixtureErr := director.MapDestructibles()
+	if fixtureErr != nil {
+		return fmt.Errorf("statusMapFixtures: %w", fixtureErr)
+	}
 	var campaignNav *navigation.Mesh
 	if p.navigation != nil {
 		campaignNav, setupErr = p.navigation.LoadCampaignNavigation(
@@ -6219,6 +6355,11 @@ func (p campaignPreparation) initialize(
 		if obstacleErr != nil {
 			return fmt.Errorf("statusChainObstacles: %w", obstacleErr)
 		}
+		destructibleObstacles, obstacleErr := director.DestructibleObstacles(fixtureMarkers)
+		if obstacleErr != nil {
+			return fmt.Errorf("statusDestructibleObstacles: %w", obstacleErr)
+		}
+		sceneryObstacles = append(sceneryObstacles, destructibleObstacles...)
 		obstacles := make([]navigation.Obstacle, 0, len(sceneryObstacles))
 		for _, obstacle := range sceneryObstacles {
 			obstacles = append(obstacles, navigation.Obstacle{
@@ -6226,11 +6367,20 @@ func (p campaignPreparation) initialize(
 				Position: navigation.Vec3(obstacle.Position), Minimum: navigation.Vec3(obstacle.Minimum),
 				Maximum: navigation.Vec3(obstacle.Maximum), Yaw: obstacle.Yaw,
 				IsBoundaryProjectionEnabled: obstacle.IsBoundaryProjectionEnabled,
+				IsInitiallyDisabled:         obstacle.IsInitiallyDisabled,
+				IsStaticProjectileBlocker:   obstacle.IsStaticProjectileBlocker,
+				IsNavigationOnly:            obstacle.IsNavigationOnly,
 			})
 		}
 		campaignNav, setupErr = campaignNav.WithObstacles(obstacles)
 		if setupErr != nil {
 			return fmt.Errorf("statusChainBlockers: %w", setupErr)
+		}
+		if binding.Mode == game.ModeChain {
+			campaignNav, setupErr = configureCampaignTeleportLinks(campaignNav, director)
+			if setupErr != nil {
+				return fmt.Errorf("statusChainTeleporterLinks: %w", setupErr)
+			}
 		}
 		if p.logger != nil {
 			p.logger.Printf("RakNet static collision level=%q seed=%#x obstacle_count=%d scope=selected-layout", binding.Level, director.MapVariantSeed, len(obstacles))
@@ -6248,10 +6398,10 @@ func (p campaignPreparation) initialize(
 	}
 	if p.logger != nil {
 		for _, audit := range populationSession.SectionAudits() {
-			p.logger.Printf("RakNet population filter level=%q seed=%#x section=%s recipe=%q input_wander=%d input_spike=%d excluded_spike=%d recipe_omitted_wander=%d recipe_omitted_spike=%d retained_wander=%d retained_spike=%d pending_encounters=%d fixtures=separate",
+			p.logger.Printf("RakNet population filter level=%q seed=%#x section=%s recipe=%q input_wander=%d input_spike=%d excluded_wander=%d excluded_spike=%d recipe_omitted_wander=%d recipe_omitted_spike=%d retained_wander=%d retained_spike=%d pending_encounters=%d fixtures=separate",
 				binding.Level, director.MapVariantSeed, zonepopulation.SectionLabel(audit.Section),
 				audit.Recipe, audit.InputWandererLoci, audit.InputSpikeLoci,
-				audit.ExcludedSpikeLoci, audit.RecipeOmittedWandererLoci,
+				audit.ExcludedWandererLoci, audit.ExcludedSpikeLoci, audit.RecipeOmittedWandererLoci,
 				audit.RecipeOmittedSpikeLoci, audit.RetainedWandererLoci,
 				audit.RetainedSpikeLoci, audit.PendingEncounterLoci)
 		}
@@ -6302,14 +6452,18 @@ func (p campaignPreparation) initialize(
 	if sceneryErr != nil {
 		return fmt.Errorf("statusSceneryPlans: %w", sceneryErr)
 	}
-	tutorialCapsulePlans := make([]tutorialCapsulePlan, 0)
+	orbRegistry := zoneinteract.NewOrbRegistry()
+	pickupRegistry := zoneinteract.NewPickupRegistry()
 	if binding.Mode == game.ModeTutorial {
-		tutorialCapsulePlans, nextObjectID, planErr = planTutorialCapsules(
-			nextObjectID,
-		)
+		capsulePlans, nextCapsuleObjectID, planErr := planTutorialCapsules(director, nextObjectID)
 		if planErr != nil {
 			return fmt.Errorf("statusTutorialCapsulePlans: %w", planErr)
 		}
+		planErr = registerTutorialCapsules(orbRegistry, pickupRegistry, capsulePlans)
+		if planErr != nil {
+			return fmt.Errorf("statusTutorialCapsuleRegistration: %w", planErr)
+		}
+		nextObjectID = nextCapsuleObjectID
 	}
 	fixturePlans := make([]zonenpc.SpawnPlan, 0)
 	initialNPCPlans := make([]zonenpc.SpawnPlan, 0)
@@ -6341,10 +6495,6 @@ func (p campaignPreparation) initialize(
 		if markerErr != nil {
 			return fmt.Errorf("statusTutorialHordePlans: %w", markerErr)
 		}
-	}
-	fixtureMarkers, takeoverObjectIDs, removalOnlyObjectIDs, fixtureErr := director.MapDestructibles()
-	if fixtureErr != nil {
-		return fmt.Errorf("statusMapFixtures: %w", fixtureErr)
 	}
 	if len(fixtureMarkers) != 0 {
 		fixtureMarkers = zonedifficulty.ProjectFixtures(director, fixtureMarkers)
@@ -6387,9 +6537,13 @@ func (p campaignPreparation) initialize(
 			return fmt.Errorf("statusChainSecurityObjectIDs: %w", securityErr)
 		}
 	}
+	healthMultiplier := director.DifficultyHealthMultiplier
+	if healthMultiplier == 0 {
+		healthMultiplier = 1
+	}
 	objectiveSession, planErr := zoneobjective.NewDifficultySession(
 		ctx, p.program.ObjectiveInput, scriptObjects, uint8(binding.Slot),
-		binding.Difficulty, p.program.CrystalMinorStageCount, binding.Mode,
+		binding.Difficulty, p.program.CrystalMinorStageCount, float64(healthMultiplier), binding.Mode,
 	)
 	if planErr != nil {
 		return fmt.Errorf("statusChainObjective: %w", planErr)
@@ -6509,9 +6663,9 @@ func (p campaignPreparation) initialize(
 			Hero:                    zonehero.NewSession(),
 			Companion:               zonecompanion.NewSessionWithAggroRanges(p.program.NonPlayerAggroRanges),
 			Interactable:            zoneinteract.NewUseSession(),
-			Pickups:                 zoneinteract.NewPickupRegistry(),
+			Pickups:                 pickupRegistry,
 			PickupPayload:           zoneinteract.NewPickupPayloadRegistry(),
-			Orbs:                    zoneinteract.NewOrbRegistry(),
+			Orbs:                    orbRegistry,
 			Loot:                    zoneloot.NewSession(),
 			DNA:                     zoneloot.NewDNASession(),
 			Population:              populationSession,
@@ -6562,7 +6716,6 @@ func (p campaignPreparation) initialize(
 			return fmt.Errorf("statusChainCrystal: %w", planErr)
 		}
 	}
-	peerSession.tutorialCapsulePlans = tutorialCapsulePlans
 	_, isUnlockFound := peerSession.zone.AbilityCount(
 		zoneResultMember(*peerSession),
 	)

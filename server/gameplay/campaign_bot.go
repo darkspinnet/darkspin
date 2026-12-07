@@ -211,6 +211,7 @@ func (e gameplayPendingRuntime) pollCampaignBot(packet raknet.Packet, generation
 		}
 		return append(retargetPackets, packets...), nil
 	}
+	ability = applyCompanionAttackBuff(ability, plan)
 	start, err := newSummonCompanionAttack(summonCompanionAttackInput{
 		Ability: ability, CompanionID: plan.ObjectID, TargetID: plan.TargetObjectID,
 		Companion: sim.Position(plan.Position), Target: sim.Position(plan.TargetPosition),
@@ -428,7 +429,7 @@ func (e gameplayPendingRuntime) spawnCampaignBotLocked(member *gameplayPeerSessi
 	// initial squad definition and ObjectCreate can bind a hero to that slot.
 	packets = append([][]byte{joinedPacket}, packets...)
 	for index, message := range []raknet.ApplicationMessage{
-		raknet.LabsPlayerStatusMessage{Slot: uint8(slot), Status: 8, Progress: 1},
+		raknet.LabsPlayerStatusMessage{Slot: uint8(slot), Status: 2 | 4 | 8, Progress: 1},
 		raknet.AttributeDataUpdateMessage{ObjectID: objectID, Value: map[uint8]float32{
 			4: maximumHitPoint, 11: zonecompanion.CompatibilityMovementSpeed, 12: zonecompanion.CompatibilityMovementSpeed}},
 		raknet.CombatantDataUpdateMessage{ObjectID: objectID, HitPoints: hitPoint},

@@ -11,7 +11,7 @@ func isVerifiedNativeUniqueModifier(guid uint32) bool {
 	switch guid {
 	case util.HashID("TimeRavagerSupportModifier"), util.HashID("SleepModifier"),
 		util.HashID("EntangleModifier"), util.HashID("VerdanthBasicRootmobModifier"),
-		util.HashID("MarkOfZelem"):
+		util.HashID("MarkOfZelem"), util.HashID("CitadelSpecificTwo_TauntModifier"), util.HashID(binaryBossDisplacementModifier):
 		return true
 	default:
 		return false

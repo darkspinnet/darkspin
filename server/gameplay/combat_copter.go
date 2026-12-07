@@ -33,6 +33,7 @@ type campaignScaldronCopterRun struct {
 	isClockwise      bool
 	circleRadius     float32
 	circleExpiresAt  time.Time
+	circleTargetID   uint32
 	spawnPosition    game.Vec3
 	idleDestination  game.Vec3
 	idlePauseUntil   time.Time
@@ -344,6 +345,7 @@ func (e *campaignScaldronCopterRun) strafe() ([][]byte, error) {
 		return nil, nil
 	}
 	if isSourceFound && !source.IsActionStarted {
+		e.circleTargetID = 0
 		packets, err := e.idleLocked(&peerSession, source)
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 		e.runtime.registry.mutex.Unlock()
@@ -383,11 +385,12 @@ func (e *campaignScaldronCopterRun) strafe() ([][]byte, error) {
 		}
 		return nil, nil
 	}
-	if !e.runtime.now().Before(e.circleExpiresAt) {
-		e.circleRadius = 7 + float32(peerSession.zone.NPCRandom().Float64())*2
-		e.circleExpiresAt = e.runtime.now().Add(time.Duration(
-			(1 + peerSession.zone.NPCRandom().Float64()) * float64(time.Second),
-		))
+	if e.circleTargetID != target.ObjectID || !now.Before(e.circleExpiresAt) {
+		duration, radius, isClockwise := chooseCampaignCircle(peerSession.zone, source.Plan.Position, target)
+		e.circleRadius = radius
+		e.isClockwise = isClockwise
+		e.circleExpiresAt = now.Add(duration)
+		e.circleTargetID = target.ObjectID
 	}
 	destination, isDestinationFound := campaignScaldronCopterDestination(
 		source.Plan.Position, target.Position, e.circleRadius, profile.MovementSpeed, e.isClockwise,
@@ -484,8 +487,6 @@ func (r campaignNPCActionRuntime) produceScaldronBasicCopter(
 		runtime: r, packet: packet, sessionKey: sessionKey,
 		generation: generation, objectID: objectID,
 		passiveTimestamp: timestamp, strafeTimestamp: timestamp,
-		isClockwise: peerSession.zone.NPCRandom() != nil &&
-			peerSession.zone.NPCRandom().Float64() < 0.5,
 		effectSlots:   make(map[uint32]uint8),
 		spawnPosition: source.Plan.Position,
 	}

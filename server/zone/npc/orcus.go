@@ -15,6 +15,7 @@ type OrcusSpawnDefinition struct {
 	ServantNoun         string
 	MaximumServant      int
 	ServantCountPerCast int
+	ServantDistance     float32
 	FirstSpawnDelay     time.Duration
 	SpawnInterval       time.Duration
 	Cooldown            time.Duration
@@ -46,7 +47,7 @@ func OrcusSpawnProfile(nounName string) (OrcusSpawnDefinition, bool) {
 	}
 	return OrcusSpawnDefinition{
 		ServantNoun: servantNoun, MaximumServant: maximumServant,
-		ServantCountPerCast: 3, FirstSpawnDelay: 769999981 * time.Nanosecond,
+		ServantCountPerCast: 3, ServantDistance: 15, FirstSpawnDelay: 769999981 * time.Nanosecond,
 		SpawnInterval: 1370000005 * time.Nanosecond, Cooldown: 18 * time.Second,
 		AnimationName: "boss_lf_spawneater_attack1",
 		ServantAction: ActionProfile{
@@ -64,6 +65,7 @@ func OrcusSpawnProfile(nounName string) (OrcusSpawnDefinition, bool) {
 			MinimumDamage:           2, MaximumDamage: 5,
 			DescriptorMask: 67, DamageType: 2, DamageSource: 0,
 			ImpactEffectName:          "life_common_melee_hit.ServerEventDef",
+			DamageCoefficient:         0.05,
 			IsDamageProfileKnown:      true,
 			IsFirstAggroDurationKnown: true,
 		},
@@ -84,13 +86,15 @@ func OrcusFallbackProfile(nounName string) (ActionProfile, bool) {
 		return ActionProfile{}, false
 	}
 	return ActionProfile{
-		Family: ActionNomadDrone, AbilityName: "VerdanthBossFallbackMelee",
+		Family: ActionNomadDrone, AbilityName: "VerdanthBossMelee",
 		AnimationName: "ver_boss_lf_spawneater_melee",
 		HitDelay:      500 * time.Millisecond,
 		ReleaseDelay:  2 * time.Second, Cooldown: 3 * time.Second,
-		Range: 2.25, MovementSpeed: movementSpeed,
+		Range: 8, Radius: 3, MovementSpeed: movementSpeed,
 		NonCombatMovementSpeed: nonCombatMovementSpeed,
-		MinimumDamage:          5, MaximumDamage: 8,
+		MinimumDamage:          14, MaximumDamage: 20, DamageCoefficient: 0.05,
+		DescriptorMask: 67, DamageType: 2, DamageSource: 0, IsDamageProfileKnown: true,
+		ImpactEffectName:            "life_common_melee_hit_pc.ServerEventDef",
 		FirstAggroAnimationName:     "boss_lf_spawneater_aggro",
 		FirstAggroAnimationDelay:    1600000023 * time.Nanosecond,
 		FirstAggroDelay:             9199999929 * time.Nanosecond,

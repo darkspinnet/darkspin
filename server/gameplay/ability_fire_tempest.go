@@ -42,11 +42,14 @@ type fireTempestActiveRun struct {
 	ownerObjectID        uint32
 	petObjectID          uint32
 	modifierInstanceID   uint32
+	isSummonPaid         bool
+	pendingCast          *fireTempestCast
 	enrageInstanceID     uint32
 	isEnrageBuffApplied  bool
 	stackCount           uint32
 	cancel               raknet.CancelSchedule
 	enrageCancel         raknet.CancelSchedule
+	enrageCast           *fireTempestCast
 	monitorCancel        raknet.CancelSchedule
 	replacementCancel    raknet.CancelSchedule
 	attack               *abilityraknet.ProjectileRun
@@ -71,6 +74,7 @@ func (e *fireTempestActiveRun) isCurrent(
 
 type fireTempestStep struct {
 	run        *fireTempestActiveRun
+	cast       *fireTempestCast
 	definition sim.AbilityDefinition
 	creature   game.GameplayCreature
 	binding    game.GameplayBinding
@@ -78,6 +82,16 @@ type fireTempestStep struct {
 	position   game.Vec3
 	deadline   time.Duration
 	kind       uint8
+}
+
+type fireTempestCast struct {
+	payment       manualAbilityPayment
+	creatureIndex uint32
+	release       zoneaction.ReleaseReservation
+	releasePacket []byte
+	cancel        raknet.CancelSchedule
+	isResolved    bool
+	isReleased    bool
 }
 
 const (
@@ -177,6 +191,7 @@ func (e fireTempestStep) monitor() ([][]byte, error) {
 		e.run.enrageCancel()
 		e.run.enrageCancel = nil
 	}
+	e.run.enrageCast = nil
 	e.run.enrageInstanceID = 0
 	e.run.isEnrageBuffApplied = false
 	e.run.stackCount = 1
@@ -277,7 +292,10 @@ func (e fireTempestStep) current() (gameplayPeerSession, bool) {
 }
 
 func (e fireTempestStep) owner() ([][]byte, error) {
-	_, isCurrent := e.current()
+	registry := e.run.runtime.registry
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	member, isCurrent := e.castOwnerLocked()
 	if !isCurrent {
 		return nil, nil
 	}
@@ -287,19 +305,27 @@ func (e fireTempestStep) owner() ([][]byte, error) {
 		ModifierID:     e.definition.RootModifierID,
 		InstanceID:     e.run.modifierInstanceID,
 		Duration:       e.definition.Duration,
-		Timestamp:      e.timestamp,
+		Timestamp:      e.timestamp + uint64(e.deadline/time.Millisecond),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("fireTempestOwnerModifier: %w", err)
+		return e.rejectCastLocked(member, true, fmt.Errorf("fireTempestOwnerModifier: %w", err)), nil
 	}
 	effectPacket, err := raknet.MarshalApplication(raknet.ServerEventMessage{
 		Asset: util.HashID(e.definition.MuzzleEffectName), ObjectID: e.run.ownerObjectID,
 		Position: raknet.Vector3{X: e.position.X, Y: e.position.Y, Z: e.position.Z},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("fireTempestSummonEffect: %w", err)
+		return e.rejectCastLocked(member, true, fmt.Errorf("fireTempestSummonEffect: %w", err)), nil
 	}
-	return [][]byte{modifierPacket, effectPacket}, nil
+	packets, err := e.payLocked(&member, false)
+	if err != nil {
+		return e.rejectCastLocked(member, true, fmt.Errorf("fireTempestSummonPayment: %w", err)), nil
+	}
+	e.cast.isResolved = true
+	e.run.pendingCast = nil
+	e.run.isSummonPaid = true
+	registry.sessions[e.run.sessionKey] = member
+	return append(packets, modifierPacket, effectPacket), nil
 }
 
 func (e fireTempestStep) spawn() ([][]byte, error) {
@@ -308,7 +334,7 @@ func (e fireTempestStep) spawn() ([][]byte, error) {
 	}
 	e.run.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.run.runtime.registry.sessions[e.run.sessionKey]
-	if !e.run.isCurrent(peerSession, isFound) || peerSession.zone == nil ||
+	if !e.run.isCurrent(peerSession, isFound) || !e.run.isSummonPaid || peerSession.zone == nil ||
 		peerSession.zone.Companion() == nil {
 		e.run.runtime.registry.mutex.Unlock()
 		return nil, nil
@@ -317,7 +343,8 @@ func (e fireTempestStep) spawn() ([][]byte, error) {
 	if hitPoint <= 0 {
 		hitPoint = fireTempestFallbackHitPoint
 	}
-	hitPoint = peerSession.petHitPoint(hitPoint)
+	mirror := peerSession.mirroredCompanionAttributes(e.run.runtime.program, util.HashID(e.definition.SpawnNoun), hitPoint)
+	hitPoint = mirror.MaximumHitPoint
 	footprint, err := e.run.runtime.program.FootprintRadius(e.definition.SpawnNoun)
 	if err != nil || footprint <= 0 {
 		footprint = fireTempestFallbackFootprint
@@ -328,7 +355,9 @@ func (e fireTempestStep) spawn() ([][]byte, error) {
 		Noun:     util.HashID(e.definition.SpawnNoun),
 		Position: e.position, FootprintRadius: footprint,
 		HitPoint: hitPoint, MaximumHitPoint: hitPoint,
-		IsTargetable: true, IsCombatant: true,
+		MirroredAttributes: mirror,
+		MovementSpeedBuff:  mirror.MovementSpeedBuff,
+		IsTargetable:       true, IsCombatant: true,
 	})
 	if err != nil {
 		e.run.runtime.registry.mutex.Unlock()
@@ -336,7 +365,7 @@ func (e fireTempestStep) spawn() ([][]byte, error) {
 	}
 	e.run.runtime.registry.sessions[e.run.sessionKey] = peerSession
 	e.run.runtime.registry.mutex.Unlock()
-	return marshalFireTempestSpawn(e.run, e.definition, e.position)
+	return marshalFireTempestSpawn(e.run, e.definition, e.position, mirror)
 }
 
 func (e fireTempestStep) spawnRelease() ([][]byte, error) {
@@ -354,19 +383,13 @@ func (e fireTempestStep) spawnRelease() ([][]byte, error) {
 	attributePacket, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
 		ObjectID: e.run.petObjectID,
 		Value: map[uint8]float32{
-			11: zonecompanion.CompatibilityMovementSpeed,
-			12: zonecompanion.CompatibilityMovementSpeed,
-			48: 0,
+			11: pet.NonCombatSpeed(zonecompanion.CompatibilityMovementSpeed),
+			12: pet.CombatSpeed(zonecompanion.CompatibilityMovementSpeed),
+			48: pet.MovementSpeedBuff,
 		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("fireTempestSpawnReleaseAttribute: %w", err)
-	}
-	animationPacket, err := raknet.MarshalApplication(raknet.SetAnimationStateMessage{
-		ObjectID: e.run.petObjectID, State: util.HashID("relaxed"), Scale: 1,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("fireTempestSpawnReleaseAnimation: %w", err)
 	}
 	attackPackets, err := e.run.runtime.damage.startFireTempestPetAttack(
 		e.run.packet, e.run.sessionKey, e.run.generation,
@@ -375,8 +398,7 @@ func (e fireTempestStep) spawnRelease() ([][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("fireTempestSpawnReleaseAttack: %w", err)
 	}
-	packets := [][]byte{attributePacket, animationPacket}
-	return append(packets, attackPackets...), nil
+	return append([][]byte{attributePacket}, attackPackets...), nil
 }
 
 func (e fireTempestStep) expire() ([][]byte, error) {
@@ -400,21 +422,56 @@ func (e fireTempestStep) expire() ([][]byte, error) {
 }
 
 func (e fireTempestStep) enrageStart() ([][]byte, error) {
+	registry := e.run.runtime.registry
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	member, isCurrent := e.castOwnerLocked()
+	if !isCurrent || !e.run.isSummonPaid {
+		return nil, nil
+	}
+	packets, err := e.payLocked(&member, true)
+	if err != nil {
+		return e.rejectCastLocked(member, false, fmt.Errorf("fireTempestEnragePayment: %w", err)), nil
+	}
+	e.cast.isResolved = true
+	e.run.pendingCast = nil
+	registry.sessions[e.run.sessionKey] = member
+	if e.run.stackCount >= 2 || e.run.enrageInstanceID != 0 {
+		return packets, nil
+	}
+	e.run.stackCount = 2
+	var companion *zonecompanion.Session
 	if e.run.arenaWorld != nil {
-		return e.arenaEnrageStart()
+		companion = e.run.arenaWorld.companion
+	} else {
+		companion = member.zone.Companion()
 	}
-	peerSession, isCurrent := e.current()
-	if !isCurrent || peerSession.zone == nil || peerSession.zone.Companion() == nil {
-		return nil, nil
-	}
-	pet, isFound := peerSession.zone.Companion().Snapshot(e.run.petObjectID)
+	pet, isFound := companion.Snapshot(e.run.petObjectID)
 	if !isFound || pet.HitPoint <= 0 {
-		return nil, nil
+		return packets, nil
 	}
+	instanceID, err := e.run.runtime.modifierPool.Allocate()
+	if err != nil {
+		e.run.runtime.logger.Printf("Fire Tempest enrage allocation failed: %v", err)
+		return packets, nil
+	}
+	presentation, err := e.enrageStartPackets(pet.Position, instanceID)
+	if err != nil {
+		releaseErr := e.run.runtime.modifierPool.Release(instanceID)
+		e.run.runtime.logger.Printf("Fire Tempest enrage presentation failed: %v", errors.Join(err, releaseErr))
+		return packets, nil
+	}
+	e.run.enrageInstanceID = instanceID
+	e.run.enrageCast = e.cast
+	e.run.enrageCancel = e.cast.cancel
+	return append(packets, presentation...), nil
+}
+
+func (e fireTempestStep) enrageStartPackets(position game.Vec3, instanceID uint32) ([][]byte, error) {
 	modifierPacket, err := effectraknet.ModifierCreate(effectraknet.ModifierCreateRequest{
 		SourceObjectID: e.run.ownerObjectID, TargetObjectID: e.run.petObjectID,
 		ModifierID: e.definition.SecondaryModifierID,
-		InstanceID: e.run.enrageInstanceID, Duration: fireTempestEnrageDuration,
+		InstanceID: instanceID, Duration: fireTempestEnrageDuration,
 		Timestamp: e.timestamp + uint64(e.deadline/time.Millisecond),
 	})
 	if err != nil {
@@ -428,12 +485,165 @@ func (e fireTempestStep) enrageStart() ([][]byte, error) {
 	}
 	effectPacket, err := raknet.MarshalApplication(raknet.ServerEventMessage{
 		Asset: util.HashID(e.definition.ActivationEffectName), ObjectID: e.run.petObjectID,
-		Position: raknet.Vector3{X: pet.Position.X, Y: pet.Position.Y, Z: pet.Position.Z},
+		Position: raknet.Vector3(position),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("fireTempestEnrageEffect: %w", err)
 	}
 	return [][]byte{modifierPacket, animationPacket, effectPacket}, nil
+}
+
+func (e fireTempestStep) castOwnerLocked() (gameplayPeerSession, bool) {
+	member, isFound := e.run.runtime.registry.sessions[e.run.sessionKey]
+	if e.cast.isResolved || e.run.pendingCast != e.cast || !e.run.isCurrent(member, isFound) ||
+		member.deployedObjectID != e.run.ownerObjectID || member.deployedCreatureIndex != e.cast.creatureIndex ||
+		member.deployedHitPoint() <= 0 {
+		return gameplayPeerSession{}, false
+	}
+	if e.run.arenaWorld != nil {
+		member, _, isCurrent := e.arenaCurrentLocked()
+		return member, isCurrent
+	}
+	return member, member.zone != nil && member.zone.Companion() != nil && !member.isZoneTerminal()
+}
+
+func (e fireTempestStep) rejectCastLocked(member gameplayPeerSession, isSummon bool, cause error) [][]byte {
+	e.cast.isResolved = true
+	e.cast.isReleased = true
+	e.run.pendingCast = nil
+	member.abilityReleaseSession().Rollback(e.cast.release)
+	if isSummon {
+		member.fireTempestActive = nil
+		if e.run.cancel != nil {
+			e.run.cancel()
+			e.run.cancel = nil
+		}
+		releaseErr := e.run.runtime.modifierPool.Release(e.run.modifierInstanceID)
+		cause = errors.Join(cause, releaseErr)
+	}
+	e.run.runtime.registry.sessions[e.run.sessionKey] = member
+	e.run.runtime.logger.Printf("Fire Tempest cast failed: %v", cause)
+	reset, err := abilityraknet.AnimationReset(e.run.ownerObjectID, e.timestamp+uint64(e.deadline/time.Millisecond))
+	if err != nil {
+		e.run.runtime.logger.Printf("Fire Tempest cast reset failed: %v", err)
+		return [][]byte{e.cast.releasePacket}
+	}
+	return [][]byte{e.cast.releasePacket, reset}
+}
+
+func fireTempestManaCost(definition sim.AbilityDefinition, primaryAttribute float32, isEnrage, isOverdrive bool) (float32, error) {
+	baseCost := definition.ManaCost
+	if isEnrage {
+		// Build 103 chunk 22 halves the full cost then subtracts the Char
+		// term. Native payment adds it back only for a nonzero script result.
+		statCost := primaryAttribute * definition.ManaCoefficient
+		baseCost = (baseCost+statCost)*0.5 - statCost
+	}
+	amount, err := game.ResolveAbilityManaCost(baseCost, primaryAttribute, definition.ManaCoefficient, isOverdrive)
+	if err != nil {
+		return 0, fmt.Errorf("resolveFireTempestMana: %w", err)
+	}
+	return amount, nil
+}
+
+func (e fireTempestStep) payLocked(member *gameplayPeerSession, isEnrage bool) ([][]byte, error) {
+	now := e.run.runtime.now()
+	creature := member.projectPassiveCreature(e.cast.creatureIndex, now)
+	payment := e.cast.payment
+	amount, err := fireTempestManaCost(e.definition, creature.DamageProfile.PrimaryAttribute,
+		isEnrage, member.isOverdriveActiveAt(now))
+	if err != nil {
+		return nil, fmt.Errorf("fireTempestCost: %w", err)
+	}
+	payment.manaCost = amount
+	packets, err := payment.pay(member, now)
+	if err != nil {
+		return nil, fmt.Errorf("fireTempestPay: %w", err)
+	}
+	return packets, nil
+}
+
+func (e fireTempestStep) release() ([][]byte, error) {
+	registry := e.run.runtime.registry
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	member, isFound := registry.sessions[e.run.sessionKey]
+	if e.cast.isReleased || !isFound || member.generation != e.run.generation ||
+		member.deployedObjectID != e.run.ownerObjectID || member.deployedCreatureIndex != e.cast.creatureIndex {
+		return nil, nil
+	}
+	e.cast.isReleased = true
+	return [][]byte{e.cast.releasePacket}, nil
+}
+
+func (e fireTempestStep) schedule(steps []raknet.ScheduledPacketProducer) (raknet.CancelSchedule, error) {
+	if e.run.packet.ScheduleGroupResult == nil {
+		cancel, err := e.run.packet.ScheduleProducers(steps)
+		if err != nil {
+			return nil, fmt.Errorf("fireTempestScheduleFallback: %w", err)
+		}
+		return cancel, nil
+	}
+	cancel, err := e.run.packet.ScheduleGroupResult(steps, e.scheduleFailed)
+	if err != nil {
+		if cancel != nil {
+			cancel()
+		}
+		return nil, fmt.Errorf("fireTempestScheduleGroup: %w", err)
+	}
+	return cancel, nil
+}
+
+func (e fireTempestStep) scheduleFailed(cause error) {
+	registry := e.run.runtime.registry
+	registry.mutex.Lock()
+	member, isFound := registry.sessions[e.run.sessionKey]
+	if !e.run.isCurrent(member, isFound) {
+		registry.mutex.Unlock()
+		return
+	}
+	if !e.cast.isResolved {
+		packets := e.rejectCastLocked(member, e.kind == fireTempestStepOwner, cause)
+		latest := registry.sessions[e.run.sessionKey]
+		latest.queuePackets(packets)
+		registry.sessions[e.run.sessionKey] = latest
+		registry.mutex.Unlock()
+		return
+	}
+	var packets [][]byte
+	var err error
+	if e.kind == fireTempestStepOwner {
+		packets, err = member.stopFireTempestActive()
+		registry.sessions[e.run.sessionKey] = member
+		registry.mutex.Unlock()
+	} else {
+		registry.mutex.Unlock()
+		packets, err = e.enrageExpire()
+	}
+	registry.mutex.Lock()
+	latest, isFound := registry.sessions[e.run.sessionKey]
+	if isFound && latest.generation == e.run.generation && latest.deployedObjectID == e.run.ownerObjectID {
+		if !e.cast.isReleased {
+			e.cast.isReleased = true
+			packets = append(packets, e.cast.releasePacket)
+		}
+		latest.queuePackets(packets)
+		registry.sessions[e.run.sessionKey] = latest
+	}
+	registry.mutex.Unlock()
+	e.run.runtime.logger.Printf("Fire Tempest scheduled cast failed: %v", errors.Join(cause, err))
+}
+
+func (e fireTempestStep) enragePulseDefinition() sim.AbilityDefinition {
+	// Build 103 FireElementalEnrageModifier owns the damage. The summon
+	// ability's descriptors only describe Char's cast.
+	definition := e.definition
+	definition.Kind = sim.AbilityKindAuraArea
+	definition.DescriptorMask, definition.IsDescriptorFound = 0, true
+	definition.DamageType, definition.IsDamageTypeFound = 3, true     // Elements
+	definition.DamageSource, definition.IsDamageSourceFound = 1, true // Energy
+	definition.IsAreaRadiusScaled = false
+	return definition
 }
 
 func (e fireTempestStep) enragePulse() ([][]byte, error) {
@@ -442,7 +652,7 @@ func (e fireTempestStep) enragePulse() ([][]byte, error) {
 	}
 	e.run.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.run.runtime.registry.sessions[e.run.sessionKey]
-	if !e.run.isCurrent(peerSession, isFound) || peerSession.zone == nil ||
+	if !e.run.isCurrent(peerSession, isFound) || e.run.enrageCast != e.cast || peerSession.zone == nil ||
 		peerSession.zone.Companion() == nil || peerSession.zone.NPCs() == nil ||
 		peerSession.zone.Population() == nil {
 		e.run.runtime.registry.mutex.Unlock()
@@ -475,8 +685,7 @@ func (e fireTempestStep) enragePulse() ([][]byte, error) {
 	creature := e.creature
 	creature.DamageProfile = fireTempestPetDamageProfile(creature)
 	creature.DamageProfile.DamageBuff += fireTempestEnrageDamageBuff
-	damageDefinition := e.definition
-	damageDefinition.Kind = sim.AbilityKindAuraArea
+	damageDefinition := e.enragePulseDefinition()
 	plan, err := zoneability.PlanFixedArea(
 		peerSession.zone.NPCs(), e.run.petObjectID, pet.Position,
 		creature, damageDefinition,
@@ -525,7 +734,7 @@ func (e fireTempestStep) enragePulse() ([][]byte, error) {
 	if len(attributePacket) != 0 {
 		e.run.runtime.registry.mutex.Lock()
 		latest, isFound := e.run.runtime.registry.sessions[e.run.sessionKey]
-		if !e.run.isCurrent(latest, isFound) || latest.zone != peerSession.zone ||
+		if !e.run.isCurrent(latest, isFound) || e.run.enrageCast != e.cast || latest.zone != peerSession.zone ||
 			e.run.petObjectID != pet.ObjectID || e.run.enrageInstanceID != enrageInstanceID {
 			e.run.runtime.registry.mutex.Unlock()
 			return packets, nil
@@ -573,13 +782,14 @@ func (e fireTempestStep) enrageExpire() ([][]byte, error) {
 	}
 	e.run.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.run.runtime.registry.sessions[e.run.sessionKey]
-	if !e.run.isCurrent(peerSession, isFound) || e.run.enrageInstanceID == 0 {
+	if !e.run.isCurrent(peerSession, isFound) || e.run.enrageCast != e.cast || e.run.enrageInstanceID == 0 {
 		e.run.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
 	instanceID := e.run.enrageInstanceID
 	e.run.enrageInstanceID = 0
 	e.run.enrageCancel = nil
+	e.run.enrageCast = nil
 	isEnrageBuffApplied := e.run.isEnrageBuffApplied
 	if isEnrageBuffApplied && peerSession.zone != nil &&
 		peerSession.zone.Companion() != nil {
@@ -610,7 +820,7 @@ func (e fireTempestStep) enrageExpire() ([][]byte, error) {
 }
 
 func marshalFireTempestSpawn(
-	run *fireTempestActiveRun, definition sim.AbilityDefinition, position game.Vec3,
+	run *fireTempestActiveRun, definition sim.AbilityDefinition, position game.Vec3, mirror zonecompanion.MirroredAttributes,
 ) ([][]byte, error) {
 	packets, err := companionraknet.Create(raknet.ObjectCreateMessage{
 		ObjectID: run.petObjectID, Noun: util.HashID(definition.SpawnNoun),
@@ -623,8 +833,9 @@ func marshalFireTempestSpawn(
 	messages := []raknet.ApplicationMessage{
 		raknet.AttributeDataUpdateMessage{
 			ObjectID: run.petObjectID,
-			Value:    map[uint8]float32{11: 0, 12: 0, 48: 0},
+			Value:    companionraknet.AttributesWithMirror(map[uint8]float32{11: 0, 12: 0, 48: 0}, mirror),
 		},
+		raknet.CombatantDataDeltaMessage{ObjectID: run.petObjectID, HitPoints: mirror.MaximumHitPoint, IsHitPointChanged: true},
 		raknet.SetAnimationStateMessage{
 			ObjectID: run.petObjectID, State: util.HashID("cast_firetempest_pet_spawn"), Scale: 1,
 		},
@@ -670,6 +881,27 @@ func (e *gameplayPeerSession) stopFireTempestRun(
 	run *fireTempestActiveRun,
 ) ([][]byte, error) {
 	if run == nil {
+		return nil, nil
+	}
+	if run.pendingCast != nil {
+		cast := run.pendingCast
+		run.pendingCast = nil
+		if cast.cancel != nil {
+			cast.cancel()
+		}
+		if e.deployedObjectID == run.ownerObjectID && e.deployedCreatureIndex == cast.creatureIndex {
+			e.abilityReleaseSession().Rollback(cast.release)
+		}
+	}
+	if !run.isSummonPaid {
+		if run.cancel != nil {
+			run.cancel()
+			run.cancel = nil
+		}
+		err := run.runtime.modifierPool.Release(run.modifierInstanceID)
+		if err != nil {
+			return nil, fmt.Errorf("fireTempestUnpaidRelease: %w", err)
+		}
 		return nil, nil
 	}
 	if run.arenaWorld != nil {
@@ -776,7 +1008,7 @@ func (r campaignAbilityCommandRuntime) handleFireTempestActive(
 	definition := ability.Definition
 	if ability.ID == 0 || definition.Name != "FireTempestActive" ||
 		definition.Kind != sim.AbilityKindSummonBuff || definition.SpawnNoun == "" ||
-		definition.Duration <= 0 || definition.PlacementDistance <= 0 {
+		definition.Duration <= 0 || definition.TickDuration <= 0 || definition.PlacementDistance <= 0 {
 		r.registry.mutex.Unlock()
 		return req.reject("fire tempest definition unavailable")
 	}
@@ -797,20 +1029,26 @@ func (r campaignAbilityCommandRuntime) handleFireTempestActive(
 		return nil, fmt.Errorf("fireTempestTiming: %w", err)
 	}
 	isExisting := peerSession.fireTempestActive != nil
-	manaCost := float32(20)
+	if isExisting && peerSession.fireTempestActive.pendingCast != nil {
+		r.registry.mutex.Unlock()
+		return req.reject("fire tempest wind-up in progress")
+	}
 	animationName := definition.AnimationName
 	if isExisting {
-		manaCost = max(float32(0), float32(10)-creature.PetDamage*0.05)
 		animationName = definition.SecondaryAnimationName
+	}
+	manaCost, err := fireTempestManaCost(definition, creature.DamageProfile.PrimaryAttribute,
+		isExisting, peerSession.isOverdriveActiveAt(abilityStartTime))
+	if err != nil {
+		r.registry.mutex.Unlock()
+		return nil, fmt.Errorf("elementalMana: %w", err)
 	}
 	if peerSession.deployedManaPoint() < manaCost {
 		r.registry.mutex.Unlock()
 		return req.reject("power unavailable")
 	}
-	cooldownReservation, isCooldownReserved := peerSession.abilityCooldownSession().Reserve(
-		zoneability.HeroAbilityCooldown(ability.ID), abilityStartTime, definition.Cooldown,
-	)
-	if !isCooldownReserved {
+	key := zoneability.HeroAbilityCooldown(ability.ID)
+	if !peerSession.abilityCooldownSession().IsReady(key, abilityStartTime) {
 		r.registry.mutex.Unlock()
 		return req.reject("fire tempest cooldown unavailable")
 	}
@@ -818,30 +1056,23 @@ func (r campaignAbilityCommandRuntime) handleFireTempestActive(
 		abilityStartTime, definition.ReleaseDelay,
 	)
 	if !isReleaseReserved {
-		peerSession.abilityCooldownSession().Rollback(cooldownReservation)
 		r.registry.mutex.Unlock()
 		return req.reject("fire tempest release unavailable")
 	}
-	remainingManaPoint := peerSession.deployedManaPoint() - manaCost
 	ackPacket, err := abilityraknet.Acknowledge(abilityraknet.AcknowledgeRequest{
 		SyncStamp: req.command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 		ObjectID: ability.ID, AbilityIndex: req.command.Ability.Index,
 		SourceStartMilliseconds:  req.packet.SourceTime,
 		SourceCommitMilliseconds: req.packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
-		SourceEndMilliseconds:    req.packet.SourceTime + uint64(definition.Cooldown/time.Millisecond),
+		SourceEndMilliseconds:    req.packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
 	})
 	if err != nil {
-		peerSession.abilityCooldownSession().Rollback(cooldownReservation)
 		peerSession.abilityReleaseSession().Rollback(releaseReservation)
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("fireTempestAck: %w", err)
 	}
-	startPackets, err := abilityraknet.StartSpendPresentation(
-		req.command.Common.ObjectID, ability.ID, animationName,
-		definition.Cooldown, req.packet.SourceTime, remainingManaPoint,
-	)
+	animationPacket, err := abilityraknet.Animation(req.command.Common.ObjectID, animationName, req.packet.SourceTime)
 	if err != nil {
-		peerSession.abilityCooldownSession().Rollback(cooldownReservation)
 		peerSession.abilityReleaseSession().Rollback(releaseReservation)
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("fireTempestStart: %w", err)
@@ -851,43 +1082,36 @@ func (r campaignAbilityCommandRuntime) handleFireTempestActive(
 		req.packet.SourceTime, definition.HitDelay, definition.ReleaseDelay,
 	)
 	if err != nil {
-		peerSession.abilityCooldownSession().Rollback(cooldownReservation)
 		peerSession.abilityReleaseSession().Rollback(releaseReservation)
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("fireTempestRelease: %w", err)
 	}
-	previousManaPoint := peerSession.deployedManaPoint()
 	err = peerSession.stopPlayerMovement(abilityStartTime)
-	if err == nil {
-		err = peerSession.setDeployedManaPoints(remainingManaPoint)
-	}
 	if err != nil {
-		peerSession.abilityCooldownSession().Rollback(cooldownReservation)
 		peerSession.abilityReleaseSession().Rollback(releaseReservation)
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("fireTempestCommit: %w", err)
 	}
+	cast := &fireTempestCast{
+		payment: manualAbilityPayment{abilityID: ability.ID, key: key, duration: definition.Cooldown,
+			activation: abilityStartTime, sourceStart: req.packet.SourceTime, isManaClamped: true},
+		creatureIndex: peerSession.deployedCreatureIndex, release: releaseReservation, releasePacket: releasePacket,
+	}
+	packets := [][]byte{ackPacket, animationPacket}
 	if isExisting {
 		return r.startFireTempestEnrage(
-			req, peerSession, creature, definition, sessionKey, previousManaPoint,
-			cooldownReservation, releaseReservation, ackPacket, releasePacket,
-			startPackets,
+			req, peerSession, creature, definition, sessionKey, cast, packets,
 		)
 	}
 	return r.startFireTempestSummon(
-		req, peerSession, creature, definition, sessionKey, previousManaPoint,
-		cooldownReservation, releaseReservation, ackPacket, releasePacket,
-		startPackets,
+		req, peerSession, creature, definition, sessionKey, cast, packets,
 	)
 }
 
 func (r campaignAbilityCommandRuntime) startFireTempestSummon(
 	req campaignCharacterAbilityRequest, peerSession gameplayPeerSession,
 	creature game.GameplayCreature, definition sim.AbilityDefinition,
-	sessionKey string, previousManaPoint float32,
-	cooldownReservation zoneability.CooldownReservation,
-	releaseReservation zoneaction.ReleaseReservation,
-	ackPacket []byte, releasePacket []byte, startPackets [][]byte,
+	sessionKey string, cast *fireTempestCast, packets [][]byte,
 ) ([][]byte, error) {
 	var objectID uint32
 	var err error
@@ -898,15 +1122,13 @@ func (r campaignAbilityCommandRuntime) startFireTempestSummon(
 	}
 	if err != nil {
 		return r.rollbackFireTempest(
-			req, peerSession, sessionKey, previousManaPoint,
-			cooldownReservation, releaseReservation, "fireTempestObjectID", err,
+			peerSession, sessionKey, cast.release, "fireTempestObjectID", err,
 		)
 	}
 	instanceID, err := r.modifierPool.Allocate()
 	if err != nil {
 		return r.rollbackFireTempest(
-			req, peerSession, sessionKey, previousManaPoint,
-			cooldownReservation, releaseReservation, "fireTempestModifier", err,
+			peerSession, sessionKey, cast.release, "fireTempestModifier", err,
 		)
 	}
 	position := game.Vec3{}
@@ -916,17 +1138,16 @@ func (r campaignAbilityCommandRuntime) startFireTempestSummon(
 		position, err = fireTempestSpawnPosition(peerSession, req.command.Common.Orientation)
 	}
 	if err != nil {
-		_ = r.modifierPool.Release(instanceID)
+		releaseErr := r.modifierPool.Release(instanceID)
 		return r.rollbackFireTempest(
-			req, peerSession, sessionKey, previousManaPoint,
-			cooldownReservation, releaseReservation, "fireTempestPosition", err,
+			peerSession, sessionKey, cast.release, "fireTempestPosition", errors.Join(err, releaseErr),
 		)
 	}
 	run := &fireTempestActiveRun{
 		runtime: r, packet: req.packet, sessionKey: sessionKey,
 		generation: peerSession.generation, ownerObjectID: req.command.Common.ObjectID,
 		petObjectID: objectID, modifierInstanceID: instanceID, stackCount: 1,
-		orientation: req.command.Common.Orientation,
+		pendingCast: cast, orientation: req.command.Common.Orientation,
 	}
 	if peerSession.binding.Mode == game.ModeArena {
 		run.arenaWorld = r.registry.arenaMatches[peerSession.binding.GameID].abilityWorld
@@ -937,7 +1158,7 @@ func (r campaignAbilityCommandRuntime) startFireTempestSummon(
 	r.registry.mutex.Unlock()
 	steps := []raknet.ScheduledPacketProducer{
 		{Delay: definition.HitDelay, Produce: fireTempestStep{
-			run: run, definition: definition, creature: creature,
+			run: run, cast: cast, definition: definition, creature: creature,
 			binding: peerSession.binding, timestamp: req.packet.SourceTime,
 			position: position, deadline: definition.HitDelay,
 			kind: fireTempestStepOwner,
@@ -964,9 +1185,7 @@ func (r campaignAbilityCommandRuntime) startFireTempestSummon(
 				deadline: definition.HitDelay + fireTempestSpawnDelay + fireTempestSpawnAnimationDuration,
 				kind:     fireTempestStepMonitor,
 			}.produce},
-		{Delay: definition.ReleaseDelay, Produce: fireTempestStaticProducer{
-			packet: releasePacket,
-		}.produce},
+		{Delay: definition.ReleaseDelay, Produce: fireTempestStep{run: run, cast: cast}.release},
 		{Delay: definition.HitDelay + definition.Duration, Produce: fireTempestStep{
 			run: run, definition: definition, creature: creature,
 			binding: peerSession.binding, timestamp: req.packet.SourceTime,
@@ -975,73 +1194,47 @@ func (r campaignAbilityCommandRuntime) startFireTempestSummon(
 		}.produce},
 	}
 	steps = r.registry.producerGuard.scheduledProducers(sessionKey, steps)
-	cancel, err := req.packet.ScheduleProducers(steps)
+	castStep := fireTempestStep{run: run, cast: cast, kind: fireTempestStepOwner,
+		timestamp: req.packet.SourceTime, deadline: definition.HitDelay}
+	cancel, err := castStep.schedule(steps)
+	r.registry.mutex.Lock()
+	latest, isFound := r.registry.sessions[sessionKey]
 	if err != nil {
-		r.registry.mutex.Lock()
-		latest, isFound := r.registry.sessions[sessionKey]
 		if run.isCurrent(latest, isFound) {
 			latest.fireTempestActive = nil
-			_ = latest.setDeployedManaPoints(previousManaPoint)
-			latest.abilityCooldownSession().Rollback(cooldownReservation)
-			latest.abilityReleaseSession().Rollback(releaseReservation)
+			latest.abilityReleaseSession().Rollback(cast.release)
 			r.registry.sessions[sessionKey] = latest
+			err = errors.Join(err, r.modifierPool.Release(instanceID))
 		}
 		r.registry.mutex.Unlock()
-		_ = r.modifierPool.Release(instanceID)
 		return nil, fmt.Errorf("fireTempestSchedule: %w", err)
 	}
+	if !run.isCurrent(latest, isFound) {
+		r.registry.mutex.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		return nil, nil
+	}
 	run.cancel = cancel
-	packets := [][]byte{ackPacket}
-	return append(packets, startPackets...), nil
+	r.registry.mutex.Unlock()
+	return packets, nil
 }
 
 func (r campaignAbilityCommandRuntime) startFireTempestEnrage(
 	req campaignCharacterAbilityRequest, peerSession gameplayPeerSession,
 	creature game.GameplayCreature, definition sim.AbilityDefinition,
-	sessionKey string, previousManaPoint float32,
-	cooldownReservation zoneability.CooldownReservation,
-	releaseReservation zoneaction.ReleaseReservation,
-	ackPacket []byte, releasePacket []byte, startPackets [][]byte,
+	sessionKey string, cast *fireTempestCast, packets [][]byte,
 ) ([][]byte, error) {
 	run := peerSession.fireTempestActive
-	if run.stackCount >= 2 || run.enrageInstanceID != 0 {
-		r.registry.sessions[sessionKey] = peerSession
-		r.registry.mutex.Unlock()
-		_, err := req.packet.ScheduleProducers([]raknet.ScheduledPacketProducer{{
-			Delay:   definition.ReleaseDelay,
-			Produce: fireTempestStaticProducer{packet: releasePacket}.produce,
-		}})
-		if err != nil {
-			r.registry.mutex.Lock()
-			latest, isFound := r.registry.sessions[sessionKey]
-			if run.isCurrent(latest, isFound) {
-				_ = latest.setDeployedManaPoints(previousManaPoint)
-				latest.abilityCooldownSession().Rollback(cooldownReservation)
-				latest.abilityReleaseSession().Rollback(releaseReservation)
-				r.registry.sessions[sessionKey] = latest
-			}
-			r.registry.mutex.Unlock()
-			return nil, fmt.Errorf("fireTempestMaxStackSchedule: %w", err)
-		}
-		packets := [][]byte{ackPacket}
-		return append(packets, startPackets...), nil
-	}
-	instanceID, err := r.modifierPool.Allocate()
-	if err != nil {
-		return r.rollbackFireTempest(
-			req, peerSession, sessionKey, previousManaPoint,
-			cooldownReservation, releaseReservation, "fireTempestEnrageModifier", err,
-		)
-	}
-	run.stackCount = 2
-	run.enrageInstanceID = instanceID
+	run.pendingCast = cast
 	r.registry.sessions[sessionKey] = peerSession
 	r.registry.mutex.Unlock()
 	startDelay := definition.HitDelay
 	pulseDelay := startDelay + fireTempestEnrageWarmup
 	steps := []raknet.ScheduledPacketProducer{{
 		Delay: startDelay, Produce: fireTempestStep{
-			run: run, definition: definition, creature: creature,
+			run: run, cast: cast, definition: definition, creature: creature,
 			binding: peerSession.binding, timestamp: req.packet.SourceTime,
 			deadline: startDelay, kind: fireTempestStepEnrageStart,
 		}.produce,
@@ -1049,20 +1242,18 @@ func (r campaignAbilityCommandRuntime) startFireTempestEnrage(
 	for delay := pulseDelay; delay < definition.HitDelay+fireTempestEnrageDuration; delay += definition.TickDuration {
 		steps = append(steps, raknet.ScheduledPacketProducer{
 			Delay: delay, Produce: fireTempestStep{
-				run: run, definition: definition, creature: creature,
+				run: run, cast: cast, definition: definition, creature: creature,
 				binding: peerSession.binding, timestamp: req.packet.SourceTime,
 				deadline: delay, kind: fireTempestStepEnragePulse,
 			}.produce,
 		})
 	}
 	steps = append(steps,
-		raknet.ScheduledPacketProducer{Delay: definition.ReleaseDelay, Produce: fireTempestStaticProducer{
-			packet: releasePacket,
-		}.produce},
+		raknet.ScheduledPacketProducer{Delay: definition.ReleaseDelay, Produce: fireTempestStep{run: run, cast: cast}.release},
 		raknet.ScheduledPacketProducer{
 			Delay: definition.HitDelay + fireTempestEnrageDuration,
 			Produce: fireTempestStep{
-				run: run, definition: definition, creature: creature,
+				run: run, cast: cast, definition: definition, creature: creature,
 				binding: peerSession.binding, timestamp: req.packet.SourceTime,
 				deadline: definition.HitDelay + fireTempestEnrageDuration,
 				kind:     fireTempestStepEnrageExpire,
@@ -1070,36 +1261,42 @@ func (r campaignAbilityCommandRuntime) startFireTempestEnrage(
 		},
 	)
 	steps = r.registry.producerGuard.scheduledProducers(sessionKey, steps)
-	cancel, err := req.packet.ScheduleProducers(steps)
+	castStep := fireTempestStep{run: run, cast: cast, kind: fireTempestStepEnrageStart,
+		timestamp: req.packet.SourceTime, deadline: definition.HitDelay}
+	cancel, err := castStep.schedule(steps)
 	if err != nil {
 		r.registry.mutex.Lock()
 		latest, isFound := r.registry.sessions[sessionKey]
-		if run.isCurrent(latest, isFound) {
-			run.stackCount = 1
-			run.enrageInstanceID = 0
-			_ = latest.setDeployedManaPoints(previousManaPoint)
-			latest.abilityCooldownSession().Rollback(cooldownReservation)
-			latest.abilityReleaseSession().Rollback(releaseReservation)
+		if run.isCurrent(latest, isFound) && run.pendingCast == cast {
+			run.pendingCast = nil
+			latest.abilityReleaseSession().Rollback(cast.release)
 			r.registry.sessions[sessionKey] = latest
 		}
 		r.registry.mutex.Unlock()
-		_ = r.modifierPool.Release(instanceID)
 		return nil, fmt.Errorf("fireTempestEnrageSchedule: %w", err)
 	}
-	run.enrageCancel = cancel
-	packets := [][]byte{ackPacket}
-	return append(packets, startPackets...), nil
+	r.registry.mutex.Lock()
+	latest, isFound := r.registry.sessions[sessionKey]
+	if !run.isCurrent(latest, isFound) {
+		r.registry.mutex.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		return nil, nil
+	}
+	cast.cancel = cancel
+	if run.enrageCast == cast {
+		run.enrageCancel = cancel
+	}
+	r.registry.mutex.Unlock()
+	return packets, nil
 }
 
 func (r campaignAbilityCommandRuntime) rollbackFireTempest(
-	req campaignCharacterAbilityRequest, peerSession gameplayPeerSession,
-	sessionKey string, previousManaPoint float32,
-	cooldownReservation zoneability.CooldownReservation,
+	peerSession gameplayPeerSession, sessionKey string,
 	releaseReservation zoneaction.ReleaseReservation,
 	step string, cause error,
 ) ([][]byte, error) {
-	_ = peerSession.setDeployedManaPoints(previousManaPoint)
-	peerSession.abilityCooldownSession().Rollback(cooldownReservation)
 	peerSession.abilityReleaseSession().Rollback(releaseReservation)
 	r.registry.sessions[sessionKey] = peerSession
 	r.registry.mutex.Unlock()

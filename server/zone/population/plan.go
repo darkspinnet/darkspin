@@ -114,7 +114,7 @@ func (s *Session) planSpawns(
 		}
 		for _, member := range selectedMembers {
 			if member.isAgent {
-				compositionContext.ActiveAgentCount++
+				compositionContext.countAgent(decision.Section)
 			}
 		}
 		if count > int(zoneobject.ProjectileIDStart-nextObjectID) {

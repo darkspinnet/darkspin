@@ -1,5 +1,11 @@
 package npc
 
+import (
+	"time"
+
+	"github.com/darkspinnet/darkspin/server/game"
+)
+
 // SpawnObjectScale applies the normal spawn size independently of /scale.
 // Authored placement scale is retained; the noun's graphics scale is client-owned.
 func (e SpawnPlan) SpawnObjectScale() float32 {
@@ -10,17 +16,27 @@ func (e SpawnPlan) SpawnObjectScale() float32 {
 	return objectScale
 }
 
-// PermanentBodyScale combines the additive BodyScale attributes from the
-// client-authored EliteModifier (chunk 650) and CaptainModifier (chunk 802).
+// EliteModifier grants the permanent scale bonus. Build 103 CaptainModifier
+// (BB81DBBE) sets scaleBonus to zero.
 func (e SpawnPlan) PermanentBodyScale() float32 {
-	bodyScale := float32(0)
 	if e.IsCaptain || e.IsElite || e.IsBoss || e.BossIdentity.HasModifier(EliteModifierName) {
-		bodyScale = EliteBonusForType(e.NPCProfile.NPCType).BodyScale
+		return EliteBonusForType(e.NPCProfile.NPCType).BodyScale
 	}
-	if e.IsCaptain {
-		bodyScale += 1
+	return 0
+}
+
+// BodyScaleAttribute follows build 103 9E2F2F. Ordinary NPCs are exempt from
+// the final cap on this attribute, while actors with a base-attribute mirror are capped.
+func (e SpawnPlan) BodyScaleAttribute(bonus float32) float32 {
+	scale := e.PermanentBodyScale() + bonus
+	if e.AttributeMirror.SourceObjectID != 0 {
+		return mirrorFinalLimit(scale, int(game.AttributeBodyScale), e.AttributeMirror.Tuning)
 	}
-	return bodyScale
+	return scale
+}
+
+func (e Snapshot) BodyScaleAt(at time.Time) float32 {
+	return e.Plan.BodyScaleAttribute(0.1*float32(e.status.oozeGrowthStack) + e.RagetuskEnrage(at).BodyScale())
 }
 
 // RuntimeObjectScale adds an optional developer preview to the normal spawn size.

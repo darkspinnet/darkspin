@@ -60,6 +60,13 @@ func (e *plasmaPetBirthStep) commit() {
 	// The owner has committed the birth. Queue the same packets to observers
 	// before any subsequent action can enter their presentation queues.
 	e.run.runtime.registry.queuePeerPresentation(e.identity, e.packets)
+	poll := campaignPlasmaPetRecallPoll{run: e.run, objectID: e.objectID,
+		startedAt: e.run.runtime.now(), timestamp: e.timestamp}
+	poll.schedule()
+	e.scheduleAttack()
+}
+
+func (e *plasmaPetBirthStep) scheduleAttack() {
 	producers := e.run.runtime.registry.producerGuard.scheduledProducersForIdentity(
 		e.identity, []raknet.ScheduledPacketProducer{{Produce: e.startAttack}},
 	)

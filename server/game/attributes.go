@@ -22,6 +22,14 @@ const (
 	AttributeBodyScale AttributeType = 113
 )
 
+// Build 103 LabsTuning 0xD5EF1D1F caps these attributes after modifiers.
+const (
+	MaximumAttackSpeed       = float32(1.5)
+	MaximumCooldownReduction = float32(0.5)
+	MaximumChannelReduction  = float32(0.75)
+	MaximumBodyScaleBonus    = float32(0.5)
+)
+
 type AttributeValue struct {
 	Index uint8
 	Value float32

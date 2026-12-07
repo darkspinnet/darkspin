@@ -1,0 +1,73 @@
+package game
+
+import (
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/darkspinnet/darkspin/server/util"
+)
+
+type TutorialFinale struct {
+	Position       Vec3
+	WaveCount      int
+	Dwell          time.Duration
+	SpawnPoints    []Vec3
+	ProfilesByNoun map[string]CampaignNPCProfile
+	trigger        CampaignDirectorTrigger
+}
+
+func (e CampaignDirector) TutorialFinale() (TutorialFinale, error) {
+	if !IsTutorialLevel(e.Level) {
+		return TutorialFinale{}, errors.New("tutorial finale level unavailable")
+	}
+	const markerID = 1730050752
+	const eventName = "horde triggered02"
+	finale := TutorialFinale{ProfilesByNoun: make(map[string]CampaignNPCProfile)}
+	for _, set := range e.MarkerSets {
+		for _, marker := range set.Markers {
+			if strings.EqualFold(marker.NounName, "SpawnPoint_DirectorHorde.Noun") &&
+				marker.EventListener.Handles(eventName, "HordeSpawner_Register") {
+				finale.SpawnPoints = append(finale.SpawnPoints, marker.Position)
+			}
+			if marker.MarkerID != markerID || marker.SpawnTrigger == nil || marker.SpawnTrigger.TriggerVolume == nil {
+				continue
+			}
+			spawn := marker.SpawnTrigger
+			volume := spawn.TriggerVolume
+			if volume.OnEnterHash != util.HashID("DirectorTrigger_SpawnBoss") ||
+				volume.OnEnterEvent == nil || !strings.EqualFold(*volume.OnEnterEvent, eventName) ||
+				volume.Shape != uint32(TriggerSphere) || volume.SphereRadius <= 0 || volume.TimeToActivate <= 0 ||
+				volume.TriggerActivationType != uint32(TriggerAnyObject) || !volume.IsTriggerOnceOnly ||
+				volume.IsPersistentTimer || volume.IsTriggerIfNotBeaten || volume.IsUsingObjectDimensions ||
+				volume.IsKinematic || spawn.ChallengeOverride != 0 || spawn.WaveOverride <= 0 {
+				return TutorialFinale{}, errors.New("tutorial finale trigger unsupported")
+			}
+			finale.Position = marker.Position
+			finale.WaveCount = int(spawn.WaveOverride)
+			finale.Dwell = time.Duration(float64(volume.TimeToActivate) * float64(time.Second))
+			finale.trigger = CampaignDirectorTrigger{Position: marker.Position,
+				Rotation: marker.Rotation, SpawnTrigger: spawn}
+		}
+	}
+	if finale.WaveCount == 0 || len(finale.SpawnPoints) != 2 {
+		return TutorialFinale{}, errors.New("tutorial finale markers unavailable")
+	}
+	difficulty := max(e.Difficulty, 1)
+	for _, pool := range e.Pools {
+		if !strings.EqualFold(pool.ConfigurationName, "firstTimeConfig") ||
+			(pool.ConfigKind != "minion" && pool.ConfigKind != "special") {
+			continue
+		}
+		for _, entry := range pool.Entries {
+			if entry.IsHordeLegal && difficulty >= entry.MinimumDifficulty && difficulty <= entry.MaximumDifficulty {
+				finale.ProfilesByNoun[strings.ToLower(entry.NounName)] = entry.NPCProfile
+			}
+		}
+	}
+	return finale, nil
+}
+
+func (e TutorialFinale) Contains(position Vec3) bool {
+	return e.trigger.SpawnTrigger != nil && campaignTriggerContains(e.trigger, position)
+}

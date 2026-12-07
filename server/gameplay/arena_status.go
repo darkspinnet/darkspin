@@ -25,7 +25,7 @@ const arenaBasicPummel sim.AbilityStatusKind = "basic_pummel"
 const arenaBasicBurn sim.AbilityStatusKind = "basic_burn"
 const arenaBasicHaste sim.AbilityStatusKind = "basic_haste"
 const arenaBasicHealingReduction sim.AbilityStatusKind = "basic_healing_reduction"
-const arenaChargeRoot sim.AbilityStatusKind = "root"
+const arenaChargeRoot = sim.AbilityStatusKindRoot
 const arenaVoodooCurse sim.AbilityStatusKind = "voodoo_curse"
 const arenaInfectionDisease sim.AbilityStatusKind = "infection_disease"
 
@@ -52,6 +52,7 @@ type arenaHitStatus struct {
 	movementScale       float32
 	attackScale         float32
 	physicalIncrease    float32
+	physicalFlat        float32
 	damageBuff          float32
 	energyIncrease      float32
 	periodic            *arenaBasicBurnRun
@@ -175,7 +176,7 @@ func (e gameplayPeerSession) arenaBasicHasteIncrease(at time.Time) float32 {
 	return 0.08 * float32(status.stackCount)
 }
 
-func (e gameplayPeerSession) arenaPhysicalVulnerability(at time.Time) float32 {
+func (e gameplayPeerSession) applyArenaPhysicalVulnerability(damage float32, at time.Time) float32 {
 	curse := e.arenaHitStatuses[arenaHitStatusKey{modifierID: util.HashID("VoodooTempestWeaken")}]
 	curseIncrease := float32(0)
 	if curse != nil && curse.matches(e) && curse.kind == arenaVoodooCurse && at.Before(curse.expiresAt) {
@@ -183,9 +184,9 @@ func (e gameplayPeerSession) arenaPhysicalVulnerability(at time.Time) float32 {
 	}
 	status := e.arenaHitStatuses[arenaHitStatusKey{modifierID: util.HashID("ShadowRavagerPhysicalVulnerabilityModifier")}]
 	if status == nil || !status.matches(e) || status.kind != sim.AbilityStatusKindPhysicalVulnerability || !at.Before(status.expiresAt) {
-		return curseIncrease
+		return damage * (1 + curseIncrease)
 	}
-	return status.physicalIncrease + curseIncrease
+	return damage*(1+curseIncrease) + status.physicalFlat
 }
 
 func (e gameplayPeerSession) arenaVoodooEnergyIncrease(at time.Time) float32 {
@@ -222,7 +223,7 @@ func (e campaignAbilityCommandRuntime) applyArenaTargetStatusLocked(sessionKey s
 		(definition.StatusKind != sim.AbilityStatusKindTaunt ||
 			(definition.Name != "TechRandom3" && definition.Name != "TCShieldedSentinelActive" && definition.Name != "BioRandom2")) &&
 		(definition.StatusKind != arenaChargeRoot ||
-			(definition.Name != "EntanglingRush" && definition.Name != supportHealerName && definition.Name != "RootingPlague")) &&
+			(definition.Name != "EntanglingRush" && definition.Name != supportHealerName && definition.Name != "RootingPlague" && definition.Name != "Terrify")) &&
 		(definition.StatusKind != sim.AbilityStatusKindCurse || definition.Name != "VoodooTempestSupport") {
 		return nil, nil
 	}
@@ -252,22 +253,44 @@ func (e campaignAbilityCommandRuntime) applyArenaTargetStatusLocked(sessionKey s
 		return nil, nil
 	}
 	targets := arenaAbilityTargets{runtime: e, source: source}
+	controlBucket, isControl := arenaControlCategory(definition, duration)
+	isNativeDuration := isArenaNativeModifierDuration(definition, duration)
 	for _, objectID := range targetObjectIDs {
 		key, member, isTargetFound := targets.member(objectID)
-		if !isTargetFound || member.isHeroDebuffImmune(objectID) || member.isOverdriveActiveAt(e.now()) {
+		now := e.now()
+		if !isTargetFound || member.isHeroDebuffImmune(objectID) || member.isOverdriveActiveAt(now) {
 			continue
 		}
-		if definition.StatusKind == sim.AbilityStatusKindBanish && member.isArenaBanished(e.now()) {
+		if definition.StatusKind == sim.AbilityStatusKindBanish && member.isArenaBanished(now) {
 			continue
 		}
 		targetDuration := duration
-		if isArenaNativeModifierDuration(definition, duration) {
+		controlTarget := arenaControlTarget{userID: member.binding.UserID, objectID: objectID}
+		controlSlot := 0
+		if isControl {
+			var isAdmitted bool
+			controlSlot, isAdmitted = match.controlSlot(controlTarget, controlBucket, now)
+			if !isAdmitted {
+				// Native 9E04E0 rejects a fresh player-controlled application.
+				continue
+			}
+			// Slots 0, 1, 2 retain 1, 1/2 and 1/4 of the authored duration.
+			// Apply before the attribute projection's final millisecond floor.
+			targetDuration >>= controlSlot
+		}
+		if (definition.StatusKind == arenaChargeRoot ||
+			definition.StatusKind == sim.AbilityStatusKindSlow && isNativeDuration) &&
+			member.rollsSurefooted(match.random) {
+			continue
+		}
+		if isNativeDuration {
 			if member.deployedObjectID != objectID || int(member.deployedCreatureIndex) >= len(member.binding.Creatures) {
 				return nil, errors.New("arena duration recipient unavailable")
 			}
 			var err error
-			targetDuration, err = projectRecipientModifierDuration(duration, 32,
-				member.binding.Creatures[member.deployedCreatureIndex])
+			targetDuration, err = projectRecipientModifierDuration(targetDuration, 32,
+				member.binding.Creatures[member.deployedCreatureIndex],
+				source.deployedEquipmentAttribute(equipmentDebuffDurationIncrease))
 			if err != nil {
 				return nil, fmt.Errorf("arenaModifierDuration: %w", err)
 			}
@@ -275,9 +298,9 @@ func (e campaignAbilityCommandRuntime) applyArenaTargetStatusLocked(sessionKey s
 		// Build-103 CanUseModifier chunks 453/549/53 reject their specific
 		// immunity attributes only in IsChainGame. Arena is not that mode;
 		// retain the independent universal debuff and Overdrive guards above.
-		if definition.StatusKind == sim.AbilityStatusKindSilence {
+		if definition.StatusKind == sim.AbilityStatusKindSilence && !isControl {
 			previous := member.arenaHitStatuses[arenaHitStatusKey{modifierID: definition.RootModifierID}]
-			if previous != nil && previous.kind == sim.AbilityStatusKindSilence && previous.matches(member) && e.now().Before(previous.expiresAt) {
+			if previous != nil && previous.kind == sim.AbilityStatusKindSilence && previous.matches(member) && now.Before(previous.expiresAt) {
 				err := previous.resetSilenceDuration(&member, timestamp)
 				if err != nil {
 					return nil, fmt.Errorf("arenaSilenceRefresh: %w", err)
@@ -294,10 +317,11 @@ func (e campaignAbilityCommandRuntime) applyArenaTargetStatusLocked(sessionKey s
 			modifierID:     definition.RootModifierID, kind: definition.StatusKind,
 			movementScale: definition.StatusMovementScale, attackScale: definition.StatusAttackScale,
 			physicalIncrease: definition.StatusPhysicalIncrease,
+			physicalFlat:     definition.StatusPhysicalFlat,
 			damageBuff:       definition.StatusDamageBuff, energyIncrease: definition.StatusEnergyIncrease,
 			isCasterUnique: (definition.Name == "TCShieldedSentinelSupport" || definition.Name == "MissileTempestSupport") && definition.StatusKind == sim.AbilityStatusKindSlow,
 			duration:       targetDuration, revision: 1,
-			expiresAt: e.now().Add(targetDuration)}
+			expiresAt: now.Add(targetDuration)}
 		if definition.Name == "VoodooTempestSupport" {
 			status.kind = arenaVoodooCurse
 		}
@@ -347,11 +371,14 @@ func (e campaignAbilityCommandRuntime) applyArenaTargetStatusLocked(sessionKey s
 			return nil, fmt.Errorf("arenaStatusAttribute: %w", attributeErr)
 		}
 		packets = append(packets, attributePackets...)
+		if isControl {
+			match.recordControl(controlTarget, controlBucket, controlSlot, instanceID, now)
+		}
 		status.queue(&member, packets)
 		e.registry.sessions[key] = member
 		if e.logger != nil {
 			e.logger.Printf("Arena accepted-hit status game=%d source=%d target=%d modifier=%d instance=%d kind=%s duration=%s",
-				status.gameID, sourceObjectID, objectID, status.modifierID, instanceID, status.kind, duration)
+				status.gameID, sourceObjectID, objectID, status.modifierID, instanceID, status.kind, targetDuration)
 		}
 	}
 	return nil, nil
@@ -392,7 +419,7 @@ func (e *arenaHitStatus) refresh(member *gameplayPeerSession) ([][]byte, error) 
 		}
 		if member.playerMotion != nil {
 			increase := max(float32(-0.9), e.runtime.registry.passiveMovementIncrease(*member)+member.enemyMovementSpeedBuff())
-			err = member.playerMotion.SetSpeed(e.runtime.now(), zonePlayerMoveSpeed*(1+increase))
+			err = member.playerMotion.SetSpeed(e.runtime.now(), member.heroMovementSpeed()*(1+increase))
 			if err != nil {
 				return nil, fmt.Errorf("hasteMotion: %w", err)
 			}
@@ -427,7 +454,7 @@ func (e *arenaHitStatus) refresh(member *gameplayPeerSession) ([][]byte, error) 
 	}
 	if member.playerMotion != nil {
 		increase := max(float32(-0.9), e.runtime.registry.passiveMovementIncrease(*member)+member.enemyMovementSpeedBuff())
-		err := member.playerMotion.SetSpeed(e.runtime.now(), zonePlayerMoveSpeed*(1+increase))
+		err := member.playerMotion.SetSpeed(e.runtime.now(), member.heroMovementSpeed()*(1+increase))
 		if err != nil {
 			return nil, fmt.Errorf("statusMotion: %w", err)
 		}

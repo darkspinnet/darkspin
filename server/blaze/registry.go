@@ -134,6 +134,9 @@ type Registry struct {
 	// ordinary party/game admission. This gate is never held for socket writes.
 	partyLifecycle      sync.Mutex
 	playgroupDisconnect *playgroupShipDisconnect
+	roomDisconnect      *roomDisconnect
+	// Serialize authenticated index changes and last-session checks across listeners.
+	presenceMutex sync.Mutex
 }
 
 // NewRegistry returns an empty component registry.

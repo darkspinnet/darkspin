@@ -75,6 +75,29 @@ func SpacetimeBlinkProfile(nounName string) (ActionProfile, bool) {
 	return ActionProfile{Family: ActionMelee, AbilityName: "NomadSpacetimeAgent_Blink", AnimationName: "nomad_lieu_sp_2_blink_out", HitDelay: 1299999952 * time.Nanosecond, ReleaseDelay: 1299999952 * time.Nanosecond, Cooldown: 300 * time.Second, Range: [...]float32{15, 20, 25}[rankIndex], TeleportMinimumDistance: 10, TeleportNormalDistance: 13, TeleportMaximumDistance: 20, TeleportAnimationName: "nomad_lieu_sp_2_blink_in", TeleportAnimationDelay: 2329999983 * time.Nanosecond, IsFirstAggroDurationKnown: true}, true
 }
 
+func (e *Session) PaySpacetimeBlinkCooldown(plan AttackPlan, at time.Time) (time.Time, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	actor, isFound := e.npcs[plan.SourceObjectID]
+	if !isFound || actor.IsDefeated || !actor.IsActionStarted || actor.ActionGeneration != plan.ActionGeneration ||
+		at.Before(actor.SpacetimeBlinkReadyAt) || plan.Profile.AbilityName != "NomadSpacetimeAgent_Blink" {
+		return time.Time{}, false
+	}
+	actor.SpacetimeBlinkReadyAt = at.Add(plan.Profile.Cooldown)
+	e.npcs[plan.SourceObjectID] = actor
+	return actor.SpacetimeBlinkReadyAt, true
+}
+
+func (e *Session) RollbackSpacetimeBlinkCooldown(objectID uint32, readyAt time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	actor, isFound := e.npcs[objectID]
+	if isFound && actor.SpacetimeBlinkReadyAt.Equal(readyAt) {
+		actor.SpacetimeBlinkReadyAt = time.Time{}
+		e.npcs[objectID] = actor
+	}
+}
+
 // HauntLockdownProfile uses build-103 chunks365/351/383. The phase's
 // MostIsolatedEnemy and Closest are alternate admission conditions for one cast.
 func HauntLockdownProfile(nounName string) (ActionProfile, bool) {

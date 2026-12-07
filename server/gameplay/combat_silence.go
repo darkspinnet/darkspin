@@ -123,7 +123,7 @@ func (r campaignNPCActionRuntime) applyCampaignNPCSilence(
 		// Build-103 modifier267 owns a ranked two-second duration and
 		// IsDebuff descriptor. Citadel's aura lease is a separate lifetime.
 		projected, durationErr := projectRecipientModifierDuration(duration, 1<<5,
-			peerSession.binding.Creatures[peerSession.deployedCreatureIndex])
+			peerSession.binding.Creatures[peerSession.deployedCreatureIndex], 0)
 		if durationErr != nil {
 			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("silenceDuration: %w", durationErr)

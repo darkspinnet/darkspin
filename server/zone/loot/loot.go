@@ -274,9 +274,8 @@ func NPCDNAAmount(req NPCDNAAmountInput) (uint32, error) {
 	randomFactor := float32(float64(req.Tuning.AmountFactors[0]) +
 		float64(factorWidth)*req.RandomDraw)
 	// Explicit conversions preserve each native float32 rounding boundary and
-	// prevent fused operations from changing the amount. Native CVTSS2SI follows
-	// the gameplay thread's unverified MXCSR rounding mode; retain the existing
-	// truncation policy until that mode is established.
+	// prevent fused operations from changing the amount. Build 103 converts
+	// the final float with CVTSS2SI under round-to-nearest-even.
 	amount := float32(1 / float64(req.Tuning.Chance))
 	amount = float32(amount * float32(req.Challenge))
 	amount = float32(amount * req.Tuning.AmountScalar)
@@ -289,7 +288,7 @@ func NPCDNAAmount(req NPCDNAAmountInput) (uint32, error) {
 	if amount < 1 {
 		return 1, nil
 	}
-	return uint32(int32(amount)), nil
+	return uint32(math.RoundToEven(float64(amount))), nil
 }
 
 func EquipmentContainerNoun(rarity Rarity) (string, bool) {

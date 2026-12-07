@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/darkspinnet/darkspin/content/lua51"
 	_ "modernc.org/sqlite"
 )
 
@@ -38,6 +39,7 @@ type CreatureTemplate struct {
 	GearScore            float32
 	StatTemplate         string
 	StatCaps             [8]float32
+	SharedAbilityOffset  [3]float32
 	AbilityPassive       uint32
 	AbilityBasic         uint32
 	AbilityRandom        uint32
@@ -50,6 +52,7 @@ type CreatureTemplate struct {
 	AbilitySpecial2Asset string
 	AbilityLocale        map[string]CreatureAbilityLocale
 	AbilityProperty      map[string][]CreatureAbilityProperty
+	AbilityHeadlines     map[string]lua51.AbilityHeadline
 	IsHandPresent        bool
 	IsFootPresent        bool
 }
@@ -259,12 +262,20 @@ func (s *Store) CreatureTemplates(ctx context.Context) ([]CreatureTemplate, erro
 	if ctx == nil {
 		return nil, errors.New("nil context")
 	}
+	isOffsetStored, err := hasTable(ctx, s.database, "creature_shared_ability_offset")
+	if err != nil {
+		return nil, fmt.Errorf("creatureOffsetTable: %w", err)
+	}
+	offsetColumns := `0, 0, 0 FROM creature_template`
+	if isOffsetStored {
+		offsetColumns = `offset_x, offset_y, offset_z FROM creature_template
+		LEFT JOIN creature_shared_ability_offset ON creature_template_id = creature_template.id`
+	}
 	rows, err := s.database.QueryContext(ctx, `
 		SELECT id, name_locale_key, description_locale_key, name, element_type, class_type,
 		       unlock_level, weapon_min_damage, weapon_max_damage, gear_score, stat_template, stat_cap,
 		       ability_passive, ability_basic, ability_random, ability_special_1, ability_special_2,
-		       is_hand_present, is_foot_present
-		FROM creature_template
+		       is_hand_present, is_foot_present, `+offsetColumns+`
 		ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("creatureQuery: %w", err)
@@ -278,7 +289,8 @@ func (s *Store) CreatureTemplates(ctx context.Context) ([]CreatureTemplate, erro
 			&template.ElementType, &template.ClassType, &template.UnlockLevel, &template.WeaponMinDamage, &template.WeaponMaxDamage,
 			&template.GearScore, &template.StatTemplate, &capPayload, &template.AbilityPassive, &template.AbilityBasic,
 			&template.AbilityRandom, &template.AbilitySpecial1, &template.AbilitySpecial2,
-			&template.IsHandPresent, &template.IsFootPresent)
+			&template.IsHandPresent, &template.IsFootPresent, &template.SharedAbilityOffset[0],
+			&template.SharedAbilityOffset[1], &template.SharedAbilityOffset[2])
 		if err != nil {
 			return nil, fmt.Errorf("creatureScan: %w", err)
 		}
@@ -387,6 +399,10 @@ func (s *Store) enrichCreatureTemplates(ctx context.Context, templates []Creatur
 	err = s.enrichCreatureAbilityToken(ctx, byID)
 	if err != nil {
 		return fmt.Errorf("abilityToken: %w", err)
+	}
+	err = s.enrichCreatureAbilityHeadlines(ctx, byID)
+	if err != nil {
+		return fmt.Errorf("abilityHeadline: %w", err)
 	}
 	return nil
 }

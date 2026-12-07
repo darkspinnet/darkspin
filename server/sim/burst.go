@@ -34,6 +34,7 @@ type ProjectileBurstInput struct {
 	TargetHitPoint        float32
 	IsTargetValid         bool
 	IsImpactFacingOmitted bool
+	IsCooldownSuppressed  bool
 	Provenance            Provenance
 }
 
@@ -237,7 +238,7 @@ func (b *ProjectileBurstBehavior) launch(index int) error {
 	if err != nil {
 		return fmt.Errorf("launchValidate[%d]: %w", index, err)
 	}
-	if index == 0 {
+	if index == 0 && !b.input.IsCooldownSuppressed {
 		err = b.emit(CooldownIntent{
 			Role: b.input.ActorRole, AbilityName: b.input.AbilityName, Duration: b.input.Cooldown,
 		})

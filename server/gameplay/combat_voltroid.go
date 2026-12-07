@@ -11,10 +11,35 @@ import (
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
-const (
-	campaignVoltroidDischargeStackCount  = 5
-	campaignVoltroidChargeFriendCooldown = 15 * time.Second
-)
+const campaignVoltroidDischargeStackCount = 5
+const campaignVoltroidAllyRadius = 16
+const campaignVoltroidGambitPoll = 250 * time.Millisecond
+
+func voltroidDischargeImpactProfile(profile zonenpc.ActionProfile, chargeCount uint32) zonenpc.ActionProfile {
+	chargeDamage := [...]float32{0, 4, 9, 16, 25, 36}
+	bonus := chargeDamage[min(chargeCount, campaignVoltroidDischargeStackCount)]
+	profile.MinimumDamage += bonus
+	profile.MaximumDamage += bonus
+	profile.TrailEffectName = fmt.Sprintf("citadel_zap_discharge_%d.ServerEventDef", min(max(chargeCount, 1), 4))
+	return profile
+}
+
+func (e campaignNPCAttackSchedule) releaseVoltroidDischarge() ([][]byte, error) {
+	req := e.request
+	runtime := req.runtime
+	runtime.registry.mutex.Lock()
+	defer runtime.registry.mutex.Unlock()
+	member, isFound := runtime.registry.sessions[req.sessionKey]
+	if !isFound || !member.isCampaignNPCSourceGenerationActive(req.generation, req.objectID, e.plan.ActionGeneration) {
+		return nil, nil
+	}
+	member.zone.NPCs().ConsumeVoltroidCharge(req.objectID, runtime.now())
+	packet := runtime.removeVoltroidGlowLocked(member, req.objectID)
+	if packet == nil {
+		return nil, nil
+	}
+	return [][]byte{packet}, nil
+}
 
 type campaignVoltroidActiveBeam struct {
 	targetID uint32
@@ -138,7 +163,7 @@ type campaignVoltroidChargeCleanupStep struct {
 	generation uint64
 	objectID   uint32
 	effectSlot uint8
-	expiresAt  uint64
+	expiresAt  time.Time
 }
 
 func (e campaignVoltroidChargeCleanupStep) produce() ([][]byte, error) {
@@ -152,36 +177,63 @@ func (e campaignVoltroidChargeCleanupStep) produce() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	delete(peerSession.campaignNPCVoltroidCharges, e.objectID)
-	delete(peerSession.campaignNPCVoltroidChargeExpires, e.objectID)
-	delete(peerSession.campaignNPCVoltroidEffectSlots, e.objectID)
-	e.runtime.registry.sessions[e.sessionKey] = peerSession
+	packet := e.runtime.removeVoltroidGlow(peerSession, e.objectID, e.effectSlot)
 	e.runtime.registry.mutex.Unlock()
-	if !e.runtime.effectPool.Release(e.objectID, e.effectSlot) {
+	if packet == nil {
 		return nil, nil
-	}
-	packet, err := npcraknet.VoltroidEffect(
-		e.objectID, 0, e.effectSlot, "", true,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("voltroidChargeRemove: %w", err)
 	}
 	return [][]byte{packet}, nil
 }
 
+func (e campaignNPCActionRuntime) removeVoltroidGlowLocked(member gameplayPeerSession, objectID uint32) []byte {
+	for _, candidate := range e.registry.sessions {
+		if candidate.zone != member.zone {
+			continue
+		}
+		slot, isFound := candidate.campaignNPCVoltroidEffectSlots[objectID]
+		if isFound {
+			return e.removeVoltroidGlow(candidate, objectID, slot)
+		}
+	}
+	for _, retained := range e.registry.retainedSessions {
+		candidate := retained.peerSession
+		if candidate.zone != member.zone {
+			continue
+		}
+		slot, isFound := candidate.campaignNPCVoltroidEffectSlots[objectID]
+		if isFound {
+			return e.removeVoltroidGlow(candidate, objectID, slot)
+		}
+	}
+	return nil
+}
+
+func (e campaignNPCActionRuntime) removeVoltroidGlow(member gameplayPeerSession, objectID uint32, slot uint8) []byte {
+	delete(member.campaignNPCVoltroidEffectSlots, objectID)
+	delete(member.campaignNPCVoltroidChargeExpires, objectID)
+	if !e.effectPool.Release(objectID, slot) {
+		return nil
+	}
+	packet, err := npcraknet.VoltroidEffect(objectID, 0, slot, "", true)
+	if err != nil {
+		e.logger.Printf("RakNet Voltroid charge removal omitted object=%d: %v", objectID, err)
+		return nil
+	}
+	return packet
+}
+
 type campaignVoltroidSchedule struct {
-	runtime              campaignNPCActionRuntime
-	packet               raknet.Packet
-	sessionKey           string
-	generation           uint64
-	objectID             uint32
-	targetID             uint32
-	timestamp            uint64
-	chargeReadyTimestamp uint64
-	plan                 zonenpc.AttackPlan
-	charge               *campaignVoltroidPendingCharge
-	castTimestamp        uint64
-	castAt               time.Time
+	runtime       campaignNPCActionRuntime
+	packet        raknet.Packet
+	sessionKey    string
+	generation    uint64
+	objectID      uint32
+	targetID      uint32
+	timestamp     uint64
+	plan          zonenpc.AttackPlan
+	charge        *campaignVoltroidPendingCharge
+	castTimestamp uint64
+	castAt        time.Time
 }
 
 func (e campaignVoltroidSchedule) fail(
@@ -241,46 +293,33 @@ func (e campaignVoltroidSchedule) transfer() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return beamPackets, nil
 	}
-	source, isSourceFound := peerSession.zone.NPCs().NPC(e.objectID)
-	target, isTargetFound := peerSession.zone.NPCs().NPC(e.targetID)
-	if !isSourceFound || !isTargetFound || target.IsDefeated ||
-		target.Faction != source.Faction || zonegeometry.Distance(
-		source.Plan.Position, target.Plan.Position,
-	) > 16 {
+	now := e.runtime.now()
+	stackCount := e.charge.npc.AddVoltroidCharge(e.targetID, e.charge.stackCount, now)
+	if stackCount == 0 {
 		e.runtime.registry.mutex.Unlock()
 		return beamPackets, nil
 	}
-	if peerSession.campaignNPCVoltroidCharges == nil {
-		peerSession.campaignNPCVoltroidCharges = make(map[uint32]uint32)
+	receivePacket, err := npcraknet.AttackImpact(e.plan)
+	if err != nil {
+		e.runtime.logger.Printf("RakNet Voltroid charge impact omitted object=%d target=%d: %v", e.objectID, e.targetID, err)
+	} else {
+		beamPackets = append(beamPackets, receivePacket)
 	}
 	if peerSession.campaignNPCVoltroidChargeExpires == nil {
-		peerSession.campaignNPCVoltroidChargeExpires = make(map[uint32]uint64)
-	}
-	if peerSession.campaignNPCVoltroidChargeReadiness == nil {
-		peerSession.campaignNPCVoltroidChargeReadiness = make(map[uint32]uint64)
+		peerSession.campaignNPCVoltroidChargeExpires = make(map[uint32]time.Time)
 	}
 	if peerSession.campaignNPCVoltroidEffectSlots == nil {
 		peerSession.campaignNPCVoltroidEffectSlots = make(map[uint32]uint8)
 	}
-	stackCount := peerSession.campaignNPCVoltroidCharges[e.targetID]
-	if stackCount < campaignVoltroidDischargeStackCount {
-		stackCount++
-		peerSession.campaignNPCVoltroidCharges[e.targetID] = stackCount
+	previousPacket := e.runtime.removeVoltroidGlowLocked(peerSession, e.targetID)
+	if previousPacket != nil {
+		beamPackets = append(beamPackets, previousPacket)
 	}
-	expiresAt := e.chargeReadyTimestamp
-	peerSession.campaignNPCVoltroidChargeExpires[e.targetID] = expiresAt
-	peerSession.campaignNPCVoltroidChargeReadiness[e.objectID] =
-		e.chargeReadyTimestamp
-	effectSlot, isEffectFound :=
-		peerSession.campaignNPCVoltroidEffectSlots[e.targetID]
-	isEffectReplacement := isEffectFound
-	if !isEffectFound {
-		var isAllocated bool
-		effectSlot, isAllocated = e.runtime.effectPool.Allocate(e.targetID)
-		if isAllocated {
-			peerSession.campaignNPCVoltroidEffectSlots[e.targetID] = effectSlot
-			isEffectFound = true
-		}
+	expiresAt := now.Add(zonenpc.VoltroidChargeDuration)
+	effectSlot, isEffectFound := e.runtime.effectPool.Allocate(e.targetID)
+	if isEffectFound {
+		peerSession.campaignNPCVoltroidEffectSlots[e.targetID] = effectSlot
+		peerSession.campaignNPCVoltroidChargeExpires[e.targetID] = expiresAt
 	}
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
@@ -300,7 +339,7 @@ func (e campaignVoltroidSchedule) transfer() ([][]byte, error) {
 		effectSlot: effectSlot, expiresAt: expiresAt,
 	}
 	cancelCleanup, scheduleErr := scheduleNPCProducers(e.runtime.registry, e.packet, []raknet.ScheduledPacketProducer{{
-		Delay: campaignVoltroidChargeFriendCooldown, Produce: cleanup.produce,
+		Delay: zonenpc.VoltroidChargeDuration, Produce: cleanup.produce,
 	}})
 	if scheduleErr != nil {
 		e.runtime.logger.Printf(
@@ -319,16 +358,7 @@ func (e campaignVoltroidSchedule) transfer() ([][]byte, error) {
 			e.objectID, e.targetID,
 		)
 	}
-	packets := append([][]byte(nil), beamPackets...)
-	if isEffectReplacement {
-		removePacket, removeErr := npcraknet.VoltroidEffect(
-			e.targetID, 0, effectSlot, "", true,
-		)
-		if removeErr != nil {
-			return packets, fmt.Errorf("voltroidChargeReplace: %w", removeErr)
-		}
-		packets = append(packets, removePacket)
-	}
+	packets := beamPackets
 	packet, err := npcraknet.VoltroidEffect(
 		e.targetID, 0, effectSlot, effectName, false,
 	)
@@ -361,62 +391,49 @@ func (r campaignNPCActionRuntime) produceCitadelSpecificOne(
 		r.registry.mutex.Unlock()
 		return nil, false, nil
 	}
-	if peerSession.campaignNPCVoltroidCharges == nil {
-		peerSession.campaignNPCVoltroidCharges = make(map[uint32]uint32)
-	}
-	if peerSession.campaignNPCVoltroidChargeExpires == nil {
-		peerSession.campaignNPCVoltroidChargeExpires = make(map[uint32]uint64)
-	}
-	if peerSession.campaignNPCVoltroidChargeReadiness == nil {
-		peerSession.campaignNPCVoltroidChargeReadiness = make(map[uint32]uint64)
-	}
-	if timestamp < peerSession.campaignNPCVoltroidChargeReadiness[objectID] {
-		r.registry.sessions[sessionKey] = peerSession
+	now := r.now()
+	if source.VoltroidChargeCount(now) >= campaignVoltroidDischargeStackCount {
 		r.registry.mutex.Unlock()
 		return nil, false, nil
 	}
-	delete(peerSession.campaignNPCVoltroidChargeReadiness, objectID)
-	_, isChargeEffectFound :=
-		peerSession.campaignNPCVoltroidEffectSlots[objectID]
-	if timestamp >= peerSession.campaignNPCVoltroidChargeExpires[objectID] &&
-		!isChargeEffectFound {
-		delete(peerSession.campaignNPCVoltroidCharges, objectID)
-		delete(peerSession.campaignNPCVoltroidChargeExpires, objectID)
-	}
-	if peerSession.campaignNPCVoltroidCharges[objectID] >=
-		campaignVoltroidDischargeStackCount {
-		r.registry.sessions[sessionKey] = peerSession
-		r.registry.mutex.Unlock()
-		return nil, false, nil
-	}
+	isAllyNearby := false
 	var target zonenpc.Snapshot
-	for _, candidate := range peerSession.zone.NPCs().Snapshots() {
-		if candidate.Plan.ObjectID == objectID || candidate.IsDefeated ||
+	for _, candidate := range peerSession.zone.NPCs().LiveSnapshots() {
+		if candidate.Plan.ObjectID == objectID || !candidate.IsPublished || candidate.HitPoint <= 0 ||
 			candidate.Faction != source.Faction ||
 			campaignDifficultyNounFamily(candidate.Plan.NounName) !=
 				"citadelspecificone" ||
-			peerSession.campaignNPCVoltroidCharges[candidate.Plan.ObjectID] >=
-				campaignVoltroidDischargeStackCount ||
 			zonegeometry.Distance(
 				source.Plan.Position, candidate.Plan.Position,
-			) > 16 {
+			) > campaignVoltroidAllyRadius {
+			continue
+		}
+		isAllyNearby = true
+		if candidate.VoltroidChargeCount(now) >= campaignVoltroidDischargeStackCount {
 			continue
 		}
 		target = candidate
 		break
 	}
-	r.registry.sessions[sessionKey] = peerSession
 	r.registry.mutex.Unlock()
-	if target.Plan.ObjectID == 0 {
+	if !isAllyNearby {
 		return nil, false, nil
 	}
 	schedule := campaignVoltroidSchedule{
 		runtime: r, packet: packet, sessionKey: sessionKey,
 		generation: generation, objectID: objectID, targetID: target.Plan.ObjectID,
-		timestamp: timestamp + uint64(time.Second/time.Millisecond),
-		chargeReadyTimestamp: timestamp +
-			uint64(campaignVoltroidChargeFriendCooldown/time.Millisecond),
 		plan: zonenpc.AttackPlan{ActionGeneration: source.ActionGeneration},
+	}
+	if target.Plan.ObjectID == 0 {
+		schedule.timestamp = timestamp + uint64(campaignVoltroidGambitPoll/time.Millisecond)
+		err := schedule.schedule([]raknet.ScheduledPacketProducer{{
+			Delay: campaignVoltroidGambitPoll, Produce: schedule.next,
+		}})
+		if err != nil {
+			packets, failErr := schedule.fail("voltroidGambitPoll", err)
+			return packets, true, failErr
+		}
+		return nil, true, nil
 	}
 	profile, isProfileFound := zonenpc.CitadelSpecificOneChargeFriendProfile(
 		source.Plan.NounName,

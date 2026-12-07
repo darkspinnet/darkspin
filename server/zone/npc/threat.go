@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"slices"
+
+	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 )
 
 // Threat is one explicit target entry. Numeric AggroType modes deliberately
@@ -23,7 +25,7 @@ type AddThreatRequest struct {
 	ReasonFlags          uint32
 }
 
-// AlertObject ports sub_9E9800. Duplicates never modify threat or first-alert
+// AlertObject ports build-103 sub_9E4870. Duplicates never modify threat or first-alert
 // state, even when the current combat target has subsequently been cleared.
 func (e *Session) AlertObject(objectID, targetObjectID uint32) (Snapshot, bool, error) {
 	if e == nil || objectID == 0 || targetObjectID == 0 {
@@ -56,7 +58,7 @@ func (e *Session) alertObjectLocked(objectID, targetObjectID uint32) (Snapshot, 
 	}
 	if len(npc.threats) == 0 && !npc.IsInitialAggroSet {
 		npc.IsInitialAggroSet = true
-		npc.InitialAggroAnimationFlag = 512
+		npc.InitialAggroAnimationFlag = npcFirstAlertFlag
 	}
 	npc.threats = append(slices.Clone(npc.threats), Threat{ObjectID: targetObjectID, Amount: 5})
 	if npc.TargetObjectID == 0 {
@@ -73,9 +75,9 @@ func (e *Session) alertObjectLocked(objectID, targetObjectID uint32) (Snapshot, 
 	return npc, true, nil
 }
 
-// AddThreat ports sub_9E95B0, including target attributes 86/87 and its
-// signed minimum magnitude. It records threat without inventing a target
-// selection policy or changing the automatic acquisition path.
+// AddThreat ports build-103 sub_9E4640, including target attributes 86/87 and
+// its positive minimum contribution. Combat still acquires eligible targets
+// at the existing action boundaries.
 func (e *Session) AddThreat(req AddThreatRequest) (Snapshot, bool, error) {
 	if e == nil || req.ObjectID == 0 || req.TargetObjectID == 0 {
 		return Snapshot{}, false, errors.New("npc threat invalid")
@@ -89,17 +91,20 @@ func (e *Session) AddThreat(req AddThreatRequest) (Snapshot, bool, error) {
 	if npc.Plan.IsFixture || npc.Plan.NPCProfile.AggroType == 2 {
 		return npc, false, nil
 	}
-	adjusted := float32((1 + req.TargetThreatIncrease) * req.Amount)
-	decrease := float32(req.TargetThreatDecrease * adjusted)
-	amount := float32(adjusted - decrease)
+	err := e.addThreatLocked(npc, req)
+	if err != nil {
+		return Snapshot{}, false, fmt.Errorf("addThreat: %w", err)
+	}
+	return e.npcs[req.ObjectID], true, nil
+}
+
+func (e *Session) addThreatLocked(npc Snapshot, req AddThreatRequest) error {
+	adjusted := float32((1 + float64(req.TargetThreatIncrease)) * float64(req.Amount))
+	amount := float32(float64(adjusted) - float64(req.TargetThreatDecrease)*float64(adjusted))
 	if math.IsNaN(float64(amount)) || math.IsInf(float64(amount), 0) {
-		return Snapshot{}, false, errors.New("npc threat amount invalid")
+		return errors.New("npc threat amount invalid")
 	}
-	if amount > 0 {
-		amount = max(float32(0.01), amount)
-	} else {
-		amount = min(float32(-0.01), amount)
-	}
+	amount = max(float32(0.01), amount)
 	npc.threats = slices.Clone(npc.threats)
 	for index := range npc.threats {
 		if npc.threats[index].ObjectID != req.TargetObjectID {
@@ -107,20 +112,63 @@ func (e *Session) AddThreat(req AddThreatRequest) (Snapshot, bool, error) {
 		}
 		npc.threats[index].Amount += amount
 		e.npcs[req.ObjectID] = npc
-		return npc, true, nil
+		return nil
 	}
 	if len(npc.threats) == 0 && !npc.IsInitialAggroSet {
 		if req.ReasonFlags&6 != 0 {
-			npc.InitialAggroAnimationFlag = 32
+			npc.InitialAggroAnimationFlag = npcFirstAggroFlag
 		} else if req.ReasonFlags&8 != 0 {
-			npc.InitialAggroAnimationFlag = 512
+			npc.InitialAggroAnimationFlag = npcFirstAlertFlag
 		}
 	}
 	npc.IsInitialAggroSet = true
 	npc.threats = append(npc.threats, Threat{ObjectID: req.TargetObjectID, Amount: amount})
 	e.npcs[req.ObjectID] = npc
 	e.trackAttacker(req.ObjectID, req.TargetObjectID)
-	return npc, true, nil
+	return nil
+}
+
+// CallForEntangleHelp is chunk 497's damage callback. It records the alert
+// on each nearby ally while leaving action admission to the normal AI path.
+func (e *Session) CallForEntangleHelp(sourceObjectID uint32, req AddThreatRequest) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	source, isFound := e.npcs[sourceObjectID]
+	if !isFound || req.TargetObjectID == 0 {
+		return nil
+	}
+	// Build 103's GetAggroForObject at A02C20 ignores the second Lua
+	// argument and looks up the queried creature's own ID in its ledger.
+	var targetSelfThreat float32
+	if target, isTargetFound := e.npcs[req.TargetObjectID]; isTargetFound {
+		targetSelfThreat = target.selfThreat()
+	}
+	for _, objectID := range e.objectIDs {
+		ally := e.npcs[objectID]
+		if objectID == sourceObjectID || !ally.IsPublished || ally.IsDefeated ||
+			ally.HitPoint <= 0 || ally.Faction != source.Faction || ally.Plan.IsFixture ||
+			ally.Plan.NPCProfile.AggroType == 2 || ally.TargetObjectID == req.TargetObjectID ||
+			zonegeometry.DistanceSquared(ally.Plan.Position, source.Plan.Position) > 20*20 {
+			continue
+		}
+		req.ObjectID = objectID
+		req.Amount = float32(float64(ally.selfThreat()) - float64(targetSelfThreat) + 5)
+		req.ReasonFlags = 1
+		err := e.addThreatLocked(ally, req)
+		if err != nil {
+			return fmt.Errorf("entangleHelp[%d]: %w", objectID, err)
+		}
+	}
+	return nil
+}
+
+func (e Snapshot) selfThreat() float32 {
+	for _, threat := range e.threats {
+		if threat.ObjectID == e.Plan.ObjectID {
+			return threat.Amount
+		}
+	}
+	return 0
 }
 
 func (e *Session) Threats(objectID uint32) []Threat {
@@ -130,6 +178,46 @@ func (e *Session) Threats(objectID uint32) []Threat {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	return slices.Clone(e.npcs[objectID].threats)
+}
+
+// 9E3E50 returns the first eligible entry in list order. Keep the existing
+// acquisition radius and the nearest eligible target fallback for encounters
+// without a threat entry.
+func (e *Session) selectAcquisitionTarget(npc Snapshot, targets []Target, excludedObjectID uint32, isRangeIgnored bool) Target {
+	var nearest, threatened Target
+	nearestDistanceSquared := float32(math.MaxFloat32)
+	threatIndex := len(npc.threats)
+	if npc.Plan.NPCProfile.AggroType == 2 {
+		threatIndex = 0
+	}
+	acquisitionRadius := AcquisitionRange(npc.Plan, e.aggroRadius)
+	actorRadius := max(float32(0), npc.Plan.NPCProfile.FootprintRadius)
+	for _, target := range targets {
+		if !target.IsAlive || target.ObjectID == excludedObjectID || target.Faction == npc.Faction {
+			continue
+		}
+		delta := npc.Plan.Position.Sub(target.Position)
+		distanceSquared := delta.X*delta.X + delta.Y*delta.Y + delta.Z*delta.Z
+		radius := acquisitionRadius + target.FootprintRadius + actorRadius
+		if !isRangeIgnored && distanceSquared > radius*radius {
+			continue
+		}
+		for index, threat := range npc.threats[:threatIndex] {
+			if threat.ObjectID == target.ObjectID {
+				threatened = target
+				threatIndex = index
+				break
+			}
+		}
+		if distanceSquared < nearestDistanceSquared {
+			nearest = target
+			nearestDistanceSquared = distanceSquared
+		}
+	}
+	if threatened.ObjectID != 0 {
+		return threatened
+	}
+	return nearest
 }
 
 // trackAttacker requires the session lock. A new threat entry contributes
@@ -143,6 +231,21 @@ func (e *Session) trackAttacker(objectID, targetObjectID uint32) {
 		return
 	}
 	e.attackersByObject[targetObjectID] = append(attackers, objectID)
+}
+
+func (e *Session) untrackAttackers(npc Snapshot) {
+	for _, threat := range npc.threats {
+		attackers := e.attackersByObject[threat.ObjectID]
+		index := slices.Index(attackers, npc.Plan.ObjectID)
+		if index < 0 {
+			continue
+		}
+		if len(attackers) == 1 {
+			delete(e.attackersByObject, threat.ObjectID)
+			continue
+		}
+		e.attackersByObject[threat.ObjectID] = slices.Delete(attackers, index, index+1)
+	}
 }
 
 // Attackers is the reciprocal side of the explicit threat ledger, including

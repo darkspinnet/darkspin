@@ -8,6 +8,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
+	"github.com/darkspinnet/darkspin/server/util"
 	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
 )
@@ -35,7 +36,7 @@ func (e gameplayPeerSession) isArenaHitCurseActive(at time.Time) bool {
 
 type arenaFearRun struct {
 	status       *arenaHitStatus
-	origin       game.Vec3
+	hasGoal      bool
 	moveCancel   func()
 	expiryCancel func()
 }
@@ -74,8 +75,27 @@ func (e campaignAbilityCommandRuntime) applyArenaFearStatusLocked(source gamepla
 	}
 	targets := arenaAbilityTargets{runtime: e, source: source}
 	key, member, isFound := targets.member(targetObjectID)
-	if !isFound || member.isHeroDebuffImmune(targetObjectID) || member.isOverdriveActiveAt(e.now()) {
+	now := e.now()
+	if !isFound || member.isHeroDebuffImmune(targetObjectID) || member.isOverdriveActiveAt(now) {
 		return nil, nil
+	}
+	// Death's Embrace declares a native finite IsFear duration. Its AI
+	// loop continues until the modifier expires (build-103 chunk 799).
+	isNativeFear := modifierID == util.HashID("DeathsEmbraceDebuff")
+	controlTarget := arenaControlTarget{userID: member.binding.UserID, objectID: targetObjectID}
+	controlSlot := 0
+	if isNativeFear {
+		var isAdmitted bool
+		controlSlot, isAdmitted = match.controlSlot(controlTarget, arenaHardControl, now)
+		if !isAdmitted {
+			return nil, nil
+		}
+		var err error
+		duration, err = projectRecipientModifierDuration(duration>>controlSlot, 32,
+			member.binding.Creatures[member.deployedCreatureIndex], source.deployedEquipmentAttribute(equipmentDebuffDurationIncrease))
+		if err != nil {
+			return nil, fmt.Errorf("fearDuration: %w", err)
+		}
 	}
 	status := &arenaHitStatus{runtime: e, targetKey: key, gameID: source.binding.GameID,
 		objectID: targetObjectID, index: member.deployedCreatureIndex,
@@ -83,7 +103,7 @@ func (e campaignAbilityCommandRuntime) applyArenaFearStatusLocked(source gamepla
 		generation: member.generation, transportGeneration: member.transportGeneration,
 		squad: member.squad, sourceObjectID: source.deployedObjectID,
 		modifierID: modifierID, kind: arenaHeroFear, duration: duration,
-		expiresAt: e.now().Add(duration), revision: 1}
+		expiresAt: now.Add(duration), revision: 1}
 	instanceID, err := e.modifierPool.Allocate()
 	if err != nil {
 		return nil, fmt.Errorf("arenaFearAllocate: %w", err)
@@ -96,16 +116,14 @@ func (e campaignAbilityCommandRuntime) applyArenaFearStatusLocked(source gamepla
 	if err != nil {
 		return nil, status.discard("arenaFearCreate", err)
 	}
-	run := &arenaFearRun{status: status, origin: game.Vec3(member.playerPosition)}
+	run := &arenaFearRun{status: status}
 	status.cancel = run.cancel
-	if duration > heroFearMovementInterval {
-		run.moveCancel, err = e.registry.timer.Schedule(heroFearMovementInterval, run.move)
-		if err == nil && run.moveCancel == nil {
-			err = errors.New("fear movement cancellation unavailable")
-		}
-		if err != nil {
-			return nil, status.discard("arenaFearMoveSchedule", err)
-		}
+	run.moveCancel, err = e.registry.timer.Schedule(time.Millisecond, run.move)
+	if err == nil && run.moveCancel == nil {
+		err = errors.New("fear movement cancellation unavailable")
+	}
+	if err != nil {
+		return nil, status.discard("arenaFearMoveSchedule", err)
 	}
 	run.expiryCancel, err = e.registry.timer.Schedule(duration, run.expire)
 	if err == nil && run.expiryCancel == nil {
@@ -125,6 +143,9 @@ func (e campaignAbilityCommandRuntime) applyArenaFearStatusLocked(source gamepla
 		interrupted.Stop()
 	}
 	member.campaignPlayerPursuitSession().Cancel()
+	if isNativeFear {
+		match.recordControl(controlTarget, arenaHardControl, controlSlot, instanceID, now)
+	}
 	status.queue(&member, [][]byte{creation})
 	e.registry.sessions[key] = member
 	return status, nil
@@ -145,24 +166,15 @@ func (e *arenaFearRun) move() {
 	}
 	if member.isEnemyStunActive(now) || member.isEnemySleepActive(now) ||
 		member.isEnemyRootActive(now) || member.isOperativeCaged(now) {
+		e.hasGoal = false
 		packets, err := member.stopHeroFearMovement(now)
 		if err == nil {
 			status.queue(&member, packets)
 		}
 	} else {
-		destination, isFound, err := zonenavigation.RandomTeleportDestination(
-			match.navigation, match.random, zonenavigation.RandomTeleportRequest{
-				SourcePosition: e.origin, FootprintRadius: member.deployedCampaignNavigationRadius(),
-				MinimumDistance: 1, NormalDistance: 4, MaximumDistance: 6})
-		if err == nil && isFound {
-			err = member.startArenaFearMovement(now, raknet.Vector3(destination),
-				status.runtime.registry.passiveMovementIncrease(member), match)
-			if err == nil {
-				packets, marshalErr := marshalHeroFearMovement(member, true)
-				if marshalErr == nil {
-					status.queue(&member, packets)
-				}
-			}
+		err := e.advance(&member, match, now)
+		if err != nil && status.runtime.logger != nil {
+			status.runtime.logger.Printf("Arena fear movement omitted target=%d: %v", status.objectID, err)
 		}
 	}
 	status.runtime.registry.sessions[status.targetKey] = member
@@ -172,6 +184,38 @@ func (e *arenaFearRun) move() {
 			e.moveCancel = cancel
 		}
 	}
+}
+
+func (e *arenaFearRun) advance(member *gameplayPeerSession, match *arenaMatchState, now time.Time) error {
+	position, err := heroFearPosition(*member, now)
+	if err != nil {
+		return fmt.Errorf("arenaFearPosition: %w", err)
+	}
+	if e.hasGoal && !heroFearNeedsGoal(*member, position) {
+		return nil
+	}
+	destination, isFound, err := authoredFearDestination(position, match.random.Float64,
+		func(candidate game.Vec3) (game.Vec3, bool, error) {
+			return zonenavigation.DirectMovementDestination(match.navigation, position, candidate, member.deployedCampaignNavigationRadius())
+		})
+	if err != nil {
+		return fmt.Errorf("arenaFearDestination: %w", err)
+	}
+	if !isFound {
+		return nil
+	}
+	err = member.startArenaFearMovement(now, raknet.Vector3(destination),
+		e.status.runtime.registry.passiveMovementIncrease(*member), match)
+	if err != nil {
+		return fmt.Errorf("arenaFearMove: %w", err)
+	}
+	packets, err := marshalHeroFearMovement(*member, true)
+	if err != nil {
+		return fmt.Errorf("arenaFearPacket: %w", err)
+	}
+	e.hasGoal = true
+	e.status.queue(member, packets)
+	return nil
 }
 
 func (e *arenaFearRun) expire() {
@@ -209,7 +253,7 @@ func (e *gameplayPeerSession) startArenaFearMovement(now time.Time,
 	}
 	e.playerMotion.SetActorNavigation(match.navigation, e.deployedCampaignNavigationRadius(),
 		e.deployedObjectID, uint8(e.binding.Mode))
-	speed := zonePlayerMoveSpeed * (1 + max(float32(-0.9), movementIncrease+e.enemyMovementSpeedBuff()))
+	speed := e.heroMovementSpeed() * (1 + max(float32(-0.9), movementIncrease+e.enemyMovementSpeedBuff()))
 	_, position, err := e.playerMotion.Advance(now, toSimPosition(e.playerPosition),
 		toSimPosition(destination), false, false, zonePlayerPoseCorrectionRange, speed)
 	if err != nil {

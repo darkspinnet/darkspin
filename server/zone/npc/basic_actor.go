@@ -48,7 +48,7 @@ func biteProfile(movementSpeed float32, nonCombatMovementSpeed float32) ActionPr
 		HitDelay: 430000007 * time.Nanosecond, ReleaseDelay: 1429999948 * time.Nanosecond,
 		MovementSpeed: movementSpeed, NonCombatMovementSpeed: nonCombatMovementSpeed,
 		MinimumDamage: 8, MaximumDamage: 12, DamageType: 3, DamageSource: 0,
-		DescriptorMask: 67, IsDamageProfileKnown: true, IsFirstAggroDurationKnown: true,
+		DescriptorMask: 1 | 1<<6, IsDamageProfileKnown: true, IsFirstAggroDurationKnown: true,
 	}
 }
 

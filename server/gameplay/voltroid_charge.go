@@ -22,6 +22,7 @@ type campaignVoltroidPendingCharge struct {
 	npc           *zonenpc.Session
 	lease         zonenpc.ZapChargeLease
 	effects       *channelEffects
+	stackCount    uint32
 	isHitAccepted bool
 	isReleased    bool
 	cancelExpiry  func()
@@ -148,7 +149,6 @@ func (e campaignVoltroidSchedule) start(timestamp uint64) ([][]byte, error) {
 	profile := e.plan.Profile
 	repeatDelay := max(profile.Cooldown, profile.ReleaseDelay)
 	e.timestamp = timestamp + uint64(repeatDelay/time.Millisecond)
-	e.chargeReadyTimestamp = timestamp + uint64(campaignVoltroidChargeFriendCooldown/time.Millisecond)
 	err = e.schedule([]raknet.ScheduledPacketProducer{
 		{Delay: voltroidChargeHitDelay, Produce: e.hit},
 		{Delay: voltroidChargeStopDelay, Produce: e.transfer},
@@ -175,19 +175,27 @@ func (e campaignVoltroidSchedule) hit() ([][]byte, error) {
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	if e.charge == nil || e.charge.isReleased || !isFound ||
 		!peerSession.isCampaignNPCSourceGenerationActive(e.generation, e.objectID, e.plan.ActionGeneration) ||
+		!peerSession.isCampaignNPCActionActiveAt(e.generation, e.objectID, e.runtime.now()) ||
 		!e.charge.npc.IsZapChargeCurrent(e.charge.lease, e.runtime.now()) {
 		e.releaseChargeLocked()
 		return nil, nil
 	}
 	e.charge.isHitAccepted = true
+	e.charge.stackCount = 1 + e.charge.npc.ConsumeVoltroidCharge(e.objectID, e.runtime.now())
+	var packets [][]byte
+	glowPacket := e.runtime.removeVoltroidGlowLocked(peerSession, e.objectID)
+	if glowPacket != nil {
+		packets = append(packets, glowPacket)
+	}
 	effects, err := e.runtime.registry.allocateChannelEffectsLocked(peerSession.zone, e.runtime.effectPool, []uint32{e.objectID})
 	if err != nil {
-		e.releaseChargeLocked()
-		return nil, fmt.Errorf("voltroidBeamSlot: %w", err)
+		e.runtime.logger.Printf("RakNet Voltroid charge beam omitted object=%d target=%d: %v", e.objectID, e.targetID, err)
+		return packets, nil
 	}
 	e.charge.effects = effects
 	slots := effects.Slots()
-	beamPacket, err := npcraknet.VoltroidEffect(e.objectID, e.targetID, slots[0].slot, e.plan.Profile.TrailEffectName, false)
+	effectName := fmt.Sprintf("citadel_zap_charge_friend_%d.ServerEventDef", min(e.charge.stackCount, 4))
+	beamPacket, err := npcraknet.VoltroidEffect(e.objectID, e.targetID, slots[0].slot, effectName, false)
 	if err != nil {
 		e.releaseChargeLocked()
 		return nil, fmt.Errorf("voltroidBeamMarshal: %w", err)
@@ -206,7 +214,7 @@ func (e campaignVoltroidSchedule) hit() ([][]byte, error) {
 		targetID: e.targetID, effects: effects,
 	}
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
-	return nil, nil
+	return packets, nil
 }
 
 // Retain the feature failure callback as well as the normal NPC observer. A

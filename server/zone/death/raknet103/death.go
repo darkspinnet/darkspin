@@ -43,6 +43,7 @@ type Target struct {
 	ReplacementScale       float32
 	Rotation               raknet.Vector3
 	ExplosionEffectName    string
+	IsSimpleSwarmEffect    bool
 	CreatureType           uint32
 	IsCreatureTypeKnown    bool
 	IsFixture              bool
@@ -549,7 +550,10 @@ func (o *enemyDeathOutbox) ApplyPositionedEffect(
 			X: intent.Facing.X, Y: intent.Facing.Y, Z: intent.Facing.Z,
 		},
 	}
-	if intent.IsFacingOmitted {
+	if o.target.IsSimpleSwarmEffect {
+		asset := util.HashID(intent.EffectName)
+		message = raknet.ServerEventContractMessage{SimpleSwarmEffectID: &asset, Position: &position}
+	} else if intent.IsFacingOmitted {
 		message = raknet.DropPresentationMessage{
 			Asset: util.HashID(intent.EffectName), Position: position,
 		}
@@ -569,7 +573,8 @@ func (o *enemyDeathOutbox) ApplyPositionedEffect(
 		Facing: game.Vec3{
 			X: intent.Facing.X, Y: intent.Facing.Y, Z: intent.Facing.Z,
 		},
-		IsFacingOmitted: intent.IsFacingOmitted,
+		IsFacingOmitted:     intent.IsFacingOmitted,
+		IsSimpleSwarmEffect: o.target.IsSimpleSwarmEffect,
 	})
 	return nil
 }

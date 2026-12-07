@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"time"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
@@ -24,6 +25,13 @@ type CashOutReceiptRequest struct {
 	CompletedIndex     uint32
 	PlanetsCompleted   uint8
 	MedalCounts        [4]zoneresult.MedalCount
+	StartingExperience uint32
+	FinalExperience    uint32
+	PartyMembers       [4]CashOutParticipant
+}
+
+type CashOutParticipant struct {
+	Receipt            zoneresult.CashOutReceipt
 	StartingExperience uint32
 	FinalExperience    uint32
 }
@@ -52,14 +60,14 @@ func VotingTransition() ([]byte, error) {
 }
 
 func Vote(snapshot zoneresult.Snapshot) ([]byte, error) {
-	packet, err := VoteWithCountdown(snapshot, float32(zoneresult.VoteDuration.Seconds()), [4]raknet.ChainPlanetStat{})
+	packet, err := VoteWithCountdown(snapshot, float32(zoneresult.VoteDuration.Seconds()))
 	if err != nil {
 		return nil, fmt.Errorf("voteCountdown: %w", err)
 	}
 	return packet, nil
 }
 
-func VoteWithCountdown(snapshot zoneresult.Snapshot, seconds float32, planetStats [4]raknet.ChainPlanetStat) ([]byte, error) {
+func VoteWithCountdown(snapshot zoneresult.Snapshot, seconds float32) ([]byte, error) {
 	if seconds <= 0 || math.IsNaN(float64(seconds)) || math.IsInf(float64(seconds), 0) {
 		return nil, errors.New("vote countdown invalid")
 	}
@@ -114,7 +122,12 @@ func VoteWithCountdown(snapshot zoneresult.Snapshot, seconds float32, planetStat
 		},
 		FirstVoice:        nextPresentation.CurrentVoice,
 		ContinuationLimit: continuationLimit,
-		PlanetStats:       planetStats,
+		ResultDifficulty:  snapshot.Difficulty,
+		DNAAwards:         snapshot.DNAAwards,
+		XPAwards:          snapshot.XPAwards,
+		ChainStats:        projectPlayerStats(snapshot.ChainStats),
+		RoundStats:        projectPlayerStats(snapshot.RoundStats),
+		CompletionSeconds: uint32(min(max(0, snapshot.CompletionDuration/time.Second), math.MaxInt32)),
 		NextPresentation: [3]uint32{
 			// Build 103 sub_449090 reads record+0xd9 as its preferred
 			// interlevel camera; the following fields cannot start it.
@@ -131,9 +144,21 @@ func VoteWithCountdown(snapshot zoneresult.Snapshot, seconds float32, planetStat
 	return packet, nil
 }
 
-func CashOutRoute() ([]byte, error) {
+func projectPlayerStats(stats [4]zoneresult.PlayerStat) [4]raknet.ChainPlanetStat {
+	var projected [4]raknet.ChainPlanetStat
+	for slot, stat := range stats {
+		projected[slot] = raknet.ChainPlanetStat{
+			Kills: uint32(min(stat.Kills, math.MaxUint32)), DamageDealt: float32(stat.DamageDealt),
+			DamageTaken: float32(stat.DamageTaken), HealingDone: float32(stat.HealingDone),
+			HealingReceived: float32(stat.HealingReceived),
+		}
+	}
+	return projected
+}
+
+func CashOutRoute(isStayingInParty bool) ([]byte, error) {
 	packet, err := raknet.MarshalApplication(
-		raknet.ChainVoteRouteMessage{IsCashOut: false},
+		raknet.ChainVoteRouteMessage{IsStayingInParty: isStayingInParty},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("cashOutRouteMarshal: %w", err)
@@ -142,24 +167,18 @@ func CashOutRoute() ([]byte, error) {
 }
 
 func CashOutReceipt(req CashOutReceiptRequest) ([]byte, error) {
-	receipt := req.Receipt
-	if !receipt.IsCommitted || receipt.ResultID == 0 ||
-		int(req.PlayerSlot) >= len(req.MedalCounts) ||
-		receipt.ChainProgression == 0 || len(receipt.Parts) == 0 ||
-		len(receipt.Parts) > maximumCashOutRewards ||
-		receipt.AccountExperience > math.MaxInt32 ||
-		req.StartingExperience > math.MaxInt32 || req.FinalExperience > math.MaxInt32 ||
-		req.FinalExperience < req.StartingExperience ||
+	recipient := CashOutParticipant{
+		Receipt: req.Receipt, StartingExperience: req.StartingExperience, FinalExperience: req.FinalExperience,
+	}
+	if int(req.PlayerSlot) >= len(req.MedalCounts) || !isValidCashOutParticipant(recipient) ||
 		req.CompletedIndex == 0 || req.PlanetsCompleted == 0 {
 		return nil, errors.New("cash out receipt invalid")
 	}
 	message := raknet.ChainCashOutMessage{
 		PlanetsCompleted: int32(req.PlanetsCompleted),
 	}
-	// Native cCashOutUI retains all four participant rows in slot order.
-	// A recipient's personal receipt must populate that participant's row.
-	message.StartingExperiences[req.PlayerSlot] = int32(req.StartingExperience)
-	message.FinalExperiences[req.PlayerSlot] = int32(req.FinalExperience)
+	members := req.PartyMembers
+	members[req.PlayerSlot] = recipient
 	for playerIndex, medalCount := range req.MedalCounts {
 		if medalCount.Gold > math.MaxInt32 || medalCount.Silver > math.MaxInt32 ||
 			medalCount.Bronze > math.MaxInt32 {
@@ -168,7 +187,21 @@ func CashOutReceipt(req CashOutReceiptRequest) ([]byte, error) {
 		message.GoldMedalCounts[playerIndex] = int32(medalCount.Gold)
 		message.SilverMedalCounts[playerIndex] = int32(medalCount.Silver)
 		message.BronzeMedalCounts[playerIndex] = int32(medalCount.Bronze)
-		isDailyBonusGranted := playerIndex == int(req.PlayerSlot) && receipt.IsDailyBonusGranted
+		member := members[playerIndex]
+		isDailyBonusGranted := false
+		if member.Receipt.ResultID == req.Receipt.ResultID && isValidCashOutParticipant(member) {
+			message.StartingExperiences[playerIndex] = int32(member.StartingExperience)
+			message.FinalExperiences[playerIndex] = int32(member.FinalExperience)
+			isDailyBonusGranted = member.Receipt.IsDailyBonusGranted
+			for index, part := range member.Receipt.Parts {
+				roll := int32(zoneresult.CashOutRewardRoll(member.Receipt.ResultID, index))
+				message.Rewards[playerIndex][index] = raknet.ChainCashOutReward{
+					Rigblock: part.RigblockAssetHash, Suffix: part.SuffixAssetHash,
+					Prefix: part.PrefixAssetHash, Prefix2: part.PrefixSecondaryAssetHash,
+					Level: int32(part.Level), Rarity: int32(part.Rarity), Roll: roll,
+				}
+			}
+		}
 		rarityBands := zoneresult.CashOutRarityBands(
 			req.CompletedIndex, req.PlanetsCompleted, medalCount,
 			isDailyBonusGranted,
@@ -177,21 +210,25 @@ func CashOutReceipt(req CashOutReceiptRequest) ([]byte, error) {
 		message.LowerRarityBoundaries[playerIndex] = int32(rarityBands.PurifiedChance)
 		message.AreCashoutBonusesGiven[playerIndex] = isDailyBonusGranted
 	}
-	for index, part := range receipt.Parts {
-		if part.RigblockAssetHash == 0 {
-			return nil, fmt.Errorf("cashOutReceiptPart[%d]: invalid", index)
-		}
-		roll := int32(zoneresult.CashOutRewardRoll(receipt.ResultID, index))
-		message.Rewards[req.PlayerSlot][index] = raknet.ChainCashOutReward{
-			Rigblock: part.RigblockAssetHash, Suffix: part.SuffixAssetHash,
-			Prefix:  part.PrefixAssetHash,
-			Prefix2: part.PrefixSecondaryAssetHash,
-			Level:   int32(part.Level), Rarity: int32(part.Rarity), Roll: roll,
-		}
-	}
 	packet, err := raknet.MarshalApplication(message)
 	if err != nil {
 		return nil, fmt.Errorf("cashOutMarshal: %w", err)
 	}
 	return packet, nil
+}
+
+func isValidCashOutParticipant(member CashOutParticipant) bool {
+	receipt := member.Receipt
+	if !receipt.IsCommitted || receipt.ResultID == 0 || receipt.ChainProgression == 0 ||
+		len(receipt.Parts) == 0 || len(receipt.Parts) > maximumCashOutRewards ||
+		receipt.AccountExperience > math.MaxInt32 || member.StartingExperience > math.MaxInt32 ||
+		member.FinalExperience > math.MaxInt32 || member.FinalExperience < member.StartingExperience {
+		return false
+	}
+	for _, part := range receipt.Parts {
+		if part.RigblockAssetHash == 0 {
+			return false
+		}
+	}
+	return true
 }

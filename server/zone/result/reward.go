@@ -67,9 +67,8 @@ func CashOutRewardRoll(resultID uint64, rewardIndex int) uint32 {
 	return uint32(draw%uint64(cashOutRollMaximum) + 1)
 }
 
-// CashOutRarityBands applies the medal weights exposed by the client tooltip.
-// The Daily Bonus applies its recovered 1.5 multiplier before the packet's
-// integer truncation. Purified rewards remain locked until 5-1 is completed.
+// CashOutRarityBands follows LootRules' order: cap the medal average, add the
+// chain bonus, apply the daily bonus, then round half up for the reward roll.
 func CashOutRarityBands(
 	completedIndex uint32, planetsCompleted uint8, medalCount MedalCount,
 	isDailyBonusGranted bool,
@@ -79,14 +78,15 @@ func CashOutRarityBands(
 	}
 	weightedMedals := uint64(medalCount.Bronze) +
 		3*uint64(medalCount.Silver) + 6*uint64(medalCount.Gold)
-	averageNumerator := weightedMedals
 	averageDenominator := uint64(planetsCompleted)
+	averageNumerator := min(weightedMedals, uint64(cashOutRollMaximum)*averageDenominator)
+	averageNumerator += 4 * (averageDenominator - 1) * averageDenominator
 	if isDailyBonusGranted {
 		averageNumerator *= dailyBonusNumerator
 		averageDenominator *= dailyBonusDenominator
 	}
-	averageIncrease := averageNumerator / averageDenominator
-	rareChance := min(uint64(cashOutRollMaximum), averageIncrease)
+	roundedRareChance := (averageNumerator + averageDenominator/2) / averageDenominator
+	rareChance := min(uint64(cashOutRollMaximum), roundedRareChance)
 	purifiedChance := uint64(0)
 	if completedIndex >= purifiedUnlockIndex {
 		purifiedChance = min(uint64(cashOutPurifiedMaximum), rareChance/5)

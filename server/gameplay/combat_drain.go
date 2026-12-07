@@ -17,6 +17,7 @@ type campaignNPCDrainRun struct {
 	mu               sync.Mutex
 	isEnded          bool
 	isStopped        bool
+	isCompleted      bool
 	cancels          []raknet.CancelSchedule
 	effects          *channelEffects
 	targetObjectID   uint32
@@ -49,6 +50,20 @@ func (e *campaignNPCDrainRun) IsStopped() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.isStopped
+}
+
+func (e *campaignNPCDrainRun) Complete() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.isEnded && !e.isStopped {
+		e.isCompleted = true
+	}
+}
+
+func (e *campaignNPCDrainRun) IsCompleted() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.isCompleted && !e.isStopped
 }
 
 func (e *campaignNPCDrainRun) Stop() {
@@ -204,12 +219,10 @@ func (e campaignNPCDrainSchedule) tick(
 	runtime := req.runtime
 	runtime.registry.mutex.Lock()
 	current, isFound := runtime.registry.sessions[req.sessionKey]
-	isCurrent := isFound && current.isCampaignNPCAttackActiveAt(
-		req.generation, req.objectID, e.plan.TargetObjectID, runtime.now(),
-	)
-	isCurrent = isCurrent && current.isCampaignNPCSourceGenerationActive(
-		req.generation, req.objectID, e.plan.ActionGeneration,
-	)
+	isCurrent := isFound && current.isCampaignNPCActionActiveAt(req.generation, req.objectID, runtime.now()) &&
+		current.isCampaignNPCSourceGenerationActive(
+			req.generation, req.objectID, e.plan.ActionGeneration,
+		)
 	if !isCurrent {
 		runtime.registry.mutex.Unlock()
 		return e.endPacket(deadline)
@@ -219,6 +232,9 @@ func (e campaignNPCDrainSchedule) tick(
 		req.generation, e.plan.TargetObjectID,
 	)
 	if !isNPCFound || !isTargetFound {
+		if isNPCFound && isLast {
+			e.run.Complete()
+		}
 		runtime.registry.mutex.Unlock()
 		return e.endPacket(deadline)
 	}
@@ -227,6 +243,9 @@ func (e campaignNPCDrainSchedule) tick(
 		e.plan.Profile, currentTarget.ActorFootprintRadius,
 	)
 	if err != nil {
+		if isLast && errors.Is(err, zonenpc.ErrControlTargetOutOfRange) {
+			e.run.Complete()
+		}
 		runtime.registry.mutex.Unlock()
 		return e.endPacket(deadline)
 	}
@@ -295,6 +314,7 @@ func (e campaignNPCDrainSchedule) tick(
 	animationName := e.plan.Profile.LoopAnimationName
 	if isLast {
 		animationName = e.plan.Profile.EndAnimationName
+		e.run.Complete()
 		e.run.End()
 		if current.campaignNPCDrainRuns[req.objectID] == e.run {
 			delete(current.campaignNPCDrainRuns, req.objectID)
@@ -359,15 +379,26 @@ func (e campaignNPCDrainSchedule) next() ([][]byte, error) {
 	if !isCurrent {
 		return cleanupPackets, nil
 	}
+	timestamp := e.request.timestamp +
+		uint64((finalTickDeadline+profile.EndAnimationDelay)/time.Millisecond)
+	if e.run.IsCompleted() && profile.AbilityName == "NocturnaBasicHealthDrain" {
+		exhaustionPackets, isApplied, exhaustionErr := runtime.applyNPCExhaustion(
+			e.request.packet, e.request.sessionKey, e.request.generation, e.plan, timestamp,
+		)
+		if exhaustionErr != nil {
+			runtime.logger.Printf("RakNet health-drain exhaustion omitted object=%d: %v", e.request.objectID, exhaustionErr)
+		}
+		if isApplied {
+			cleanupPackets = append(cleanupPackets, exhaustionPackets...)
+		}
+	}
 	if runtime.finishScenarioNPCManualAction(e.request.sessionKey,
 		e.request.generation, e.request.objectID, e.plan.ActionGeneration) {
 		return cleanupPackets, nil
 	}
-	timestamp := e.request.timestamp +
-		uint64((finalTickDeadline+profile.EndAnimationDelay)/time.Millisecond)
 	packets, err := e.request.resume(timestamp)
 	if err != nil {
-		return nil, fmt.Errorf("drainResume: %w", err)
+		return cleanupPackets, fmt.Errorf("drainResume: %w", err)
 	}
 	return append(cleanupPackets, packets...), nil
 }

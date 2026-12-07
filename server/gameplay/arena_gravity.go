@@ -248,7 +248,7 @@ func (e campaignAbilityCommandRuntime) handleArenaGravityStorm(packet raknet.Pac
 		SyncStamp: command.Common.Unknown[0], SourceID: command.Common.ObjectID,
 		AbilityID: abilityID, AbilityIndex: command.Ability.Index, SourceTime: packet.SourceTime,
 		AnimationName: definition.AnimationName, HitDelay: definition.HitDelay,
-		ReleaseDelay: releaseAt, Cooldown: cooldown, ChannelDuration: channel,
+		ReleaseDelay: releaseAt, Cooldown: cooldown,
 	})
 	if err != nil {
 		e.registry.mutex.Unlock()

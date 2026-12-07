@@ -49,7 +49,40 @@ func loadArenaLevels(
 			}
 		}
 	}
+	vents, err := store.ArenaFireVentMarkers(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("ventLoad: %w", err)
+	}
+	level := levels["infinity_1_PVP"]
+	for _, marker := range vents {
+		level.FireVents = append(level.FireVents, arenaHazardMarker(marker))
+	}
+	levels["infinity_1_PVP"] = level
+	geysers, err := store.ArenaCryosGeyserMarkers(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("geyserLoad: %w", err)
+	}
+	level = levels["cryos_2_PVP"]
+	var previousOrdinal uint32
+	for _, marker := range geysers {
+		if len(level.GeyserSets) == 0 || marker.SetOrdinal != previousOrdinal {
+			level.GeyserSets = append(level.GeyserSets, zonecontent.ArenaGeyserSet{Weight: marker.SetWeight})
+		}
+		set := &level.GeyserSets[len(level.GeyserSets)-1]
+		set.Markers = append(set.Markers, arenaHazardMarker(marker))
+		previousOrdinal = marker.SetOrdinal
+	}
+	levels["cryos_2_PVP"] = level
 	return levels, nil
+}
+
+func arenaHazardMarker(marker contentstore.ArenaHazardMarker) game.CampaignDirectorMarker {
+	return game.CampaignDirectorMarker{
+		MarkerID: marker.MarkerID, NounName: marker.NounName,
+		Position: game.Vec3{X: marker.Position[0], Y: marker.Position[1], Z: marker.Position[2]},
+		Rotation: game.Vec3{X: marker.Rotation[0], Y: marker.Rotation[1], Z: marker.Rotation[2]},
+		Scale:    marker.Scale, IsVisible: marker.IsVisible, IsCollisionEnabled: marker.IsCollisionEnabled,
+	}
 }
 
 func arenaSpawnGroup(nounName string) int {

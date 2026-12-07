@@ -7,6 +7,7 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
+	zonecompanion "github.com/darkspinnet/darkspin/server/zone/companion"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	zonehero "github.com/darkspinnet/darkspin/server/zone/hero"
 )
@@ -15,6 +16,7 @@ type enrageRecipient struct {
 	registry   *gameplaySessionRegistry
 	userID     uint64
 	generation uint64
+	companions *zonecompanion.Session
 }
 
 // Native Unique admission belongs to each recipient's modifier owner, so
@@ -52,7 +54,8 @@ func (e sharedEnrageState) open() (enrageMember, bool) {
 		registry.mutex.Lock()
 	}
 	for sessionKey, member := range registry.sessions {
-		if member.binding.UserID == e.recipient.userID && member.generation == e.recipient.generation && member.zone == e.source.zone {
+		if member.binding.UserID == e.recipient.userID && member.generation == e.recipient.generation &&
+			member.binding.GameID == e.source.binding.GameID && member.zone == e.source.zone {
 			return enrageMember{state: e, session: member, sessionKey: sessionKey}, true
 		}
 	}
@@ -65,6 +68,10 @@ func (e sharedEnrageState) open() (enrageMember, bool) {
 		registry.mutex.Unlock()
 	}
 	return enrageMember{}, false
+}
+
+func (e *enrageMember) enrageState() campaignEnrageState {
+	return campaignEnrageState{session: &e.session, companions: e.state.recipient.companions}
 }
 
 func (e *enrageMember) close() {
@@ -84,7 +91,7 @@ func (e sharedEnrageState) EnrageTarget(index, objectID uint32, isCompanion bool
 		return abilityraknet.EnrageTarget{}, false
 	}
 	defer member.close()
-	return (campaignEnrageState{session: &member.session}).EnrageTarget(index, objectID, isCompanion)
+	return member.enrageState().EnrageTarget(index, objectID, isCompanion)
 }
 
 func (e sharedEnrageState) ApplyEnrage(index, objectID uint32, isCompanion bool, damageBonus, hitPoint float32) error {
@@ -93,7 +100,7 @@ func (e sharedEnrageState) ApplyEnrage(index, objectID uint32, isCompanion bool,
 		return errors.New("Enrage recipient unavailable")
 	}
 	defer member.close()
-	err := (campaignEnrageState{session: &member.session}).ApplyEnrage(index, objectID, isCompanion, damageBonus, hitPoint)
+	err := member.enrageState().ApplyEnrage(index, objectID, isCompanion, damageBonus, hitPoint)
 	if err != nil {
 		return fmt.Errorf("recipientApply: %w", err)
 	}
@@ -106,7 +113,7 @@ func (e sharedEnrageState) RemoveEnrage(index, objectID uint32, isCompanion bool
 		return nil
 	}
 	defer member.close()
-	err := (campaignEnrageState{session: &member.session}).RemoveEnrage(index, objectID, isCompanion, damageBonus)
+	err := member.enrageState().RemoveEnrage(index, objectID, isCompanion, damageBonus)
 	if err != nil {
 		return fmt.Errorf("recipientRemove: %w", err)
 	}
@@ -119,7 +126,7 @@ func (e sharedEnrageState) ApplyEnrageModifier(index, objectID uint32, isCompani
 		return errors.New("Enrage recipient unavailable")
 	}
 	defer member.close()
-	err := (campaignEnrageState{session: &member.session}).ApplyEnrageModifier(index, objectID, isCompanion, instanceID, previousID, damageBonus, hitPoint)
+	err := member.enrageState().ApplyEnrageModifier(index, objectID, isCompanion, instanceID, previousID, damageBonus, hitPoint)
 	if err != nil {
 		return fmt.Errorf("recipientModifier: %w", err)
 	}
@@ -132,7 +139,7 @@ func (e sharedEnrageState) RemoveEnrageModifier(index, objectID uint32, isCompan
 		return nil
 	}
 	defer member.close()
-	err := (campaignEnrageState{session: &member.session}).RemoveEnrageModifier(index, objectID, isCompanion, instanceID, damageBonus)
+	err := member.enrageState().RemoveEnrageModifier(index, objectID, isCompanion, instanceID, damageBonus)
 	if err != nil {
 		return fmt.Errorf("recipientModifierRemove: %w", err)
 	}
@@ -140,9 +147,9 @@ func (e sharedEnrageState) RemoveEnrageModifier(index, objectID uint32, isCompan
 }
 
 func (e campaignAbilityCommandRuntime) enrageRecipientLocked(source gameplayPeerSession, objectID uint32) (gameplayPeerSession, uint32, bool, *enrageRecipient, bool) {
+	companions := e.enrageCompanionsLocked(source)
 	for _, member := range e.registry.sessions {
 		if member.zone != source.zone || member.squad == nil || member.isZoneTerminal() ||
-			member.zone == nil && member.binding.UserID != source.binding.UserID ||
 			!isPassiveAuraRecipient(member, source) {
 			continue
 		}
@@ -158,8 +165,8 @@ func (e campaignAbilityCommandRuntime) enrageRecipientLocked(source gameplayPeer
 			index = candidateIndex
 			break
 		}
-		if !isTargetFound && member.zone != nil && member.zone.Companion() != nil {
-			actor, isActorFound := member.zone.Companion().Snapshot(objectID)
+		if !isTargetFound && companions != nil {
+			actor, isActorFound := companions.Snapshot(objectID)
 			isCompanion = isActorFound && actor.UserID == member.binding.UserID && actor.PeerGeneration == member.generation && actor.HitPoint > 0
 			isTargetFound = isCompanion
 		}
@@ -167,22 +174,37 @@ func (e campaignAbilityCommandRuntime) enrageRecipientLocked(source gameplayPeer
 			continue
 		}
 		var recipient *enrageRecipient
-		if member.binding.UserID != source.binding.UserID {
+		if member.binding.UserID != source.binding.UserID || isCompanion && source.binding.Mode == game.ModeArena {
 			recipient = &enrageRecipient{registry: e.registry, userID: member.binding.UserID, generation: member.generation}
+			if isCompanion {
+				recipient.companions = companions
+			}
 		}
 		return member, index, isCompanion, recipient, true
 	}
 	return gameplayPeerSession{}, 0, false, nil, false
 }
 
+func (e campaignAbilityCommandRuntime) enrageCompanionsLocked(source gameplayPeerSession) *zonecompanion.Session {
+	if source.binding.Mode == game.ModeArena {
+		match := e.registry.arenaMatches[source.binding.GameID]
+		if match != nil && match.isCombatActive && match.abilityWorld != nil {
+			return match.abilityWorld.companion
+		}
+		return nil
+	}
+	return (campaignEnrageState{session: &source}).companionSession()
+}
+
 // Build-103 CastEnrage uses the instant-target template's ten-unit friendly
 // search around the stored point, then falls back to the caster.
 func (e campaignAbilityCommandRuntime) nearestEnrageTargetLocked(source gameplayPeerSession, position game.Vec3) uint32 {
-	if source.zone == nil || !zonegeometry.IsFinite(position) {
+	if !zonegeometry.IsFinite(position) {
 		return source.deployedObjectID
 	}
 	selectedID := source.deployedObjectID
 	minimumDistance := float32(10)
+	actors := e.enrageCompanionsLocked(source).Snapshots()
 	for _, member := range e.registry.sessions {
 		if member.zone != source.zone || member.isZoneTerminal() || !isPassiveAuraRecipient(member, source) {
 			continue
@@ -193,7 +215,7 @@ func (e campaignAbilityCommandRuntime) nearestEnrageTargetLocked(source gameplay
 				selectedID, minimumDistance = member.deployedObjectID, distance
 			}
 		}
-		for _, actor := range member.zone.Companion().Snapshots() {
+		for _, actor := range actors {
 			if actor.UserID != member.binding.UserID || actor.PeerGeneration != member.generation || actor.HitPoint <= 0 {
 				continue
 			}
@@ -228,7 +250,7 @@ func (e *gameplayPeerSession) retireSharedEnrageTarget(targetRun enrageTargetRun
 		registry.mutex.Lock()
 	}
 	for sessionKey, member := range registry.sessions {
-		if member.zone != e.zone {
+		if member.binding.GameID != e.binding.GameID || member.zone != e.zone {
 			continue
 		}
 		if member.binding.UserID == e.binding.UserID {

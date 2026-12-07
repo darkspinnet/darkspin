@@ -110,7 +110,7 @@ func (e gameplayPendingRuntime) advanceArenaSageLocked(packet raknet.Packet, key
 				return nil, nil, fmt.Errorf("sageSeparate: %w", separationErr)
 			}
 			for _, req := range retireRequests {
-				retirePackets, activation, marshalErr := marshalSummonPassiveWorldRequest(req, raknet.Vector3{})
+				retirePackets, activation, marshalErr := marshalSummonPassiveWorldRequest(req, raknet.Vector3{}, raknet.Vector3{})
 				if marshalErr != nil {
 					return nil, nil, fmt.Errorf("sageSeparationPacket: %w", marshalErr)
 				}
@@ -151,13 +151,16 @@ func (e gameplayPendingRuntime) advanceArenaSageLocked(packet raknet.Packet, key
 		if placementErr != nil {
 			return nil, nil, fmt.Errorf("sagePosition: %w", placementErr)
 		}
+		mirror := member.mirroredCompanionAttributes(e.damage.npc.program, util.HashID(req.Spawn.NounName),
+			e.damage.npc.program.NonPlayerHitPoint[util.HashID("HelperMelee")])
 		spawnPackets, spawnErr := companionraknet.Spawn(companionraknet.SpawnRequest{
 			ObjectID: req.ObjectID, OwnerObjectID: req.OwnerObjectID, Intent: *req.Spawn,
-			Position: game.Vec3(position), ActorTeam: uint8(member.binding.Team)})
+			Position: game.Vec3(position), OwnerPosition: game.Vec3(member.playerPosition),
+			ActorTeam: uint8(member.binding.Team), Mirror: mirror})
 		if spawnErr != nil {
 			return nil, nil, fmt.Errorf("sageSpawn: %w", spawnErr)
 		}
-		hitPoint := member.petHitPoint(e.damage.npc.program.NonPlayerHitPoint[util.HashID("HelperMelee")])
+		hitPoint := mirror.MaximumHitPoint
 		footprint, footprintErr := e.damage.npc.program.FootprintRadius("HelperMelee.Noun")
 		if footprintErr != nil {
 			return nil, nil, fmt.Errorf("sageFootprint: %w", footprintErr)
@@ -165,8 +168,10 @@ func (e gameplayPendingRuntime) advanceArenaSageLocked(packet raknet.Packet, key
 		err = world.companion.Put(zonecompanion.Actor{UserID: member.binding.UserID, PeerGeneration: member.generation,
 			ObjectID: req.ObjectID, OwnerObjectID: req.OwnerObjectID, Noun: util.HashID(req.Spawn.NounName),
 			Position: game.Vec3(position), FootprintRadius: footprint, HitPoint: hitPoint, MaximumHitPoint: hitPoint,
-			AggroRadius:  e.damage.npc.program.SupportHealerPetAggroRange,
-			IsTargetable: true, IsCombatant: true, IsSageCompanion: true})
+			MirroredAttributes: mirror,
+			MovementSpeedBuff:  mirror.MovementSpeedBuff,
+			AggroRadius:        e.damage.npc.program.SupportHealerPetAggroRange,
+			IsTargetable:       true, IsCombatant: true, IsSageCompanion: true})
 		if err != nil {
 			return nil, nil, fmt.Errorf("sageActor: %w", err)
 		}

@@ -31,6 +31,7 @@ import (
 	zoneeffect "github.com/darkspinnet/darkspin/server/zone/effect"
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
+	zonehero "github.com/darkspinnet/darkspin/server/zone/hero"
 	heroraknet "github.com/darkspinnet/darkspin/server/zone/hero/raknet103"
 	zonehorde "github.com/darkspinnet/darkspin/server/zone/horde"
 	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
@@ -198,6 +199,7 @@ type zoneNPCDeathDefinition struct {
 	isImmediateDelete          bool
 	isCollisionRetained        bool
 	isDeathAnimationSuppressed bool
+	isDeathAnimationAuthored   bool
 	ordinaryDeathAnimation     string
 	corpseFadeDelay            time.Duration
 	graphicsState              uint32
@@ -205,6 +207,7 @@ type zoneNPCDeathDefinition struct {
 	replacementScale           float32
 	rotation                   raknet.Vector3
 	explosionEffectName        string
+	isSimpleSwarmDeathEffect   bool
 	deleteDelay                time.Duration
 }
 
@@ -354,6 +357,11 @@ func campaignNPCDeathDefinition(
 			snapshot, physics,
 		)
 	}
+	deathAbility, isDeathAbilityFound := zonenpc.DeathAbilityForPlan(snapshot.Plan)
+	if isDeathAbilityFound {
+		ordinaryDeathAnimation = deathAbility.AnimationName
+		deleteDelay = deathAbility.DeleteDelay
+	}
 	isNightmareVine := strings.EqualFold(snapshot.Plan.NounName, nightmareVineNounName)
 	isGraviticRemnant := zonenpc.IsGraviticRemnant(snapshot.Plan)
 	isVerdanthTotem := zonenpc.IsVerdanthTotem(snapshot.Plan)
@@ -384,9 +392,11 @@ func campaignNPCDeathDefinition(
 	}
 	isIllusion := snapshot.Plan.OwnerObjectID != 0 && zonenpc.IsNashiraNoun(snapshot.Plan.NounName)
 	if isIllusion {
-		// Duplicates dissolve; only the real boss owns the long death scene.
-		explosionEffectName = "shadow_boss_duplicate_effect.ServerEventDef"
-		deleteDelay = 100 * time.Millisecond
+		// Build 103 ShadowBossDeath marks owned copies for deletion immediately
+		// and publishes a position-only simple swarm using the literal SPID.
+		explosionEffectName = "shadow_boss_fake_death_effect"
+		deleteDelay = 0
+		graphicsState = 0
 		deathPresentation.PresentationDuration = 0
 	}
 	permanentModifierIDs := make([]uint32, 0, 1+game.MaxCampaignNPCAffixCount)
@@ -395,6 +405,12 @@ func campaignNPCDeathDefinition(
 		plan.BossIdentity.HasModifier(zonenpc.EliteModifierName) {
 		permanentModifierIDs = append(permanentModifierIDs,
 			zoneeffect.NounModifierInstanceID(plan.ObjectID))
+	}
+	if zonenpc.HasCryosBasicFieryPassive(plan) {
+		permanentModifierIDs = append(permanentModifierIDs, zoneeffect.NounPassiveModifierInstanceID(plan.ObjectID))
+	}
+	if snapshot.IsBlastopodDeployed {
+		permanentModifierIDs = append(permanentModifierIDs, zoneeffect.BlastopodStanceInstanceID(plan.ObjectID))
 	}
 	for affixIndex, affixName := range plan.BossIdentity.AffixNames {
 		if affixName == "" {
@@ -418,13 +434,15 @@ func campaignNPCDeathDefinition(
 			Y: snapshot.Plan.Position.Y,
 			Z: snapshot.Plan.Position.Z,
 		},
-		hitPoint:            snapshot.HitPoint,
-		creatureType:        physics.CreatureType,
-		isCreatureTypeKnown: physics.IsCreatureTypeKnown,
-		isFixture:           isFixture,
-		isBoss:              snapshot.Plan.IsBoss || isDestructor,
-		isRemnantRetained:   isNightmareVine || isGraviticRemnant || isVerdanthTotem || isWarpTotem || isCryosGeyser || isBossVent || isPipe || isScaldronRemnantRetained || replacementNoun != "",
-		isCollisionRetained: isGraviticRemnant || isBossVent || isWarpTotem || replacementNoun != "",
+		hitPoint:                 snapshot.HitPoint,
+		creatureType:             physics.CreatureType,
+		isCreatureTypeKnown:      physics.IsCreatureTypeKnown,
+		isFixture:                isFixture,
+		isBoss:                   snapshot.Plan.IsBoss || isDestructor,
+		isRemnantRetained:        isNightmareVine || isGraviticRemnant || isVerdanthTotem || isWarpTotem || isCryosGeyser || isBossVent || isPipe || isScaldronRemnantRetained || replacementNoun != "",
+		isImmediateDelete:        isIllusion,
+		isCollisionRetained:      isGraviticRemnant || isBossVent || isWarpTotem || replacementNoun != "",
+		isDeathAnimationAuthored: isDeathAbilityFound,
 		isDeathAnimationSuppressed: isIllusion || isNightmareVine || isGraviticRemnant ||
 			isVerdanthTotem || isWarpTotem || isCryosGeyser || isBossVent || isNocturnaPlant || isToxicactusPlant || isStalagmite || isPipe || isScaldronPlant || replacementNoun != "",
 		ordinaryDeathAnimation: ordinaryDeathAnimation,
@@ -434,8 +452,9 @@ func campaignNPCDeathDefinition(
 		replacementScale:       snapshot.Plan.RuntimeObjectScale(),
 		rotation: raknet.Vector3{X: snapshot.Plan.Rotation.X,
 			Y: snapshot.Plan.Rotation.Y, Z: snapshot.Plan.Rotation.Z},
-		explosionEffectName: explosionEffectName,
-		deleteDelay:         deleteDelay,
+		explosionEffectName:      explosionEffectName,
+		isSimpleSwarmDeathEffect: isIllusion,
+		deleteDelay:              deleteDelay,
 	}
 	return withDopplerFakeDeath(snapshot, withExplodingTreeDeath(snapshot, withSmallFixtureDeath(snapshot, withMushroomDeath(snapshot, withMutationAgentDeath(snapshot, definition))))), nil
 }
@@ -445,7 +464,6 @@ type campaignShockwaveStunExpiryStep struct {
 	sessionKey     string
 	generation     uint64
 	targetObjectID uint32
-	stunExpiresAt  time.Time
 	run            *campaignNPCModifierRun
 }
 
@@ -453,7 +471,7 @@ func (s campaignShockwaveStunExpiryStep) produce() ([][]byte, error) {
 	s.runtime.registry.mutex.Lock()
 	peerSession, isFound := s.runtime.registry.sessions[s.sessionKey]
 	isCurrent := isFound && peerSession.generation == s.generation &&
-		peerSession.zone.NPCs() != nil
+		peerSession.zone.NPCs() != nil && peerSession.campaignNPCModifiers[s.run.instanceID] == s.run
 	if isCurrent {
 		peerSession.zone.NPCs().ClearStunModifier(
 			s.targetObjectID, s.run.instanceID,
@@ -480,11 +498,14 @@ func (s campaignShockwaveStunExpiryStep) produce() ([][]byte, error) {
 
 func (r campaignDamageRuntime) publishShockwaveStuns(
 	packet raknet.Packet, sessionKey string, generation uint64,
-	sourceObjectID uint32, timestamp uint64, results []zoneability.AreaResult,
+	sourceObjectID uint32, timestamp uint64, results []zoneability.AreaResult, duration time.Duration,
 ) ([][]byte, error) {
+	if duration <= 0 {
+		duration = campaignShockwaveStunDuration
+	}
 	return r.publishNPCStuns(
 		packet, sessionKey, generation, sourceObjectID, timestamp, results,
-		util.HashID("EnergySentinelStun"), campaignShockwaveStunDuration,
+		util.HashID("EnergySentinelStun"), duration,
 	)
 }
 
@@ -502,107 +523,106 @@ func (r campaignDamageRuntime) publishNPCStuns(
 			result.Damage.IsShieldStarted || result.Damage.IsTurtleStarted {
 			continue
 		}
-		run, err := newCampaignNPCModifierRun(r.npc.modifierPool)
+		createPacket, err := r.admitNPCStun(packet, sessionKey, generation,
+			sourceObjectID, timestamp, result.Damage.ObjectID, modifierID, duration)
 		if err != nil {
-			return nil, fmt.Errorf("shockwaveStunRun: %w", err)
+			return packets, fmt.Errorf("stunAdmission: %w", err)
 		}
-		run.record = zoneeffect.Modifier{
-			InstanceID: run.instanceID, GUID: modifierID,
-			SourceObjectID: sourceObjectID, TargetObjectID: result.Damage.ObjectID,
-			Kind: zoneeffect.ModifierKindDebuff,
-		}
-		statusDuration := zonenpc.CrowdControlDuration(result.Snapshot.Plan, duration)
-		stunExpiresAt := r.npc.now().Add(statusDuration)
-		r.registry.mutex.Lock()
-		currentSession, isFound := r.registry.sessions[sessionKey]
-		isCurrent := isFound && currentSession.generation == generation &&
-			currentSession.zone.NPCs() != nil
-		if isCurrent {
-			var reaction laserModifierReaction
-			var isAdmitted bool
-			reaction, isAdmitted, err = r.registry.admitLaserControlModifierLocked(&currentSession,
-				result.Damage.ObjectID, run.instanceID, sim.AbilityStatusKindStun, r.npc.now(), stunExpiresAt)
-			isCurrent = err == nil && isAdmitted
-			if isCurrent {
-				run.record.Duration = statusDuration
-				run.record.ExpiresAt = stunExpiresAt
-				err = currentSession.trackCampaignNPCModifier(run)
-				if err != nil {
-					currentSession.zone.NPCs().ClearStunModifier(result.Damage.ObjectID, run.instanceID)
-				} else {
-					r.registry.queueLaserControlReactionLocked(sessionKey, &currentSession, reaction)
-				}
-			}
-		}
-		r.registry.mutex.Unlock()
-		if !isCurrent || err != nil {
-			_, releaseErr := run.release(r.npc.modifierPool)
-			if err != nil {
-				return nil, fmt.Errorf("shockwaveStunTrack: %w", errors.Join(err, releaseErr))
-			}
-			if releaseErr != nil {
-				return nil, fmt.Errorf("shockwaveStunRelease: %w", releaseErr)
-			}
-			continue
-		}
-		createPacket, err := effectraknet.ModifierCreate(
-			effectraknet.ModifierCreateRequest{
-				SourceObjectID: sourceObjectID,
-				TargetObjectID: result.Damage.ObjectID,
-				ModifierID:     modifierID,
-				InstanceID:     run.instanceID,
-				Duration:       statusDuration,
-				Timestamp:      timestamp,
-				IsBound:        true,
-			},
-		)
-		if err != nil {
-			r.registry.mutex.Lock()
-			latestSession, isLatestFound := r.registry.sessions[sessionKey]
-			if isLatestFound && latestSession.generation == generation &&
-				latestSession.zone.NPCs() != nil {
-				latestSession.zone.NPCs().ClearStunModifier(
-					result.Damage.ObjectID, run.instanceID,
-				)
-				latestSession.untrackCampaignNPCModifier(run)
-				r.registry.sessions[sessionKey] = latestSession
-			}
-			r.registry.mutex.Unlock()
-			_, releaseErr := run.release(r.npc.modifierPool)
-			return nil, fmt.Errorf("shockwaveStunCreate: %w", errors.Join(err, releaseErr))
-		}
-		if !run.create() {
-			continue
-		}
-		packets = append(packets, createPacket)
-		targetObjectID := result.Damage.ObjectID
-		expiryStep := campaignShockwaveStunExpiryStep{
-			runtime: r, sessionKey: sessionKey, generation: generation,
-			targetObjectID: targetObjectID, stunExpiresAt: stunExpiresAt,
-			run: run,
-		}
-		deleteProducer := raknet.ScheduledPacketProducer{
-			Delay:   statusDuration,
-			Produce: expiryStep.produce,
-		}
-		_, scheduleErr := scheduleNPCProducers(r.registry, packet,
-			[]raknet.ScheduledPacketProducer{deleteProducer},
-		)
-		if scheduleErr != nil {
-			r.registry.mutex.Lock()
-			latestSession, isLatestFound := r.registry.sessions[sessionKey]
-			if isLatestFound && latestSession.generation == generation &&
-				latestSession.zone.NPCs() != nil {
-				latestSession.zone.NPCs().ClearStunModifier(targetObjectID, run.instanceID)
-				latestSession.untrackCampaignNPCModifier(run)
-				r.registry.sessions[sessionKey] = latestSession
-			}
-			r.registry.mutex.Unlock()
-			_, releaseErr := run.release(r.npc.modifierPool)
-			return nil, fmt.Errorf("shockwaveStunSchedule: %w", errors.Join(scheduleErr, releaseErr))
+		if len(createPacket) != 0 {
+			packets = append(packets, createPacket)
 		}
 	}
 	return packets, nil
+}
+
+func (r campaignDamageRuntime) admitNPCStun(
+	packet raknet.Packet, sessionKey string, generation uint64,
+	sourceObjectID uint32, timestamp uint64, targetID uint32,
+	modifierID uint32, duration time.Duration,
+) (createPacket []byte, err error) {
+	r.registry.mutex.Lock()
+	defer r.registry.mutex.Unlock()
+	member, isFound := r.registry.sessions[sessionKey]
+	if !isFound || member.generation != generation || member.zone.NPCs() == nil {
+		return nil, nil
+	}
+	npc := member.zone.NPCs()
+	target, isTargetFound := npc.NPC(targetID)
+	if !isTargetFound || target.IsDefeated {
+		return nil, nil
+	}
+	at := r.npc.now()
+	firstHeroID := zonehero.ObjectID(member.binding.Slot, 0)
+	isRosterHero := sourceObjectID >= firstHeroID && sourceObjectID-firstHeroID < uint32(len(member.binding.Creatures))
+	// Installed chunks 549, 605 and 901 identify these as hard controls. Other
+	// stun-like effects still need verification of their modifier descriptors.
+	isPlayerControl := !member.binding.IsServerBot && isRosterHero &&
+		(modifierID == util.HashID("PlasmaRandomModifier") || modifierID == util.HashID("EnergySentinelStun") ||
+			modifierID == util.HashID("ShockModifier"))
+	var control zonenpc.PlayerControlAdmission
+	if isPlayerControl {
+		var isAdmitted bool
+		control, isAdmitted = npc.PlanPlayerControl(targetID, zonenpc.HardControlCategory, at, duration)
+		if !isAdmitted {
+			return nil, nil
+		}
+		duration = control.Duration
+	}
+	duration = max(time.Millisecond, zonenpc.CrowdControlDuration(target.Plan, duration))
+	expiresAt := at.Add(duration)
+	run, err := newCampaignNPCModifierRun(r.npc.modifierPool)
+	if err != nil {
+		return nil, fmt.Errorf("stunAllocate: %w", err)
+	}
+	defer func() {
+		if len(createPacket) == 0 {
+			_, releaseErr := run.release(r.npc.modifierPool)
+			if releaseErr != nil {
+				err = errors.Join(err, fmt.Errorf("stunRelease: %w", releaseErr))
+			}
+		}
+	}()
+	run.record = zoneeffect.Modifier{
+		InstanceID: run.instanceID, GUID: modifierID, SourceObjectID: sourceObjectID,
+		TargetObjectID: targetID, Kind: zoneeffect.ModifierKindDebuff,
+		Duration: duration, ExpiresAt: expiresAt,
+	}
+	creation, err := effectraknet.ModifierCreate(effectraknet.ModifierCreateRequest{
+		SourceObjectID: sourceObjectID, TargetObjectID: targetID, ModifierID: modifierID,
+		InstanceID: run.instanceID, Duration: duration, Timestamp: timestamp, IsBound: true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("stunCreate: %w", err)
+	}
+	err = member.trackCampaignNPCModifier(run)
+	if err != nil {
+		return nil, fmt.Errorf("stunTrack: %w", err)
+	}
+	expiry := campaignShockwaveStunExpiryStep{
+		runtime: r, sessionKey: sessionKey, generation: generation, targetObjectID: targetID, run: run,
+	}
+	cancel, err := scheduleNPCProducers(r.registry, packet,
+		[]raknet.ScheduledPacketProducer{{Delay: duration, Produce: expiry.produce}})
+	if err != nil {
+		member.untrackCampaignNPCModifier(run)
+		return nil, fmt.Errorf("stunSchedule: %w", err)
+	}
+	reaction, isAdmitted, err := r.registry.admitLaserControlModifierLocked(
+		&member, targetID, run.instanceID, sim.AbilityStatusKindStun, at, expiresAt)
+	if err != nil || !isAdmitted {
+		cancel()
+		member.untrackCampaignNPCModifier(run)
+		if err != nil {
+			return nil, fmt.Errorf("stunApply: %w", err)
+		}
+		return nil, nil
+	}
+	run.create()
+	if isPlayerControl {
+		npc.RecordPlayerControl(control)
+	}
+	r.registry.queueLaserControlReactionLocked(sessionKey, &member, reaction)
+	return creation, nil
 }
 
 func (r campaignDamageRuntime) publishAreaResults(
@@ -1164,8 +1184,9 @@ func applyCompanionAttackBuff(
 	ability sim.AbilityDefinition, plan zonecompanion.Attack,
 ) sim.AbilityDefinition {
 	damageScale := 1 + plan.DamageBuff + plan.EnergyDamageBuff
-	ability.MinimumDamage *= damageScale
-	ability.MaximumDamage *= damageScale
+	flatDamage := companionDirectAttackBonus(ability, plan.DirectAttackDamage)
+	ability.MinimumDamage = max(0, ability.MinimumDamage*damageScale+flatDamage)
+	ability.MaximumDamage = max(0, ability.MaximumDamage*damageScale+flatDamage)
 	attackScale := max(float32(0.05), 1+plan.AttackSpeed)
 	ability.HitDelay = time.Duration(float64(ability.HitDelay) / float64(attackScale))
 	ability.ReleaseDelay = time.Duration(
@@ -1173,6 +1194,13 @@ func applyCompanionAttackBuff(
 	)
 	ability.Cooldown = time.Duration(float64(ability.Cooldown) / float64(attackScale))
 	return ability
+}
+
+func companionDirectAttackBonus(ability sim.AbilityDefinition, flatDamage float32) float32 {
+	if ability.DescriptorMask&(4|4096) != 0 {
+		return 0
+	}
+	return flatDamage
 }
 
 func (r campaignDamageRuntime) startCompanionAttacks(
@@ -1627,6 +1655,10 @@ func (e campaignCompanionAttackStep) hit() ([][]byte, error) {
 		}
 		damage = selectedDamage
 		profile, isProfileFound := e.runtime.npc.program.NonPlayerCritical[e.criticalNounID]
+		if companion.MirroredAttributes.IsMirrored {
+			profile.Rating = companion.MirroredAttributes.CriticalRating
+			isProfileFound = true
+		}
 		if isProfileFound || e.runtime.npc.program.Critical.DamageBonus == 0 {
 			critical, criticalErr := resolveZoneNonPlayerCritical(
 				peerSession.zone.NPCRandom(), profile,
@@ -1801,6 +1833,11 @@ func (r campaignDamageRuntime) publishTransition(
 			sessionKey, transition.bossStartError)
 	}
 	packets := make([][]byte, 0, len(transition.immediatePackets)+1)
+	enragePackets, enrageErr := r.publishRagetuskEnrages(sessionKey, generation, transition, timestamp)
+	if enrageErr != nil {
+		r.logger.Printf("RakNet Ragetusk Enrage presentation omitted: %v", enrageErr)
+	}
+	packets = append(packets, enragePackets...)
 	if transition.stealthCleanupObjectID != 0 {
 		stealthPackets, stealthErr := r.npc.interruptStealtherDamage(
 			sessionKey, generation, transition.stealthCleanupObjectID, timestamp,
@@ -1905,17 +1942,6 @@ func (r campaignDamageRuntime) publishTransition(
 		}
 		packets = append(packets, rootPacket)
 	}
-	if transition.nocturnaTerrorSourceObjectID != 0 {
-		terrorPackets, err := r.publishNocturnaFixtureTerror(
-			packet, sessionKey, generation,
-			transition.nocturnaTerrorSourceObjectID,
-			transition.nocturnaTerrorSourcePosition, timestamp,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("transitionNocturnaTerror: %w", err)
-		}
-		packets = append(packets, terrorPackets...)
-	}
 	if len(transition.selfResurrectionPlans) != 0 {
 		for index, plan := range transition.selfResurrectionPlans {
 			animationPacket, err := npcraknet.AnimationState(
@@ -1972,41 +1998,11 @@ func (r campaignDamageRuntime) publishTransition(
 		}
 	}
 	if transition.nashiraSplit != nil {
-		for index, objectID := range transition.nashiraSplit.objectIDs {
-			animationPacket, err := npcraknet.AnimationState(
-				objectID, "shadowboss_split_a", timestamp,
-			)
-			if err != nil {
-				return nil, fmt.Errorf(
-					"transitionNashiraSplitAnimation[%d]: %w", index, err,
-				)
-			}
-			packets = append(packets, animationPacket)
+		splitPackets, err := r.npc.startNashiraSplit(*transition.nashiraSplit, timestamp)
+		if err != nil {
+			return nil, fmt.Errorf("transitionNashiraSplit: %w", err)
 		}
-		step := campaignNashiraSplitStep{
-			runtime: r.npc, packet: packet.Autonomous(), sessionKey: sessionKey,
-			generation: generation, plan: *transition.nashiraSplit,
-			timestamp: timestamp +
-				uint64(campaignNashiraPreSplitDuration/time.Millisecond),
-		}
-		scheduleErr := scheduleNPCProducer(r.registry, step.packet,
-			campaignNashiraPreSplitDuration, step.produce,
-		)
-		if scheduleErr != nil {
-			step.timestamp = timestamp
-			fallbackPackets, fallbackErr := step.produce()
-			if fallbackErr != nil {
-				return nil, fmt.Errorf(
-					"transitionNashiraSplitFallback: %w",
-					errors.Join(scheduleErr, fallbackErr),
-				)
-			}
-			packets = append(packets, fallbackPackets...)
-			r.logger.Printf(
-				"RakNet Nashira split published immediately after schedule failure: %v",
-				scheduleErr,
-			)
-		}
+		packets = append(packets, splitPackets...)
 	}
 	if len(transition.selfResurrectionPlans) != 0 {
 		duration := campaignSelfResurrectionDuration
@@ -2527,48 +2523,47 @@ func (r *campaignShieldTransitionRun) producers() []raknet.ScheduledPacketProduc
 }
 
 type campaignDamageTransition struct {
-	bossFollowupDelay            time.Duration
-	immediatePlans               []zonenpc.SpawnPlan
-	immediatePackets             [][]byte
-	nashiraSplit                 *campaignNashiraSplitPlan
-	selfResurrectionPlans        []zonenpc.SpawnPlan
-	affixResurrectionObjectIDs   []uint32
-	corruptorStageTwo            *corruptorCinematicRun
-	corruptorDeath               *corruptorDeathRun
-	corruptorPhaseObjectID       uint32
-	corruptorPortalRespawn       *campaignCorruptorPortalRespawnPlan
-	defeatedObjectID             uint32
-	fearCleanupObjectID          uint32
-	stealthCleanupObjectID       uint32
-	healingCleanupObjectID       uint32
-	sinkholeCleanupObjectID      uint32
-	experience                   uint32
-	hordePlans                   []zonenpc.SpawnPlan
-	hordeZone                    *zone.Zone
-	hordeTransition              zonehorde.Transition
-	isTutorialHordeNextWave      bool
-	isTutorialHordeComplete      bool
-	bossPlans                    []zonenpc.SpawnPlan
-	bossPackets                  [][]byte
-	bossTransition               zoneboss.Transition
-	bossCompletionPacket         []byte
-	bossCompletionDelay          time.Duration
-	bossStartError               error
-	catalystUnlock               *unlockraknet.CatalystRun
-	catalystSource               sim.Position
-	overdriveUnlock              *unlockraknet.Run
-	shieldObjectID               uint32
-	shieldDuration               time.Duration
-	turtleObjectID               uint32
-	nocturnaTerrorSourceObjectID uint32
-	nocturnaTerrorSourcePosition game.Vec3
-	nocturnaRootObjectIDs        []uint32
+	enragedObjectIDs           []uint32
+	bossFollowupDelay          time.Duration
+	immediatePlans             []zonenpc.SpawnPlan
+	immediatePackets           [][]byte
+	nashiraSplit               *campaignNashiraSplitPlan
+	selfResurrectionPlans      []zonenpc.SpawnPlan
+	affixResurrectionObjectIDs []uint32
+	corruptorStageTwo          *corruptorCinematicRun
+	corruptorDeath             *corruptorDeathRun
+	corruptorPhaseObjectID     uint32
+	corruptorPortalRespawn     *campaignCorruptorPortalRespawnPlan
+	defeatedObjectID           uint32
+	fearCleanupObjectID        uint32
+	stealthCleanupObjectID     uint32
+	healingCleanupObjectID     uint32
+	sinkholeCleanupObjectID    uint32
+	experience                 uint32
+	hordePlans                 []zonenpc.SpawnPlan
+	hordeZone                  *zone.Zone
+	hordeTransition            zonehorde.Transition
+	isTutorialHordeNextWave    bool
+	isTutorialHordeComplete    bool
+	bossPlans                  []zonenpc.SpawnPlan
+	bossPackets                [][]byte
+	bossTransition             zoneboss.Transition
+	bossCompletionPacket       []byte
+	bossCompletionDelay        time.Duration
+	bossStartError             error
+	catalystUnlock             *unlockraknet.CatalystRun
+	catalystSource             sim.Position
+	overdriveUnlock            *unlockraknet.Run
+	shieldObjectID             uint32
+	shieldDuration             time.Duration
+	turtleObjectID             uint32
+	nocturnaRootObjectIDs      []uint32
 }
 
 const (
 	campaignSelfResurrectionAnimation  = "gen_death_resurrected"
 	campaignSelfResurrectionDuration   = zonenpc.StalkerResurrectionDuration
-	campaignAffixResurrectionDuration  = 2030 * time.Millisecond
+	campaignAffixResurrectionDuration  = zonenpc.AffixResurrectionDuration
 	campaignCorruptorStageTwoAnimation = "sca_boss_blink_in"
 	campaignCorruptorStageTwoNounName  = "ScaldronBoss_Stage2.Noun"
 )
@@ -2644,7 +2639,7 @@ func (s *gameplayPeerSession) applyCampaignDamageTransitionWithKill(
 	if s == nil || s.zone.NPCs() == nil {
 		return campaignDamageTransition{}, errors.New("campaign transition unavailable")
 	}
-	transition := campaignDamageTransition{}
+	transition := campaignDamageTransition{enragedObjectIDs: result.EnragedObjectIDs}
 	if result.Damage > 0 && !result.IsDamageImmune && s.zone.NPCs().IsStealthed(result.ObjectID) {
 		target, isTargetFound := s.zone.NPCs().NPC(result.ObjectID)
 		_, isStealther := zonenpc.StealtherStealthProfile(target.Plan.NounName)
@@ -2658,14 +2653,11 @@ func (s *gameplayPeerSession) applyCampaignDamageTransitionWithKill(
 	}
 	transition.corruptorPortalRespawn =
 		s.requestCampaignCorruptorPortalRespawn(result)
-	nashiraSplit, nashiraPackets, err := s.planCampaignNashiraSplit(result)
+	nashiraSplit, err := s.planCampaignNashiraSplit(result)
 	if err != nil {
 		return campaignDamageTransition{}, fmt.Errorf("nashiraSplit: %w", err)
 	}
 	transition.nashiraSplit = nashiraSplit
-	transition.immediatePackets = append(
-		transition.immediatePackets, nashiraPackets...,
-	)
 	merakPlans, merakPackets, err := s.planCampaignMerakAdds(result)
 	if err != nil {
 		return campaignDamageTransition{}, fmt.Errorf("merakAdds: %w", err)
@@ -2726,35 +2718,6 @@ func (s *gameplayPeerSession) applyCampaignDamageTransitionWithKill(
 			transition.immediatePackets, healPackets...,
 		)
 	}
-	for index, enrage := range result.PassiveEnrages {
-		effectPacket, marshalErr := raknet.MarshalApplication(
-			raknet.ServerEventMessage{
-				Asset:    util.HashID("status_enraged.ServerEventDef"),
-				ObjectID: enrage.Target.Plan.ObjectID,
-			},
-		)
-		if marshalErr != nil {
-			return campaignDamageTransition{}, fmt.Errorf(
-				"passiveEnrageEffect[%d]: %w", index, marshalErr,
-			)
-		}
-		scalePacket, marshalErr := raknet.MarshalApplication(
-			raknet.AttributeDataUpdateMessage{
-				ObjectID: enrage.Target.Plan.ObjectID,
-				Value: map[uint8]float32{
-					113: enrage.Target.Plan.PermanentBodyScale() + enrage.BodyScale,
-				},
-			},
-		)
-		if marshalErr != nil {
-			return campaignDamageTransition{}, fmt.Errorf(
-				"passiveEnrageScale[%d]: %w", index, marshalErr,
-			)
-		}
-		transition.immediatePackets = append(
-			transition.immediatePackets, effectPacket, scalePacket,
-		)
-	}
 	if result.IsAbsorptionShieldRenewed {
 		shieldPackets, marshalErr := npcraknet.AbsorptionShieldGenerate(result.ObjectID)
 		if marshalErr != nil {
@@ -2812,15 +2775,11 @@ func (s *gameplayPeerSession) applyCampaignDamageTransitionWithKill(
 		if result.IsDefeated {
 			transition.defeatedObjectID = result.ObjectID
 			defeated, isDefeatedFound := s.zone.NPCs().NPC(result.ObjectID)
-			if isDefeatedFound && isNocturnaTerrorFixture(defeated.Plan.NounName) {
-				transition.nocturnaTerrorSourceObjectID = result.ObjectID
-				transition.nocturnaTerrorSourcePosition = defeated.Plan.Position
-			}
 			if isDefeatedFound && strings.EqualFold(
 				defeated.Plan.NounName, nightmareVineNounName,
 			) {
 				rootObjectIDs, rootErr := s.nightmareVineRootObjectIDs(
-					defeated.Plan.Position,
+					defeated.Plan.DeathEventHash,
 				)
 				if rootErr != nil {
 					return campaignDamageTransition{},
@@ -2860,25 +2819,19 @@ func (s *gameplayPeerSession) applyCampaignDamageTransitionWithKill(
 		transition.turtleObjectID = result.ObjectID
 	}
 	if result.IsSelfResurrectionStarted {
-		fraction := result.AffixResurrectionFraction
-		if fraction <= 0 {
-			passiveEffectRemove, marshalErr := raknet.MarshalApplication(
-				raknet.AttachedEffectMessage{
-					Slot: 16, IsRemovalRequested: true, ObjectID: result.ObjectID,
-				},
-			)
-			if marshalErr != nil {
-				return campaignDamageTransition{},
-					fmt.Errorf("selfResurrectPassiveRemove: %w", marshalErr)
+		fallen, isFound := s.zone.NPCs().NPC(result.ObjectID)
+		if isFound && fallen.IsBlastopodDeployed {
+			stance, stanceErr := npcraknet.BlastopodStance(result.ObjectID, 0, false)
+			if stanceErr != nil {
+				return campaignDamageTransition{}, fmt.Errorf("selfResurrectStance: %w", stanceErr)
 			}
-			transition.immediatePackets = append(
-				transition.immediatePackets, passiveEffectRemove,
-			)
+			transition.immediatePackets = append(transition.immediatePackets, stance)
 		}
+		fraction := result.AffixResurrectionFraction
 		var revived zonenpc.Snapshot
 		var resurrectErr error
 		if fraction > 0 {
-			revived, resurrectErr = s.zone.NPCs().ResurrectWithoutLoot(result.ObjectID, fraction)
+			revived, resurrectErr = s.zone.NPCs().ResurrectFromAffix(result.ObjectID, fraction)
 		} else {
 			revived, resurrectErr = s.zone.NPCs().ResurrectStalker(result.ObjectID)
 		}
@@ -2933,9 +2886,17 @@ func (s *gameplayPeerSession) applyCampaignDamageTransitionWithKill(
 				transition.affixResurrectionObjectIDs, result.ObjectID,
 			)
 		} else {
+			resurrectionEffect, effectErr := raknet.MarshalApplication(raknet.ObjectEffectMessage{
+				Asset:    util.HashID("life_resurrect.ServerEventDef"),
+				ObjectID: result.ObjectID, AttackerID: result.ObjectID,
+			})
+			if effectErr != nil {
+				return campaignDamageTransition{}, fmt.Errorf("stalkerResurrectEffect: %w", effectErr)
+			}
 			transition.immediatePackets = append(
 				transition.immediatePackets, resurrectionPackets...,
 			)
+			transition.immediatePackets = append(transition.immediatePackets, resurrectionEffect)
 		}
 		transition.selfResurrectionPlans = append(
 			transition.selfResurrectionPlans, revived.Plan,
@@ -3056,6 +3017,7 @@ func (s *gameplayPeerSession) applyCampaignDamageTransitionWithKill(
 			defeatedNPC.Plan.NounName,
 		)
 		if (isProfileFound && profile.PassiveEffectName != "") ||
+			zonenpc.HasStalkerResurrection(defeatedNPC.Plan) ||
 			defeatedNPC.HasAffixModifier(zonenpc.ShieldedModifierName) ||
 			zonenpc.IsGraviticStabilizer(defeatedNPC.Plan) ||
 			(isRootedHealer && rootedHealProfile.TrailEffectName != "") {
@@ -3169,7 +3131,7 @@ func (s *gameplayPeerSession) applyCampaignDamageTransitionWithKill(
 				return campaignDamageTransition{}, fmt.Errorf("hordeStateClear: %w", stateErr)
 			}
 			transition.immediatePackets = append(transition.immediatePackets, statePacket)
-			barrierPlans := s.zone.HordeBarrierPlans(hordeTransition.MarkerSetName)
+			barrierPlans := s.zone.HordeBarrierPlans()
 			if len(barrierPlans) != 0 {
 				barrierPackets, err := s.openCampaignHordeBarriers(barrierPlans)
 				if err != nil {
@@ -3243,7 +3205,14 @@ func (s *gameplayPeerSession) applyCampaignDamageTransitionWithKill(
 		transition.immediatePackets = append(transition.immediatePackets, warningPacket)
 	}
 	if bossTransition.IsComplete {
-		packet, err := bossraknet.Complete(bossTransition.LeaderObjectID)
+		var packet []byte
+		var err error
+		if (isDefeatedNPCFound && defeatedNPC.IsCorruptorStageTwo && defeatedNPC.Plan.ObjectID == bossTransition.LeaderObjectID) ||
+			s.zone.Boss().DisplayedBoss(bossTransition.LeaderObjectID) != bossTransition.LeaderObjectID {
+			packet, err = bossraknet.CompleteWithoutDisplayedBoss()
+		} else {
+			packet, err = bossraknet.Complete(bossTransition.LeaderObjectID)
+		}
 		if err != nil {
 			return campaignDamageTransition{}, fmt.Errorf("bossComplete: %w", err)
 		}
@@ -3261,7 +3230,7 @@ func (s *gameplayPeerSession) applyCampaignDamageTransitionWithKill(
 	}
 	isOrdinarySpawnGroup := result.IsLocusCleared &&
 		isDefeatedNPCFound && !defeatedNPC.Plan.IsBoss &&
-		!strings.Contains(strings.ToLower(result.MarkerSetName), "_ai_horde_")
+		defeatedNPC.Plan.Kind != sim.DirectorLocusHorde
 	if isOrdinarySpawnGroup {
 		s.zone.SaveSpawnGroupCheckpoint(result.LocusID)
 	}
@@ -3298,12 +3267,12 @@ func (s *gameplayPeerSession) applyEquippedLifeSteal(
 	previousHitPoint := s.deployedHitPoint()
 	hitPoint := min(maximumHitPoint, previousHitPoint+healing)
 	healedAmount := hitPoint - previousHitPoint
-	if healedAmount <= 0 {
-		return nil, 0, nil
-	}
-	_, err = s.setDeployedHitPoints(hitPoint)
+	overflowPackets, err := s.commitHeroHealing(s.deployedCreatureIndex, previousHitPoint, hitPoint, healing)
 	if err != nil {
 		return nil, 0, fmt.Errorf("itemLifeStealCommit: %w", err)
+	}
+	if healedAmount <= 0 {
+		return overflowPackets, 0, nil
 	}
 	packets, err := abilityraknet.ChannelDrainHealing(
 		s.deployedObjectID, hitPoint, healedAmount,
@@ -3317,7 +3286,8 @@ func (s *gameplayPeerSession) applyEquippedLifeSteal(
 	if err != nil {
 		return nil, 0, fmt.Errorf("itemLifeStealResource: %w", err)
 	}
-	return append(packets, resourcePacket), healedAmount, nil
+	packets = append(packets, resourcePacket)
+	return append(packets, overflowPackets...), healedAmount, nil
 }
 
 func (s *gameplayPeerSession) planCampaignHordeFollowup(
@@ -3361,6 +3331,7 @@ func campaignDeathTarget(target zoneNPCDeathDefinition) deathraknet.Target {
 		ReplacementScale:       target.replacementScale,
 		Rotation:               target.rotation,
 		ExplosionEffectName:    target.explosionEffectName,
+		IsSimpleSwarmEffect:    target.isSimpleSwarmDeathEffect,
 		CreatureType:           target.creatureType, IsCreatureTypeKnown: target.isCreatureTypeKnown,
 		IsFixture:           target.isFixture,
 		IsBoss:              target.isBoss,
@@ -3397,7 +3368,7 @@ func (r campaignNPCActionRuntime) spawnLoot(
 	var equipmentErr error
 	orbPackets := make([][]byte, 0)
 	var orbErr error
-	if !isVerdanthTotem && (!isTutorial || peerSession.isTutorialCapsuleDropUnlocked) {
+	if !isVerdanthTotem {
 		orbPackets, _, orbErr = peerSession.spawnCampaignNPCOrb(
 			enemy, sourceTime, r.now(), r.registry,
 		)
@@ -4486,6 +4457,12 @@ func campaignNPCWithinStopDistance(
 	return zonegeometry.Distance(plan.Position, targetPosition) < stopDistance
 }
 
+// Build-103 nGameObject.GetObjectDistance gives AI conditions the 3D gap
+// between the caster and recipient footprints, clamped at zero.
+func campaignNPCSurfaceDistance(plan zonenpc.SpawnPlan, targetPosition game.Vec3, targetFootprintRadius float32) float32 {
+	return max(float32(0), zonegeometry.Distance(plan.Position, targetPosition)-plan.ActorFootprintRadius()-targetFootprintRadius)
+}
+
 func campaignNPCActionProfile(
 	plan zonenpc.SpawnPlan, targetPosition game.Vec3,
 	targetFootprintRadius float32,
@@ -4494,17 +4471,18 @@ func campaignNPCActionProfile(
 	if !isFound {
 		return zonenpc.ActionProfile{}, false
 	}
+	surfaceDistance := campaignNPCSurfaceDistance(plan, targetPosition, targetFootprintRadius)
 	if zonenpc.ArcturusRank(plan.NounName) != 0 {
-		surfaceDistance := max(float32(0), targetPosition.Sub(plan.Position).Length()-
-			plan.ActorFootprintRadius()-targetFootprintRadius)
-		if surfaceDistance > profile.Range {
+		// CitadelBoss.Phase and its rank variants test the saw blade at 6.
+		if surfaceDistance >= 6 {
 			sawBladeProfile, isSawBladeFound := zonenpc.ArcturusSawBladeProfile(plan.NounName)
 			return campaignAffixActionProfile(plan, sawBladeProfile, isSawBladeFound)
 		}
 	}
 	nashiraSwipeProfile, isNashiraSwipeFound :=
 		zonenpc.NashiraSwipeProfile(plan.NounName)
-	if isNashiraSwipeFound && campaignNPCWithinStopDistance(plan, targetPosition, targetFootprintRadius, nashiraSwipeProfile) {
+	if isNashiraSwipeFound && plan.OwnerObjectID != 0 &&
+		campaignNPCWithinStopDistance(plan, targetPosition, targetFootprintRadius, nashiraSwipeProfile) {
 		return campaignAffixActionProfile(plan, nashiraSwipeProfile, true)
 	}
 	cryosBossMeleeProfile, isCryosBossMeleeFound :=
@@ -4525,50 +4503,21 @@ func campaignNPCActionProfile(
 			return campaignAffixActionProfile(plan, stealthProfile, true)
 		}
 	}
-	homerMeleeProfile, isHomerMeleeFound :=
-		zonenpc.NocturnaSpecialHomerMeleeProfile(plan.NounName)
-	if isHomerMeleeFound {
-		deltaX := targetPosition.X - plan.Position.X
-		deltaY := targetPosition.Y - plan.Position.Y
-		centerDistance := float32(math.Hypot(float64(deltaX), float64(deltaY)))
-		surfaceDistance := max(
-			float32(0), centerDistance-plan.ActorFootprintRadius()-
-				targetFootprintRadius,
-		)
-		if surfaceDistance <= homerMeleeProfile.Range {
-			return campaignAffixActionProfile(plan, homerMeleeProfile, true)
-		}
-	}
 	hybridMeleeProfile, isHybridMeleeFound :=
 		zonenpc.ZelemBasicHybridMeleeProfile(plan.NounName)
 	// Build 103 ZelemBasicHybrid.Phase checks the projectile gambit first
 	// at distance >= 8. Melee has its own shorter reach and pursues into it.
 	const cannonatorRangedDistance = 8
-	if isHybridMeleeFound && zonegeometry.Distance(plan.Position, targetPosition) < cannonatorRangedDistance {
+	if isHybridMeleeFound && surfaceDistance < cannonatorRangedDistance {
 		return campaignAffixActionProfile(plan, hybridMeleeProfile, true)
 	}
 	specialTwoMeleeProfile, isSpecialTwoMeleeFound :=
 		zonenpc.CitadelSpecialTwoMeleeProfile(plan.NounName)
-	if isSpecialTwoMeleeFound {
-		deltaX := targetPosition.X - plan.Position.X
-		deltaY := targetPosition.Y - plan.Position.Y
-		distance := float32(math.Hypot(float64(deltaX), float64(deltaY)))
-		if distance <= 10 {
-			return campaignAffixActionProfile(plan, specialTwoMeleeProfile, true)
-		}
+	if isSpecialTwoMeleeFound && surfaceDistance < 10 {
+		return campaignAffixActionProfile(plan, specialTwoMeleeProfile, true)
 	}
 	jumpProfile, isJumpFound := zonenpc.NomadBioSpecialTwoJumpProfile(plan.NounName)
-	if !isJumpFound {
-		return profile, true
-	}
-	deltaX := targetPosition.X - plan.Position.X
-	deltaY := targetPosition.Y - plan.Position.Y
-	centerDistance := float32(math.Hypot(float64(deltaX), float64(deltaY)))
-	surfaceDistance := max(
-		float32(0), centerDistance-plan.ActorFootprintRadius()-
-			targetFootprintRadius,
-	)
-	if surfaceDistance > profile.Range {
+	if isJumpFound && surfaceDistance >= 10 {
 		return campaignAffixActionProfile(plan, jumpProfile, true)
 	}
 	return profile, true
@@ -4701,6 +4650,7 @@ type campaignNPCAttackRequest struct {
 	sessionKey       string
 	generation       uint64
 	objectID         uint32
+	targetObjectID   uint32
 	timestamp        uint64
 	slowEndTimestamp uint64
 	isPullSuppressed bool
@@ -4734,7 +4684,7 @@ func (e campaignNPCAttackRequest) resume(timestamp uint64) ([][]byte, error) {
 			e.packet, e.sessionKey, e.generation, e.objectID, timestamp,
 		)
 	case campaignNPCAttackBoomerSmash:
-		return e.runtime.produceBoomerSmash(
+		return e.runtime.produceEnemyCharge(
 			e.packet, e.sessionKey, e.generation, e.objectID, timestamp,
 		)
 	case campaignNPCAttackChargeFollowup:
@@ -4751,11 +4701,11 @@ func (e campaignNPCAttackRequest) resume(timestamp uint64) ([][]byte, error) {
 		)
 	case campaignNPCAttackPickyCharging:
 		return e.runtime.produceVerdanthBasicPickyAttack(
-			e.packet, e.sessionKey, e.generation, e.objectID, timestamp, true,
+			e.packet, e.sessionKey, e.generation, e.objectID, timestamp, true, e.targetObjectID,
 		)
 	case campaignNPCAttackPickyMelee:
 		return e.runtime.produceVerdanthBasicPickyAttack(
-			e.packet, e.sessionKey, e.generation, e.objectID, timestamp, false,
+			e.packet, e.sessionKey, e.generation, e.objectID, timestamp, false, e.targetObjectID,
 		)
 	case campaignNPCAttackMelee:
 		if e.isPullSuppressed {
@@ -4807,7 +4757,7 @@ func (e campaignNPCAttackSchedule) emerge() ([][]byte, error) {
 		e.request.kind != campaignNPCAttackNomadDragMeteor {
 		return e.fail("enemyEmergeKind", errors.New("unsupported"))
 	}
-	if e.plan.Profile.EmergeDelay <= 0 {
+	if e.plan.Profile.EmergeDelay < 0 {
 		return e.fail("enemyEmergeDelay", errors.New("invalid"))
 	}
 	runtime := e.request.runtime
@@ -4854,7 +4804,10 @@ func (e campaignNPCAttackSchedule) hit() ([][]byte, error) {
 		return nil, nil
 	}
 	currentNPC, isNPCFound := current.zone.NPCs().NPC(req.objectID)
-	if !isNPCFound || currentNPC.TargetObjectID != e.plan.TargetObjectID {
+	isMerakMelee := e.plan.Profile.AbilityName == "CryosBossMelee"
+	isPickyAttack := req.kind == campaignNPCAttackPickyCharging || req.kind == campaignNPCAttackPickyMelee
+	if !isNPCFound || (!isMerakMelee && !isPickyAttack && currentNPC.TargetObjectID != e.plan.TargetObjectID) ||
+		(isPickyAttack && !currentNPC.IsGambitTargetAllowed(e.plan.TargetObjectID, runtime.now())) {
 		// This windup belongs to its captured target. A changed aggro target
 		// waits for the source-scoped next cycle rather than inheriting a hit.
 		runtime.registry.mutex.Unlock()
@@ -4871,7 +4824,18 @@ func (e campaignNPCAttackSchedule) hit() ([][]byte, error) {
 		runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
+	if isMerakMelee {
+		if !current.zone.NPCs().PayMerakCooldown(e.plan, runtime.now()) {
+			runtime.registry.mutex.Unlock()
+			return nil, nil
+		}
+		currentNPC.TargetObjectID = currentTarget.ObjectID
+	}
+	if isPickyAttack {
+		currentNPC.TargetObjectID = currentTarget.ObjectID
+	}
 	currentPlan := e.plan
+	isTrioculistChain := e.plan.Profile.AbilityName == "ChainLightning"
 	var impactPacket []byte
 	var err error
 	currentTarget, err = runtime.registry.sampleNPCTargetLocked(current.zone, currentTarget, runtime.now())
@@ -4886,30 +4850,30 @@ func (e campaignNPCAttackSchedule) hit() ([][]byte, error) {
 			currentTarget.ActorFootprintRadius,
 		)
 	} else if req.kind == campaignNPCAttackBoomerSmash {
-		currentPlan, err = zonenpc.PlanAttackWithProfile(
-			currentNPC, currentTarget.ObjectID, currentTarget.Position,
-			e.plan.Profile,
-			currentTarget.ActorFootprintRadius,
-		)
-		if err == nil {
-			impactPacket, err = npcraknet.AttackImpact(currentPlan)
-		}
-	} else if req.kind == campaignNPCAttackMelee ||
+		// Smash uses the accepted cast snapshot and rechecks hostility at
+		// impact without imposing a second distance gate.
+		currentPlan.TargetPosition = currentTarget.Position
+		impactPacket, err = npcraknet.AttackImpact(currentPlan)
+	} else if req.kind == campaignNPCAttackMelee || e.plan.Profile.AbilityName == "VerdanthBossMelee" ||
 		req.kind == campaignNPCAttackChargeFollowup ||
 		req.kind == campaignNPCAttackCryosRezMelee ||
 		req.kind == campaignNPCAttackCryosChargeHeadbutt ||
 		req.kind == campaignNPCAttackPickyCharging ||
 		req.kind == campaignNPCAttackPickyMelee {
-		if e.plan.Profile.AbilityName == "NomadShielderBash" {
-			// The melee template uses a 90-degree impact arc with the authored
-			// hitArcLength; this non-facing bash must not hit behind the shield.
+		isNashiraSwipe := e.plan.Profile.AbilityName == "ShadowBossSwipe"
+		if e.plan.Profile.AbilityName == "NomadShielderBash" || e.plan.Profile.AbilityName == "VerdanthBossMelee" || isTrioculistChain || isNashiraSwipe {
+			// The melee template checks its shorter arc against the live target at contact.
 			arc, arcErr := zoneability.NewMeleeArc(currentNPC.Plan.Position, currentNPC.Facing,
 				e.plan.Profile.Radius+currentNPC.Plan.ActorFootprintRadius(), 90)
 			if arcErr != nil {
 				runtime.registry.mutex.Unlock()
-				return e.fail("bashArc", arcErr)
+				return e.fail("meleeArc", arcErr)
 			}
-			if !arc.Contains(currentTarget.Position, currentTarget.ActorFootprintRadius) {
+			// The melee template retains an initially admitted target when it moved
+			// less than one unit during windup.
+			isRetained := (e.plan.Profile.AbilityName == "VerdanthBossMelee" || isTrioculistChain || isNashiraSwipe) &&
+				currentTarget.Position.Sub(e.plan.TargetPosition).Length() < 1
+			if !isRetained && !arc.Contains(currentTarget.Position, currentTarget.ActorFootprintRadius) {
 				runtime.registry.mutex.Unlock()
 				return nil, nil
 			}
@@ -4922,9 +4886,13 @@ func (e campaignNPCAttackSchedule) hit() ([][]byte, error) {
 				e.plan.Profile, currentTarget.ActorFootprintRadius,
 			)
 		} else {
+			profile := e.plan.Profile
+			if profile.AbilityName == "CitadelDischarge" {
+				profile = voltroidDischargeImpactProfile(profile, currentNPC.VoltroidChargeCount(runtime.now()))
+			}
 			currentPlan, err = zonenpc.PlanAttackWithProfile(
 				currentNPC, currentTarget.ObjectID, currentTarget.Position,
-				e.plan.Profile, currentTarget.ActorFootprintRadius,
+				profile, currentTarget.ActorFootprintRadius,
 			)
 		}
 		if err == nil && currentPlan.Profile.ImpactEffectName != "" {
@@ -4944,10 +4912,9 @@ func (e campaignNPCAttackSchedule) hit() ([][]byte, error) {
 		return e.fail("enemyAttackPlan", err)
 	}
 	if currentPlan.Profile.AbilityName == "CitadelDischarge" {
-		err = runtime.startVoltroidDischargeBeamLocked(&current, req.sessionKey, currentPlan)
-		if err != nil {
-			runtime.registry.mutex.Unlock()
-			return e.fail("dischargeBeam", err)
+		beamErr := runtime.startVoltroidDischargeBeamLocked(&current, req.sessionKey, currentPlan)
+		if beamErr != nil {
+			runtime.logger.Printf("RakNet Voltroid discharge beam omitted object=%d: %v", req.objectID, beamErr)
 		}
 	}
 	if current.zone.NPCRandom() == nil {
@@ -4978,93 +4945,13 @@ func (e campaignNPCAttackSchedule) hit() ([][]byte, error) {
 		// Only damage-dependent reactions below require an applied hit.
 		return packets, nil
 	}
-	var voltroidEffectPacket []byte
-	if currentPlan.Profile.AbilityName == "CitadelDischarge" {
-		delete(current.campaignNPCVoltroidCharges, currentPlan.SourceObjectID)
-		delete(current.campaignNPCVoltroidChargeExpires, currentPlan.SourceObjectID)
-		effectSlot, isEffectFound :=
-			current.campaignNPCVoltroidEffectSlots[currentPlan.SourceObjectID]
-		delete(current.campaignNPCVoltroidEffectSlots, currentPlan.SourceObjectID)
-		if isEffectFound && runtime.effectPool.Release(
-			currentPlan.SourceObjectID, effectSlot,
-		) {
-			voltroidEffectPacket, err = npcraknet.VoltroidEffect(
-				currentPlan.SourceObjectID, 0, effectSlot, "", true,
-			)
-			if err != nil {
-				runtime.logger.Printf(
-					"RakNet Voltroid discharge cleanup omitted object=%d: %v",
-					currentPlan.SourceObjectID, err,
-				)
-				voltroidEffectPacket = nil
-			}
-		}
-	}
-	if voltroidEffectPacket != nil {
-		packets = append([][]byte{voltroidEffectPacket}, packets...)
-	}
 	if impactPacket != nil {
 		packets = append([][]byte{impactPacket}, packets...)
-	}
-	if isApplied && campaignDifficultyNounFamily(currentNPC.Plan.NounName) ==
-		"cryosbasicmelee" {
-		chainProfile := currentPlan.Profile.Clone()
-		chainProfile.ModifierName = ""
-		chainProfile.ModifierDuration = 0
-		chainProfile.ModifierDamageBuff = 0
-		chainProfile.ModifierMaximumStack = 0
-		chainProfile.MinimumDamage *= 0.5
-		chainProfile.MaximumDamage *= 0.5
-		chainOrigin := currentTarget.Position
-		hitObjectIDs := map[uint32]bool{currentTarget.ObjectID: true}
-		for jumpIndex := 0; jumpIndex < 2; jumpIndex++ {
-			chainTarget := zone.NPCTarget{}
-			isChainTargetFound := false
-			for _, candidate := range current.zone.LiveNPCTargets() {
-				if hitObjectIDs[candidate.ObjectID] || candidate.HitPoint <= 0 ||
-					zonegeometry.Distance(chainOrigin, candidate.Position) > 5 {
-					continue
-				}
-				chainTarget = candidate
-				isChainTargetFound = true
-				break
-			}
-			if !isChainTargetFound {
-				break
-			}
-			chainPlan, chainErr := zonenpc.PlanAreaAttackWithProfile(
-				currentNPC, chainTarget.ObjectID, chainTarget.Position, chainProfile,
-			)
-			if chainErr != nil {
-				break
-			}
-			chainResult, chainErr := zonenpc.CommitAttack(
-				current.zone.NPCRandom(), chainPlan,
-				currentNPC.EffectiveCriticalRating(), runtime.program.Critical,
-			)
-			if chainErr != nil {
-				runtime.registry.mutex.Unlock()
-				return e.fail("enemyArcCommit", chainErr)
-			}
-			chainPackets, chainStatDelta, _, chainErr :=
-				runtime.applyEnemyAreaAttackDamage(
-					&current, req.generation, chainPlan, chainResult, req.timestamp,
-				)
-			if chainErr != nil {
-				runtime.registry.mutex.Unlock()
-				return e.fail("enemyArcDamage", chainErr)
-			}
-			packets = append(packets, chainPackets...)
-			statDelta.PVEDamageTaken += chainStatDelta.PVEDamageTaken
-			hitObjectIDs[chainTarget.ObjectID] = true
-			chainOrigin = chainTarget.Position
-			chainProfile.MinimumDamage *= 0.5
-			chainProfile.MaximumDamage *= 0.5
-		}
 	}
 	isForcedMovement := req.kind == campaignNPCAttackChargeFollowup ||
 		currentPlan.Profile.AbilityName == "ZelemChargeupDischargeAttack" ||
 		currentPlan.Profile.AbilityName == "NomadShielderBash" ||
+		currentPlan.Profile.AbilityName == "ScaldronBoss_ShadowCharge" ||
 		currentPlan.Profile.AbilityName == "CryosBossMelee"
 	if isForcedMovement && current.deployedHitPoint() > 0 {
 		forcedPackets, forcedErr := runtime.applyEnemyForcedMovement(
@@ -5093,12 +4980,25 @@ func (e campaignNPCAttackSchedule) hit() ([][]byte, error) {
 		!isPhysicalVulnerabilityApplied &&
 		currentPlan.Profile.ModifierName != "" &&
 		currentPlan.Profile.ModifierDuration > 0
+	if currentPlan.Profile.ModifierGUID() == fistTauntGUID {
+		isTimedModifierApplied = isLiveTargetFound && liveTarget.HitPoint > 0 &&
+			liveTarget.HitPoint < currentTarget.HitPoint
+	}
 	if isTimedModifierApplied && currentPlan.Profile.ModifierChance > 0 {
 		draw := current.zone.NPCRandom().Float64() * 100
 		isTimedModifierApplied = draw < float64(currentPlan.Profile.ModifierChance)
 	}
 	isEnergyVulnerabilityApplied := isLiveTargetFound && liveTarget.HitPoint > 0 &&
 		currentPlan.Profile.ModifierName == "CryosBasicLightningDebuff"
+	if currentPlan.Profile.AbilityName == "Entangle" {
+		runtime.recordEntangleThreatLocked(current.zone, req.objectID, currentPlan.TargetObjectID)
+		animation, animationErr := npcraknet.AnimationState(req.objectID, "healer_idle_combat", req.timestamp)
+		if animationErr != nil {
+			runtime.logger.Printf("Mending Tanglid post-root animation omitted object=%d: %v", req.objectID, animationErr)
+		} else {
+			packets = append(packets, animation)
+		}
+	}
 	binding := current.binding
 	runtime.registry.sessions[req.sessionKey] = current
 	runtime.registry.mutex.Unlock()
@@ -5113,6 +5013,13 @@ func (e campaignNPCAttackSchedule) hit() ([][]byte, error) {
 		)
 	} else {
 		packets = append(packets, reflectionPackets...)
+	}
+	if isTrioculistChain {
+		chainPackets, chainErr := e.startNPCChainLightning(currentPlan, currentNPC, currentTarget)
+		if chainErr != nil {
+			runtime.logger.Printf("RakNet NPC Chain Lightning omitted source=%d: %v", req.objectID, chainErr)
+		}
+		packets = append(packets, chainPackets...)
 	}
 	err = runtime.stats.Record(context.Background(), binding, statDelta)
 	if err != nil {
@@ -5215,15 +5122,6 @@ func (e campaignNPCAttackSchedule) next() ([][]byte, error) {
 	}
 	if e.plan.Profile.AbilityName == "NomadDrag_Meteor" {
 		timestamp = e.request.timestamp + uint64(e.plan.Profile.ReleaseDelay/time.Millisecond)
-		packets, produceErr := e.request.runtime.produceNomadDragPostMeteorTaunt(
-			e.request.packet, e.request.sessionKey, e.request.generation,
-			e.request.objectID, e.plan.ActionGeneration, timestamp,
-			e.plan.Profile, e.request.resume,
-		)
-		if produceErr != nil {
-			return e.fail("enemyAttackNextDragTaunt", produceErr)
-		}
-		return packets, nil
 	}
 	if e.request.runtime.finishScenarioNPCManualAction(e.request.sessionKey,
 		e.request.generation, e.request.objectID, e.plan.ActionGeneration) {
@@ -5402,12 +5300,6 @@ func (e campaignNPCFirstActionStep) rangedArrival(
 func (e campaignNPCFirstActionStep) projectileArrival(
 	timestamp uint64,
 ) ([][]byte, error) {
-	err := e.runtime.syncInvincitronDroneTarget(
-		e.sessionKey, e.generation, e.objectID,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("enemyProjectileTarget: %w", err)
-	}
 	return e.runtime.produceZelemShot(
 		e.packet, e.sessionKey, e.generation, e.objectID, timestamp,
 	)
@@ -5544,13 +5436,14 @@ func (e campaignNPCFirstActionStep) produce() ([][]byte, error) {
 		return nil, nil
 	}
 	npc, isNPCFound := latest.zone.NPCs().NPC(e.objectID)
+	isNomadDrone := isNPCFound && isAutonomousNomadDrone(npc)
 	if isNPCFound && npc.Plan.IsSubsequentAggroPending {
 		npc, isNPCFound = latest.zone.NPCs().CompleteSubsequentAggro(e.objectID, e.actionGeneration)
 	}
 	target, isTargetFound := latest.campaignNPCTarget(
 		e.generation, npc.TargetObjectID,
 	)
-	if isTargetFound {
+	if isTargetFound && !isNomadDrone {
 		// Recovery can reserve a new first action while a hero's retained
 		// command is still advancing. Do not repeatedly admit the old start
 		// pose as in range before the current melee producer rejects it.
@@ -5575,6 +5468,9 @@ func (e campaignNPCFirstActionStep) produce() ([][]byte, error) {
 	if !isNPCFound || npc.IsDefeated || !npc.IsActionStarted || npc.ActionOwner != owner ||
 		npc.ActionGeneration != e.actionGeneration {
 		return nil, nil
+	}
+	if isNomadDrone {
+		return e.projectileArrival(e.timestamp)
 	}
 	if !isTargetFound {
 		e.releaseAction(latest)
@@ -6100,7 +5996,7 @@ func (r campaignNPCActionRuntime) producePlunge(
 		emergeProducer, hitProducer, nextProducer,
 	}
 	if schedule.meteor != nil {
-		// Meteor recovery owns the laugh; cooldown readiness must not delay it.
+		// Meteor's cooldown runs independently of action release.
 		producers[2].Delay = attackPlan.Profile.ReleaseDelay
 		producers = append([]raknet.ScheduledPacketProducer{{
 			Delay: nomadDragMeteorTargetDelay, Produce: schedule.sampleNomadDragMeteor,
@@ -6113,6 +6009,9 @@ func (r campaignNPCActionRuntime) producePlunge(
 			"RakNet campaign enemy plunge continuation not scheduled object=%d: %v",
 			objectID, scheduleErr,
 		)
+	} else if schedule.meteor != nil && len(startPackets) != 0 {
+		peerSession.zone.NPCs().PayNomadDragCooldown(objectID, attackPlan.ActionGeneration,
+			attackPlan.Profile.AbilityName, r.now().Add(attackPlan.Profile.Cooldown))
 	}
 	return startPackets, nil
 }
@@ -6718,13 +6617,18 @@ func (campaignNPCActionRuntime) publishFirstAggro(
 
 type campaignNPCModifierRun struct {
 	stealther          *campaignStealtherSchedule
+	binaryDisplacement *binaryBossDisplacement
 	teleportControl    *teleportControlState
 	transferredControl *transferredControl
 	companionSilence   *companionSilenceControl
 	fixtureBurn        *campaignFixtureBurnState
 	operativeCage      *operativeCageState
 	frogCage           *nomadFrogCage
+	cageStartedAt      time.Time
+	cageStartTimestamp uint64
 	mushroomEffects    *channelEffects
+	drifterAura        *drifterAuraMembership
+	exhaustionNPC      *zonenpc.Session
 	mu                 sync.Mutex
 	instanceID         uint32
 	record             zoneeffect.Modifier
@@ -6786,8 +6690,12 @@ func (r *campaignNPCModifierRun) release(pool *modifierPool) (bool, error) {
 		return false, nil
 	}
 	r.teleportControl.clear()
+	r.binaryDisplacement.clear()
 	r.transferredControl.clear()
 	r.companionSilence.clear()
+	if r.exhaustionNPC != nil {
+		r.exhaustionNPC.ClearExhaustionModifier(r.record.TargetObjectID, r.instanceID)
+	}
 	err := pool.Release(r.instanceID)
 	if err != nil {
 		return false, fmt.Errorf("enemyModifierRelease: %w", err)
@@ -6798,6 +6706,9 @@ func (r *campaignNPCModifierRun) release(pool *modifierPool) (bool, error) {
 	}
 	if r.mushroomEffects != nil {
 		r.mushroomEffects.Retire()
+	}
+	if r.drifterAura != nil && r.drifterAura.effects != nil {
+		r.drifterAura.effects.Retire()
 	}
 	r.isReleased = true
 	return r.isCreated, nil
@@ -6835,7 +6746,7 @@ func (s *gameplayPeerSession) enemyMovementSpeedBuff() float32 {
 	if s == nil || s.deployedObjectID == 0 {
 		return 0
 	}
-	movementSpeedBuff := s.graviticMovementSpeedBuff() + s.arenaSphereMovementBuff()
+	movementSpeedBuff := s.deployedGraviticSlow().movement + s.arenaSphereMovementBuff()
 	statusMovement, statusAttack := s.arenaHitSlowBuffs(time.Now())
 	_ = statusAttack // Movement and attack share one status projection.
 	movementSpeedBuff += statusMovement
@@ -6846,14 +6757,18 @@ func (s *gameplayPeerSession) enemyMovementSpeedBuff() float32 {
 		}
 		movementSpeedBuff += run.record.MovementSpeedBuff
 	}
-	return max(float32(-0.9), min(float32(0), movementSpeedBuff)+s.sinkholeMovementBuff) + s.arenaBasicHasteIncrease(time.Now())
+	if s.deployedObjectID == s.enemyFearTargetObjectID && time.Now().Before(s.enemyFearSpeedExpiresAt) {
+		movementSpeedBuff += authoredFearSpeedBonus
+		return max(float32(-0.9), movementSpeedBuff) + s.arenaBasicHasteIncrease(time.Now())
+	}
+	return max(float32(-0.9), min(float32(0), movementSpeedBuff)) + s.arenaBasicHasteIncrease(time.Now())
 }
 
 func (s *gameplayPeerSession) enemyAttackSpeed() float32 {
 	if s == nil || s.deployedObjectID == 0 {
 		return 0
 	}
-	attackSpeed := s.arenaSphereAttackSpeed()
+	attackSpeed := s.deployedGraviticSlow().attack + s.arenaSphereAttackSpeed()
 	statusMovement, statusAttack := s.arenaHitSlowBuffs(time.Now())
 	_ = statusMovement // Movement is applied by enemyMovementSpeedBuff.
 	attackSpeed += statusAttack
@@ -7428,12 +7343,16 @@ func (r campaignNPCActionRuntime) produceSnipeSlow(
 	if err != nil {
 		return nil, fmt.Errorf("enemySlowRun: %w", err)
 	}
+	rank := slowPlan.Profile.AbilityRank
+	rankIndex := rank - 1
 	run.record = zoneeffect.Modifier{
 		InstanceID: run.instanceID, GUID: slowPlan.Profile.ModifierGUID(),
 		SourceObjectID: objectID, TargetObjectID: slowPlan.TargetObjectID,
-		Rank: 1, Duration: slowPlan.Profile.ModifierDuration,
+		Rank: uint32(rank), Duration: slowPlan.Profile.ModifierDuration,
 		Kind: zoneeffect.ModifierKindDebuff, InitiatorObject: objectID,
-		StackCount: 1, AttackSpeed: -0.30, MovementSpeedBuff: -0.70,
+		StackCount:        1,
+		AttackSpeed:       [...]float32{-0.3, -0.4, -0.5}[rankIndex],
+		MovementSpeedBuff: [...]float32{-0.7, -0.8, -0.9}[rankIndex],
 	}
 	r.registry.mutex.Lock()
 	currentSession, isCurrentFound := r.registry.sessions[sessionKey]
@@ -7496,7 +7415,7 @@ func (r campaignNPCActionRuntime) produceSnipeSlow(
 func planCampaignNPCHasterBuff(
 	enemy zonenpc.Snapshot, target zonenpc.Snapshot,
 ) (zonenpc.AttackPlan, error) {
-	profile, isFound := zonenpc.ActionProfileForNoun(enemy.Plan.NounName)
+	profile, isFound := zonenpc.ActionProfileForPlan(enemy.Plan)
 	if !isFound || profile.Family != zonenpc.ActionZelemHaster ||
 		profile.ModifierName == "" || profile.ModifierDuration <= 0 {
 		return zonenpc.AttackPlan{}, errors.New("enemy haste unsupported")
@@ -7539,17 +7458,17 @@ func campaignNPCHasterProjectileAbility(
 }
 
 type campaignHasterBuffSchedule struct {
-	runtime           campaignNPCActionRuntime
-	packet            raknet.Packet
-	sessionKey        string
-	generation        uint64
-	objectID          uint32
-	timestamp         uint64
-	hitTimestamp      uint64
-	hasteEndTimestamp uint64
-	hasteExpiresAt    time.Time
-	plan              zonenpc.AttackPlan
-	run               *campaignNPCModifierRun
+	runtime             campaignNPCActionRuntime
+	packet              raknet.Packet
+	sessionKey          string
+	generation          uint64
+	objectID            uint32
+	timestamp           uint64
+	hitTimestamp        uint64
+	hasteReadyTimestamp uint64
+	hasteExpiresAt      time.Time
+	plan                zonenpc.AttackPlan
+	run                 *campaignNPCModifierRun
 }
 
 func (e campaignHasterBuffSchedule) resume(
@@ -7563,7 +7482,7 @@ func (e campaignHasterBuffSchedule) resume(
 func (e campaignHasterBuffSchedule) hit() ([][]byte, error) {
 	e.runtime.registry.mutex.RLock()
 	current, isFound := e.runtime.registry.sessions[e.sessionKey]
-	if !isFound || current.zone.NPCs() == nil {
+	if !isFound || current.zone == nil || current.zone.NPCs() == nil {
 		e.runtime.registry.mutex.RUnlock()
 		_, err := e.run.release(e.runtime.modifierPool)
 		if err != nil {
@@ -7576,7 +7495,7 @@ func (e campaignHasterBuffSchedule) hit() ([][]byte, error) {
 	target, isTargetFound := current.zone.NPCs().NPC(e.plan.TargetObjectID)
 	e.runtime.registry.mutex.RUnlock()
 	if !isCurrent || !isNPCFound || npc.IsDefeated || !isTargetFound ||
-		target.IsDefeated || target.Faction != npc.Faction {
+		target.IsDefeated || target.Faction != npc.Faction || target.IsZelemHasted(e.runtime.now()) {
 		_, err := e.run.release(e.runtime.modifierPool)
 		if err != nil {
 			return nil, fmt.Errorf("enemyHasterBuffHitRelease: %w", err)
@@ -7634,7 +7553,7 @@ func (e campaignHasterBuffSchedule) release() ([][]byte, error) {
 		uint64(e.plan.Profile.ReleaseDelay/time.Millisecond)
 	return e.runtime.produceHasterProjectile(
 		e.packet, e.sessionKey, e.generation, e.objectID, timestamp,
-		e.hasteEndTimestamp,
+		e.hasteReadyTimestamp,
 	)
 }
 
@@ -7706,15 +7625,10 @@ func (r campaignNPCActionRuntime) produceHasterBuff(
 		r.releaseAction(sessionKey, generation, objectID)
 		return nil, nil
 	}
-	target := enemy
-	profile, isProfileFound := zonenpc.ActionProfileForNoun(enemy.Plan.NounName)
-	if isProfileFound {
-		ally, isAllyFound := peerSession.zone.NPCs().FirstLivingAlly(
-			objectID, profile.Range,
-		)
-		if isAllyFound {
-			target = ally
-		}
+	const hasterAllyRadius = 20
+	target, isAllyFound := peerSession.zone.NPCs().FirstUnhastedAlly(objectID, hasterAllyRadius, r.now())
+	if !isAllyFound {
+		return r.produceHasterProjectile(packet, sessionKey, generation, objectID, timestamp, timestamp+1)
 	}
 	plan, err := planCampaignNPCHasterBuff(enemy, target)
 	if err != nil {
@@ -7765,11 +7679,11 @@ func (r campaignNPCActionRuntime) produceHasterBuff(
 		return nil, fmt.Errorf("enemyHasterBuffTrack: %w", errors.Join(err, releaseErr))
 	}
 	hitTimestamp := timestamp + uint64(plan.Profile.HitDelay/time.Millisecond)
-	hasteEndTimestamp := hitTimestamp + uint64(plan.Profile.ModifierDuration/time.Millisecond)
+	hasteReadyTimestamp := timestamp + uint64(plan.Profile.Cooldown/time.Millisecond)
 	schedule := campaignHasterBuffSchedule{
 		runtime: r, packet: packet, sessionKey: sessionKey,
 		generation: generation, objectID: objectID, timestamp: timestamp,
-		hitTimestamp: hitTimestamp, hasteEndTimestamp: hasteEndTimestamp,
+		hitTimestamp: hitTimestamp, hasteReadyTimestamp: hasteReadyTimestamp,
 		hasteExpiresAt: hasteExpiresAt,
 		plan:           plan, run: run,
 	}
@@ -7807,7 +7721,7 @@ func (r campaignNPCActionRuntime) produceHasterBuff(
 func isCampaignNPCSecondaryPursuit(abilityName string) bool {
 	switch abilityName {
 	case "CryosBasicChargeHeadbutt", "GhostlyBoltFlee", "DrainerMelee", "ZelemBasicHybridMelee",
-		"NomadBioSpecialTwoJumpAttack", "CitadelSpecialTwo_Melee",
+		"NomadBioSpecialTwoJumpAttack", "CitadelSpecialTwo_Melee", "PistonPunch",
 		"Smash", "StealthAttack", "RezMelee", "FastSwipe",
 		"NomadSpecialOneCleave", "NomadSpacetimeAgent_Blink", "PositionFirePet",
 		"SupportFlee", "SupportFleeFacing", "OmicronApproach",
@@ -7903,6 +7817,7 @@ func (r campaignNPCActionRuntime) commitHeroTargetDamage(
 	hitPackets [][]byte,
 	damage zone.NPCTargetDamage,
 	distribution soulLinkDistribution,
+	profile zonenpc.ActionProfile, isCritical bool,
 	timestamp uint64,
 	receipts ...*enemyDamageReceipt,
 ) ([][]byte, sporenet.PlayerStatDelta, error) {
@@ -7950,9 +7865,10 @@ func (r campaignNPCActionRuntime) commitHeroTargetDamage(
 		transitionPackets = append([][]byte(nil), hitPackets...)
 	}
 	transitionPackets = append(transitionPackets, sharePackets...)
+	deathState := targetSession.heroCriticalDeathState(r.program.HeroCriticalDeathStates, criticalDeathAttack(profile), isCritical && damage.IsDefeated)
 	packets, statDelta, err := targetSession.applyCampaignCommittedDamageHitPackets(
 		transitionPackets, damage.PreviousHitPoint, damage.HitPoint,
-		timestamp, r.now(), receipt,
+		deathState, timestamp, r.now(), receipt,
 	)
 	if err != nil {
 		return nil, sporenet.PlayerStatDelta{}, fmt.Errorf("targetTransition: %w", err)
@@ -8032,11 +7948,13 @@ func (r campaignNPCActionRuntime) commitHeroTargetReactions(
 	if targetSession != nil && targetSession.deployedObjectID == plan.TargetObjectID {
 		r.reservePlasmaWreathReactionLocked(targetSession, plan.SourceObjectID, timestamp)
 	}
-	// The transition may already have deployed a reserve hero. Reactions
-	// belong only to the surviving hero who actually received this hit.
-	if targetSession == nil || damage.HitPoint <= 0 ||
-		damage.PreviousHitPoint <= damage.HitPoint ||
-		targetSession.deployedObjectID != plan.TargetObjectID {
+	if targetSession == nil || damage.PreviousHitPoint <= damage.HitPoint {
+		return packets, statDelta, nil
+	}
+	// Catalyst retaliation belongs to the hit hero even on a lethal hit that
+	// deployed a reserve. Other reactions require that the original hero survive.
+	if damage.HitPoint <= 0 || targetSession.deployedObjectID != plan.TargetObjectID {
+		r.scheduleCrystalThornsLocked(targetSession, plan, timestamp)
 		return packets, statDelta, nil
 	}
 	plasmaPackets, err := r.triggerPlasmaSentinelActive(targetSession, timestamp)
@@ -8060,6 +7978,7 @@ func (r campaignNPCActionRuntime) commitHeroTargetReactions(
 		}
 		reactionPackets = append(reactionPackets, mantlePackets...)
 	}
+	r.scheduleCrystalThornsLocked(targetSession, plan, timestamp)
 	if len(receipts) != 0 && receipts[0] != nil {
 		targetSession.queuePackets(mutationPrivateDamagePackets(reactionPackets))
 		if targetSessionKey != "" {
@@ -8187,6 +8106,8 @@ func (r campaignNPCActionRuntime) applyEnemyDamage(
 		return nil, sporenet.PlayerStatDelta{}, false, nil
 	}
 	defenseReq := enemyDefenseRequest(plan.Profile, result.Damage, isAreaAttack, isRetainedStatus)
+	defenseReq.IsDirectAttack = plan.SourceObjectID != 0 && plan.Profile.IsDamageProfileKnown &&
+		!isDefeatedSourceAllowed && !plan.Profile.IsRetainedVolumeDamage
 	plan.Profile.DamageSource = defenseReq.DamageSource
 	defenseFlags := uint16(0)
 	if target.IsHero {
@@ -8211,7 +8132,7 @@ func (r campaignNPCActionRuntime) applyEnemyDamage(
 				fmt.Errorf("enemyDefenseFeedback: %w", feedbackErr)
 		}
 		packets, statDelta, err := targetSession.applyCampaignDamageHitPackets(
-			nil, plan.SourceObjectID, target.HitPoint, timestamp, r.now(),
+			nil, target.HitPoint, timestamp, r.now(),
 		)
 		if err != nil {
 			return nil, sporenet.PlayerStatDelta{}, false,
@@ -8236,7 +8157,7 @@ func (r campaignNPCActionRuntime) applyEnemyDamage(
 				fmt.Errorf("enemyDamageImmuneMarshal: %w", immunityErr)
 		}
 		packets, statDelta, immunityErr := targetSession.applyCampaignDamageHitPackets(
-			[][]byte{immunePacket}, plan.SourceObjectID, target.HitPoint, timestamp, r.now(),
+			[][]byte{immunePacket}, target.HitPoint, timestamp, r.now(),
 		)
 		if immunityErr != nil {
 			return nil, sporenet.PlayerStatDelta{}, false,
@@ -8263,6 +8184,8 @@ func (r campaignNPCActionRuntime) applyEnemyDamage(
 	distribution := soulLinkDistribution{activeDamage: result.Damage}
 	shieldPackets := [][]byte(nil)
 	absorbedAmount := float32(0)
+	manaShield := equipmentManaShield{}
+	defer manaShield.rollbackUnaccepted(targetSession, r.logger, target.ObjectID)
 	defenseReq.Damage = result.Damage
 	if target.IsHero {
 		result.Damage = targetSession.applyPassiveDamageReduction(
@@ -8311,6 +8234,19 @@ func (r campaignNPCActionRuntime) applyEnemyDamage(
 			return nil, sporenet.PlayerStatDelta{}, false,
 				fmt.Errorf("enemyDamageShield: %w", shieldErr)
 		}
+		if receipt == nil {
+			manaShield = targetSession.prepareEquipmentManaShield(shield.Damage, peerSession.zone.NPCRandom())
+		} else {
+			manaShield = receipt.planManaShield(*targetSession, shield.Damage, peerSession.zone.NPCRandom())
+		}
+		manaPacket, manaErr := manaShield.commit(targetSession)
+		if manaErr != nil {
+			return nil, sporenet.PlayerStatDelta{}, false, fmt.Errorf("enemyManaShield: %w", manaErr)
+		}
+		shield.Damage, shield.Absorbed = manaShield.damage, shield.Absorbed+manaShield.absorbed
+		if manaPacket != nil {
+			shieldPackets = append(shieldPackets, manaPacket)
+		}
 		result.Damage = shield.Damage
 		absorbedAmount = shield.Absorbed
 		shieldPackets = append(shieldPackets, shield.Packets...)
@@ -8325,7 +8261,7 @@ func (r campaignNPCActionRuntime) applyEnemyDamage(
 			}
 			shieldPackets = append(shieldPackets, absorbPacket)
 			packets, statDelta, hitErr := targetSession.applyCampaignDamageHitPackets(
-				shieldPackets, plan.SourceObjectID, target.HitPoint, timestamp, r.now(),
+				shieldPackets, target.HitPoint, timestamp, r.now(),
 			)
 			if hitErr != nil {
 				return nil, sporenet.PlayerStatDelta{}, false,
@@ -8334,6 +8270,7 @@ func (r campaignNPCActionRuntime) applyEnemyDamage(
 			packets, statDelta, hitErr = r.deliverHeroTargetPackets(
 				peerSession, targetSession, targetSessionKey, packets, statDelta, receipt,
 			)
+			manaShield.isAccepted = hitErr == nil
 			return packets, statDelta, true, hitErr
 		}
 		preparedDistribution, distributionErr :=
@@ -8384,6 +8321,7 @@ func (r campaignNPCActionRuntime) applyEnemyDamage(
 			r.now(),
 		)
 	}
+	manaShield.isAccepted = isApplied
 	if receipt != nil && isApplied {
 		receipt.IsCommitted = true
 		receipt.Target, receipt.Plan, receipt.Result, receipt.Damage = target, plan, result, damage
@@ -8398,7 +8336,15 @@ func (r campaignNPCActionRuntime) applyEnemyDamage(
 		return nil, sporenet.PlayerStatDelta{}, false, nil
 	}
 	if receipt != nil {
-		return r.finishEnemyDamage(peerSession, generation, timestamp, receipt)
+		// The continuation resolves the recipient again. Give it the current
+		// mana and retain any changes it makes to the remote recipient.
+		r.retainMutationTargetSessionLocked(targetSession, targetSessionKey)
+		packets, statDelta, isFinished, finishErr := r.finishEnemyDamage(peerSession, generation, timestamp, receipt)
+		retainedTarget, isRetained := r.registry.sessions[targetSessionKey]
+		if targetSession != nil && isRetained {
+			*targetSession = retainedTarget
+		}
+		return packets, statDelta, isFinished, finishErr
 	}
 	vulnerabilityPackets, err := peerSession.commitPhysicalVulnerability(
 		plan.TargetObjectID, vulnerabilityRun, r.modifierPool,
@@ -8471,7 +8417,7 @@ func (r campaignNPCActionRuntime) applyEnemyDamage(
 		return hitPackets, sporenet.PlayerStatDelta{}, true, nil
 	}
 	packets, statDelta, err := r.commitHeroTargetDamage(
-		peerSession, targetSession, targetSessionKey, hitPackets, damage, distribution, timestamp,
+		peerSession, targetSession, targetSessionKey, hitPackets, damage, distribution, plan.Profile, result.IsCritical, timestamp,
 	)
 	if err != nil {
 		return nil, sporenet.PlayerStatDelta{}, false,
@@ -8812,7 +8758,7 @@ func (e campaignNPCPushPullSchedule) hit() ([][]byte, error) {
 		runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	_, planErr := zonenpc.PlanControlWithProfile(
+	movementPlan, planErr := zonenpc.PlanControlWithProfile(
 		enemy, target.ObjectID, target.Position, e.plan.Profile,
 		target.ActorFootprintRadius,
 	)
@@ -8820,7 +8766,6 @@ func (e campaignNPCPushPullSchedule) hit() ([][]byte, error) {
 		runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	movementPlan := e.plan
 	movementPlan.Profile.ForcedMovementEffectName = ""
 	forcedPackets, err := runtime.applyEnemyForcedMovement(
 		&current, movementPlan, target,
@@ -8889,9 +8834,14 @@ func (r campaignNPCActionRuntime) applyEnemyForcedMovement(
 			return nil, nil
 		}
 	}
-	if target.IsHero && (targetSession.isEnemyRootActive(r.now()) || targetSession.isOperativeCaged(r.now())) {
+	now := r.now()
+	if target.IsHero && (targetSession.isEnemyRootActive(now) || targetSession.isOperativeCaged(now)) {
 		return nil, nil
 	}
+	if target.IsHero && targetSession.isEquipmentForcedMovementBlocked(plan.Profile) {
+		return nil, nil
+	}
+	jump, isNativeJump := plan.Profile.NativeForcedJump()
 	deltaX := target.Position.X - plan.SourcePosition.X
 	deltaY := target.Position.Y - plan.SourcePosition.Y
 	length := float32(math.Sqrt(float64(deltaX*deltaX + deltaY*deltaY)))
@@ -8902,7 +8852,18 @@ func (r campaignNPCActionRuntime) applyEnemyForcedMovement(
 	directionX := deltaX / length
 	directionY := deltaY / length
 	desired := target.Position
-	if plan.Profile.IsPull && plan.Profile.ForcedMovementDuration > 0 {
+	if plan.Profile.IsPull && isNativeJump {
+		source, isSourceFound := peerSession.zone.NPCs().NPC(plan.SourceObjectID)
+		if !isSourceFound {
+			return nil, nil
+		}
+		stopDistance := source.Plan.ActorFootprintRadius() + target.ActorFootprintRadius
+		if length <= stopDistance {
+			return nil, nil
+		}
+		desired.X = plan.SourcePosition.X + directionX*stopDistance
+		desired.Y = plan.SourcePosition.Y + directionY*stopDistance
+	} else if plan.Profile.IsPull && plan.Profile.ForcedMovementDuration > 0 {
 		travelDistance := min(
 			length,
 			plan.Profile.ForcedMovementSpeed*
@@ -8927,12 +8888,17 @@ func (r campaignNPCActionRuntime) applyEnemyForcedMovement(
 	if !isFound {
 		return nil, nil
 	}
+	plan.TargetPosition = target.Position
 	packets, err := npcraknet.ForcedMovement(plan, destination, timestamp)
 	if err != nil {
 		return nil, fmt.Errorf("movementProject: %w", err)
 	}
 	if !target.IsHero {
-		err = peerSession.zone.Companion().SetPosition(target.ObjectID, destination)
+		if isNativeJump {
+			err = r.beginCompanionForcedJump(peerSession.zone, plan, destination, timestamp, now, jump)
+		} else {
+			err = peerSession.zone.Companion().SetPosition(target.ObjectID, destination)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("targetCompanionMove: %w", err)
 		}
@@ -8947,7 +8913,7 @@ func (r campaignNPCActionRuntime) applyEnemyForcedMovement(
 	previousPosition := targetSession.playerPosition
 	motionSnapshot := targetSession.playerMotionSnapshot()
 	err = targetSession.teleportPlayer(
-		r.now(), raknet.Vector3(destination),
+		now, raknet.Vector3(destination),
 	)
 	if err == nil {
 		err = targetSession.syncZoneHeroPose()
@@ -8982,7 +8948,7 @@ func (r campaignNPCActionRuntime) applyEnemyForcedMovement(
 		return nil, fmt.Errorf("forcedResources: %w", resourceErr)
 	}
 	packets = append(packets, resourcePackets...)
-	targetSession.retainKnockbackLanding(plan, target.Position, destination, r.now())
+	targetSession.retainKnockbackLanding(plan, target.Position, destination, now)
 	if targetSession != peerSession {
 		r.registry.sessions[targetSessionKey] = *targetSession
 	}
@@ -9034,7 +9000,7 @@ func (r campaignNPCActionRuntime) producePushPull(
 		r.releaseAction(sessionKey, generation, objectID)
 		return nil, nil
 	}
-	distance := zonegeometry.Distance(enemy.Plan.Position, target.Position)
+	distance := campaignNPCSurfaceDistance(enemy.Plan, target.Position, target.ActorFootprintRadius)
 	profile, err := zonenpc.ZelemSpecialTwoActionProfileForPlan(enemy.Plan, distance)
 	if err != nil {
 		r.registry.mutex.Unlock()

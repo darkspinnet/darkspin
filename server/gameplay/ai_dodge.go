@@ -29,7 +29,7 @@ func (e gameplayPendingRuntime) playerAIDodgeGoalLocked(
 			projectiles = append(projectiles, run.Snapshot(now))
 		}
 		for _, run := range candidate.heroProjectileRuns {
-			if run != nil {
+			if run != nil && run.projectile != nil {
 				projectiles = append(projectiles, run.projectile.Snapshot(now))
 			}
 		}

@@ -6,6 +6,27 @@ import "time"
 // companion owns movement while the effect owner owns creation and retirement.
 type MovementModifierSource interface {
 	MovementDebuff(objectID uint32, at time.Time) (float32, time.Time)
+	AttackSpeedDebuff(objectID uint32, at time.Time) float32
+}
+
+func (e *Session) effectiveAttackSpeedLocked(actor Actor, at time.Time) float32 {
+	if e.movementModifierSource == nil {
+		return actor.AttackSpeed
+	}
+	return actor.AttackSpeed + e.movementModifierSource.AttackSpeedDebuff(actor.ObjectID, at)
+}
+
+func (e *Session) EffectiveAttackSpeed(objectID uint32, at time.Time) (float32, bool) {
+	if e == nil {
+		return 0, false
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	actor, isFound := e.actors[objectID]
+	if !isFound {
+		return 0, false
+	}
+	return e.effectiveAttackSpeedLocked(actor, at), true
 }
 
 func (e *Session) BindMovementModifiers(source MovementModifierSource) {

@@ -126,7 +126,7 @@ func RegisterAPI(router *recaphttp.Router, options APIOptions) error {
 		handler recaphttp.Handler
 	}{
 		{`/api`, api.empty},
-		{`/telemetryevent`, api.empty},
+		{`/telemetryevent/?`, api.empty},
 		{`/recap/api`, api.recap},
 		// Game 5.3.0.103 references these three API paths directly.
 		// Their handlers provide the client-facing compatibility surface; method
@@ -512,78 +512,15 @@ func (a *API) game(writer http.ResponseWriter, request *http.Request, uri *recap
 	case "api.creature.updateCreature":
 		a.updateCreature(writer, request, user, values)
 	case "api.creature.resetCreature":
-		a.logEditorRequest("api.creature.resetCreature", "compatibility_only", user, values)
-		if a.logger != nil {
-			account := ""
-			if user != nil {
-				account = user.View().LoginName
-			}
-			a.logger.Printf(
-				"game_api_compat method=%q account=%q fields=%q",
-				method, account, compatibilityFieldNames(values),
-			)
-		}
-		writeXML(writer, http.StatusOK, xmlResponse(user != nil))
+		a.writeCreatureAppearanceReset(request.Context(), writer, user, values.Get("id"))
 	case "api.account.searchAccounts":
-		terms := strings.ToLower(strings.TrimSpace(values.Get("terms")))
-		matches := make([]sporenet.UserView, 0)
-		for _, candidate := range a.userManager.Users() {
-			view := candidate.View()
-			isSelf := user != nil && view.Account.ID == user.Account.ID
-			if isSelf {
-				continue
-			}
-			if terms != "" && !strings.Contains(strings.ToLower(view.DisplayName), terms) {
-				continue
-			}
-			matches = append(matches, view)
-		}
-		sort.Slice(matches, func(left, right int) bool {
-			return strings.ToLower(matches[left].DisplayName) < strings.ToLower(matches[right].DisplayName)
-		})
-		start := 0
-		parsedStart, startErr := strconv.Atoi(values.Get("start"))
-		if startErr == nil && parsedStart > 0 {
-			start = parsedStart
-		}
-		if start > len(matches) {
-			start = len(matches)
-		}
-		count := 10
-		parsedCount, countErr := strconv.Atoi(values.Get("count"))
-		if countErr == nil && parsedCount > 0 {
-			count = parsedCount
-		}
-		end := start + count
-		if end > len(matches) {
-			end = len(matches)
-		}
-		nodes := make([]string, 0, end-start)
-		for _, view := range matches[start:end] {
-			accountID := strconv.FormatInt(view.Account.ID, 10)
-			nodes = append(nodes, xmlNode("account",
-				xmlText("blaze_id", accountID),
-				xmlText("account_id", accountID),
-				xmlText("name", view.DisplayName),
-				xmlText("avatar_id", number(view.Account.AvatarID)),
-				xmlText("level", number(view.Account.Level)),
-				xmlText("presence_level", "4"),
-			))
-		}
-		writeXML(writer, http.StatusOK, xmlResponse(true,
-			xmlText("total", strconv.Itoa(len(matches))),
-			xmlNode("accounts", nodes...),
-		))
+		a.searchSocialAccounts(writer, request, user, values)
 	// Minimal game compatibility response; replay/session semantics are not yet
 	// reconstructed from the client.
 	case "api.game.getGame", "api.game.getRandomGame", "api.game.exitGame":
 		writeXML(writer, http.StatusOK, xmlResponse(true, xmlText("game_id", "1")))
 	case "api.leaderboard.getLeaderboard":
-		users := []*sporenet.User(nil)
-		if a.userManager != nil {
-			users = a.userManager.Users()
-		}
-		writeXML(writer, http.StatusOK, leaderboardResponse(user, users, values))
+		a.writeLeaderboard(writer, request, user, values)
 	default:
 		// Unknown and not-yet-decoded methods intentionally receive the legacy
 		// success envelope so client flows can continue during reconstruction.
@@ -641,7 +578,7 @@ func userLoginName(user *sporenet.User) string {
 func (a *API) updateCreature(writer http.ResponseWriter, request *http.Request, user *sporenet.User, values url.Values) {
 	a.logEditorRequest("api.creature.updateCreature", "received", user, values)
 	if user == nil {
-		writeXML(writer, http.StatusOK, xmlResponse(false))
+		writeCreatureSaveError(writer, creatureSaveUnexpected)
 		return
 	}
 	creatureID := parseUint32(values.Get("id"))
@@ -656,7 +593,7 @@ func (a *API) updateCreature(writer http.ResponseWriter, request *http.Request, 
 		if a.logger != nil {
 			a.logger.Printf("creature_update rejected creature_id=%d reason=creature_not_found", creatureID)
 		}
-		writeXML(writer, http.StatusOK, xmlResponse(false))
+		writeCreatureSaveError(writer, creatureSaveUnexpected)
 		return
 	}
 	// A new native revision must have both images; otherwise it would publish
@@ -665,7 +602,7 @@ func (a *API) updateCreature(writer http.ResponseWriter, request *http.Request, 
 		if a.logger != nil {
 			a.logger.Printf("creature_update missing image account=%q creature_id=%d", userLoginName(user), creatureID)
 		}
-		writeXML(writer, http.StatusOK, xmlResponse(false))
+		writeCreatureSaveError(writer, creatureSaveUnexpected)
 		return
 	}
 	version, err := a.reserveCreatureVersion(creatureID, savedCreature.Version)
@@ -673,22 +610,26 @@ func (a *API) updateCreature(writer http.ResponseWriter, request *http.Request, 
 		if a.logger != nil {
 			a.logger.Printf("creature_update reserve account=%q creature_id=%d error=%q", userLoginName(user), creatureID, err)
 		}
-		writeXML(writer, http.StatusOK, xmlResponse(false))
+		writeCreatureSaveError(writer, creatureSaveUnexpected)
 		return
 	}
 	// The native save always includes parts, even when deliberately empty.
 	// Missing or malformed IDs must not silently erase the saved loadout.
 	if !values.Has("parts") {
-		a.logger.Printf("creature_update missing parts account=%q creature_id=%d", userLoginName(user), creatureID)
-		writeXML(writer, http.StatusOK, xmlResponse(false))
+		if a.logger != nil {
+			a.logger.Printf("creature_update missing parts account=%q creature_id=%d", userLoginName(user), creatureID)
+		}
+		writeCreatureSaveError(writer, creatureSaveInvalidParts)
 		return
 	}
 	partIDs := make([]uint64, 0)
 	if values.Get("parts") != "" {
 		partIDs, err = parseUint64CSV(values.Get("parts"))
 		if err != nil {
-			a.logger.Printf("creature_update invalid parts account=%q creature_id=%d error=%q", userLoginName(user), creatureID, err)
-			writeXML(writer, http.StatusOK, xmlResponse(false))
+			if a.logger != nil {
+				a.logger.Printf("creature_update invalid parts account=%q creature_id=%d error=%q", userLoginName(user), creatureID, err)
+			}
+			writeCreatureSaveError(writer, creatureSaveInvalidParts)
 			return
 		}
 	}
@@ -704,7 +645,7 @@ func (a *API) updateCreature(writer http.ResponseWriter, request *http.Request, 
 		if a.logger != nil {
 			a.logger.Printf("creature_update large image account=%q creature_id=%d error=%q", userLoginName(user), creatureID, err)
 		}
-		writeXML(writer, http.StatusOK, xmlResponse(false))
+		writeCreatureSaveError(writer, creatureSaveErrorCode(err))
 		return
 	}
 	thumbURL, err := a.storeCreatureImage(creatureID, version, "thumb", values.Get("thumb"), values.Get("thumb_crc"))
@@ -712,7 +653,7 @@ func (a *API) updateCreature(writer http.ResponseWriter, request *http.Request, 
 		if a.logger != nil {
 			a.logger.Printf("creature_update thumb image account=%q creature_id=%d error=%q", userLoginName(user), creatureID, err)
 		}
-		writeXML(writer, http.StatusOK, xmlResponse(false))
+		writeCreatureSaveError(writer, creatureSaveErrorCode(err))
 		return
 	}
 	gearScore, err := strconv.ParseFloat(values.Get("gear"), 32)
@@ -720,7 +661,7 @@ func (a *API) updateCreature(writer http.ResponseWriter, request *http.Request, 
 		if a.logger != nil {
 			a.logger.Printf("creature_update invalid gear account=%q gear=%q error=%q", userLoginName(user), values.Get("gear"), err)
 		}
-		writeXML(writer, http.StatusOK, xmlResponse(false))
+		writeCreatureSaveError(writer, creatureSaveUnexpected)
 		return
 	}
 	itemPoints, err := strconv.ParseFloat(values.Get("points"), 32)
@@ -728,14 +669,14 @@ func (a *API) updateCreature(writer http.ResponseWriter, request *http.Request, 
 		if a.logger != nil {
 			a.logger.Printf("creature_update invalid points account=%q points=%q error=%q", userLoginName(user), values.Get("points"), err)
 		}
-		writeXML(writer, http.StatusOK, xmlResponse(false))
+		writeCreatureSaveError(writer, creatureSaveUnexpected)
 		return
 	}
 	if !values.Has("cost") {
 		if a.logger != nil {
 			a.logger.Printf("creature_update rejected account=%q creature_id=%d reason=missing_cost", userLoginName(user), creatureID)
 		}
-		writeXML(writer, http.StatusOK, xmlResponse(false))
+		writeCreatureSaveError(writer, creatureSaveUnexpected)
 		return
 	}
 	// Build 103 serializes the editor's cost delta with signed "%d".
@@ -745,7 +686,7 @@ func (a *API) updateCreature(writer http.ResponseWriter, request *http.Request, 
 		if a.logger != nil {
 			a.logger.Printf("creature_update invalid cost account=%q cost=%q error=%q", userLoginName(user), values.Get("cost"), err)
 		}
-		writeXML(writer, http.StatusOK, xmlResponse(false))
+		writeCreatureSaveError(writer, creatureSaveUnexpected)
 		return
 	}
 	creature, err := a.userManager.UpdateCreature(request.Context(), user, sporenet.CreatureUpdate{
@@ -759,7 +700,7 @@ func (a *API) updateCreature(writer http.ResponseWriter, request *http.Request, 
 		if a.logger != nil {
 			a.logger.Printf("creature_update rejected account=%q creature_id=%d error=%q", userLoginName(user), creatureID, err)
 		}
-		writeXML(writer, http.StatusOK, xmlResponse(false))
+		writeCreatureSaveError(writer, creatureSaveErrorCode(err))
 		return
 	}
 	writeXML(writer, http.StatusOK, xmlResponse(true, xmlNode("creature", xmlText("version", number(creature.Version)))))
@@ -783,6 +724,9 @@ func (a *API) storeCreatureImage(creatureID, version uint32, kind, encoded, rawC
 	name := fmt.Sprintf("%d_%d_%s.png", creatureID, version, kind)
 	imageWriter, err := os.OpenFile(filepath.Join(directory, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return "", fmt.Errorf("imageCreate: %w", errors.Join(errCreatureSaveImageExists, err))
+		}
 		return "", fmt.Errorf("imageCreate: %w", err)
 	}
 	_, err = imageWriter.Write(contents)
@@ -940,12 +884,18 @@ func (a *API) accountProfileViewResponse(
 		})
 		decks := make([]string, 0, len(squads))
 		for _, squad := range squads {
-			creatures := make([]string, 0, len(squad.CreatureIDs))
-			for _, creatureID := range squad.CreatureIDs {
+			var creatures []string
+			for slot, creatureID := range squad.CreatureIDs {
 				creature := creatureByID[creatureID]
-				if creature != nil {
-					creatures = append(creatures, a.accountCreatureNode(creature))
+				if creature == nil {
+					continue
 				}
+				// The client places each child in sequence. Preserve gaps before
+				// this hero while keeping unused trailing slots implicit.
+				for len(creatures) < slot {
+					creatures = append(creatures, xmlNode("creature", xmlText("id", "0"), xmlText("noun_id", "0")))
+				}
+				creatures = append(creatures, a.accountCreatureNode(creature))
 			}
 			category := squad.Category
 			if category == "" {
@@ -954,11 +904,17 @@ func (a *API) accountProfileViewResponse(
 				// as PVE while rendering the campaign squad carousel.
 				category = "pve"
 			}
+			slotNumber := number(squad.Slot)
+			name := squad.Name
+			// The installed profile localizes the word "Squad" in default labels.
+			if name == "Slot "+slotNumber {
+				name = "Squad " + slotNumber
+			}
 			decks = append(decks, xmlNode("deck",
-				xmlText("name", squad.Name),
+				xmlText("name", name),
 				xmlText("category", category),
 				xmlText("id", number(squad.ID)),
-				xmlText("slot", number(squad.Slot)),
+				xmlText("slot", slotNumber),
 				xmlText("locked", boolNumber(squad.IsLockedFor(view.Account))),
 				xmlNode("creatures", creatures...),
 			))
@@ -970,7 +926,7 @@ func (a *API) accountProfileViewResponse(
 		if !isPublic {
 			friendViews = a.accountFriendViews(ctx, view)
 		}
-		nodes = append(nodes, accountFeedNode(view, isPublic, friendViews...))
+		nodes = append(nodes, a.accountFeedNode(view, isPublic, friendViews...))
 	}
 	if queryBool(values, "include_stats", "includeStats") {
 		nodes = append(nodes, accountStatsNode(view.Account, view.Stats))
@@ -1523,7 +1479,8 @@ func writeXML(writer http.ResponseWriter, status int, body string) {
 	writer.Header().Set("Content-Type", "text/xml")
 	writer.Header().Set("Content-Language", "en-us")
 	writer.WriteHeader(status)
-	_, _ = writer.Write([]byte(xml.Header + body))
+	// Build 103's native web callback skips exactly the 38 declaration bytes.
+	_, _ = writer.Write([]byte(strings.TrimSuffix(xml.Header, "\n") + body))
 }
 
 func writeJSON(writer http.ResponseWriter, status int, value any) {
@@ -1697,6 +1654,9 @@ func creatureProfileFieldsFor(template *sporenet.TemplateCreature) creatureProfi
 	}
 	for _, abilityID := range profile.abilityID {
 		abilityLocale := template.AbilityLocale[abilityID]
+		if abilityLocale.NameLocaleID == "" && abilityLocale.DescriptionLocaleID == "" {
+			abilityLocale = fallbackProfileAbilityLocale(abilityID)
+		}
 		abilityLocaleGroup := localeGroup
 		if abilityLocale.LocalizationTableID != 0 {
 			abilityLocaleGroup = fmt.Sprintf(
@@ -1711,13 +1671,7 @@ func creatureProfileFieldsFor(template *sporenet.TemplateCreature) creatureProfi
 		}
 	}
 	if profile.abilityID != [5]uint32{} {
-		profile.abilityBase = strings.Join([]string{
-			fmt.Sprintf("%d!DMG!minDamage,maxDamage", profile.abilityID[1]),
-			fmt.Sprintf("%d!DMG!minDamage,maxDamage", profile.abilityID[3]),
-			fmt.Sprintf("%d!DMG!minDamage,maxDamage", profile.abilityID[4]),
-			fmt.Sprintf("%d!DMG!minDamage,maxDamage", profile.abilityID[2]),
-			fmt.Sprintf("%d!CRTD!percent", profile.abilityID[0]),
-		}, ";") + ";"
+		profile.abilityBase = profileAbilityHeadlineText(template, profile.abilityID)
 		profile.abilityStats = profileAbilityStats(template, profile.abilityID)
 	}
 	if template.Noun != 1667741389 {
@@ -1746,9 +1700,9 @@ func creatureProfileFieldsFor(template *sporenet.TemplateCreature) creatureProfi
 	}, ";") + ";"
 	profile.abilities = map[uint32]creatureProfileAbility{
 		868969257:  {nameLocaleID: localeGroup + "0x08a64f51", descriptionLocaleID: localeGroup + "0x08a64f52"},
-		2779439490: {nameLocaleID: localeGroup + "0x08916351", descriptionLocaleID: localeGroup + "0x08916352"},
-		1137096183: {nameLocaleID: localeGroup + "0x08916353", descriptionLocaleID: localeGroup + "0x08916354"},
-		3492557026: {nameLocaleID: localeGroup + "0x08916355", descriptionLocaleID: localeGroup + "0x08916356"},
+		2779439490: {nameLocaleID: localeGroup + "0x08916353", descriptionLocaleID: localeGroup + "0x08916354"},
+		1137096183: {nameLocaleID: localeGroup + "0x08916351", descriptionLocaleID: localeGroup + "0x08916352"},
+		3492557026: {nameLocaleID: "0x46a91a19!0x09c202c0", descriptionLocaleID: "0x46a91a19!0x09c202c1"},
 		4022963036: {nameLocaleID: localeGroup + "0x09506544", descriptionLocaleID: localeGroup + "0x09506545"},
 	}
 	return profile
@@ -1803,6 +1757,12 @@ func profileAbilityStatsWithAttributes(
 	builder.append(abilityID[1], "maxDamage", template.WeaponMaxDamage)
 	for _, id := range []uint32{abilityID[1], abilityID[3], abilityID[4], abilityID[2], abilityID[0]} {
 		properties := template.AbilityProperty[id]
+		headline := profileHeadlineValues(template, id)
+		for _, field := range headline.values {
+			property := field.property
+			builder.append(id, field.token, profileAbilityProjectedNumber(template, stats, properties, field.lookup,
+				property.SourceTableName, defaultText(property.SourceName, field.lookup), property.Coefficient, field.number, attributes))
+		}
 		for _, property := range properties {
 			name := property.Name
 			if name == "" {
@@ -1810,6 +1770,9 @@ func profileAbilityStatsWithAttributes(
 			}
 			sourceName := defaultText(property.SourceName, name)
 			if strings.EqualFold(name, "damage") {
+				if property.Evidence == "TranslateToken bytecode" {
+					builder.append(id, name, profileAbilityProjectedNumber(template, stats, properties, name, property.SourceTableName, sourceName, property.Coefficient, property.Minimum, attributes))
+				}
 				builder.append(id, "minDamage", profileAbilityProjectedNumber(template, stats, properties, "minDamage", property.SourceTableName, sourceName, property.Coefficient, property.Minimum, attributes))
 				builder.append(id, "maxDamage", profileAbilityProjectedNumber(template, stats, properties, "maxDamage", property.SourceTableName, sourceName, property.Coefficient, property.Maximum, attributes))
 				continue
@@ -1936,11 +1899,7 @@ func profileAbilityCoefficient(properties []sporenet.AbilityProperty, sourceTabl
 func profilePrimaryAttribute(template *sporenet.TemplateCreature, stats []sporenet.Stat) (float64, bool) {
 	// Build 103 A04220 reads the PlayerClass primary-attribute selector at
 	// +0x4c. All playable classes select STR/Sentinel, DEX/Ravager, MIND/Tempest.
-	statName := map[sporenet.CreatureClass]string{
-		sporenet.CreatureRavager:  "DEX",
-		sporenet.CreatureSentinel: "STR",
-		sporenet.CreatureTempest:  "MIND",
-	}[template.Class]
+	statName := profilePrimaryAttributeStat(template.Class)
 	if statName == "" {
 		return 0, false
 	}
@@ -1950,6 +1909,19 @@ func profilePrimaryAttribute(template *sporenet.TemplateCreature, stats []sporen
 		}
 	}
 	return 0, false
+}
+
+func profilePrimaryAttributeStat(class sporenet.CreatureClass) string {
+	switch class {
+	case sporenet.CreatureRavager:
+		return "DEX"
+	case sporenet.CreatureSentinel:
+		return "STR"
+	case sporenet.CreatureTempest:
+		return "MIND"
+	default:
+		return ""
+	}
 }
 
 func profileAbilityNumber(number float64) string {

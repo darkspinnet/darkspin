@@ -1,15 +1,17 @@
 package gameplay
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
+	"github.com/darkspinnet/darkspin/server/navigation"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/zone"
 	zoneboss "github.com/darkspinnet/darkspin/server/zone/boss"
 	zonehorde "github.com/darkspinnet/darkspin/server/zone/horde"
 	horderaknet "github.com/darkspinnet/darkspin/server/zone/horde/raknet103"
-	zonesecurity "github.com/darkspinnet/darkspin/server/zone/security"
 )
 
 // Check continuous movement and newly cleared gates between player commands.
@@ -25,7 +27,7 @@ func (e gameplayPendingRuntime) pollTeleporters(packet raknet.Packet) ([][]byte,
 	if peerSession.isCampaignPortalTransferActive() &&
 		(peerSession.deployedObjectID != peerSession.campaignTunnelTransfer.objectID ||
 			peerSession.deployedHitPoint() <= 0 || peerSession.isZoneTerminal()) {
-		// Ordinary portals do not grant immunity. A death or replacement
+		// TeleporterModifier does not grant immunity. A death or replacement
 		// cancels the old entrant's animation hold instead of moving its heir.
 		peerSession.campaignTunnelTransfer = nil
 		controlPackets, controlErr := peerSession.refreshEnemyImmobilizedAttributes(now)
@@ -51,7 +53,7 @@ func (e gameplayPendingRuntime) pollTeleporters(packet raknet.Packet) ([][]byte,
 	publications := make([]game.CampaignDirectorPublication, 0)
 	if err == nil && isTeleported && peerSession.binding.Mode == game.ModeChain {
 		arrival := game.Vec3(peerSession.playerPosition)
-		arrivals, advanceErr := e.registry.advanceCampaignTriggersLocked(peerSession, arrival, arrival, now)
+		arrivals, advanceErr := e.registry.advanceCampaignTriggersLocked(peerSession, arrival, arrival, now, packet.SourceTime)
 		if advanceErr != nil {
 			if e.logger != nil {
 				e.logger.Printf("RakNet teleporter arrival trigger deferred for %s: %v", packet.Address, advanceErr)
@@ -105,6 +107,13 @@ func (e *gameplayPeerSession) pollTeleporterContacts(
 		// actor and then let the captured arrival packet place it back again.
 		return nil, game.CampaignTeleportRoute{}, false, nil
 	}
+	if e.isCampaignPortalTransferActive() {
+		packets, route, isTeleported, err := e.advanceCampaignPortal(now, orientation)
+		if err != nil {
+			return nil, route, false, fmt.Errorf("teleporterPortalAdvance: %w", err)
+		}
+		return packets, route, isTeleported, nil
+	}
 	current := game.Vec3(e.playerPosition)
 	if e.playerMotion != nil {
 		position, err := e.playerMotion.SamplePosition(now)
@@ -117,7 +126,7 @@ func (e *gameplayPeerSession) pollTeleporterContacts(
 	// Consume each real segment once, including polls with no accepted route.
 	// Successful relocation reseeds the sample at its destination instead.
 	e.retainTeleporterSample(current)
-	gate, err := e.zone.ConstrainRoute(previous, current)
+	gate, err := e.constrainTeleporterRoute(previous, current)
 	if err != nil {
 		return nil, game.CampaignTeleportRoute{}, false, fmt.Errorf("teleporterHordeRoute: %w", err)
 	}
@@ -126,10 +135,11 @@ func (e *gameplayPeerSession) pollTeleporterContacts(
 			MarkerID: gate.GateContact.MarkerID, Source: gate.GateContact.Position,
 			Destination: gate.Current,
 		}
-		packets, err := e.enterHordeGate(e.deployedObjectID, gate.GateContact, now)
+		packets, destination, err := e.enterHordeGate(e.deployedObjectID, previous, gate.GateContact, now)
 		if err != nil {
 			return nil, route, false, fmt.Errorf("teleporterHordeEnter: %w", err)
 		}
+		route.Destination = destination
 		err = e.syncZoneHeroPose()
 		if err != nil {
 			return nil, route, false, fmt.Errorf("teleporterHordePose: %w", err)
@@ -141,32 +151,21 @@ func (e *gameplayPeerSession) pollTeleporterContacts(
 		return nil, route, false, fmt.Errorf("teleporterTunnel: %w", err)
 	}
 	if !isTeleported && e.campaignTunnelTransfer == nil {
-		positionBeforeContact := e.playerPosition
-		securityPackets, securityErr := e.observeSecurityTeleporter(previous, raknet.Vector3(current), now, timestamp, orientation)
+		securityPackets, securityErr := e.observeSecurityTeleporter(previous, raknet.Vector3(current), now, timestamp)
 		if securityErr != nil {
 			return nil, route, false, fmt.Errorf("teleporterSecurity: %w", securityErr)
 		}
 		packets = append(packets, securityPackets...)
-		isTeleported = positionBeforeContact != e.playerPosition
-		if isTeleported {
-			for _, teleport := range zonesecurity.Routes(e.binding.Level) {
-				if teleport.Destination == game.Vec3(e.playerPosition) {
-					route = game.CampaignTeleportRoute{
-						Source: teleport.Source, Destination: teleport.Destination,
-						IsBoss: teleport.IsBoss, IsSecurity: true,
-					}
-					break
-				}
-			}
-		}
 	}
 	if !isTeleported {
-		tutorialPackets, isTutorialTeleport, tutorialErr := e.observeTutorialTeleporter(previous, current, orientation, timestamp, now)
+		tutorialPackets, isTutorialStarted, tutorialErr := e.observeTutorialTeleporter(previous, current, timestamp, now)
 		if tutorialErr != nil {
 			return nil, route, false, fmt.Errorf("teleporterTutorial: %w", tutorialErr)
 		}
 		packets = append(packets, tutorialPackets...)
-		isTeleported = isTutorialTeleport
+		if isTutorialStarted {
+			return packets, route, false, nil
+		}
 	}
 	if isTeleported {
 		e.playerMovementGoal = e.playerPosition
@@ -183,14 +182,54 @@ func (e *gameplayPeerSession) pollTeleporterContacts(
 	return packets, route, isTeleported, nil
 }
 
-func (e *gameplayPeerSession) enterHordeGate(objectID uint32, contact zonehorde.GateContact, now time.Time) ([][]byte, error) {
+func (e *gameplayPeerSession) enterHordeGate(objectID uint32, previous game.Vec3, contact zonehorde.GateContact, now time.Time) ([][]byte, game.Vec3, error) {
+	if mesh := e.zone.Navigation(); mesh != nil && contact.IsDisplacementCapped {
+		var actor navigation.ActorNavigation
+		if e.playerMotion != nil {
+			actor = e.playerMotion.NavigationSettings()
+		}
+		layer, isLayerFound := mesh.ActorLayer(e.deployedCampaignNavigationRadius(), actor)
+		if isLayerFound {
+			projection, err := mesh.ProjectNearest(navigation.Vec3(contact.ReturnPosition), layer)
+			if err != nil && !errors.Is(err, navigation.ErrProjectionUnavailable) && !errors.Is(err, navigation.ErrProjectionObstructed) {
+				return nil, previous, fmt.Errorf("hordeGateProjection: %w", err)
+			}
+			if err != nil {
+				contact.ReturnPosition = previous
+			} else {
+				contact.ReturnPosition = game.Vec3(projection.Position)
+			}
+		} else {
+			contact.ReturnPosition = previous
+		}
+	}
 	packets, err := horderaknet.GateRepel(objectID, contact)
 	if err != nil {
-		return nil, fmt.Errorf("hordeGatePackets: %w", err)
+		return nil, previous, fmt.Errorf("hordeGatePackets: %w", err)
 	}
 	err = e.teleportPlayer(now, raknet.Vector3(contact.ReturnPosition))
 	if err != nil {
-		return nil, fmt.Errorf("hordeGateMove: %w", err)
+		return nil, previous, fmt.Errorf("hordeGateMove: %w", err)
 	}
-	return packets, nil
+	e.hordeGateContactMarkerID = contact.MarkerID
+	return packets, contact.ReturnPosition, nil
+}
+
+func (e *gameplayPeerSession) constrainTeleporterRoute(previous, current game.Vec3) (zone.RouteMovement, error) {
+	if !e.isTeleporterSampleCurrent() {
+		e.hordeGateContactMarkerID = 0
+	}
+	result, err := e.zone.ConstrainRoute(previous, current, e.deployedCampaignActorFootprintRadius())
+	if err != nil {
+		return result, fmt.Errorf("gateContact: %w", err)
+	}
+	if result.GateContact.MarkerID == 0 {
+		e.hordeGateContactMarkerID = 0
+	} else if result.GateContact.MarkerID == e.hordeGateContactMarkerID && result.GateContact.IsPreviousInside {
+		// The seven-unit displacement may leave the hero in the same volume.
+		// Keep that overlap consumed until the actor leaves it.
+		result.Current = current
+		result.GateContact = zonehorde.GateContact{}
+	}
+	return result, nil
 }

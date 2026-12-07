@@ -20,3 +20,18 @@ func (e *Zone) humanParticipantCount() uint32 {
 	}
 	return count
 }
+
+func (e *Zone) ActiveHumanParticipantCount() uint32 {
+	if e == nil {
+		return 0
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	count := uint32(0)
+	for _, member := range e.members {
+		if member.IsConnected && !member.IsServerBot {
+			count++
+		}
+	}
+	return count
+}

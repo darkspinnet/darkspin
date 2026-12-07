@@ -173,9 +173,10 @@ func newSession(
 	inputLoci := make([]PopulationLocus, 0)
 	excludedLoci := make([]PopulationLocus, 0)
 	for _, markerSet := range director.MarkerSets {
-		if strings.Contains(strings.ToLower(markerSet.Name), "_ai_horde_") {
-			// Horde waves own their population budget. Their lieutenant spawns
-			// must not consume or inflate the ambient section allocation.
+		if !director.IsInitialLayoutSelected && strings.Contains(strings.ToLower(markerSet.Name), "_ai_horde_") {
+			// The unselected compatibility path cannot choose these competing
+			// alternatives. After layout selection, the marker kinds below
+			// admit only ambient points, including genuine spikes in this group.
 			continue
 		}
 		if !director.IsInitialLayoutSelected &&
@@ -201,6 +202,7 @@ func newSession(
 			selectedSpikeSets[groupName] = -1
 		}
 		fallbackSection := Section(markerSet.Name)
+		isSetExcluded := director.IsInitialLayoutSelected && hasOverlappingSpike(markerSet, volumes)
 		spikesBySection := make(map[sim.DirectorRouteSection]*candidate)
 		for _, marker := range markerSet.Markers {
 			if !marker.IsSpawnKindKnown {
@@ -217,8 +219,12 @@ func newSession(
 			}
 			switch marker.SpawnKind {
 			case 7:
-				inputLoci = append(inputLoci, PopulationLocus{ID: marker.MarkerID,
-					Kind: sim.DirectorLocusWanderer, Section: section})
+				locus := PopulationLocus{ID: marker.MarkerID, Kind: sim.DirectorLocusWanderer, Section: section}
+				inputLoci = append(inputLoci, locus)
+				if isSetExcluded {
+					excludedLoci = append(excludedLoci, locus)
+					continue
+				}
 				candidate := candidate{
 					locusID: marker.MarkerID, kind: sim.DirectorLocusWanderer, section: section,
 					markerSetOrdinal: markerSet.Ordinal, markerSetName: markerSet.Name,
@@ -231,7 +237,7 @@ func newSession(
 				locus := PopulationLocus{ID: marker.MarkerID,
 					Kind: sim.DirectorLocusSpike, Section: section}
 				inputLoci = append(inputLoci, locus)
-				if isSpikeExcluded(marker, volumes) {
+				if isSetExcluded || (!director.IsInitialLayoutSelected && isSpikeExcluded(marker, volumes)) {
 					excludedLoci = append(excludedLoci, locus)
 					continue
 				}

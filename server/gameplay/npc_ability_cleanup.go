@@ -57,7 +57,6 @@ func (e campaignNPCActionRuntime) stopAdditionalNPCAbilities(
 		delete(member.agentSupports, objectID)
 		delete(member.droneFollows, objectID)
 		member.clearNPCSupportIdles(objectID)
-		delete(member.agentBlinkReadiness, objectID)
 		e.registry.sessions[memberKey] = member
 	}
 	return packets, nil

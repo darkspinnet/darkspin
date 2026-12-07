@@ -28,6 +28,11 @@ type UserProfileRepository interface {
 	LoadByDisplayName(context.Context, string) (UserRecord, error)
 }
 
+// UserIdentityRepository lists current profiles without loading inventories.
+type UserIdentityRepository interface {
+	ListIdentities(context.Context) ([]UserIdentity, error)
+}
+
 // UserDeletionRepository archives one complete durable profile. It is an
 // optional administrative port and is never used by gameplay transports.
 type UserDeletionRepository interface {

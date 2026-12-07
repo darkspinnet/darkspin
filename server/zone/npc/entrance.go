@@ -35,14 +35,14 @@ func authoredRobotEntrance(plan SpawnPlan, profile ActionProfile) ActionProfile 
 // FirstAggro scripts, not the attack chosen by a noun's combat profile. Boss
 // cinematics and SetAnimationStateToAggro keep their existing dedicated paths.
 func authoredInvisibleEntrance(plan SpawnPlan, profile ActionProfile) ActionProfile {
-	graph := plan.NPCProfile.AIGraph
-	if graph == nil || graph.FirstAggroAbility == nil || plan.IsSecondaryStart ||
+	ability := firstAggroAbility(plan)
+	if ability == nil || (plan.IsSecondaryStart && !plan.IsFirstAlert) ||
 		profile.FirstAggroCinematicDuration > 0 || profile.FirstAggroRevealDelay > 0 {
 		return profile
 	}
 	animation := ""
 	duration := time.Duration(0)
-	switch *graph.FirstAggroAbility {
+	switch *ability {
 	case "FirstAggro_BeamIn": // chunk 572
 		animation, duration = "gen_aggro_sp_beam_in", 1230*time.Millisecond
 	case "FirstAggro_BeamIn_Agent": // chunk 537
@@ -59,10 +59,6 @@ func authoredInvisibleEntrance(plan SpawnPlan, profile ActionProfile) ActionProf
 		animation, duration = "gen_aggro_tc_drop_in", 1500*time.Millisecond
 	case "FirstAggro_FlyIn", "FirstAggro_FlyIn_Zlm": // chunks 244, 593
 		animation, duration = "gen_aggro_su_fly_in", 1500*time.Millisecond
-	case "FirstAggro_ShadowSpawn": // chunk 158
-		animation, duration = "gen_aggro_su_voidzone", 1060*time.Millisecond
-	case "FirstAggro_ShadowSpawnLeech": // chunk 641
-		animation, duration = "nomad_lieu_su_3_aggro", 1060*time.Millisecond
 	case "FirstAggro_SpawnEater_Minion": // chunk 547
 		animation, duration = "ver_minn_lf_spawneater_minion_spawn", 1630*time.Millisecond
 		profile.IsFirstAggroFacingSuppressed = true
@@ -78,4 +74,31 @@ func authoredInvisibleEntrance(plan SpawnPlan, profile ActionProfile) ActionProf
 	profile.FirstAggroRevealDelay = 0
 	profile.IsFirstAggroDurationKnown = true
 	return profile
+}
+
+const shadowEntranceEffectName = "shadow_doppler_void_zone_effect.ServerEventDef"
+
+func authoredShadowEntrance(plan SpawnPlan, profile ActionProfile) (ActionProfile, bool) {
+	ability := firstAggroAbility(plan)
+	if ability == nil || plan.IsFixture || plan.IsBoss || plan.OwnerObjectID != 0 ||
+		plan.IsIntroductionComplete || plan.Introduction == SpawnIntroductionFloorWarp ||
+		profile.FirstAggroCinematicDuration > 0 || profile.FirstAggroRevealDelay > 0 ||
+		(profile.FirstAggroEffectName != "" && profile.FirstAggroEffectName != shadowEntranceEffectName) {
+		return profile, false
+	}
+	if *ability != "FirstAggro_ShadowSpawn" && *ability != "FirstAggro_ShadowSpawnLeech" {
+		return profile, false
+	}
+	// Build 103 chunk 641 invokes chunk 158's table for Tick. Both use the
+	// same visibility, animation, effect and wait in first-aggro template 848.
+	profile.FirstAggroAbilityName = *ability
+	profile.PreAggroAnimationName = ""
+	profile.FirstAggroAnimationName = "gen_aggro_su_voidzone"
+	profile.FirstAggroAnimationDelay = 0
+	profile.FirstAggroEffectName = shadowEntranceEffectName
+	profile.FirstAggroEffectDelay = 0
+	profile.FirstAggroDelay = 1059999942 * time.Nanosecond
+	profile.IsFirstAggroDurationKnown = true
+	profile.IsFirstAggroFacingSuppressed = true
+	return profile, true
 }

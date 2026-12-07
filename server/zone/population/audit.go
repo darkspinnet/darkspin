@@ -17,6 +17,7 @@ type SectionAudit struct {
 	Recipe                    string
 	InputWandererLoci         int
 	InputSpikeLoci            int
+	ExcludedWandererLoci      int
 	ExcludedSpikeLoci         int
 	RecipeOmittedWandererLoci int
 	RecipeOmittedSpikeLoci    int
@@ -55,7 +56,9 @@ func (e *Session) SectionAudits() []SectionAudit {
 			switch locus.Kind {
 			case sim.DirectorLocusWanderer:
 				audit.InputWandererLoci++
-				if retainedIDs[locus.ID] {
+				if excludedIDs[locus.ID] {
+					audit.ExcludedWandererLoci++
+				} else if retainedIDs[locus.ID] {
 					audit.RetainedWandererLoci++
 				} else {
 					audit.RecipeOmittedWandererLoci++

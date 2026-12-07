@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/darkspinnet/darkspin/server/util"
 )
@@ -22,6 +23,7 @@ type campaignDirectorRuntimeEvent struct {
 	markerSetName string
 	trigger       CampaignDirectorTrigger
 	event         CampaignDirectorEvent
+	volume        *CampaignTriggerVolumeDefinition
 }
 
 type campaignDirectorNamedEventKey struct {
@@ -97,6 +99,8 @@ type CampaignDirectorSnapshot struct {
 // CampaignDirectorSession owns movement-trigger state for one campaign match.
 type CampaignDirectorSession struct {
 	triggerStates           map[campaignDirectorEventKey]campaignTriggerState
+	pressureTriggers        []campaignPressureTrigger
+	pressureSampledAt       time.Duration
 	mu                      sync.RWMutex
 	events                  []campaignDirectorRuntimeEvent
 	listenersByEvent        map[uint32][]CampaignDirectorListenerPublication
@@ -116,8 +120,13 @@ func NewCampaignDirectorSession(director CampaignDirector) (*CampaignDirectorSes
 	if director.Level == "" {
 		return nil, errors.New("create campaign director: empty level")
 	}
+	pressureTriggers, err := director.placedPressureTriggers()
+	if err != nil {
+		return nil, fmt.Errorf("createPressureSwitches: %w", err)
+	}
 	session := &CampaignDirectorSession{
 		triggerStates:           make(map[campaignDirectorEventKey]campaignTriggerState),
+		pressureTriggers:        pressureTriggers,
 		insideStates:            make(map[campaignDirectorEventKey]bool),
 		onceOnlyEventPolicies:   make(map[campaignDirectorEventKey]bool),
 		pendingPublications:     make(map[campaignDirectorEventKey]CampaignDirectorPublication),
@@ -151,8 +160,15 @@ func NewCampaignDirectorSession(director CampaignDirector) (*CampaignDirectorSes
 			if !isFiniteCampaignPosition(trigger.Position) {
 				return nil, fmt.Errorf("createTriggerPosition[%d]: invalid", trigger.MarkerID)
 			}
-			if trigger.SpawnTrigger != nil && trigger.SpawnTrigger.TriggerVolume != nil {
-				volume := trigger.SpawnTrigger.TriggerVolume
+			var volumes [2]*CampaignTriggerVolumeDefinition
+			if trigger.SpawnTrigger != nil {
+				volumes[0] = trigger.SpawnTrigger.TriggerVolume
+			}
+			volumes[1] = trigger.SharedTrigger
+			for _, volume := range volumes {
+				if volume == nil {
+					continue
+				}
 				if !isFiniteCampaignPosition(trigger.Rotation) ||
 					!isFiniteCampaignPosition(volume.Offset) ||
 					!isFiniteCampaignPosition(volume.BoxDimensions) ||
@@ -181,15 +197,17 @@ func NewCampaignDirectorSession(director CampaignDirector) (*CampaignDirectorSes
 					triggerOrdinal:   trigger.Ordinal,
 					eventOrdinal:     event.Ordinal,
 				}
+				volume := campaignDirectorDwellVolume(markerSet.Name, trigger, event)
 				session.events = append(session.events, campaignDirectorRuntimeEvent{
 					key:           key,
 					markerSetName: markerSet.Name,
 					trigger:       trigger,
 					event:         event,
+					volume:        volume,
 				})
 				session.onceOnlyEventPolicies[key] = event.IsTriggerOnceOnly
-				if trigger.SpawnTrigger != nil && trigger.SpawnTrigger.TriggerVolume != nil {
-					session.onceOnlyEventPolicies[key] = trigger.SpawnTrigger.TriggerVolume.IsTriggerOnceOnly
+				if volume != nil {
+					session.onceOnlyEventPolicies[key] = volume.IsTriggerOnceOnly
 				}
 			}
 		}
@@ -220,9 +238,8 @@ func (s *CampaignDirectorSession) advanceMovement(
 	defer s.mu.Unlock()
 	publications := make([]CampaignDirectorPublication, 0)
 	for _, runtimeEvent := range s.events {
-		if isPartySample && runtimeEvent.trigger.SpawnTrigger != nil &&
-			runtimeEvent.trigger.SpawnTrigger.TriggerVolume != nil {
-			// Production spawn triggers require party and elapsed-time input.
+		if isPartySample && runtimeEvent.volume != nil {
+			// Timed triggers require party and elapsed-time input.
 			continue
 		}
 		radius := runtimeEvent.event.TriggerRadius

@@ -3,7 +3,6 @@ package gameplay
 import (
 	"errors"
 	"fmt"
-	"math"
 	"sort"
 	"time"
 
@@ -45,10 +44,7 @@ func (e targetedAOESchedule) commitSupportHealerPulseLocked(caster gameplayPeerS
 			if result.Damage.IsDefeated || result.Damage.IsDamageImmune {
 				continue
 			}
-			movementScale := float32(0.25)
-			if e.rank == 7 || e.rank == 8 {
-				movementScale = 0.4
-			}
+			movementScale := supportHealerSnareScale(e.rank)
 			err = npc.ApplySlow(result.Damage.ObjectID, now.Add(zonenpc.CrowdControlDuration(target.Plan, time.Second)), movementScale, 1)
 			if err != nil {
 				return results, packets, fmt.Errorf("briarSnare: %w", err)
@@ -106,15 +102,17 @@ func projectSupportHealerRank(definition sim.AbilityDefinition, rank int32) sim.
 }
 
 func supportHealerRootChance(rank int32) float64 {
-	if rank == 7 {
-		return float64(float32(0.2))
-	}
-	if rank == 8 {
-		// Chunk432's last entry is literally20. GetRankedValueHelper returns
-		// it unchanged; keep the authored comparison rather than correcting it.
-		return 20
-	}
-	return 0
+	// Build 103 SupportHealerSupport uses GetRankedValueHelper, which clamps
+	// the cast rank to the bounds of the authored table.
+	chances := [...]float32{0, 0, 0, 0, 0, 0, 0.2, 0.1}
+	rank = min(max(rank, 1), int32(len(chances)))
+	return float64(chances[rank-1])
+}
+
+func supportHealerSnareScale(rank int32) float32 {
+	adjustments := [...]float32{0.75, 0.60, 0.75, 0.60, 0.75, 0.60, 0.75, 0.60}
+	rank = min(max(rank, 1), int32(len(adjustments)))
+	return 1 - adjustments[rank-1]
 }
 
 type supportHealerRootRun struct {
@@ -230,11 +228,17 @@ func (e targetedAOESchedule) applySupportHealerRootsLocked(peerSession gameplayP
 		if e.runtime.npc.timer == nil {
 			return packets, errors.New("support root timer unavailable")
 		}
+		at := e.runtime.now()
+		control, isControlAdmitted := npc.PlanPlayerControl(targetID, zonenpc.RootControlCategory,
+			at, zonenpc.CrowdControlDuration(target.Plan, 2*time.Second))
+		if !isControlAdmitted {
+			continue
+		}
 		instanceID, err := e.runtime.modifierPool.Allocate()
 		if err != nil {
 			return packets, fmt.Errorf("briarRootAllocate: %w", err)
 		}
-		duration := zonenpc.CrowdControlDuration(target.Plan, 2*time.Second)
+		duration := control.Duration
 		create, err := raknet.MarshalApplication(raknet.ModifierCreatedMessage{TargetID: targetID, NPCAffixAssetID: 0,
 			ModifierGUID: util.HashID("SupportHealer_RootModifier"), InstanceID: instanceID,
 			DurationMilliseconds: uint32(duration / time.Millisecond), StartMilliseconds: timestamp, StackCount: 1})
@@ -243,7 +247,7 @@ func (e targetedAOESchedule) applySupportHealerRootsLocked(peerSession gameplayP
 			return packets, fmt.Errorf("briarRootCreate: %w", errors.Join(err, releaseErr))
 		}
 		run := &supportHealerRootRun{runtime: e.runtime, npc: npc, targetID: targetID, instanceID: instanceID,
-			sourceID: e.sourceObjectID, expiresAt: e.runtime.now().Add(duration), rank: e.rank}
+			sourceID: e.sourceObjectID, expiresAt: at.Add(duration), rank: e.rank}
 		cancel, err := e.runtime.npc.timer.Schedule(duration, run.execute)
 		if err != nil || cancel == nil {
 			if cancel != nil {
@@ -289,6 +293,7 @@ func (e targetedAOESchedule) applySupportHealerRootsLocked(peerSession gameplayP
 			e.runtime.registry.supportHealerRoots[npc] = make(map[uint32]*supportHealerRootRun)
 		}
 		e.runtime.registry.supportHealerRoots[npc][targetID] = run
+		npc.RecordPlayerControl(control)
 		packets = append(packets, create)
 	}
 	return packets, nil
@@ -314,18 +319,6 @@ func supportHealerHealingPackets(sourceID, targetID uint32, before, hitPoint, he
 }
 
 func (e targetedAOESchedule) criticalSupportHealingLocked(caster gameplayPeerSession, pulse sim.AreaPulseIntent) (sim.CriticalDamageResult, error) {
-	// HealDamage uses the captured source's critical rating and auto-crit,
-	// with MagicNumbers' ordinary multiplier and no CriticalDamageIncrease.
-	multiplier := e.runtime.program.Critical.DamageBonus
-	if multiplier <= 0 || math.IsNaN(float64(multiplier)) || math.IsInf(float64(multiplier), 0) {
-		return sim.CriticalDamageResult{}, errors.New("invalid healing critical multiplier")
-	}
-	minimum := float64(pulse.HealingMinimum)
-	maximum := float64(pulse.HealingMaximum)
-	if math.IsNaN(minimum) || math.IsInf(minimum, 0) ||
-		math.IsNaN(maximum) || math.IsInf(maximum, 0) || minimum < 0 || maximum < minimum {
-		return sim.CriticalDamageResult{}, errors.New("invalid healing range")
-	}
 	var random *sim.SimulatorRandom
 	if caster.zone != nil && caster.zone.Population() != nil {
 		random = caster.zone.Population().Random()
@@ -336,28 +329,14 @@ func (e targetedAOESchedule) criticalSupportHealingLocked(caster gameplayPeerSes
 			return sim.CriticalDamageResult{}, fmt.Errorf("briarRandom: %w", err)
 		}
 	}
-	if random == nil {
-		return sim.CriticalDamageResult{}, errors.New("healing random unavailable")
-	}
-	// Native 9BCEF0 samples a continuous float range, including one draw
-	// when both endpoints are equal. Healing is not an integer damage range.
-	amount := float32(minimum + (maximum-minimum)*random.Float64())
-	amount, err := zoneability.ProjectHealing(e.creature, e.definition, amount)
+	roll := heroHealingRoll{random: random, creature: e.creature, definition: e.definition,
+		tuning: e.runtime.program.Critical, difficulty: e.binding.Difficulty,
+		minimum: pulse.HealingMinimum, maximum: pulse.HealingMaximum}
+	result, err := roll.resolve()
 	if err != nil {
-		return sim.CriticalDamageResult{}, fmt.Errorf("briarHealProject: %w", err)
+		return sim.CriticalDamageResult{}, fmt.Errorf("briarHealResolve: %w", err)
 	}
-	isCritical, err := sim.RollCritical(random, e.creature.CriticalRating,
-		e.creature.AutoCrit, e.binding.Difficulty, e.runtime.program.Critical.RatingConversions)
-	if err != nil {
-		return sim.CriticalDamageResult{}, fmt.Errorf("briarHealCritical: %w", err)
-	}
-	if isCritical {
-		amount *= multiplier
-	}
-	if math.IsNaN(float64(amount)) || math.IsInf(float64(amount), 0) {
-		return sim.CriticalDamageResult{}, errors.New("invalid critical healing")
-	}
-	return sim.CriticalDamageResult{Damage: amount, IsCritical: isCritical}, nil
+	return result, nil
 }
 
 func (e targetedAOESchedule) healSupportHealerPartyLocked(caster *gameplayPeerSession, pulse sim.AreaPulseIntent) ([][]byte, error) {
@@ -393,22 +372,21 @@ func (e targetedAOESchedule) healSupportHealerPartyLocked(caster *gameplayPeerSe
 		if resourceErr != nil {
 			return packets, fmt.Errorf("briarHeroResource: %w", resourceErr)
 		}
-		isGameOver, commitErr := member.setDeployedHitPoints(hitPoint)
+		overflowPackets, commitErr := member.commitHeroHealing(member.deployedCreatureIndex, before, hitPoint, reduced)
 		if commitErr != nil {
 			return packets, fmt.Errorf("briarHeroCommit: %w", commitErr)
-		}
-		if isGameOver {
-			return packets, errors.New("healed squad became terminal")
 		}
 		member.queueStatDelta(sporenet.PlayerStatDelta{PVEHealingReceived: float64(hitPoint - before)})
 		if key == e.sessionKey {
 			*caster = member
 		} else {
+			member.queueCampaignPackets(overflowPackets)
 			e.runtime.registry.sessions[key] = member
 			member.zone.PublishHeroResourceTo(member.binding.UserID, member.generation)
 		}
 		packets = append(packets, healedPackets...)
 		packets = append(packets, resource)
+		packets = append(packets, overflowPackets...)
 		caster.queueStatDelta(sporenet.PlayerStatDelta{PVEHealing: float64(hitPoint - before)})
 	}
 	for _, actor := range caster.zone.Companion().Snapshots() {

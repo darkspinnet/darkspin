@@ -11,15 +11,32 @@ func Active(leaderObjectID uint32, isFinalBoss bool) ([]byte, error) {
 	if leaderObjectID == 0 {
 		return nil, errors.New("boss active: zero leader")
 	}
+	packet, err := ActiveWithDisplayedBoss(leaderObjectID, isFinalBoss)
+	if err != nil {
+		return nil, fmt.Errorf("bossActive: %w", err)
+	}
+	return packet, nil
+}
+
+func ActiveWithDisplayedBoss(objectID uint32, isFinalBoss bool) ([]byte, error) {
 	packet, err := raknet.MarshalApplication(raknet.DirectorStateMessage{
 		IsBossSpawned:    isFinalBoss,
 		IsBossHorde:      isFinalBoss,
 		IsCaptainSpawned: !isFinalBoss,
 		IsHordeSpawned:   true,
-		BossID:           leaderObjectID,
+		BossID:           objectID,
+		IsBossIDPresent:  true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("bossActiveMarshal: %w", err)
+	}
+	return packet, nil
+}
+
+func DisplayedBoss(objectID uint32) ([]byte, error) {
+	packet, err := raknet.MarshalApplication(raknet.DirectorStateMessage{BossID: objectID, IsBossIDPresent: true})
+	if err != nil {
+		return nil, fmt.Errorf("bossDisplayMarshal: %w", err)
 	}
 	return packet, nil
 }
@@ -38,6 +55,22 @@ func Complete(leaderObjectID uint32) ([]byte, error) {
 	if leaderObjectID == 0 {
 		return nil, errors.New("boss complete: zero leader")
 	}
+	packet, err := marshalComplete(leaderObjectID)
+	if err != nil {
+		return nil, fmt.Errorf("bossComplete: %w", err)
+	}
+	return packet, nil
+}
+
+func CompleteWithoutDisplayedBoss() ([]byte, error) {
+	packet, err := marshalComplete(0)
+	if err != nil {
+		return nil, fmt.Errorf("bossCompleteFlags: %w", err)
+	}
+	return packet, nil
+}
+
+func marshalComplete(leaderObjectID uint32) ([]byte, error) {
 	packet, err := raknet.MarshalApplication(raknet.DirectorStateMessage{
 		IsBossSpawnedPresent:    true,
 		IsBossHordePresent:      true,

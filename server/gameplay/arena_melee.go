@@ -94,22 +94,22 @@ func (e campaignMeleeHitStep) commitArenaMeleeLocked(current gameplayPeerSession
 		}
 	}
 	if schedule.selected.Name == "ShadowRavagerActive" || schedule.selected.Name == "TechRandom3" {
-		targetObjectIDs := make([]uint32, 0, len(results))
 		for _, hit := range results {
 			if hit.Damage.IsDefeated || hit.Damage.IsDamageImmune || hit.Damage.Damage <= 0 {
 				continue
 			}
-			targetObjectIDs = append(targetObjectIDs, hit.Damage.ObjectID)
-		}
-		plan := zoneability.AreaPlan{SourceObjectID: schedule.sourceObjectID,
-			AbilityID: schedule.plan.AbilityID, Definition: schedule.selected}
-		_, statusErr := runtime.applyArenaTargetStatusLocked(schedule.sessionKey, schedule.generation,
-			schedule.sourceObjectID, schedule.packet.SourceTime+uint64(e.delay/time.Millisecond), plan, targetObjectIDs)
-		if statusErr != nil && runtime.logger != nil {
-			// The melee hit is committed; do not discard its damage when the
-			// optional child modifier cannot be published.
-			runtime.logger.Printf("Arena melee modifier failed ability=%s source=%d: %v",
-				schedule.selected.Name, schedule.sourceObjectID, statusErr)
+			definition := schedule.selected
+			if definition.Name == "ShadowRavagerActive" {
+				definition.StatusPhysicalFlat = shadowStingBonus(definition, schedule.creature, hit.Damage.Damage)
+			}
+			statusPlan := zoneability.AreaPlan{SourceObjectID: schedule.sourceObjectID,
+				AbilityID: schedule.plan.AbilityID, Definition: definition}
+			_, statusErr := runtime.applyArenaTargetStatusLocked(schedule.sessionKey, schedule.generation,
+				schedule.sourceObjectID, schedule.packet.SourceTime+uint64(e.delay/time.Millisecond), statusPlan, []uint32{hit.Damage.ObjectID})
+			if statusErr != nil && runtime.logger != nil {
+				runtime.logger.Printf("Arena melee modifier failed ability=%s source=%d: %v",
+					definition.Name, schedule.sourceObjectID, statusErr)
+			}
 		}
 	}
 	if runtime.logger != nil {

@@ -129,14 +129,16 @@ func (e campaignEntryArrival) produce() ([][]byte, error) {
 		!member.dungeonSetup.IsCommittedGeneration(e.setupEpoch) || member.isRejoinPending {
 		return nil, nil
 	}
-	packets, err := heroraknet.BeamIn(e.objectID, e.beamName, e.position,
-		advanceHeroArrivalTimestamp(e.timestamp, e.startedAt, e.registry.now()))
+	at := e.registry.now()
+	timestamp := advanceHeroArrivalTimestamp(e.timestamp, e.startedAt, at)
+	packets, err := heroraknet.BeamIn(e.objectID, e.beamName, e.position, timestamp)
 	if err != nil {
 		return nil, fmt.Errorf("entryArrival: %w", err)
 	}
 	member.campaignEntryPendingObjectID = 0
-	member.beginHeroArrival(e.registry.now())
+	member.beginHeroArrival(at)
 	e.registry.sessions[e.packet.Address.String()] = member
+	e.registry.scheduleHeroDeployShieldLocked(member, timestamp+uint64(heroArrivalLockDuration/time.Millisecond))
 	for key, candidate := range e.registry.sessions {
 		if candidate.binding.IsServerBot || candidate.zone != member.zone ||
 			candidate.isRejoinPending || !candidate.isCampaignPresentationAvailable() {

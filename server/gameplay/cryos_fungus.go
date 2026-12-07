@@ -53,7 +53,8 @@ func (e gameplayPendingRuntime) pollMushroomAuras(packet raknet.Packet) ([][]byt
 }
 
 func isCadencedNPCPoison(name string) bool {
-	return name == "CryosBossAddFire" || name == "MushroomCryosPoison"
+	return name == "CryosBossAddFire" || name == "MushroomCryosPoison" ||
+		name == "CryosBasicFieryBurn" || name == "ScaldronBasicFirebomb_FirebombDot"
 }
 
 // Native1039E1390/9E1320 only dispatch StackModifier; they do not increment.

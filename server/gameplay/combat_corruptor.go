@@ -368,6 +368,14 @@ func (r campaignNPCActionRuntime) advanceCorruptorPhase(
 	if step.isStageTwoStart {
 		state.isStageTwo = true
 	}
+	if !state.isPhaseActivated {
+		clearErr := r.clearCorruptorDisplayLocked(peerSession.zone, boss.Plan.ObjectID)
+		if clearErr != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("corruptorPhaseDisplay: %w", clearErr)
+		}
+		peerSession = r.registry.sessions[step.sessionKey]
+	}
 	// The phase controller's ten-second startup is independent of the client
 	// FirstAggro_ScaldronBoss entrance: 0.5 + 14.4 + 0.5 seconds. Never let
 	// changing phase retire that introduction and begin pursuit early.

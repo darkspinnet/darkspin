@@ -159,6 +159,15 @@ func invalidTossPosition(position Position) bool {
 	return false
 }
 
+func LobPositionAt(origin Position, lob CrystalLob, elapsed time.Duration) Position {
+	distance := lob.PlaneDirectionVelocity * float32(elapsed.Seconds())
+	return Position{
+		X: origin.X + lob.PlaneDirection.X*distance,
+		Y: origin.Y + lob.PlaneDirection.Y*distance,
+		Z: origin.Z + lob.UpLinearParameter*distance + lob.UpQuadraticParameter*distance*distance,
+	}
+}
+
 func invalidTossLob(lob CrystalLob) bool {
 	for _, operand := range []float32{
 		lob.Height, lob.PlaneDirection.X, lob.PlaneDirection.Y,

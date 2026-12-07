@@ -3,16 +3,18 @@ package game
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
 // CampaignTriggerParticipant describes a currently participating player slot,
 // not an invited account or a contiguous index into the party.
 type CampaignTriggerParticipant struct {
-	Slot          uint16
-	ObjectID      uint32
-	Position      Vec3
-	IsLevelBeaten bool
+	Slot            uint16
+	ObjectID        uint32
+	Position        Vec3
+	FootprintRadius float32
+	IsLevelBeaten   bool
 }
 
 type CampaignTriggerRequest struct {
@@ -20,6 +22,7 @@ type CampaignTriggerRequest struct {
 	Previous      Vec3
 	Current       Vec3
 	Elapsed       time.Duration
+	Timestamp     uint64
 	Participants  []CampaignTriggerParticipant
 }
 
@@ -31,6 +34,26 @@ type campaignTriggerState struct {
 	IsComplete    bool
 }
 
+func campaignDirectorDwellVolume(markerSetName string, trigger CampaignDirectorTrigger, event CampaignDirectorEvent) *CampaignTriggerVolumeDefinition {
+	if trigger.SpawnTrigger != nil && trigger.SpawnTrigger.TriggerVolume != nil {
+		return trigger.SpawnTrigger.TriggerVolume
+	}
+	if trigger.SharedTrigger != nil &&
+		(event.EventSlot == "luaCallbackOnEnter" || event.EventSlot == "callbackOnEnter") {
+		return trigger.SharedTrigger
+	}
+	// Build 103's first-mission Random Unlock is a shared TriggerZone. Older
+	// content caches retain its callback and radius without the dwell fields.
+	if trigger.MarkerID != 164537526 || !strings.EqualFold(markerSetName, "zelems_1_design_spawners.Markerset") ||
+		event.CallbackName != "nTutorial_RandomUnlock.main" {
+		return nil
+	}
+	return &CampaignTriggerVolumeDefinition{
+		Shape: uint32(TriggerSphere), SphereRadius: event.TriggerRadius, TimeToActivate: 2,
+		TriggerActivationType: uint32(TriggerAnyObject), IsTriggerOnceOnly: true,
+	}
+}
+
 // SuspendTriggers prevents time with no connected players counting as dwell.
 // Retained partial progress follows only the authored persistent-timer flag.
 func (e *CampaignDirectorSession) SuspendTriggers() {
@@ -40,11 +63,11 @@ func (e *CampaignDirectorSession) SuspendTriggers() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, event := range e.events {
-		if event.trigger.SpawnTrigger == nil || event.trigger.SpawnTrigger.TriggerVolume == nil {
+		if event.volume == nil {
 			continue
 		}
 		state := e.triggerStates[event.key]
-		if !event.trigger.SpawnTrigger.TriggerVolume.IsPersistentTimer || state.IsComplete {
+		if !event.volume.IsPersistentTimer || state.IsComplete {
 			state.Elapsed = 0
 		}
 		state.IsOccupied = false
@@ -85,10 +108,10 @@ func (e *CampaignDirectorSession) AdvanceParticipants(
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, event := range e.events {
-		if event.trigger.SpawnTrigger == nil || event.trigger.SpawnTrigger.TriggerVolume == nil {
+		if event.volume == nil {
 			continue
 		}
-		volume := event.trigger.SpawnTrigger.TriggerVolume
+		volume := event.volume
 		if e.onceOnlyEventPolicies[event.key] {
 			if _, isFired := e.firedPublications[event.key]; isFired {
 				continue
@@ -107,11 +130,11 @@ func (e *CampaignDirectorSession) AdvanceParticipants(
 			if volume.IsTriggerIfNotBeaten && participant.IsLevelBeaten {
 				continue
 			}
-			isInside := campaignTriggerContains(event.trigger, participant.Position)
+			isInside := campaignVolumeContains(volume, event.trigger.Position, event.trigger.Rotation, participant.Position)
 			if !isInside && volume.TimeToActivate == 0 &&
 				volume.TriggerActivationType == uint32(TriggerAnyObject) &&
 				participant.ObjectID == req.ActorObjectID {
-				isInside = campaignTriggerCrossed(event.trigger, req.Previous, req.Current)
+				isInside = campaignVolumeCrossed(volume, event.trigger.Position, event.trigger.Rotation, req.Previous, req.Current)
 			}
 			if isInside {
 				insideParticipants = append(insideParticipants, participant)

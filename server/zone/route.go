@@ -18,7 +18,7 @@ type RouteMovement struct {
 }
 
 func (e *Zone) ConstrainRoute(
-	previous game.Vec3, current game.Vec3,
+	previous game.Vec3, current game.Vec3, footprints ...float32,
 ) (RouteMovement, error) {
 	result := RouteMovement{Current: current}
 	if e == nil {
@@ -36,7 +36,7 @@ func (e *Zone) ConstrainRoute(
 	var err error
 	if horde != nil {
 		result.Current, result.GateContact, err = horde.ConstrainMovement(
-			directorDefinition, previous, current,
+			directorDefinition, previous, current, footprints...,
 		)
 		if err != nil {
 			return result, fmt.Errorf("routeGate: %w", err)
@@ -83,6 +83,13 @@ func (e *Zone) AdvanceDirectorParticipants(
 	if err != nil {
 		return nil, fmt.Errorf("partyDirector: %w", err)
 	}
+	e.mu.Lock()
+	if e.state == StateActive {
+		for _, event := range director.AdvancePlacedPressureSwitches(req) {
+			e.applyPlacedDoorEventLocked(event, req.Timestamp)
+		}
+	}
+	e.mu.Unlock()
 	return publications, nil
 }
 

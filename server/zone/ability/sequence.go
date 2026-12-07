@@ -35,13 +35,14 @@ type SequenceSnapshot struct {
 }
 
 type Selection struct {
-	AnimationIndex    int
-	AnimationName     string
-	ProjectileOffsets []sim.Position
-	ProjectileAngles  []float32
-	HitDelay          time.Duration
-	HitDelays         []time.Duration
-	ReleaseDelay      time.Duration
+	AnimationIndex     int
+	NextAnimationIndex *uint32
+	AnimationName      string
+	ProjectileOffsets  []sim.Position
+	ProjectileAngles   []float32
+	HitDelay           time.Duration
+	HitDelays          []time.Duration
+	ReleaseDelay       time.Duration
 }
 
 // SelectActivation projects a non-basic ability's single activation without
@@ -232,10 +233,7 @@ func (s *Sequence) Accept(
 	if sequenceLength == 1 {
 		s.starterIndex = 0
 	}
-	sequenceIndex := s.index
-	if sequenceLength > 1 && sequenceIndex < 2 && s.starterIndex == 1 {
-		sequenceIndex = 1 - sequenceIndex
-	}
+	sequenceIndex := s.animationIndex(sequenceLength)
 	selection := Selection{
 		AnimationIndex: sequenceIndex,
 		AnimationName:  definition.AnimationNames[sequenceIndex],
@@ -272,6 +270,10 @@ func (s *Sequence) Accept(
 		s.starterIndex = 0
 		s.isFullSequenceComplete = true
 	}
+	if definition.IsOrderedAnimationSequence && definition.GlobalCooldown.IsBasic {
+		nextAnimationIndex := uint32(s.animationIndex(sequenceLength))
+		selection.NextAnimationIndex = &nextAnimationIndex
+	}
 	// Basic cooldowns begin when the input is accepted. HitDelay controls the
 	// damage continuation and ReleaseDelay controls animation occupancy; neither
 	// delays the start of the authored cooldown.
@@ -279,4 +281,11 @@ func (s *Sequence) Accept(
 	s.continueEnd = s.cooldownEnd.Add(definition.Cooldown)
 	s.revision++
 	return selection, nil
+}
+
+func (s *Sequence) animationIndex(sequenceLength int) int {
+	if sequenceLength > 1 && s.index < 2 && s.starterIndex == 1 {
+		return 1 - s.index
+	}
+	return s.index
 }

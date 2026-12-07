@@ -11,6 +11,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
+	companionraknet "github.com/darkspinnet/darkspin/server/zone/companion/raknet103"
 	geometryraknet "github.com/darkspinnet/darkspin/server/zone/geometry/raknet103"
 )
 
@@ -388,11 +389,21 @@ func (e campaignAbilityCommandRuntime) handleArenaClaymore(
 	}
 	hitPoint := float32(0)
 	footprint := float32(0)
-	if isTurret {
-		hitPoint = e.program.NonPlayerHitPoint[util.HashID(projected.Name)]
-		if hitPoint <= 0 {
-			hitPoint = turretFallbackHitPoint
+	if isTurret || isPipeBomb {
+		baseHealth := e.program.NonPlayerHitPoint[util.HashID(projected.Name)]
+		if baseHealth <= 0 {
+			baseHealth = turretFallbackHitPoint
 		}
+		mirror := source.mirroredCompanionAttributes(e.program, util.HashID(projected.SpawnNoun), baseHealth)
+		hitPoint = mirror.MaximumHitPoint
+		mirrorPackets, marshalErr := companionraknet.MirroredSpawnPackets(objectID, hitPoint, mirror)
+		if marshalErr != nil {
+			e.registry.mutex.Unlock()
+			return nil, fmt.Errorf("arenaTrapAttributes: %w", marshalErr)
+		}
+		spawnPackets = append(spawnPackets, mirrorPackets...)
+	}
+	if isTurret {
 		footprint, err = e.program.FootprintRadius(projected.SpawnNoun)
 		if err != nil || footprint <= 0 {
 			footprint = turretFallbackFootprint

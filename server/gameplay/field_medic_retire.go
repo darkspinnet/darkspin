@@ -40,6 +40,10 @@ func (e *fieldMedicHeroBuffRun) retire(peerSession *gameplayPeerSession, pool *m
 		return nil, fmt.Errorf("heroDelete: %w", err)
 	}
 	isCapacityBuff := e.maximumHitPoint > 0
+	var oldMaximum float32
+	if isCapacityBuff && !e.isCompanion {
+		oldMaximum = peerSession.characterHitPointMaximum(e.creatureIndex)
+	}
 	err = e.remove(peerSession)
 	if err != nil {
 		return nil, fmt.Errorf("heroRemove: %w", err)
@@ -53,13 +57,14 @@ func (e *fieldMedicHeroBuffRun) retire(peerSession *gameplayPeerSession, pool *m
 	if !e.isCompanion && peerSession.squad != nil {
 		maximumHitPoint := peerSession.characterHitPointMaximum(e.creatureIndex)
 		character, isFound := peerSession.squad.Character(e.creatureIndex)
-		if isFound && character.HitPoints > maximumHitPoint {
-			isGameOver, clampErr := peerSession.setCampaignCharacterHitPoints(e.creatureIndex, maximumHitPoint)
+		nextHitPoint := rescaledResource(character.HitPoints, oldMaximum, maximumHitPoint)
+		if isFound && character.HitPoints != nextHitPoint {
+			isGameOver, clampErr := peerSession.setCampaignCharacterHitPoints(e.creatureIndex, nextHitPoint)
 			if clampErr != nil {
 				retirementErr = errors.Join(retirementErr, fmt.Errorf("heroClamp: %w", clampErr))
+			} else if isGameOver && character.HitPoints > 0 {
+				retirementErr = errors.Join(retirementErr, errors.New("health capacity change exhausted squad"))
 			}
-			// Lowering a positive capacity must not change defeat admission.
-			_ = isGameOver
 		}
 		syncErr := peerSession.syncZoneHero()
 		if syncErr != nil {

@@ -3,6 +3,7 @@ package gameplay
 import (
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
@@ -183,6 +184,7 @@ func (e *heroChannelAreaRun) retireLocked() error {
 }
 
 func (e *gameplayPeerSession) retireChannelsLocked(sourceTimes ...uint64) {
+	e.interruptRocketBarrage(time.Now())
 	registry := (*gameplaySessionRegistry)(nil)
 	if e.heroDrain != nil {
 		registry = e.heroDrain.registry

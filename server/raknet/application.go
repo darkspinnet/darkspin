@@ -198,6 +198,7 @@ type DirectorStateMessage struct {
 	IsHordeSpawned           bool
 	IsHordeSpawnedPresent    bool
 	BossID                   uint32
+	IsBossIDPresent          bool
 	ActiveHordeWaveHandle    uint32
 	IsActiveHordeWavePresent bool
 }
@@ -220,7 +221,7 @@ func (m DirectorStateMessage) EncodePayload() []byte {
 	if m.IsHordeSpawned || m.IsHordeSpawnedPresent {
 		mask |= 1 << 4
 	}
-	if m.BossID != 0 {
+	if m.IsBossIDPresent || m.BossID != 0 {
 		mask |= 1 << 5
 	}
 	if m.IsActiveHordeWavePresent {
@@ -245,7 +246,7 @@ func (m DirectorStateMessage) EncodePayload() []byte {
 			payload = append(payload, boolByte(field.isSet))
 		}
 	}
-	if m.BossID != 0 {
+	if m.IsBossIDPresent || m.BossID != 0 {
 		payload = binary.LittleEndian.AppendUint32(payload, m.BossID)
 	}
 	if m.IsActiveHordeWavePresent {
@@ -267,7 +268,8 @@ type ChainGameTransitionMessage struct {
 
 func (ChainGameTransitionMessage) PacketID() PacketID { return ChainGameMsgs }
 func (m ChainGameTransitionMessage) validateApplication() error {
-	if m.Subtype != 0 && m.Subtype != 1 && m.Subtype != 3 {
+	// Build 103 uses 2 for Dungeon → Observer and 3 for Observer → Dungeon.
+	if m.Subtype > 3 {
 		return fmt.Errorf("chainGameSubtype[%d]: %w", m.Subtype, ErrInvalidPacket)
 	}
 	return nil
@@ -795,11 +797,12 @@ func (m PositionedEffectMessage) EncodePayload() []byte {
 	return append(payload, 0xff)
 }
 
-// ClientEventMessage is the minimal reflected ServerEvent shape used when Lua
-// supplies only clientEventID. Default asset, object, and position fields are
-// omitted rather than serialized as zero-valued reflection members.
+// ClientEventMessage is the sparse reflected ServerEvent shape for a client
+// event. TextValue can name player slot zero independently of omission.
 type ClientEventMessage struct {
 	ClientEventID       uint32
+	ObjectID            uint32
+	TextValue           *uint32
 	PlayerExclusionMask uint8
 }
 
@@ -825,7 +828,16 @@ func (m LootRollMessage) EncodePayload() []byte {
 
 func (ClientEventMessage) PacketID() PacketID { return ServerEvent }
 func (m ClientEventMessage) EncodePayload() []byte {
-	payload := []byte{15}
+	var payload []byte
+	if m.ObjectID != 0 {
+		payload = append(payload, 7)
+		payload = binary.LittleEndian.AppendUint32(payload, m.ObjectID)
+	}
+	if m.TextValue != nil {
+		payload = append(payload, 14)
+		payload = binary.LittleEndian.AppendUint32(payload, *m.TextValue)
+	}
+	payload = append(payload, 15)
 	payload = binary.LittleEndian.AppendUint32(payload, m.ClientEventID)
 	if m.PlayerExclusionMask != 0 {
 		payload = append(payload, 16, m.PlayerExclusionMask)
@@ -977,27 +989,33 @@ func (m PhysicsChangedMessage) EncodePayload() []byte {
 	return append(payload, boolByte(m.IsEnabled))
 }
 
-// GravityForceUpdateMessage carries the two reflected vectors in build 103's
-// cGravityForce component. Pointers distinguish an omitted sparse field from
-// an explicitly published zero vector.
+// GravityForceUpdateMessage carries the three scalar fields of build 103's
+// GravityForce component. A nil field leaves its current client value intact.
 type GravityForceUpdateMessage struct {
 	ObjectID      uint32
-	Force         *Vector3
-	ForceForMover *Vector3
+	Radius        *float32
+	Force         *float32
+	ForceForMover *float32
 }
 
 func (GravityForceUpdateMessage) PacketID() PacketID { return GravityForceUpdate }
 func (m GravityForceUpdateMessage) EncodePayload() []byte {
 	payload := binary.LittleEndian.AppendUint32(nil, m.ObjectID)
+	maskIndex := len(payload)
+	payload = append(payload, 0)
+	if m.Radius != nil {
+		payload[maskIndex] |= 1 << 0
+		payload = binary.LittleEndian.AppendUint32(payload, math.Float32bits(*m.Radius))
+	}
 	if m.Force != nil {
-		payload = append(payload, 0)
-		payload = appendVector3(payload, m.Force.X, m.Force.Y, m.Force.Z)
+		payload[maskIndex] |= 1 << 1
+		payload = binary.LittleEndian.AppendUint32(payload, math.Float32bits(*m.Force))
 	}
 	if m.ForceForMover != nil {
-		payload = append(payload, 1)
-		payload = appendVector3(payload, m.ForceForMover.X, m.ForceForMover.Y, m.ForceForMover.Z)
+		payload[maskIndex] |= 1 << 2
+		payload = binary.LittleEndian.AppendUint32(payload, math.Float32bits(*m.ForceForMover))
 	}
-	return append(payload, 0xff)
+	return payload
 }
 
 type CombatantDataUpdateMessage struct {
@@ -1105,9 +1123,8 @@ func (m CrystalMoveResultMessage) EncodePayload() []byte {
 func (CrystalLootDataUpdateMessage) PacketID() PacketID { return LootDataUpdate }
 func (m CrystalLootDataUpdateMessage) EncodePayload() []byte {
 	payload := binary.LittleEndian.AppendUint32(nil, m.ObjectID)
-	payload = append(payload, 0)
-	payload = binary.LittleEndian.AppendUint32(payload, uint32(m.CrystalLevel))
-	return append(payload, 0xff)
+	payload = binary.LittleEndian.AppendUint16(payload, 1)
+	return binary.LittleEndian.AppendUint32(payload, uint32(m.CrystalLevel))
 }
 
 func (LootDataUpdateMessage) PacketID() PacketID { return LootDataUpdate }
@@ -1192,23 +1209,57 @@ func (m CombatantDataDeltaMessage) EncodePayload() []byte {
 }
 
 type AttributeDataUpdateMessage struct {
-	ObjectID uint32
-	Value    map[uint8]float32
+	ObjectID           uint32
+	Value              map[uint8]float32 // Keys are build-103 nAttributeType values.
+	CachedWeaponDamage *CachedWeaponDamage
+}
+
+type CachedWeaponDamage struct {
+	Minimum float32
+	Maximum float32
 }
 
 func (AttributeDataUpdateMessage) PacketID() PacketID { return AttributeDataUpdate }
-func (m AttributeDataUpdateMessage) EncodePayload() []byte {
-	payload := binary.LittleEndian.AppendUint32(nil, m.ObjectID)
-	fieldID := make([]uint8, 0, len(m.Value))
-	for id := range m.Value {
-		fieldID = append(fieldID, id)
+func (e AttributeDataUpdateMessage) EncodePayload() []byte {
+	payload := binary.LittleEndian.AppendUint32(nil, e.ObjectID)
+	attributeIDs := make([]uint8, 0, len(e.Value))
+	for attributeIndex := range e.Value {
+		attributeIDs = append(attributeIDs, attributeIndex)
 	}
-	slices.Sort(fieldID)
-	for _, id := range fieldID {
-		payload = append(payload, id)
-		payload = binary.LittleEndian.AppendUint32(payload, math.Float32bits(m.Value[id]))
+	slices.Sort(attributeIDs)
+	for _, attributeIndex := range attributeIDs {
+		field, isReflected := attributeReflectionField(attributeIndex)
+		if !isReflected {
+			continue
+		}
+		payload = append(payload, field)
+		payload = binary.LittleEndian.AppendUint32(payload, math.Float32bits(e.Value[attributeIndex]))
+	}
+	if e.CachedWeaponDamage != nil {
+		payload = append(payload, 111)
+		payload = binary.LittleEndian.AppendUint32(payload, math.Float32bits(e.CachedWeaponDamage.Minimum))
+		payload = append(payload, 112)
+		payload = binary.LittleEndian.AppendUint32(payload, math.Float32bits(e.CachedWeaponDamage.Maximum))
 	}
 	return append(payload, 0xff)
+}
+
+// Build 103 reflects the same enum-ordered attributes in cAttributeData and
+// labsCharacter, skipping enum entries 74, 76, 100 and 114. The part-attribute
+// fields in labsCharacter start after 13 non-attribute fields.
+func attributeReflectionField(attributeIndex uint8) (uint8, bool) {
+	switch {
+	case attributeIndex <= 73:
+		return attributeIndex, true
+	case attributeIndex == 75:
+		return 74, true
+	case attributeIndex >= 77 && attributeIndex <= 99:
+		return attributeIndex - 2, true
+	case attributeIndex >= 101 && attributeIndex <= 113:
+		return attributeIndex - 3, true
+	default:
+		return 0, false
+	}
 }
 
 func TutorialHeroStateMessages(objectID uint32) []ApplicationMessage {
@@ -1233,10 +1284,15 @@ func HeroResourceStateMessages(
 ) []ApplicationMessage {
 	return []ApplicationMessage{
 		CombatantDataUpdateMessage{ObjectID: objectID, HitPoints: hitPoint, ManaPoints: powerPoint},
-		AttributeDataUpdateMessage{ObjectID: objectID, Value: map[uint8]float32{
-			0: 23, 1: 12, 2: 15, 4: maximumHitPoint, 5: maximumPowerPoint, 7: 50, 9: 50, 10: 50,
-			11: 8.25, 12: 7.5, 109: 1, 111: 1, 112: 5,
-		}},
+		AttributeDataUpdateMessage{
+			ObjectID: objectID,
+			Value: map[uint8]float32{
+				0: 23, 1: 12, 2: 15, 4: maximumHitPoint, 5: maximumPowerPoint, 7: 50, 9: 50, 10: 50,
+				11: 8.25, 12: 7.5,
+				112: 1, // InvisibleToSecurityTeleporters is reflected as field 109.
+			},
+			CachedWeaponDamage: &CachedWeaponDamage{Minimum: 1, Maximum: 5},
+		},
 	}
 }
 
@@ -1313,7 +1369,7 @@ type ModifierCreatedMessage struct {
 	ModifierGUID         uint32
 	InstanceID           uint32
 	DurationMilliseconds uint32
-	Overdrive            uint32
+	Rank                 uint32
 	StackCount           uint32
 	StartMilliseconds    uint64
 	// NPCAffixAssetID is the asset reference at wire offset 32. Build 103's
@@ -1333,7 +1389,8 @@ func (m ModifierCreatedMessage) EncodePayload() []byte {
 	payload = binary.LittleEndian.AppendUint32(payload, m.ModifierGUID)
 	payload = binary.LittleEndian.AppendUint32(payload, m.InstanceID)
 	payload = binary.LittleEndian.AppendUint32(payload, m.DurationMilliseconds)
-	payload = binary.LittleEndian.AppendUint32(payload, m.Overdrive)
+	// Build 103 indexes eight localized descriptions using the one-based modifier rank.
+	payload = binary.LittleEndian.AppendUint32(payload, min(uint32(8), max(uint32(1), m.Rank)))
 	payload = binary.LittleEndian.AppendUint32(payload, m.StackCount)
 	payload = binary.LittleEndian.AppendUint64(payload, m.StartMilliseconds)
 	payload = binary.LittleEndian.AppendUint32(payload, m.NPCAffixAssetID)
@@ -1386,6 +1443,7 @@ type SetAnimationStateMessage struct {
 	Timestamp uint64
 	IsOverlay bool
 	Scale     float32
+	SyncStamp uint8
 }
 
 type SetObjectGFXStateMessage struct {
@@ -1408,9 +1466,9 @@ func (m SetAnimationStateMessage) EncodePayload() []byte {
 	payload = binary.LittleEndian.AppendUint64(payload, m.Timestamp)
 	payload = append(payload, boolByte(m.IsOverlay))
 	payload = binary.LittleEndian.AppendUint32(payload, math.Float32bits(m.Scale))
-	// Build 103's native Lua sender passes zero for the final source/echo-gate
-	// field. It is not a repeated copy of the animation state.
-	return binary.LittleEndian.AppendUint32(payload, 0)
+	// PlayAnimationSequence zero-extends the accepted action byte here.
+	// The ordinary SetAnimationState sender leaves it at zero.
+	return binary.LittleEndian.AppendUint32(payload, uint32(m.SyncStamp))
 }
 
 type CombatEventMessage struct {
@@ -1427,14 +1485,15 @@ type CombatEventMessage struct {
 func (CombatEventMessage) PacketID() PacketID { return CombatEvent }
 func (m CombatEventMessage) EncodePayload() []byte {
 	payload := []byte{0xff}
-	payload = binary.LittleEndian.AppendUint16(payload, m.Flags)
+	// Build 103 reflects flags as two consecutive uint16 elements.
+	payload = binary.LittleEndian.AppendUint32(payload, uint32(m.Flags))
 	payload = binary.LittleEndian.AppendUint32(payload, math.Float32bits(m.DeltaHealth))
 	payload = binary.LittleEndian.AppendUint32(payload, math.Float32bits(m.AbsorbedAmount))
 	payload = binary.LittleEndian.AppendUint32(payload, m.TargetID)
 	payload = binary.LittleEndian.AppendUint32(payload, m.SourceID)
 	payload = binary.LittleEndian.AppendUint32(payload, m.AbilityID)
 	payload = appendVector3(payload, m.DamageDirection.X, m.DamageDirection.Y, m.DamageDirection.Z)
-	return binary.LittleEndian.AppendUint32(payload, uint32(m.IntegerHPChange))
+	return appendCombatHPChange(payload, m.DeltaHealth, m.IntegerHPChange)
 }
 
 // DamageCombatEventMessage is the sparse build-103 native damage shape. Its
@@ -1451,11 +1510,23 @@ type DamageCombatEventMessage struct {
 func (DamageCombatEventMessage) PacketID() PacketID { return CombatEvent }
 func (m DamageCombatEventMessage) EncodePayload() []byte {
 	payload := []byte{0x9b}
-	payload = binary.LittleEndian.AppendUint16(payload, m.Flags)
+	payload = binary.LittleEndian.AppendUint32(payload, uint32(m.Flags))
 	payload = binary.LittleEndian.AppendUint32(payload, math.Float32bits(m.DeltaHealth))
 	payload = binary.LittleEndian.AppendUint32(payload, m.TargetID)
 	payload = binary.LittleEndian.AppendUint32(payload, m.SourceID)
-	return binary.LittleEndian.AppendUint32(payload, uint32(m.IntegerHPChange))
+	return appendCombatHPChange(payload, m.DeltaHealth, m.IntegerHPChange)
+}
+
+func appendCombatHPChange(payload []byte, deltaHealth float32, hpChange int32) []byte {
+	// Gameplay records HP lost as a negative change. The client's damage
+	// label supplies the minus sign and its healing path negates hpChange.
+	if deltaHealth > 0 {
+		if hpChange < 0 {
+			hpChange = int32(min(-int64(hpChange), int64(math.MaxInt32)))
+		}
+		hpChange = max(hpChange, 1)
+	}
+	return binary.LittleEndian.AppendUint32(payload, uint32(hpChange))
 }
 
 type ObjectDeleteMessage struct {
@@ -1536,9 +1607,8 @@ func (m ObjectivesInitMessage) EncodePayload() []byte {
 	return payload
 }
 
-// ObjectivesCompleteMessage is build 103's completion snapshot. The four
-// trailing bytes per player are structurally exact, but their gameplay
-// meanings remain intentionally unnamed until stronger evidence is available.
+// ObjectivesCompleteMessage is build 103's completion snapshot. Each trailing
+// player row is one unidentified byte followed by gold, silver and bronze totals.
 type ObjectivesCompleteMessage struct {
 	Record      []ObjectiveRecord
 	ResultField [4][4]uint8
@@ -1673,7 +1743,12 @@ type ChainVoteMessage struct {
 	FirstVoice         uint32
 	// Record +0x49: L <= completed planets forces Cash Out unless L == 5.
 	ContinuationLimit int32
-	PlanetStats       [4]ChainPlanetStat
+	ResultDifficulty  uint32
+	DNAAwards         [4]uint32
+	XPAwards          [4]uint32
+	ChainStats        [4]ChainPlanetStat
+	RoundStats        [4]ChainPlanetStat
+	CompletionSeconds uint32
 	NextPresentation  [3]uint32
 	NextLevel         uint32
 }
@@ -1706,23 +1781,40 @@ func (m ChainVoteMessage) EncodePayload() []byte {
 	}
 	binary.LittleEndian.PutUint32(data[0x045:0x049], m.FirstVoice)
 	binary.LittleEndian.PutUint32(data[0x049:0x04d], uint32(m.ContinuationLimit))
+	binary.LittleEndian.PutUint32(data[0x051:0x055], m.ResultDifficulty)
+	for slot := range m.DNAAwards {
+		dnaOffset := 0x055 + slot*4
+		xpOffset := 0x065 + slot*4
+		binary.LittleEndian.PutUint32(data[dnaOffset:dnaOffset+4], m.DNAAwards[slot])
+		binary.LittleEndian.PutUint32(data[xpOffset:xpOffset+4], m.XPAwards[slot])
+	}
 	// Build 103 sub_449090 passes record+0x4d to sub_43E9A0. That
 	// receiver reads 25-byte player rows beginning 41 bytes into it.
-	for slot, stat := range m.PlanetStats {
+	for slot, stat := range m.ChainStats {
 		offset := 0x076 + slot*25
 		binary.LittleEndian.PutUint32(data[offset:offset+4], stat.Kills)
-		binary.LittleEndian.PutUint32(data[offset+8:offset+12], math.Float32bits(stat.DamageDealt))
-		binary.LittleEndian.PutUint32(data[offset+12:offset+16], math.Float32bits(stat.DamageTaken))
-		binary.LittleEndian.PutUint32(data[offset+16:offset+20], math.Float32bits(stat.HealingDone))
-		binary.LittleEndian.PutUint32(data[offset+20:offset+24], math.Float32bits(stat.HealingReceived))
+		putChainStatFloats(data[offset+8:offset+24], stat)
 		data[offset+24] = byte(slot)
 	}
 	for index, presentation := range m.NextPresentation {
 		offset := 0x0d9 + index*4
 		binary.LittleEndian.PutUint32(data[offset:offset+4], presentation)
 	}
+	binary.LittleEndian.PutUint32(data[0x0e5:0x0e9], m.CompletionSeconds)
 	binary.LittleEndian.PutUint32(data[0x0e9:0x0ed], m.NextLevel)
+	// FillPlanetResults reads the four current-round floats from this block.
+	for slot, stat := range m.RoundStats {
+		offset := 0x0f6 + slot*25
+		putChainStatFloats(data[offset:offset+16], stat)
+	}
 	return append([]byte{0}, data...)
+}
+
+func putChainStatFloats(data []byte, stat ChainPlanetStat) {
+	binary.LittleEndian.PutUint32(data[0:4], math.Float32bits(stat.DamageDealt))
+	binary.LittleEndian.PutUint32(data[4:8], math.Float32bits(stat.DamageTaken))
+	binary.LittleEndian.PutUint32(data[8:12], math.Float32bits(stat.HealingDone))
+	binary.LittleEndian.PutUint32(data[12:16], math.Float32bits(stat.HealingReceived))
 }
 
 // ChainSelectionMessage is the initial campaign planet-selection envelope.
@@ -1780,12 +1872,12 @@ func (m ChainVoteCountdownMessage) EncodePayload() []byte {
 }
 
 type ChainVoteRouteMessage struct {
-	IsCashOut bool
+	IsStayingInParty bool
 }
 
 func (ChainVoteRouteMessage) PacketID() PacketID { return ChainVoteMsgs }
 func (m ChainVoteRouteMessage) EncodePayload() []byte {
-	return []byte{2, boolByte(m.IsCashOut)}
+	return []byte{2, boolByte(m.IsStayingInParty)}
 }
 
 // ChainCashOutReward is one build-103 item-card record inside AB subtype zero.
@@ -1804,7 +1896,7 @@ type ChainCashOutReward struct {
 // ChainCashOutMessage is the exact 712-byte AB subtype-zero presentation body.
 type ChainCashOutMessage struct {
 	PlanetsCompleted       int32
-	DNA                    int32
+	DNAAwards              [4]int32
 	StartingExperiences    [4]int32
 	FinalExperiences       [4]int32
 	GoldMedalCounts        [4]int32
@@ -1823,8 +1915,8 @@ func (m ChainCashOutMessage) EncodePayload() []byte {
 		binary.LittleEndian.PutUint32(data[offset:offset+4], uint32(integer))
 	}
 	putInt32(0x000, m.PlanetsCompleted)
-	putInt32(0x004, m.DNA)
 	for playerIndex := range 4 {
+		putInt32(0x004+playerIndex*4, m.DNAAwards[playerIndex])
 		putInt32(0x014+playerIndex*4, m.StartingExperiences[playerIndex])
 		putInt32(0x024+playerIndex*4, m.FinalExperiences[playerIndex])
 		putInt32(0x034+playerIndex*4, m.GoldMedalCounts[playerIndex])
@@ -1897,7 +1989,8 @@ type LabsCharacterResource struct {
 	MaxMana            float32
 	GearScore          float32
 	FlattenedGearScore float32
-	PartAttribute      [111]float32
+	AbilityRanks       [9]uint32
+	PartAttribute      [115]float32
 }
 
 type LabsCrystalResource struct {
@@ -1926,6 +2019,19 @@ type LabsPlayerCrystalBonusesMessage struct {
 type LabsPlayerChainProgressionMessage struct {
 	PlayerSlot       uint8
 	ChainProgression uint32
+}
+
+// LabsPlayerDeckScoreMessage refreshes only player reflection field 23.
+type LabsPlayerDeckScoreMessage struct {
+	PlayerSlot uint8
+	DeckScore  uint32
+}
+
+func (LabsPlayerDeckScoreMessage) PacketID() PacketID { return LabsPlayerUpdate }
+func (m LabsPlayerDeckScoreMessage) EncodePayload() []byte {
+	payload := []byte{m.PlayerSlot, 0, 0x10, 23}
+	payload = binary.LittleEndian.AppendUint32(payload, m.DeckScore)
+	return append(payload, 0xff)
 }
 
 func (LabsPlayerChainProgressionMessage) PacketID() PacketID { return LabsPlayerUpdate }
@@ -2289,8 +2395,8 @@ func appendLabsCharacterReflectionValues(
 	payload = append(payload, 5)
 	payload = binary.LittleEndian.AppendUint32(payload, 10)
 	payload = append(payload, 6)
-	for range 9 {
-		payload = binary.LittleEndian.AppendUint32(payload, 1)
+	for _, rank := range resource.AbilityRanks {
+		payload = binary.LittleEndian.AppendUint32(payload, max(1, rank))
 	}
 	for index, amount := range [...]float32{resource.Health, resource.MaxHealth, resource.Mana, resource.MaxMana} {
 		payload = append(payload, byte(7+index))
@@ -2304,7 +2410,11 @@ func appendLabsCharacterReflectionValues(
 		if amount == 0 {
 			continue
 		}
-		payload = append(payload, byte(13+attributeIndex))
+		field, isReflected := attributeReflectionField(uint8(attributeIndex))
+		if !isReflected {
+			continue
+		}
+		payload = append(payload, 13+field)
 		payload = binary.LittleEndian.AppendUint32(payload, math.Float32bits(amount))
 	}
 	return append(payload, 0xff)
@@ -2369,8 +2479,8 @@ func (m ArenaGamePlayerWordMessage) EncodePayload() []byte {
 }
 
 type ArenaRoundResult struct {
-	Outcome          uint32
-	Field04          uint32
+	Kills            uint32
+	Deaths           uint32
 	CreatureResource [3]uint64
 	HealthPercent    [3]float32
 	ManaPercent      [3]float32
@@ -2400,15 +2510,15 @@ type ArenaResultsBody struct {
 }
 
 type ArenaLobbySnapshotMessage struct {
-	LobbyFlag uint8
-	LobbyWord uint32
-	Results   ArenaResultsBody
+	IsSquadSwapAllowed bool
+	AreStatsAvailable  bool
+	Results            ArenaResultsBody
 }
 
 func (ArenaLobbySnapshotMessage) PacketID() PacketID { return ArenaLobbyMsgs }
 func (m ArenaLobbySnapshotMessage) EncodePayload() []byte {
-	payload := []byte{3, m.LobbyFlag}
-	payload = binary.LittleEndian.AppendUint32(payload, m.LobbyWord)
+	payload := []byte{3, boolByte(m.IsSquadSwapAllowed)}
+	payload = binary.LittleEndian.AppendUint32(payload, uint32(boolByte(m.AreStatsAvailable)))
 	return appendArenaResultsBody(payload, m.Results)
 }
 
@@ -2444,8 +2554,8 @@ func appendArenaResultsBody(payload []byte, result ArenaResultsBody) []byte {
 			payload = binary.LittleEndian.AppendUint32(payload, math.Float32bits(float32(math.Round(float64(amount)))))
 		}
 		for _, round := range player.Round {
-			payload = binary.LittleEndian.AppendUint32(payload, round.Outcome)
-			payload = binary.LittleEndian.AppendUint32(payload, round.Field04)
+			payload = binary.LittleEndian.AppendUint32(payload, round.Kills)
+			payload = binary.LittleEndian.AppendUint32(payload, round.Deaths)
 			for _, resource := range round.CreatureResource {
 				payload = binary.LittleEndian.AppendUint64(payload, resource)
 			}

@@ -136,16 +136,7 @@ func (s *gameplayPeerSession) createSoulRavagerPresentation(registry *gameplaySe
 	for index := range soulRavagerSlotCount {
 		objectID := firstObjectID + uint32(index)
 		objectIDs[index] = objectID
-		angle := 2 * math.Pi * float64(index) / soulRavagerSlotCount
-		positionX := s.playerPosition.X + float32(math.Cos(angle))*soulRavagerRadius
-		positionY := s.playerPosition.Y + float32(math.Sin(angle))*soulRavagerRadius
-		positionZ := s.playerPosition.Z + soulRavagerHeight
-		createPacket, marshalErr := raknet.MarshalApplication(raknet.ObjectCreateMessage{
-			ObjectID: objectID, Noun: util.HashID(soulRavagerNoun),
-			PositionX: positionX, PositionY: positionY, PositionZ: positionZ,
-			Scale: 1, Team: s.soulRavagerTeam(), OwnerID: s.deployedObjectID,
-			IsCollisionEnabled: false,
-		})
+		createPacket, marshalErr := s.marshalSoulRavagerSlot(objectID, index)
 		if marshalErr != nil {
 			return nil, fmt.Errorf("soulObjectCreate[%d]: %w", index, marshalErr)
 		}
@@ -195,6 +186,24 @@ func (s *gameplayPeerSession) clearSoulRavagerPresentation() ([][]byte, error) {
 	return [][]byte{packet}, nil
 }
 
+func (s gameplayPeerSession) marshalSoulRavagerSlot(objectID uint32, index int) ([]byte, error) {
+	// Build 103 places each slot relative to the owner's footprint before the
+	// TrappedSoul noun's orbit mover takes over using the reflected owner ID.
+	angle := 2 * math.Pi * float64(index) / soulRavagerSlotCount
+	radius := soulRavagerRadius + s.deployedCampaignActorFootprintRadius()
+	packet, err := raknet.MarshalApplication(raknet.ObjectCreateMessage{
+		ObjectID: objectID, Noun: util.HashID(soulRavagerNoun),
+		PositionX: s.playerPosition.X + float32(math.Cos(angle))*radius,
+		PositionY: s.playerPosition.Y + float32(math.Sin(angle))*radius,
+		PositionZ: s.playerPosition.Z + soulRavagerHeight,
+		Scale:     1, Team: s.soulRavagerTeam(), OwnerID: s.deployedObjectID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("soulSlotMarshal: %w", err)
+	}
+	return packet, nil
+}
+
 func (s gameplayPeerSession) marshalSoulRavagerPresentation() ([][]byte, error) {
 	if s.soulRavagerOwnerObjectID == 0 ||
 		s.soulRavagerOwnerObjectID != s.deployedObjectID {
@@ -205,16 +214,7 @@ func (s gameplayPeerSession) marshalSoulRavagerPresentation() ([][]byte, error) 
 		if objectID == 0 {
 			continue
 		}
-		angle := 2 * math.Pi * float64(index) / soulRavagerSlotCount
-		positionX := s.playerPosition.X + float32(math.Cos(angle))*soulRavagerRadius
-		positionY := s.playerPosition.Y + float32(math.Sin(angle))*soulRavagerRadius
-		positionZ := s.playerPosition.Z + soulRavagerHeight
-		createPacket, err := raknet.MarshalApplication(raknet.ObjectCreateMessage{
-			ObjectID: objectID, Noun: util.HashID(soulRavagerNoun),
-			PositionX: positionX, PositionY: positionY, PositionZ: positionZ,
-			Scale: 1, Team: s.soulRavagerTeam(), OwnerID: s.deployedObjectID,
-			IsCollisionEnabled: false,
-		})
+		createPacket, err := s.marshalSoulRavagerSlot(objectID, index)
 		if err != nil {
 			return nil, fmt.Errorf("soulRejoinCreate[%d]: %w", index, err)
 		}

@@ -266,6 +266,17 @@ func (e *gameplayPeerSession) marshalCampaignPresentation(event zoneprojection.E
 	if err != nil {
 		return nil, fmt.Errorf("presentationEvent: %w", err)
 	}
+	if event.Kind == zoneprojection.EventNPCSnapshot {
+		objectID := event.NPCSnapshot.Plan.ObjectID
+		field := e.zone.NPCs().GravityField(objectID, now)
+		if field.Radius > 0 {
+			fieldPacket, err := marshalGravityField(objectID, field)
+			if err != nil {
+				return nil, fmt.Errorf("snapshotGravity: %w", err)
+			}
+			packets = append(packets, fieldPacket)
+		}
+	}
 	return packets, nil
 }
 

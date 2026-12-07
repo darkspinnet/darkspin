@@ -40,6 +40,8 @@ var (
 	ErrPartLoadoutLimit = errors.New("part loadout exceeds six functional items")
 	// ErrPartFlairLoadoutLimit protects the profile's unlocked Detail slots.
 	ErrPartFlairLoadoutLimit = errors.New("part loadout exceeds unlocked detail items")
+	// ErrPartLoadoutDuplicate rejects repeating the same inventory item in one save.
+	ErrPartLoadoutDuplicate = errors.New("duplicate loadout item")
 	// ErrCreatureNotFound indicates that a creature mutation references an unowned instance.
 	ErrCreatureNotFound = errors.New("creature not found")
 	// ErrOnboardingTransition protects the recovered first-session milestone graph.
@@ -299,7 +301,7 @@ func (m *UserManager) UpdateCreature(ctx context.Context, user *User, command Cr
 		}
 		if _, isDuplicate := selected[itemID]; isDuplicate {
 			user.mu.Unlock()
-			return nil, fmt.Errorf("equipPart[%d]: duplicate item", itemID)
+			return nil, fmt.Errorf("equipPart[%d]: %w", itemID, ErrPartLoadoutDuplicate)
 		}
 		selected[itemID] = struct{}{}
 	}
@@ -341,17 +343,7 @@ func (m *UserManager) UpdateCreature(ctx context.Context, user *User, command Cr
 	gearScore := command.GearScore
 	itemPoints := command.ItemPoints
 	if partScorer != nil {
-		equippedParts := make([]Part, 0, maximumFunctionalItemCount)
-		for _, part := range user.Parts {
-			if part.EquippedToCreatureID != command.CreatureID || part.IsFlair {
-				continue
-			}
-			equippedParts = append(equippedParts, part)
-			if len(equippedParts) == maximumFunctionalItemCount {
-				break
-			}
-		}
-		gearScore, itemPoints = partScorer.EquipmentScore(equippedParts)
+		gearScore, itemPoints = user.equipmentScoreLocked(partScorer, command.CreatureID)
 	}
 	creature.Update(gearScore, itemPoints, command.Stats, command.AbilityStats)
 	user.Account.DNA = uint32(remainingDNA)
@@ -666,6 +658,9 @@ func (m *UserManager) prepareProfileStart(ctx context.Context, user *User) error
 	}
 	user.mutation.Lock()
 	defer user.mutation.Unlock()
+	m.mu.RLock()
+	partScorer := m.partScorer
+	m.mu.RUnlock()
 	previousAccount, previousSquads, isChanged := user.recoverThirdHeroLesson()
 	maximumCreatureCount := 0
 	if m.template != nil {
@@ -674,13 +669,23 @@ func (m *UserManager) prepareProfileStart(ctx context.Context, user *User) error
 	isRewardChanged := user.repairHeroRewards(maximumCreatureCount)
 	isPVEDeckChanged := user.repairPVEDeck()
 	isPVPDeckChanged := user.repairPVPDeck()
-	isChanged = isChanged || isRewardChanged || isPVEDeckChanged || isPVPDeckChanged
+	user.mu.Lock()
+	blitzID := user.creatureIDByTemplateName(tutorialBlitzTemplateName)
+	scoredCreature := user.scoreTutorialGearLocked(partScorer, blitzID, false)
+	user.mu.Unlock()
+	isChanged = isChanged || isRewardChanged || isPVEDeckChanged || isPVPDeckChanged || scoredCreature != nil
 	if !isChanged {
 		return nil
 	}
 	err := m.repository.Save(ctx, user.Record())
 	if err != nil {
 		user.restoreDecks(previousAccount, previousSquads)
+		if scoredCreature != nil {
+			user.mu.Lock()
+			scoredCreature.GearScore = minimumCreatureGearScore
+			scoredCreature.ItemPoints = startingCreatureItemPoints
+			user.mu.Unlock()
+		}
 		return fmt.Errorf("profileRepairSave: %w", err)
 	}
 	return nil
@@ -907,13 +912,20 @@ func (m *UserManager) UnlockUpgrade(ctx context.Context, user *User, unlockID ui
 	}
 	user.mutation.Lock()
 	defer user.mutation.Unlock()
-	previous, err := user.unlockUpgrade(unlockID)
+	previous, isProfileUpgradeUnlocked, err := user.unlockUpgrade(unlockID)
 	if err != nil {
 		return fmt.Errorf("domainUpgrade: %w", err)
+	}
+	var eventAppend userEventAppend
+	if isProfileUpgradeUnlocked {
+		eventAppend = user.appendEvents(upgradeUnlockedEvent(unlockID))
 	}
 	err = m.repository.Save(ctx, user.Record())
 	if err != nil {
 		user.restoreAccount(previous)
+		if eventAppend.isChanged {
+			user.restoreEvents(eventAppend.previousEvents)
+		}
 		return fmt.Errorf("upgradeSave: %w", err)
 	}
 	return nil
@@ -1002,6 +1014,9 @@ func (m *UserManager) CompleteTutorial(ctx context.Context, userID int64) (Tutor
 	}
 	user.mutation.Lock()
 	defer user.mutation.Unlock()
+	m.mu.RLock()
+	partScorer := m.partScorer
+	m.mu.RUnlock()
 	var blitzTemplate *TemplateCreature
 	var sageTemplate *TemplateCreature
 	if m.template != nil {
@@ -1049,7 +1064,8 @@ func (m *UserManager) CompleteTutorial(ctx context.Context, userID int64) (Tutor
 		return TutorialCompletion{}, fmt.Errorf("tutorialPart: %w", err)
 	}
 	partEquipped := user.equipTutorialPart(part, blitzID)
-	isChanged = isChanged || partChanged || partEquipped
+	scoredCreature := user.scoreTutorialGearLocked(partScorer, blitzID, partEquipped)
+	isChanged = isChanged || partChanged || partEquipped || scoredCreature != nil
 	completion := TutorialCompletion{CumulativeXP: int32(user.Account.XP), IsChanged: isChanged}
 	user.mu.Unlock()
 	if !isChanged {
@@ -1134,6 +1150,48 @@ func (u *User) equipTutorialPart(part Part, creatureID uint32) bool {
 		return true
 	}
 	return false
+}
+
+func (e *User) equipmentScoreLocked(partScorer PartScorer, creatureID uint32) (float32, float32) {
+	equippedParts := make([]Part, 0, maximumFunctionalItemCount)
+	for _, part := range e.Parts {
+		if part.EquippedToCreatureID != creatureID || part.IsFlair {
+			continue
+		}
+		equippedParts = append(equippedParts, part)
+		if len(equippedParts) == maximumFunctionalItemCount {
+			break
+		}
+	}
+	return partScorer.EquipmentScore(equippedParts)
+}
+
+func (e *User) scoreTutorialGearLocked(partScorer PartScorer, creatureID uint32, isNewlyEquipped bool) *Creature {
+	if partScorer == nil || creatureID == 0 {
+		return nil
+	}
+	for _, creature := range e.Creatures {
+		if creature == nil || creature.ID != creatureID {
+			continue
+		}
+		if !isNewlyEquipped && (creature.GearScore != minimumCreatureGearScore || creature.ItemPoints != startingCreatureItemPoints) {
+			return nil
+		}
+		for _, part := range e.Parts {
+			if part.EquippedToCreatureID != creatureID || part.IsFlair || part.MarketStatus != PartMarketOwned ||
+				part.RigblockAssetID != tutorialElectroClawsRigblock || part.Level != tutorialElectroClawsLevel {
+				continue
+			}
+			gearScore, itemPoints := e.equipmentScoreLocked(partScorer, creatureID)
+			if gearScore == creature.GearScore && itemPoints == creature.ItemPoints {
+				return nil
+			}
+			creature.GearScore, creature.ItemPoints = gearScore, itemPoints
+			return creature
+		}
+		return nil
+	}
+	return nil
 }
 
 func completeTutorialAccount(account *Account) bool {
@@ -1724,20 +1782,20 @@ var upgradeCosts = [...]uint32{
 }
 
 // unlockUpgrade applies the legacy upgrade-cost table inside the aggregate.
-func (u *User) unlockUpgrade(unlockID uint32) (Account, error) {
+func (u *User) unlockUpgrade(unlockID uint32) (Account, bool, error) {
 	if unlockID >= uint32(len(upgradeCosts)) {
-		return Account{}, ErrUpgradeInvalid
+		return Account{}, false, ErrUpgradeInvalid
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	inventoryTier, isInventoryUpgrade := inventoryUpgradeTier(unlockID)
 	if isInventoryUpgrade && inventoryTier <= u.Account.UnlockInventory {
-		return Account{}, ErrUpgradeInvalid
+		return Account{}, false, ErrUpgradeInvalid
 	}
 	previous := u.Account
 	cost := upgradeCosts[unlockID]
 	if cost > u.Account.DNA {
-		return Account{}, ErrUpgradeFunds
+		return Account{}, false, ErrUpgradeFunds
 	}
 	u.Account.DNA -= cost
 	switch {
@@ -1767,7 +1825,17 @@ func (u *User) unlockUpgrade(unlockID uint32) (Account, error) {
 		u.Account.UnlockInventory = 14
 		u.Account.UnlockInventoryIdentify = 180 + 30*u.Account.UnlockInventory
 	}
-	return previous, nil
+	// Build 103's profile only renders upgrades present in WebUnlocksTuning.
+	isProfileUpgrade := unlockID >= 1 && unlockID <= 38 || unlockID >= 42 && unlockID <= 44 || unlockID >= 46 && unlockID <= 48
+	isIncrease := u.Account.UnlockCatalysts > previous.UnlockCatalysts ||
+		u.Account.UnlockDiagonalCatalysts > previous.UnlockDiagonalCatalysts ||
+		u.Account.UnlockStats > previous.UnlockStats ||
+		u.Account.UnlockInventory > previous.UnlockInventory ||
+		u.Account.UnlockPVEDecks > previous.UnlockPVEDecks ||
+		u.Account.UnlockPVPDecks > previous.UnlockPVPDecks ||
+		u.Account.UnlockFuelTanks > previous.UnlockFuelTanks ||
+		u.Account.UnlockEditorFlairSlots > previous.UnlockEditorFlairSlots
+	return previous, isProfileUpgrade && isIncrease, nil
 }
 
 func inventoryUpgradeTier(unlockID uint32) (uint32, bool) {

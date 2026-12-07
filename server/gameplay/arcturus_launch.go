@@ -176,6 +176,12 @@ func (e campaignArcturusLaunchStep) produce() ([][]byte, error) {
 	var err error
 	switch {
 	case e.phase == 0:
+		purge, cleanseErr := run.runtime.registry.purgeCampaignNPCDebuffsLocked(current, run.objectID, run.runtime.modifierPool)
+		packets = append(packets, purge.packets...)
+		current = run.runtime.registry.sessions[run.sessionKey]
+		if cleanseErr != nil {
+			run.runtime.logger.Printf("Arcturus launch cleanse incomplete source=%d: %v", run.objectID, cleanseErr)
+		}
 		err = current.zone.NPCs().ApplyIntangible(run.objectID, run.protectedUntil)
 	case e.phase >= 2 && e.phase <= 13:
 		packets, err = run.dropMissile(&current, boss, run.timestamp+1500+uint64(e.phase-2)*500)
@@ -216,11 +222,12 @@ func (e campaignArcturusLaunchStep) produce() ([][]byte, error) {
 			}
 		}
 	case e.phase == 15:
+		rankOffset := float32(max(0, zonenpc.ArcturusRank(boss.Plan.NounName)-1)) * 10
 		profile := zonenpc.ActionProfile{AbilityName: "CitadelBossLaunch", Family: zonenpc.ActionCone,
-			MinimumDamage: 20, MaximumDamage: 30, Radius: 1 + boss.Plan.NPCProfile.FootprintRadius,
-			// Native GUID 0x0139de24 has no recovered displacement contract.
-			// Keep the fallback short and navigation-clipped; see notes/help.md.
-			ForcedMovementDistance: 2, ForcedMovementSpeed: 8,
+			MinimumDamage: 20 + rankOffset, MaximumDamage: 30 + rankOffset, Radius: 1 + boss.Plan.NPCProfile.FootprintRadius,
+			// Build-103 Launch chunk 569 requests Deploy_Knockback (modifier 484).
+			ModifierName: "Deploy_Knockback", ForcedMovementReactionName: "react_knockback",
+			ForcedMovementDistance: 4, ForcedMovementSpeed: 12,
 			DescriptorMask: 64, DamageSource: 0, DamageType: 0, IsDamageProfileKnown: true}
 		packets, err = run.areaDamage(&current, boss, boss.Plan.Position, profile, run.timestamp+9200)
 		current.zone.NPCs().ClearIntangible(run.objectID, run.protectedUntil)
@@ -314,15 +321,19 @@ func (e *campaignArcturusLaunch) dropMissile(current *gameplayPeerSession, boss 
 		return nil, fmt.Errorf("missileShadowEffect: %w", err)
 	}
 	origin := position
-	origin.Z += 30
+	const fallHeight = 30
+	origin.Z += fallHeight
+	rank := zonenpc.EffectiveNPCRank(boss.Plan)
+	speed := [...]float32{15, 20, 25}[rank-1]
+	fallDelay := time.Duration(float64(fallHeight) / float64(speed) * float64(time.Second))
 	ability := sim.AbilityDefinition{Name: "CitadelBossMissile", Kind: sim.AbilityKindProjectile,
 		ProjectileNoun: "Ability_Fireball.Noun", TrailEffectName: "citadel_boss_missile.ServerEventDef",
-		ImpactEffectName: "citadel_boss_missile_impact.ServerEventDef", Speed: 15, Distance: 31,
-		Cooldown: time.Second, ReleaseDelay: 2100 * time.Millisecond, Range: 40, MinimumDamage: 12, MaximumDamage: 18}
+		ImpactEffectName: "citadel_boss_missile_impact.ServerEventDef", Speed: speed, Distance: 31,
+		Cooldown: time.Second, ReleaseDelay: fallDelay + 100*time.Millisecond, Range: 40, MinimumDamage: 12, MaximumDamage: 18}
 	projectile, packets, err := abilityraknet.NewProjectileRun(abilityraknet.ProjectileInput{
 		StartedAt: e.runtime.now(), Ability: ability, ActorObjectID: boss.Plan.ObjectID, TargetObjectID: target.ObjectID,
 		ProjectileObjectID: objectID, ActorPosition: sim.Position(origin), TargetPosition: sim.Position(position),
-		ImpactPosition: sim.Position(position), ActorFacing: sim.Position{Z: -1}, CollisionDelay: 2 * time.Second,
+		ImpactPosition: sim.Position(position), ActorFacing: sim.Position{Z: -1}, CollisionDelay: fallDelay,
 		IsDirectHit: true, IsCollisionExternallyDriven: true, Damage: 1, TargetHitPoint: target.HitPoint,
 		SourceTime:             timestamp,
 		IsActivationSuppressed: true, IsTurnSuppressed: true, IsCooldownSuppressed: true, IsReleaseSuppressed: true})
@@ -405,9 +416,6 @@ func (e campaignArcturusMissile) impact() ([][]byte, error) {
 	}
 	profile := zonenpc.ActionProfile{AbilityName: "CitadelBossMissile", Family: zonenpc.ActionCone,
 		MinimumDamage: 12, MaximumDamage: 18, DamageCoefficient: 0.05, Radius: 4,
-		// Native impulse strength is not a displacement. Use bounded server
-		// knockback until the force/mass conversion is recovered.
-		ForcedMovementDistance: 2, ForcedMovementSpeed: 8,
 		ImpactEffectName: "citadel_boss_missile_hit.ServerEventDef",
 		DescriptorMask:   9352, DamageSource: 1, DamageType: 0, IsDamageProfileKnown: true}
 	hitPackets, err := run.areaDamage(&current, boss, e.position, profile, e.timestamp)
@@ -463,7 +471,7 @@ func (e *campaignArcturusLaunch) areaDamage(current *gameplayPeerSession, boss z
 		}
 		if profile.ForcedMovementDistance > 0 {
 			liveTarget, isTargetFound := current.zone.NPCTarget(target.ObjectID)
-			if !isTargetFound || liveTarget.HitPoint <= 0 {
+			if !isTargetFound || liveTarget.HitPoint <= 0 || liveTarget.HitPoint >= target.HitPoint {
 				continue
 			}
 			movementPackets, err := e.runtime.applyEnemyForcedMovement(current, plan, liveTarget, timestamp)

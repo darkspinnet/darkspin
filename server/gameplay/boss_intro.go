@@ -83,7 +83,10 @@ func (e *campaignBossIntroPublication) commit() {
 		return
 	}
 	if e.stage == zonenpc.IntroductionBossActive {
-		e.zone.PublishNPCAction(zonenpc.ActionEvent{Kind: zonenpc.ActionEventBossActive, Plan: e.plan}, e.owner.UserID, e.owner.PeerGeneration)
+		e.zone.PublishNPCAction(zonenpc.ActionEvent{
+			Kind: zonenpc.ActionEventBossActive, Plan: e.plan,
+			DisplayedBossObjectID: e.zone.Boss().DisplayedBoss(e.plan.ObjectID),
+		}, e.owner.UserID, e.owner.PeerGeneration)
 	}
 	e.zone.SaveCheckpoint(zonecheckpoint.ReasonIntroductionProgress)
 }
@@ -141,14 +144,17 @@ func (e campaignBossIntroStep) produce() ([][]byte, error) {
 		!boss.IsActionStarted || boss.ActionOwner != owner || boss.ActionGeneration != e.plan.ActionGeneration {
 		return nil, nil
 	}
-	packet, err := bossraknet.Active(e.plan.ObjectID, true)
+	displayedObjectID := current.zone.Boss().DisplayedBoss(e.plan.ObjectID)
+	packet, err := bossraknet.ActiveWithDisplayedBoss(displayedObjectID, true)
 	if err != nil {
 		return nil, fmt.Errorf("bossIntroActive: %w", err)
 	}
 	if e.isPublicationDeferred {
 		return [][]byte{packet}, nil
 	}
-	current.zone.PublishNPCAction(zonenpc.ActionEvent{Kind: zonenpc.ActionEventBossActive, Plan: e.plan}, current.binding.UserID, current.generation)
+	current.zone.PublishNPCAction(zonenpc.ActionEvent{
+		Kind: zonenpc.ActionEventBossActive, Plan: e.plan, DisplayedBossObjectID: displayedObjectID,
+	}, current.binding.UserID, current.generation)
 	if e.runtime.logger != nil {
 		e.runtime.logger.Printf(
 			"Campaign boss admission stage=active level=%q marker_set=%q leader=%d source=intro",

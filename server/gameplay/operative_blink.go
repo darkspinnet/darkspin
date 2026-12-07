@@ -11,8 +11,13 @@ import (
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
+const spacetimeBlinkMovementTimeout = 5 * time.Second
+const spacetimeBlinkArrivalTolerance = float32(0.001)
+
 type spacetimeBlinkStep struct {
 	intangibleEnd time.Time
+	cooldownEnd   time.Time
+	movementEnd   time.Time
 	isArrived     bool
 	runtime       campaignNPCActionRuntime
 	packet        raknet.Packet
@@ -25,41 +30,58 @@ type spacetimeBlinkStep struct {
 func (e campaignNPCActionRuntime) produceSpacetimeBlinkIfReady(packet raknet.Packet, sessionKey string, generation uint64, objectID uint32, timestamp uint64) ([][]byte, bool, error) {
 	e.registry.mutex.Lock()
 	member, isFound := e.registry.sessions[sessionKey]
-	if !isFound || !member.isCampaignNPCSourceActive(generation, objectID) {
+	now := e.now()
+	if !isFound || !member.isCampaignNPCActionActiveAt(generation, objectID, now) ||
+		member.zone.NPCs().SilenceRemaining(objectID, now) > 0 {
 		e.registry.mutex.Unlock()
 		return nil, false, nil
 	}
 	enemy, isEnemyFound := member.zone.NPCs().NPC(objectID)
 	profile, isProfileFound := zonenpc.SpacetimeBlinkProfile(enemy.Plan.NounName)
-	if !isEnemyFound || !isProfileFound || enemy.HitPoint*2 > enemy.Plan.NPCProfile.HitPoint || member.agentBlinkReadiness[objectID] > timestamp {
+	if !isEnemyFound || !isProfileFound || enemy.HitPoint*2 > enemy.Plan.NPCProfile.HitPoint || now.Before(enemy.SpacetimeBlinkReadyAt) {
 		e.registry.mutex.Unlock()
 		return nil, false, nil
 	}
 	target, isTargetFound := member.campaignNPCTarget(generation, enemy.TargetObjectID)
-	if !isTargetFound {
+	if !isTargetFound || target.HitPoint <= 0 {
 		e.registry.mutex.Unlock()
 		return nil, false, nil
+	}
+	target, err := e.registry.sampleNPCTargetLocked(member.zone, target, now)
+	if err != nil {
+		e.registry.mutex.Unlock()
+		return nil, false, fmt.Errorf("agentBlinkTarget: %w", err)
 	}
 	if enemy.Plan.Position.Sub(target.Position).Length() > profile.Range+enemy.Plan.ActorFootprintRadius()+target.ActorFootprintRadius {
 		e.registry.mutex.Unlock()
 		return nil, false, nil
 	}
 	profile = zonenpc.ApplyAffixTiming(profile, enemy.Plan)
-	if member.agentBlinkReadiness == nil {
-		member.agentBlinkReadiness = make(map[uint32]uint64)
-	}
-	member.agentBlinkReadiness[objectID] = timestamp + uint64(profile.Cooldown/time.Millisecond)
-	e.registry.sessions[sessionKey] = member
-	e.registry.mutex.Unlock()
 	plan := zonenpc.AttackPlan{SourceObjectID: objectID, TargetObjectID: target.ObjectID, ActionGeneration: enemy.ActionGeneration, SourcePosition: enemy.Plan.Position, TargetPosition: target.Position, Profile: profile}
+	npcSession := member.zone.NPCs()
+	cooldownEnd, isPaid := npcSession.PaySpacetimeBlinkCooldown(plan, now)
+	e.registry.mutex.Unlock()
+	if !isPaid {
+		return nil, false, nil
+	}
 	packets, err := e.startNPCAttack(sessionKey, generation, plan, timestamp)
 	if err != nil {
+		npcSession.RollbackSpacetimeBlinkCooldown(objectID, cooldownEnd)
 		e.releaseActionGeneration(sessionKey, generation, objectID, plan.ActionGeneration)
 		return nil, true, fmt.Errorf("agentBlinkStart: %w", err)
 	}
-	step := spacetimeBlinkStep{intangibleEnd: e.now().Add(10 * time.Second), runtime: e, packet: packet, sessionKey: sessionKey, generation: generation, plan: plan, timestamp: timestamp}
+	if len(packets) == 0 {
+		npcSession.RollbackSpacetimeBlinkCooldown(objectID, cooldownEnd)
+		return nil, true, nil
+	}
+	step := spacetimeBlinkStep{intangibleEnd: now.Add(10 * time.Second), cooldownEnd: cooldownEnd, runtime: e, packet: packet, sessionKey: sessionKey, generation: generation, plan: plan, timestamp: timestamp}
 	e.registry.mutex.Lock()
-	member = e.registry.sessions[sessionKey]
+	member, isFound = e.registry.sessions[sessionKey]
+	if !isFound || !member.isCampaignNPCSourceGenerationActive(generation, objectID, plan.ActionGeneration) || member.zone.NPCs() != npcSession {
+		e.registry.mutex.Unlock()
+		npcSession.RollbackSpacetimeBlinkCooldown(objectID, cooldownEnd)
+		return nil, true, nil
+	}
 	if member.agentBlinkStates == nil {
 		member.agentBlinkStates = make(map[uint32]*spacetimeBlinkStep)
 	}
@@ -84,8 +106,7 @@ func (e campaignNPCActionRuntime) produceSpacetimeBlinkIfReady(packet raknet.Pac
 		err = errors.New("blink cancellation unavailable")
 	}
 	if err != nil {
-		e.releaseActionGeneration(sessionKey, generation, objectID, plan.ActionGeneration)
-		return nil, true, fmt.Errorf("agentBlinkSchedule: %w", err)
+		return step.failAdmission("agentBlinkSchedule", err)
 	}
 	return packets, true, nil
 }
@@ -99,9 +120,14 @@ func (e spacetimeBlinkStep) land() ([][]byte, error) {
 	}
 	enemy, isEnemyFound := member.zone.NPCs().NPC(e.plan.SourceObjectID)
 	target, isTargetFound := member.campaignNPCTarget(e.generation, e.plan.TargetObjectID)
-	if !isEnemyFound || !isTargetFound {
+	if !isEnemyFound || !isTargetFound || target.HitPoint <= 0 {
 		e.runtime.registry.mutex.RUnlock()
-		return e.restore()
+		return e.retire()
+	}
+	target, err := e.runtime.registry.sampleNPCTargetLocked(member.zone, target, e.runtime.now())
+	if err != nil {
+		e.runtime.registry.mutex.RUnlock()
+		return e.fail("agentBlinkLandingTarget", err)
 	}
 	destination, isDestinationFound, err := zonenavigation.RandomTargetTeleportDestination(member.zone.Navigation(), member.zone.NPCRandom(), enemy.Plan.Position, zonenavigation.RandomTeleportRequest{SourcePosition: target.Position, FootprintRadius: enemy.Plan.ActorFootprintRadius(), MinimumDistance: e.plan.Profile.TeleportMinimumDistance, NormalDistance: e.plan.Profile.TeleportNormalDistance, MaximumDistance: e.plan.Profile.TeleportMaximumDistance})
 	e.runtime.registry.mutex.RUnlock()
@@ -112,15 +138,14 @@ func (e spacetimeBlinkStep) land() ([][]byte, error) {
 		return e.arrive(e.timestamp + uint64(e.plan.Profile.HitDelay/time.Millisecond))
 	}
 	profile := e.plan.Profile
-	profile.Range = 0
+	profile.Range = spacetimeBlinkArrivalTolerance
 	profile.Family = zonenpc.ActionCharge
 	baseSpeed := enemy.Plan.NPCProfile.BaseCombatSpeed
 	if baseSpeed <= 0 {
 		baseSpeed = 5
 	}
 	profile.MovementSpeed = baseSpeed * (31 + zonenpc.EffectiveMovementSpeedBuff(enemy.Plan))
-	action := zonenpc.FirstActionPlan{ObjectID: e.plan.SourceObjectID, TargetObjectID: e.plan.TargetObjectID, SourcePosition: enemy.Plan.Position, TargetPosition: destination, Profile: profile, IsPursuitNeeded: true}
-	packets, err := npcraknet.Pursuit(action)
+	move, err := npcraknet.PursuitWaypoint(e.plan.SourceObjectID, destination)
 	if err != nil {
 		return e.fail("agentBlinkMoveMarshal", err)
 	}
@@ -128,11 +153,36 @@ func (e spacetimeBlinkStep) land() ([][]byte, error) {
 	if err != nil {
 		return e.fail("agentBlinkSpeed", err)
 	}
+	e.runtime.registry.mutex.Lock()
+	current, isCurrent := e.runtime.registry.sessions[e.sessionKey]
+	if !isCurrent || !current.isCampaignNPCSourceGenerationActive(e.generation, e.plan.SourceObjectID, e.plan.ActionGeneration) {
+		e.runtime.registry.mutex.Unlock()
+		return e.restore()
+	}
+	state := current.agentBlinkStates[e.plan.SourceObjectID]
+	if state == nil || state.intangibleEnd != e.intangibleEnd {
+		e.runtime.registry.mutex.Unlock()
+		return nil, nil
+	}
+	state.movementEnd = e.runtime.now().Add(spacetimeBlinkMovementTimeout)
+	e.runtime.registry.mutex.Unlock()
 	err = e.runtime.pursuit.schedule(e.packet, e.sessionKey, e.generation, e.plan.SourceObjectID, e.timestamp+uint64(profile.HitDelay/time.Millisecond), destination, profile, e.arrive)
 	if err != nil {
 		return e.fail("agentBlinkMove", err)
 	}
-	return append(statePackets, packets...), nil
+	return append(statePackets, move...), nil
+}
+
+func finishSpacetimeBlinkMovement(source zonenpc.Snapshot, timestamp uint64, onArrival campaignNPCArrival) ([][]byte, error) {
+	stops, err := npcraknet.StopAtPose(source.Plan.ObjectID, source.Plan.Position, source.Facing)
+	if err != nil {
+		return nil, fmt.Errorf("agentBlinkMovementStop: %w", err)
+	}
+	packets, err := onArrival(timestamp)
+	if err != nil {
+		return stops, fmt.Errorf("agentBlinkMovementArrival: %w", err)
+	}
+	return append(stops, packets...), nil
 }
 
 func (e spacetimeBlinkStep) arrive(timestamp uint64) ([][]byte, error) {
@@ -169,9 +219,9 @@ func (e spacetimeBlinkStep) turn() ([][]byte, error) {
 	}
 	target, isTargetFound := member.campaignNPCTarget(e.generation, e.plan.TargetObjectID)
 	enemy, isEnemyFound := member.zone.NPCs().NPC(e.plan.SourceObjectID)
-	if !isTargetFound || !isEnemyFound {
+	if !isTargetFound || !isEnemyFound || target.HitPoint <= 0 {
 		e.runtime.registry.mutex.RUnlock()
-		return e.restore()
+		return e.retire()
 	}
 	err := member.zone.NPCs().FacePosition(e.plan.SourceObjectID, target.Position)
 	e.runtime.registry.mutex.RUnlock()
@@ -237,6 +287,15 @@ func (e spacetimeBlinkStep) restore() ([][]byte, error) {
 	return packets, nil
 }
 
+func (e spacetimeBlinkStep) retire() ([][]byte, error) {
+	packets, err := e.restore()
+	e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.plan.SourceObjectID, e.plan.ActionGeneration)
+	if err != nil {
+		return packets, fmt.Errorf("agentBlinkRetire: %w", err)
+	}
+	return packets, nil
+}
+
 func (e *spacetimeBlinkStep) restoreLocked(member *gameplayPeerSession) ([][]byte, error) {
 	if member.zone == nil {
 		return nil, nil
@@ -298,6 +357,12 @@ func (e spacetimeBlinkStep) resume() ([][]byte, error) {
 }
 
 func (e spacetimeBlinkStep) failAdmission(step string, cause error) ([][]byte, bool, error) {
+	e.runtime.registry.mutex.RLock()
+	member, isFound := e.runtime.registry.sessions[e.sessionKey]
+	if isFound && member.generation == e.generation && member.zone != nil {
+		member.zone.NPCs().RollbackSpacetimeBlinkCooldown(e.plan.SourceObjectID, e.cooldownEnd)
+	}
+	e.runtime.registry.mutex.RUnlock()
 	packets, err := e.fail(step, cause)
 	if err != nil {
 		return packets, true, fmt.Errorf("agentBlinkAdmission: %w", err)

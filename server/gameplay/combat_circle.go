@@ -8,8 +8,10 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/zone"
 	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
+	geometryraknet "github.com/darkspinnet/darkspin/server/zone/geometry/raknet103"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
@@ -26,6 +28,40 @@ type campaignCircleTargetStep struct {
 	endTimestamp uint64
 	radius       float32
 	isClockwise  bool
+}
+
+func chooseCampaignCircle(world *zone.Zone, source game.Vec3, target zone.NPCTarget) (time.Duration, float32, bool) {
+	random := world.NPCRandom()
+	duration := time.Duration((1 + random.Float64()) * float64(time.Second))
+	radius := float32(7 + random.Float64()*2)
+	isClockwise := random.Float64() < 0.5
+	if zonegeometry.Distance(source, target.Position) <= 1.5*radius {
+		return duration, radius, isClockwise
+	}
+	// Chunk 75 takes cross(target - agent, up) dot target facing. Its true
+	// branch uses the unnegated tangent, opposite the server's clockwise flag.
+	facing := campaignCircleTargetFacing(world, target)
+	direction := zonegeometry.Direction(source, target.Position)
+	facingDot := direction.Y*facing.X - direction.X*facing.Y
+	return duration, radius, facingDot >= 0
+}
+
+func campaignCircleTargetFacing(world *zone.Zone, target zone.NPCTarget) game.Vec3 {
+	if target.IsHero {
+		actor, isFound := world.Hero().SnapshotByObjectID(target.ObjectID)
+		if isFound {
+			facing, err := geometryraknet.Forward(raknet.Quaternion(actor.Orientation))
+			if err == nil {
+				return game.Vec3(facing)
+			}
+		}
+	} else {
+		actor, isFound := world.Companion().Snapshot(target.ObjectID)
+		if isFound && actor.Facing != (game.Vec3{}) {
+			return actor.Facing
+		}
+	}
+	return game.Vec3{Y: 1} // Native GetFacing's forward basis before any rotation.
 }
 
 func campaignCircleTargetPoint(
@@ -184,16 +220,7 @@ func (r campaignNPCActionRuntime) produceVerdanthBasicSkeetCircle(
 		r.releaseAction(sessionKey, generation, objectID)
 		return nil, nil
 	}
-	duration := time.Second + time.Duration(
-		peerSession.zone.NPCRandom().Float64()*float64(time.Second),
-	)
-	radius := 7 + float32(peerSession.zone.NPCRandom().Float64()*2)
-	isClockwise := peerSession.zone.NPCRandom().Float64() < 0.5
-	if zonegeometry.Distance(enemy.Plan.Position, target.Position) > 1.5*radius {
-		facingDot := enemy.Facing.X*(enemy.Plan.Position.Y-target.Position.Y) -
-			enemy.Facing.Y*(enemy.Plan.Position.X-target.Position.X)
-		isClockwise = facingDot < 0
-	}
+	duration, radius, isClockwise := chooseCampaignCircle(peerSession.zone, enemy.Plan.Position, target)
 	r.registry.mutex.Unlock()
 	step := campaignCircleTargetStep{
 		runtime: r, packet: packet, sessionKey: sessionKey,

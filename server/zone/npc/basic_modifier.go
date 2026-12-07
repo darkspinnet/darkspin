@@ -60,10 +60,10 @@ func (e *Session) ApplyBasicModifier(objectID uint32, key BasicModifierKey, rank
 		if key.Kind != BasicModifierEnergyVulnerability && key.Kind != BasicModifierHaste {
 			return previous, false
 		}
-		if current.StackCount >= 5 {
+		if current.StackCount >= 5 && key.Kind != BasicModifierHaste {
 			return previous, false
 		}
-		current.StackCount++
+		current.StackCount = min(current.StackCount+1, 5)
 	} else {
 		current = BasicModifier{Key: key, StackCount: 1, Rank: rank}
 	}

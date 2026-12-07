@@ -4,7 +4,9 @@ import (
 	"fmt"
 
 	"github.com/darkspinnet/darkspin/server/game"
+	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/zone"
+	horderaknet "github.com/darkspinnet/darkspin/server/zone/horde/raknet103"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
@@ -32,11 +34,20 @@ func (e *gameplaySessionRegistry) queueNavigationTeleportsLocked(world *zone.Zon
 		if !isFound || actor.HitPoint <= 0 {
 			continue
 		}
-		packet, err := marshalNavigationTeleport(traversal.ObjectID, actor.Position, actor.Facing)
-		if err != nil {
-			return fmt.Errorf("companionTraversal: %w", err)
+		if traversal.IsHordeGate {
+			gatePackets, err := horderaknet.CompanionGateRepel(traversal.ObjectID,
+				raknet.Vector3(traversal.Source), raknet.Vector3(actor.Position))
+			if err != nil {
+				return fmt.Errorf("companionGateTraversal: %w", err)
+			}
+			packets = append(packets, gatePackets...)
+		} else {
+			packet, err := marshalNavigationTeleport(traversal.ObjectID, actor.Position, actor.Facing)
+			if err != nil {
+				return fmt.Errorf("companionTraversal: %w", err)
+			}
+			packets = append(packets, packet)
 		}
-		packets = append(packets, packet)
 		destination, isMoving := actor.NavigationDestination()
 		if isMoving && destination != actor.Position {
 			movementPackets, movementErr := npcraknet.PursuitWaypoint(actor.ObjectID, destination)

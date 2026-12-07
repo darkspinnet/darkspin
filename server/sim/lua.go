@@ -53,6 +53,7 @@ type LuaObjectInput struct {
 	OwnerRole                       Role
 	Role                            Role
 	IsAlive                         bool
+	IsIntangible                    bool
 	Team                            int
 	IsInvisibleToSecurityTeleporter bool
 }
@@ -60,12 +61,16 @@ type LuaObjectInput struct {
 // LuaAbilityInput supplies the allowlisted bytecode and authoritative values
 // needed to compile one ability activation into a typed simulation program.
 type LuaAbilityInput struct {
-	Query           LuaWorldQuery
-	AttributeStates map[AttributeKind]LuaAttributeState
+	// RecoveredDefinition supplies the payload of a known custom ability when
+	// its registration succeeds but the generic effect decoder cannot model it.
+	RecoveredDefinition *AbilityDefinition
+	Query               LuaWorldQuery
+	AttributeStates     map[AttributeKind]LuaAttributeState
 	// Random is supplied only by live execution, never content import.
 	Random                           *SimulatorRandom
 	Root                             LuaBytecode
 	Modules                          map[string]LuaBytecode
+	IsModuleClosureComplete          bool
 	Role                             Role
 	PlayerRole                       Role
 	PlayerIndex                      int
@@ -389,13 +394,74 @@ func CompileLuaAbilityDefinition(input LuaAbilityInput) (definition AbilityDefin
 	}
 	definition, err = abilityDefinitionFromLua(compiler.registeredAbility, compiler.program.Provenance)
 	if err != nil {
-		return AbilityDefinition{}, fmt.Errorf("definitionDecode: %w", err)
+		if input.RecoveredDefinition == nil || input.RecoveredDefinition.Name != compiler.program.Provenance.FunctionName {
+			return AbilityDefinition{}, fmt.Errorf("definitionDecode: %w", err)
+		}
+		definition = *input.RecoveredDefinition
+	} else {
+		definition.IsNativeAnimationSequence = compiler.usesNativeAnimationSequence()
+	}
+	if compiler.usesAreaTemplate("nAbility_PointBlankAoE_Template", "ApplyAttack") {
+		descriptors, isFound, descriptorErr := luaAbilityOptionalUint32(compiler.registeredAbility, "descriptors")
+		if descriptorErr != nil {
+			return AbilityDefinition{}, fmt.Errorf("areaDescriptors: %w", descriptorErr)
+		}
+		definition.IsAreaRadiusScaled = isFound && descriptors&8 != 0
+	}
+	definition.IsTargetedAreaTemplate = definition.IsTargetedAreaTemplate ||
+		compiler.usesAreaTemplate("nAbility_TargetedAOE_Template", "damageTicks")
+	definition.GlobalCooldown, err = globalCooldownFromLua(compiler.registeredAbility)
+	if err != nil {
+		return AbilityDefinition{}, fmt.Errorf("globalCooldown: %w", err)
 	}
 	if definition.Name != compiler.program.Provenance.FunctionName {
 		return AbilityDefinition{}, fmt.Errorf("registrationName: got %s, want %s",
 			compiler.program.Provenance.FunctionName, definition.Name)
 	}
 	return definition, nil
+}
+
+// Both installed templates call PlayAnimationSequence only with an authored
+// animationSequence table. Overrides can bypass that sender entirely.
+func (e *luaCompiler) usesNativeAnimationSequence() bool {
+	sequence := e.registeredAbility.get(stringLuaKey("animationSequence")).table
+	if sequence == nil {
+		return false
+	}
+	templates := [...]struct {
+		name   string
+		digest string
+	}{
+		{"nAbility_Melee_Template", "2951fef16876a72687c235cc93377ede9dcec31286a8237a9c6a8af978da778a"},
+		{"nAbility_Projectile_Template", "0cf624bee02973c7f6986f493f2120a5f1264987a105cee689dc844c2e5bb6c7"},
+	}
+	for _, template := range templates {
+		if !e.usesAreaTemplate(template.name, "PlayAnimationState") {
+			continue
+		}
+		animation := e.registeredAbility.get(stringLuaKey("PlayAnimationState")).closure
+		if animation.identity.BytecodeSHA256 == template.digest {
+			return true
+		}
+	}
+	return false
+}
+
+// A derived ability may override either the tick entry or its world query.
+// Only the inherited pair establishes the template's attribute and pulse rules.
+func (e *luaCompiler) usesAreaTemplate(templateName, queryName string) bool {
+	template := e.global.get(stringLuaKey(templateName)).table
+	if template == nil {
+		return false
+	}
+	for _, name := range []string{"tick", queryName} {
+		key := stringLuaKey(name)
+		method := template.get(key).closure
+		if method == nil || e.registeredAbility.get(key).closure != method {
+			return false
+		}
+	}
+	return true
 }
 
 // CompileLuaSummonPassiveDefinition executes only registration and projects a
@@ -1156,6 +1222,7 @@ func (c *luaCompiler) registerGlobals() {
 		}
 		return []luaValue{numberLuaValue(float64(mask))}, nil
 	})
+	c.registerBitOperations(nBit)
 	c.global.set(stringLuaKey("nBit"), tableLuaValue(nBit))
 
 	nObjective := newLuaTable(nil)
@@ -1334,7 +1401,7 @@ func (c *luaCompiler) registerGlobals() {
 	nAbilityPrimaryStat.set(stringLuaKey("SingleDamage"), numberLuaValue(13))
 	nAbilityPrimaryStat.set(stringLuaKey("SingleHealing"), numberLuaValue(14))
 	c.global.set(stringLuaKey("nAbilityPrimaryStat"), tableLuaValue(nAbilityPrimaryStat))
-	registerLuaNumberEnum("nCooldownType", map[string]uint32{"Manual": 0})
+	registerLuaNumberEnum("nCooldownType", map[string]uint32{"Default": 0, "Deactivate": 1, "Manual": 2})
 	registerLuaNumberEnum("nTargetType", map[string]uint32{
 		"Enemies": 0, "Allies": 1, "Both": 2, "None": 3,
 	})
@@ -2219,18 +2286,24 @@ func (c *luaCompiler) registerGlobals() {
 		}
 		name := arguments[0].text
 		if c.loadedModules[name] {
-			return nil, nil
+			return []luaValue{booleanLuaValue(true)}, nil
 		}
 		chunk := c.moduleChunks[name]
 		if chunk == nil {
+			// The content loader checked the installed resource keys for this
+			// closure. Hand-supplied runtime modules can be intentionally partial.
+			if c.input.IsModuleClosureComplete {
+				return []luaValue{booleanLuaValue(false)}, nil
+			}
 			return nil, fmt.Errorf("moduleMissing: %s", name)
 		}
 		c.loadedModules[name] = true
 		err := c.executeChunk(chunk)
 		if err != nil {
+			delete(c.loadedModules, name)
 			return nil, fmt.Errorf("moduleExecute[%s]: %w", name, err)
 		}
-		return nil, nil
+		return []luaValue{booleanLuaValue(true)}, nil
 	})
 }
 

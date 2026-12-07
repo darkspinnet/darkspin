@@ -52,3 +52,15 @@ func (e *gameplaySessionRegistry) sampleNPCTargetLocked(world *zone.Zone, target
 	}
 	return target, nil
 }
+
+func (e campaignNPCActionRuntime) isNPCTargetIntangibleLocked(member *gameplayPeerSession, target zone.NPCTarget, now time.Time) bool {
+	if target.IsHero {
+		targetMember, targetSessionKey := e.heroTargetSession(member, target)
+		if targetSessionKey == "" {
+			return targetMember != member || member.isHeroIntangible(now)
+		}
+		return targetMember.isHeroIntangible(now)
+	}
+	companion, isFound := member.zone.Companion().Snapshot(target.ObjectID)
+	return !isFound || companion.IsIntangible
+}

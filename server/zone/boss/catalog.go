@@ -357,8 +357,8 @@ func standaloneBossClassProfile(rank uint32) game.CampaignNPCProfile {
 		HitPoint:               1500 + float32(rank-1)*250,
 		PowerPoint:             100,
 		Strength:               10, Dexterity: 10, Mind: 10,
-		DodgeRating: 60, ResistRating: 60, CriticalRating: 45,
-		IsKnown: true,
+		CriticalRating: 5,
+		IsKnown:        true,
 	}
 }
 
@@ -368,6 +368,8 @@ func retainBossClassMetadata(
 	profile.NativeNavigationMode = authored.NativeNavigationMode
 	profile.ActorFootprint = authored.ActorFootprint
 	profile.AIGraph = authored.AIGraph
+	profile.PreAggroIdleState = authored.PreAggroIdleState
+	profile.PassiveIdleEntryState = authored.PassiveIdleEntryState
 	profile.NounType = authored.NounType
 	profile.NPCClassInstanceID = authored.NPCClassInstanceID
 	profile.ClassAttributeBases = authored.ClassAttributeBases
@@ -398,22 +400,22 @@ func exactNamedCaptainProfile(nounName string) (game.CampaignNPCProfile, bool) {
 		return game.CampaignNPCProfile{
 			HitPoint: 80, PowerPoint: 100,
 			Strength: 10, Dexterity: 10, Mind: 10,
-			DodgeRating: 60, ResistRating: 60, CriticalRating: 45,
-			GraphicsScale: 2.7, FootprintRadius: 1.35, IsKnown: true,
+			CriticalRating: 5,
+			GraphicsScale:  2.7, FootprintRadius: 1.35, IsKnown: true,
 		}, true
 	case "citadelspecialthree_captain.noun":
 		return game.CampaignNPCProfile{
 			HitPoint: 120, PowerPoint: 100,
 			Strength: 10, Dexterity: 10, Mind: 10,
-			DodgeRating: 60, ResistRating: 260, CriticalRating: 90,
+			ResistRating: 200, CriticalRating: 5,
 			GraphicsScale: 3.3, FootprintRadius: 1.65, IsKnown: true,
 		}, true
 	case "citadelspecialtwo_captain.noun":
 		return game.CampaignNPCProfile{
 			HitPoint: 80, PowerPoint: 100,
 			Strength: 10, Dexterity: 10, Mind: 10,
-			DodgeRating: 60, ResistRating: 60, CriticalRating: 45,
-			GraphicsScale: 2.1, FootprintRadius: 1.05, IsKnown: true,
+			CriticalRating: 5,
+			GraphicsScale:  2.1, FootprintRadius: 1.05, IsKnown: true,
 		}, true
 	default:
 		return game.CampaignNPCProfile{}, false
@@ -502,7 +504,7 @@ func positionAlignedCaptainProfile(
 		ChallengeValue: game.CampaignFallbackChallenge(director.Level),
 		HitPoint:       100, PowerPoint: 75,
 		Strength: 10, Dexterity: 10, Mind: 10,
-		DodgeRating: 60, ResistRating: 60, CriticalRating: 45,
-		GraphicsScale: 1, FootprintRadius: 0.5, IsKnown: true,
+		CriticalRating: 5,
+		GraphicsScale:  1, FootprintRadius: 0.5, IsKnown: true,
 	}, true
 }

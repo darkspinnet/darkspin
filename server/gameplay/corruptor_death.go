@@ -106,6 +106,14 @@ func (e campaignNPCActionRuntime) startCorruptorDeath(run *corruptorDeathRun, ti
 		retireErr := run.retireLocked()
 		return fmt.Errorf("deathJobAdmission: %w", errors.Join(err, retireErr))
 	}
+	displayPacket, err := setCorruptorDisplay(run.world, run.job.OwnerObjectID, run.job.ObjectID)
+	if err != nil {
+		retireErr := run.retireLocked()
+		return fmt.Errorf("deathJobDisplay: %w", errors.Join(err, retireErr))
+	}
+	if len(displayPacket) != 0 {
+		run.queueLocked([][]byte{displayPacket})
+	}
 	return nil
 }
 
@@ -179,7 +187,11 @@ func (e *corruptorDeathRun) advance() {
 	job, isJobFound := e.world.NPCs().NPC(e.job.ObjectID)
 	if !isJobFound || job.IsDefeated || !job.IsPublished {
 		e.isComplete = true
+		err := e.clearJobDisplayLocked()
 		e.runtime.registry.mutex.Unlock()
+		if err != nil && e.runtime.logger != nil {
+			e.runtime.logger.Printf("Corruptor death job display cleanup object=%d: %v", e.job.ObjectID, err)
+		}
 		return
 	}
 	now := e.runtime.now()

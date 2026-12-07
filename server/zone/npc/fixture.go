@@ -135,6 +135,9 @@ func planMarkers(
 			currentPlan.IsPlacementVisible = currentMarker.IsVisible
 			currentPlan.IsPlacementCollidable = currentMarker.IsCollisionEnabled
 		}
+		if currentMarker.Combatant != nil {
+			currentPlan.DeathEventHash = currentMarker.Combatant.DeathEventHash
+		}
 		if IsGraviticStabilizer(currentPlan) && currentMarker.Scale > 0 {
 			currentPlan.NPCProfile.FootprintRadius *= currentMarker.Scale
 		}

@@ -9,12 +9,17 @@ import (
 )
 
 const (
-	modifierPoolCapacity     = 2048
-	nounModifierGeneration   = uint16(0xfffe)
-	nounAffixGenerationStart = nounModifierGeneration - game.MaxCampaignNPCAffixCount
-	nounSwiftGeneration      = nounAffixGenerationStart - 1
-	nounAuraCount            = 9
-	nounCaptainGeneration    = nounSwiftGeneration - nounAuraCount - 1
+	modifierPoolCapacity      = 2048
+	nounModifierGeneration    = uint16(0xfffe)
+	nounAffixGenerationStart  = nounModifierGeneration - game.MaxCampaignNPCAffixCount
+	nounSwiftGeneration       = nounAffixGenerationStart - 1
+	nounAuraCount             = 9
+	nounCaptainGeneration     = nounSwiftGeneration - nounAuraCount - 1
+	nounPassiveGeneration     = nounCaptainGeneration - 1
+	firstHeroAuraCount        = 3
+	heroAuraCount             = 9
+	blastopodStanceGeneration = nounPassiveGeneration - firstHeroAuraCount - 1
+	heroAuraGenerationFloor   = blastopodStanceGeneration - (heroAuraCount - firstHeroAuraCount)
 )
 
 type modifierSlot struct {
@@ -54,7 +59,7 @@ func (p *ModifierPool) Allocate() (uint32, error) {
 	p.freeSlots = p.freeSlots[:last]
 	p.nextGeneration++
 	for p.nextGeneration == 0 ||
-		(p.nextGeneration >= nounCaptainGeneration && p.nextGeneration <= nounModifierGeneration) {
+		(p.nextGeneration >= heroAuraGenerationFloor && p.nextGeneration <= nounModifierGeneration) {
 		p.nextGeneration++
 	}
 	p.slot[slot] = modifierSlot{
@@ -75,6 +80,15 @@ func NounCaptainModifierInstanceID(objectID uint32) uint32 {
 	return uint32(nounCaptainGeneration)<<16 | uint32(uint16(objectID))
 }
 
+// NounPassiveModifierInstanceID identifies the permanent AI-owned spawn modifier.
+func NounPassiveModifierInstanceID(objectID uint32) uint32 {
+	return uint32(nounPassiveGeneration)<<16 | uint32(uint16(objectID))
+}
+
+func BlastopodStanceInstanceID(objectID uint32) uint32 {
+	return uint32(blastopodStanceGeneration)<<16 | uint32(uint16(objectID))
+}
+
 // NounSwiftModifierInstanceID is separate from permanent class affixes and
 // pooled ability instances, and survives replay of the retained aura state.
 func NounSwiftModifierInstanceID(objectID uint32) uint32 {
@@ -88,6 +102,20 @@ func NounAuraModifierInstanceID(objectID uint32, auraIndex int) (uint32, error) 
 		return 0, errors.New("noun aura index invalid")
 	}
 	generation := nounSwiftGeneration - 1 - uint16(auraIndex)
+	return uint32(generation)<<16 | uint32(uint16(objectID)), nil
+}
+
+// HeroAuraModifierInstanceID gives every observer the same recipient modifier
+// identity without borrowing a pooled handle for an open-ended passive aura.
+func HeroAuraModifierInstanceID(objectID uint32, auraIndex uint8) (uint32, error) {
+	if objectID == 0 || auraIndex >= heroAuraCount {
+		return 0, errors.New("hero aura recipient invalid")
+	}
+	generation := nounPassiveGeneration - 1 - uint16(auraIndex)
+	if auraIndex >= firstHeroAuraCount {
+		// Keep the existing Blastopod and first three aura handles stable.
+		generation--
+	}
 	return uint32(generation)<<16 | uint32(uint16(objectID)), nil
 }
 

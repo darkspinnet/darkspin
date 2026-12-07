@@ -2,9 +2,11 @@ package raknet103
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 )
 
@@ -27,11 +29,82 @@ func (e *ProjectileRun) SteerHomingTarget(now time.Time, target sim.Position) er
 		return nil
 	}
 	e.advanceMotionLocked(now)
+	e.steerHomingLocked(target)
+	return nil
+}
+
+func (e *ProjectileRun) steerHomingLocked(target sim.Position) {
 	delta := sim.Position{X: target.X - e.motionPosition.X, Y: target.Y - e.motionPosition.Y, Z: target.Z - e.motionPosition.Z}
 	length := float32(math.Sqrt(float64(delta.X*delta.X + delta.Y*delta.Y + delta.Z*delta.Z)))
 	if length > 0 {
 		e.direction = sim.Position{X: delta.X / length, Y: delta.Y / length, Z: delta.Z / length}
 	}
 	e.targetPosition = target
-	return nil
+}
+
+// A build-103 homing mover can retain target zero and move ballistically
+// until the validator supplies a live target. Update the native target field
+// only on an identity change, without resetting its travel or mover type.
+func (e *ProjectileRun) SetDeferredHomingTarget(now time.Time, objectID uint32, target sim.Position) ([]byte, error) {
+	if e == nil || e.outbox.deferredHomingObjectID == 0 || now.IsZero() {
+		return nil, errors.New("deferred homing target unavailable")
+	}
+	e.motionMutex.Lock()
+	defer e.motionMutex.Unlock()
+	if !e.isHoming || !e.isCollisionSampled || e.isFinished || e.isGravityDeflected ||
+		now.Before(e.launchAt.Add(e.homingDelay)) || now.Before(e.frozenUntil) {
+		return nil, nil
+	}
+	e.advanceMotionLocked(now)
+	if e.motionRemaining <= 0 {
+		return nil, nil
+	}
+	var packet []byte
+	if e.retargetID != objectID {
+		var err error
+		packet, err = marshalHomingTargetUpdate(e.objectID, objectID, target)
+		if err != nil {
+			return nil, fmt.Errorf("deferredHomingTarget: %w", err)
+		}
+		e.retargetID = objectID
+	}
+	e.targetObjectID = objectID
+	if objectID != 0 {
+		e.steerHomingLocked(target)
+	}
+	return packet, nil
+}
+
+func marshalHomingTargetUpdate(objectID, targetObjectID uint32, target sim.Position) ([]byte, error) {
+	position := raknet.Vector3(target)
+	packet, err := raknet.MarshalApplication(raknet.LocomotionUpdateContractMessage{
+		ObjectID: objectID,
+		Locomotion: raknet.LocomotionReflection{
+			TargetObjectID: &targetObjectID, TargetPosition: &position,
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("homingTargetMarshal: %w", err)
+	}
+	return packet, nil
+}
+
+func marshalDeferredHomingMotion(objectID uint32, intent sim.ProjectileMotionIntent) ([]byte, error) {
+	targetID := uint32(0)
+	direction := raknet.Vector3(intent.Direction)
+	lastUpdate := int32(1000)
+	packet, err := raknet.MarshalApplication(raknet.LocomotionUpdateContractMessage{
+		ObjectID: objectID,
+		Locomotion: raknet.LocomotionReflection{
+			Projectile: &raknet.ProjectileParameter{
+				Speed: intent.Speed, Acceleration: intent.Acceleration, Range: intent.Distance,
+				Direction: direction, Flags: 1, HomingDelay: float32(intent.HomingDelay.Seconds()),
+			},
+			TargetObjectID: &targetID, InitialDirection: &direction, ReflectedLastUpdate: &lastUpdate,
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("deferredHomingMarshal: %w", err)
+	}
+	return packet, nil
 }

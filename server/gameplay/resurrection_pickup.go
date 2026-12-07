@@ -3,7 +3,6 @@ package gameplay
 import (
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
@@ -13,11 +12,6 @@ import (
 	zonecheckpoint "github.com/darkspinnet/darkspin/server/zone/checkpoint"
 	zoneinteract "github.com/darkspinnet/darkspin/server/zone/interact"
 )
-
-// PickUpResurrectOrb commits on the authored pickup frame, then finishes its
-// animation. Keep the capsule noun so the client retains its inspect cursor.
-const resurrectionPickupCommitDelay = 300 * time.Millisecond
-const resurrectionPickupDuration = time.Second
 
 // The caller holds the registry lock; every return releases it.
 func (e campaignInteractionRuntime) beginResurrectionPickupLocked(
@@ -35,8 +29,7 @@ func (e campaignInteractionRuntime) beginResurrectionPickupLocked(
 		e.registry.mutex.Unlock()
 		if admission == zoneinteract.PickupRejectedReserved &&
 			peerSession.campaignScheduleSession().Has(zoneaction.ScheduleEquipment, orb.ObjectID) {
-			acceptPacket, err := actionraknet.Accept(command, "PickUpResurrectOrb",
-				packet.SourceTime, resurrectionPickupCommitDelay, resurrectionPickupDuration)
+			acceptPacket, err := actionraknet.AcceptImmediate(command, "PickUpResurrectOrb", packet.SourceTime)
 			if err != nil {
 				return nil, fmt.Errorf("resurrectionDuplicate: %w", err)
 			}
@@ -63,8 +56,7 @@ func (e campaignInteractionRuntime) scheduleResurrectionPickupLocked(
 	if packet.ScheduleGroupResult == nil && packet.ScheduleGroup == nil {
 		return nil, errors.New("resurrection scheduler unavailable")
 	}
-	acceptPacket, err := actionraknet.Accept(command, "PickUpResurrectOrb",
-		packet.SourceTime, resurrectionPickupCommitDelay, resurrectionPickupDuration)
+	acceptPacket, err := actionraknet.AcceptImmediate(command, "PickUpResurrectOrb", packet.SourceTime)
 	if err != nil {
 		return nil, fmt.Errorf("resurrectionAccept: %w", err)
 	}
@@ -74,16 +66,10 @@ func (e campaignInteractionRuntime) scheduleResurrectionPickupLocked(
 	}
 	releasePacket, err := abilityraknet.ReleaseResponse(
 		command.Common.Unknown[0], util.HashID("PickUpResurrectOrb"), abilityIndex,
-		packet.SourceTime, resurrectionPickupCommitDelay, resurrectionPickupDuration,
+		packet.SourceTime, 0, 0,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("resurrectionRelease: %w", err)
-	}
-	animationPacket, err := abilityraknet.Animation(
-		peerSession.deployedObjectID, "pickup", packet.SourceTime,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("resurrectionAnimation: %w", err)
 	}
 	movementPackets, err := peerSession.stopCampaignPickup(e.now())
 	if err != nil {
@@ -93,9 +79,7 @@ func (e campaignInteractionRuntime) scheduleResurrectionPickupLocked(
 		runtime: e, sessionKey: sessionKey, generation: peerSession.generation,
 		command: command, orb: orb, releasePacket: releasePacket,
 	}
-	producers := []raknet.ScheduledPacketProducer{{
-		Delay: resurrectionPickupCommitDelay, Produce: step.produce,
-	}}
+	producers := []raknet.ScheduledPacketProducer{{Produce: step.produce}}
 	failure := campaignEquipmentPickupFailure{
 		runtime: e, sessionKey: sessionKey, generation: peerSession.generation,
 		objectID: orb.ObjectID,
@@ -121,8 +105,7 @@ func (e campaignInteractionRuntime) scheduleResurrectionPickupLocked(
 		return nil, fmt.Errorf("resurrectionTrack: %w", err)
 	}
 	e.registry.sessions[sessionKey] = peerSession
-	packets := append([][]byte{acceptPacket}, movementPackets...)
-	return append(packets, animationPacket), nil
+	return append([][]byte{acceptPacket}, movementPackets...), nil
 }
 
 type resurrectionPickupStep struct {

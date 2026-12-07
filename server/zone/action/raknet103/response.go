@@ -33,16 +33,25 @@ func Accept(
 		releaseDelay <= 0 || commitDelay > releaseDelay {
 		return nil, errors.New("invalid campaign action acceptance")
 	}
+	return marshalAcceptance(command, abilityName, sourceTime, sourceTime+uint64(releaseDelay/time.Millisecond))
+}
+
+func AcceptImmediate(command raknet.ActionCommandData, abilityName string, sourceTime uint64) ([]byte, error) {
+	if command.Common.ObjectID == 0 || abilityName == "" {
+		return nil, errors.New("invalid immediate action acceptance")
+	}
+	return marshalAcceptance(command, abilityName, sourceTime, sourceTime)
+}
+
+func marshalAcceptance(command raknet.ActionCommandData, abilityName string, sourceTime uint64, releaseTime uint64) ([]byte, error) {
 	packet, err := raknet.MarshalApplication(raknet.ActionCommandResponseMessage{
-		SyncStamp:               command.Common.Unknown[0],
-		ResponseType:            raknet.ActionResponseAccepted,
-		ObjectID:                util.HashID(abilityName),
-		SourceStartMilliseconds: sourceTime,
-		SourceCommitMilliseconds: sourceTime +
-			uint64(releaseDelay/time.Millisecond),
-		SourceEndMilliseconds: sourceTime +
-			uint64(releaseDelay/time.Millisecond),
-		UserData: 0xffffffff,
+		SyncStamp:                command.Common.Unknown[0],
+		ResponseType:             raknet.ActionResponseAccepted,
+		ObjectID:                 util.HashID(abilityName),
+		SourceStartMilliseconds:  sourceTime,
+		SourceCommitMilliseconds: releaseTime,
+		SourceEndMilliseconds:    releaseTime,
+		UserData:                 0xffffffff,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("actionAcceptMarshal: %w", err)

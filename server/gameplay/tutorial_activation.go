@@ -9,7 +9,6 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 	zone "github.com/darkspinnet/darkspin/server/zone"
-	barrierraknet "github.com/darkspinnet/darkspin/server/zone/barrier/raknet103"
 	zoneboss "github.com/darkspinnet/darkspin/server/zone/boss"
 	zonecallback "github.com/darkspinnet/darkspin/server/zone/callback"
 	zonehorde "github.com/darkspinnet/darkspin/server/zone/horde"
@@ -287,6 +286,9 @@ func (e campaignTutorialActivation) mutateParticipant(
 		}
 		return [][]byte{packet}, nil
 	}
+	if abilityCount >= zoneunlock.FullAbilityBoundary {
+		return nil, nil
+	}
 	run, err := unlockraknet.NewSoloSupportRun(e.runtime.program.SoloSupportUnlock,
 		uint8(peerSession.binding.Slot), abilityCount)
 	if err != nil {
@@ -297,11 +299,7 @@ func (e campaignTutorialActivation) mutateParticipant(
 	if err != nil {
 		return nil, fmt.Errorf("supportAdvance: %w", err)
 	}
-	nextAbilityCount := abilityCount + 1
-	if nextAbilityCount > zoneunlock.FullAbilityBoundary {
-		nextAbilityCount = zoneunlock.SupportAbilityBoundary
-	}
-	e.zone.RaiseAbilityCount(zoneResultMember(*peerSession), nextAbilityCount)
+	e.zone.RaiseAbilityCount(zoneResultMember(*peerSession), abilityCount+1)
 	return packets, nil
 }
 
@@ -430,6 +428,10 @@ func (e campaignTutorialActivation) admitLocked() (gameplayPeerSession, string, 
 }
 
 func (e *campaignTutorialActivation) admitHorde() ([][]byte, error) {
+	barrierPackets, err := campaignClosingHordeBarriers(e.zone.HordeBarrierPlans(), e.sourceTime)
+	if err != nil {
+		return nil, fmt.Errorf("barrierMarshal: %w", err)
+	}
 	plans, err := e.zone.AdmitFirstHordePlans(e.plan.Publication, e.activationHeroID, e.plan.Actors)
 	if err != nil {
 		return nil, fmt.Errorf("hordeAdmit: %w", err)
@@ -439,14 +441,7 @@ func (e *campaignTutorialActivation) admitHorde() ([][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("hordeMarshal: %w", err)
 	}
-	barrierPlans := e.zone.HordeBarrierPlans(e.plan.Publication.MarkerSetName)
-	if len(barrierPlans) != 0 {
-		barrierPackets, err := barrierraknet.Create(barrierPlans)
-		if err != nil {
-			return nil, fmt.Errorf("barrierMarshal: %w", err)
-		}
-		packets = append(barrierPackets, packets...)
-	}
+	packets = append(barrierPackets, packets...)
 	statePacket, err := raknet.MarshalApplication(raknet.DirectorStateMessage{
 		IsHordeSpawned: true, IsHordeSpawnedPresent: true,
 	})

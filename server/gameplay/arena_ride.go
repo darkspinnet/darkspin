@@ -136,7 +136,6 @@ func (e *arenaRideRun) arrival() ([][]byte, error) {
 		!result.Damage.IsShieldStarted && !result.Damage.IsTurtleStarted {
 		shock := e.definition
 		shock.StatusKind = sim.AbilityStatusKindStun
-		shock.StatusDuration = rideLightningShockDuration
 		shock.RootModifierID = util.HashID("ShockModifier")
 		plan := zoneability.AreaPlan{SourceObjectID: e.objectID,
 			AbilityID: e.abilityID, Definition: shock}

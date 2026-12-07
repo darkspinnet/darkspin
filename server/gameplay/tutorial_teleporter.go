@@ -75,15 +75,15 @@ func (e *gameplayPeerSession) activateTutorialTeleporter() ([][]byte, error) {
 }
 
 func (e *gameplayPeerSession) observeTutorialTeleporter(
-	previous game.Vec3, current game.Vec3, orientation raknet.Quaternion,
+	previous game.Vec3, current game.Vec3,
 	timestamp uint64, now time.Time,
 ) ([][]byte, bool, error) {
 	packets, err := e.activateTutorialTeleporter()
 	if err != nil {
 		return nil, false, fmt.Errorf("tutorialTeleporterObserve: %w", err)
 	}
-	if !e.isTutorialTeleporterActive || e.isTutorialTeleporterUsed ||
-		!isTutorialTeleporterContact(previous, current, e.deployedCampaignFootprintRadius()) {
+	if e.campaignTunnelTransfer != nil || !e.isTutorialTeleporterActive || e.isTutorialTeleporterUsed ||
+		!isTutorialTeleporterContact(previous, current, e.deployedCampaignActorFootprintRadius()) {
 		return packets, false, nil
 	}
 	isAccepted, err := e.admitTutorialTeleporter()
@@ -93,42 +93,14 @@ func (e *gameplayPeerSession) observeTutorialTeleporter(
 	if !isAccepted {
 		return packets, false, nil
 	}
-	teleportPackets, err := securityraknet.Teleport(securityraknet.TeleportRequest{
-		ObjectID: e.deployedObjectID, Teleport: tutorialBossTeleport,
-		Orientation: orientation, Timestamp: timestamp,
-	})
+	teleportPackets, err := e.beginCampaignPortal(game.CampaignTeleportRoute{
+		MarkerID: tutorialBossTeleporterSourceID,
+		Source:   tutorialBossTeleport.Source, Destination: tutorialBossTeleport.Destination,
+		IsSecurity: true, IsBoss: true,
+	}, timestamp, now)
 	if err != nil {
-		e.tutorialTeleporterModifier.Stop()
-		return nil, false, fmt.Errorf("tutorialTeleporterMarshal: %w", err)
+		return nil, false, fmt.Errorf("tutorialTeleporterStart: %w", err)
 	}
-	destination := raknet.Vector3{
-		X: tutorialBossTeleport.Destination.X,
-		Y: tutorialBossTeleport.Destination.Y,
-		Z: tutorialBossTeleport.Destination.Z,
-	}
-	err = e.teleportPlayer(now, destination)
-	if err != nil {
-		e.tutorialTeleporterModifier.Stop()
-		return nil, false, fmt.Errorf("tutorialTeleporterMove: %w", err)
-	}
-	companionPackets, err := e.teleportOwnedCompanions(
-		game.Vec3(destination),
-		game.Quaternion{
-			X: orientation.X, Y: orientation.Y,
-			Z: orientation.Z, W: orientation.W,
-		},
-	)
-	if err != nil {
-		e.tutorialTeleporterModifier.Stop()
-		return nil, false, fmt.Errorf("tutorialTeleporterCompanion: %w", err)
-	}
-	err = e.syncZoneHeroPose()
-	if err != nil {
-		e.tutorialTeleporterModifier.Stop()
-		return nil, false, fmt.Errorf("tutorialTeleporterPose: %w", err)
-	}
-	e.isTutorialTeleporterUsed = true
-	teleportPackets = append(teleportPackets, companionPackets...)
 	return append(packets, teleportPackets...), true, nil
 }
 

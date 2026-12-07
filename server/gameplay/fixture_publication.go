@@ -201,8 +201,9 @@ func (e *campaignFixturePublication) complete(isHandoff bool) {
 			state.isCursorReady = true
 			steps = append(steps, step)
 		} else if step.run.isActive() && (step.isPermanent || step.remainingTickCount > 1) {
-			step.blast.timestamp += 1000
-			step.deadline += time.Second
+			tickDuration := fixtureBurnTickDuration(step.profile)
+			step.blast.timestamp += uint64(tickDuration / time.Millisecond)
+			step.deadline += tickDuration
 			if !step.isPermanent {
 				step.remainingTickCount--
 			}

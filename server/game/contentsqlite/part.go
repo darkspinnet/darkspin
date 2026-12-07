@@ -15,6 +15,7 @@ type lootRigblockStore interface {
 	LootAffixes(context.Context) ([]contentsqlite.LootAffix, error)
 	LootTuning(context.Context) (contentdata.LootTuning, error)
 	RewardTuning(context.Context) (contentsqlite.RewardTuning, error)
+	DifficultyTuning(context.Context) ([]contentsqlite.DifficultyTuning, error)
 }
 
 func LoadPartCatalog(ctx context.Context, store lootRigblockStore) (*game.PartCatalog, error) {
@@ -69,6 +70,10 @@ func LoadPartCatalog(ctx context.Context, store lootRigblockStore) (*game.PartCa
 	if err != nil {
 		return nil, fmt.Errorf("rewardTuningRead: %w", err)
 	}
+	difficulties, err := store.DifficultyTuning(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("difficultyTuningRead: %w", err)
+	}
 	tuning := &game.PartTuning{
 		BasePoint: contentTuning.BasePoint, ExtraStatBonusFactor: contentTuning.ExtraStatBonusFactor,
 		PointCosts:     contentTuning.PointCosts,
@@ -87,6 +92,7 @@ func LoadPartCatalog(ctx context.Context, store lootRigblockStore) (*game.PartCa
 		RarityLevelMultiplier:  rewardTuning.RarityLevelMultiplier,
 		MinorStageCount:        rewardTuning.Progression.MinorStageCount,
 		SidekickProgressionGap: rewardTuning.Progression.SidekickProgressionGap,
+		SidekickGearScoreBonus: rewardTuning.Progression.SidekickGearScoreBonus,
 		IsSidekickingForced:    rewardTuning.Progression.IsSidekickingForced,
 		HandMinimumLevel:       contentTuning.HandMinimumLevel,
 		FootMinimumLevel:       contentTuning.FootMinimumLevel,
@@ -94,6 +100,11 @@ func LoadPartCatalog(ctx context.Context, store lootRigblockStore) (*game.PartCa
 		UncommonChances:        contentTuning.UncommonChances,
 		RareChances:            contentTuning.RareChances,
 		EpicChances:            contentTuning.EpicChances,
+	}
+	for _, difficulty := range difficulties {
+		tuning.SidekickGearRanges = append(tuning.SidekickGearRanges, game.SidekickGearRange{
+			Minimum: difficulty.MinimumGearScore, Maximum: difficulty.MaximumGearScore,
+		})
 	}
 	tuning.SlotMinimumStages = make(map[string]uint32, len(rewardTuning.SlotWeights))
 	for _, slotWeight := range rewardTuning.SlotWeights {

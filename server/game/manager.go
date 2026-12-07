@@ -139,6 +139,7 @@ type Instance struct {
 	CreatedAt                  time.Time
 	StartedAt                  time.Time
 	players                    map[int64]*sporenet.User
+	partyKeysByPlayerID        map[int64]string
 	bots                       map[uint16]Bot
 	slots                      map[int64]uint16
 	teams                      map[int64]uint16
@@ -160,6 +161,8 @@ type Instance struct {
 	dnaUpdates                 map[int64]PlayerDNAUpdate
 	itemPresentations          map[int64]sporenet.Part
 	campaignDestinations       map[uint32]CampaignDestination
+	kickBallot                 campaignKickBallot
+	kickedMembers              map[int64]struct{}
 }
 
 // PlayerLevelUpdate is a pending live reflection of persisted account progress.
@@ -200,6 +203,10 @@ func (g *Instance) AddPlayer(user *sporenet.User) bool {
 		return false
 	}
 	g.mu.Lock()
+	if _, isKicked := g.kickedMembers[user.Account.ID]; isKicked {
+		g.mu.Unlock()
+		return false
+	}
 	existing, isFound := g.players[user.Account.ID]
 	if isFound && existing == user {
 		g.mu.Unlock()
@@ -260,6 +267,10 @@ func (g *Instance) addPlayerAtSlot(
 		return errors.New("game member invalid")
 	}
 	g.mu.Lock()
+	if _, isKicked := g.kickedMembers[user.Account.ID]; isKicked {
+		g.mu.Unlock()
+		return errors.New("campaign membership ended by vote")
+	}
 	if existingSlot, isFound := g.slots[user.Account.ID]; isFound {
 		if existingSlot != slot {
 			g.mu.Unlock()
@@ -738,8 +749,22 @@ func (g *Instance) playerMaskLocked() uint32 {
 
 func (g *Instance) RemovePlayer(id int64) {
 	g.mu.Lock()
+	user := g.removePlayerLocked(id)
+	g.mu.Unlock()
+	if user != nil {
+		user.ReleaseGame(g.ID)
+	}
+}
+
+func (g *Instance) removePlayerLocked(id int64) *sporenet.User {
 	user := g.players[id]
+	if user != nil && g.kickBallot.targetID != 0 {
+		// A changed human roster invalidates the electorate. Preserve the
+		// dialog deadline so a late unnumbered answer cannot start a new vote.
+		g.kickBallot.targetID = 0
+	}
 	delete(g.players, id)
+	delete(g.partyKeysByPlayerID, id)
 	delete(g.slots, id)
 	delete(g.teams, id)
 	delete(g.readyPlayers, id)
@@ -762,10 +787,7 @@ func (g *Instance) RemovePlayer(id int64) {
 			}
 		}
 	}
-	g.mu.Unlock()
-	if user != nil {
-		user.ReleaseGame(g.ID)
-	}
+	return user
 }
 
 // RequestPlayerLevelUpdate replaces the pending live progression reflection.

@@ -3,10 +3,37 @@ package game
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"strconv"
 
 	"github.com/darkspinnet/darkspin/server/game/appearancefs"
 	"github.com/darkspinnet/darkspin/server/sporenet"
 )
+
+func (e *API) writeCreatureAppearanceReset(ctx context.Context, writer http.ResponseWriter, user *sporenet.User, creatureID string) {
+	id, err := strconv.ParseUint(creatureID, 10, 32)
+	if err != nil || id == 0 || user == nil {
+		writeXML(writer, http.StatusOK, xmlResponse(false))
+		return
+	}
+	for _, creature := range user.View().Creatures {
+		if creature == nil || creature.ID != uint32(id) {
+			continue
+		}
+		presentation, err := e.appearanceCreature(ctx, creature)
+		if err != nil {
+			if e.logger != nil {
+				e.logger.Printf("Creature appearance reset failed id=%d: %v", id, err)
+			}
+			break
+		}
+		writeXML(writer, http.StatusOK, xmlResponse(true,
+			xmlNode("creature", xmlText("version", number(presentation.Version))),
+		))
+		return
+	}
+	writeXML(writer, http.StatusOK, xmlResponse(false))
+}
 
 // Native Arsenal loaders construct image filenames from the advertised
 // revision. Older saves can have a newer stat revision than their saved PNG.

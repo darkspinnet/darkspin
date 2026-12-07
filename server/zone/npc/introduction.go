@@ -77,6 +77,10 @@ func WithBossIntroduction(plan SpawnPlan, profile ActionProfile) ActionProfile {
 	profile.FirstAggroCinematicRadius = intro.FirstAggroCinematicRadius
 	profile.FirstAggroCinematicOffset = intro.FirstAggroCinematicOffset
 	profile.IsFirstAggroDurationKnown = intro.IsFirstAggroDurationKnown
+	if name == "shadowboss" && intro.FirstAggroRevealDelay > 0 {
+		// Chunk 931 sets the rig's pre-aggro idle before the reveal wait.
+		profile.FirstAggroIdleState = plan.NPCProfile.PreAggroIdleState
+	}
 	return profile
 }
 
@@ -87,12 +91,20 @@ func IntroductionProfile(plan SpawnPlan, profile ActionProfile) ActionProfile {
 		return subsequentAggroProfile(plan, profile)
 	}
 	profile = WithBossIntroduction(plan, profile)
+	if plan.IsFirstAlert {
+		profile = firstAlertProfile(plan, profile)
+	}
 	profile = authoredRobotEntrance(plan, profile)
 	profile = authoredFirstAggroReaction(plan, profile)
+	shadowProfile, isShadowEntrance := authoredShadowEntrance(plan, profile)
+	if isShadowEntrance {
+		return shadowProfile
+	}
 	if plan.IsStartupInitialized && plan.IsSecondaryStart &&
 		plan.Introduction != SpawnIntroductionFloorWarp {
 		graph := plan.NPCProfile.AIGraph
-		if graph != nil && strings.EqualFold(graph.PreAggroIdle, "nBehavior_Invisible") &&
+		if graph != nil && isHiddenPreAggroIdle(graph.PreAggroIdle) &&
+			!isHiddenPreAggroIdle(plan.selectedPreAggroIdle()) &&
 			(graph.FirstAggroAbility2 == nil ||
 				strings.EqualFold(*graph.FirstAggroAbility2, "FirstAggro_FaceTarget")) {
 			profile.FirstAggroAnimationName = ""
@@ -114,12 +126,13 @@ func IntroductionProfile(plan SpawnPlan, profile ActionProfile) ActionProfile {
 	}
 	if plan.IsIntroductionHidden {
 		profile = authoredInvisibleEntrance(plan, profile)
-		// Deactivate of nBehavior_Invisible reveals even when an entrance has
-		// no recovered animation timing. Never leave a fallback attacker hidden.
+		// Both invisible and temporary stealthed idle reveal at deactivation.
+		// Allow that transition when the selected branch supplies no animation.
 		profile.IsFirstAggroDurationKnown = true
 		return profile
 	}
-	if plan.Introduction != SpawnIntroductionDormant || plan.OwnerObjectID != 0 || plan.IsBoss {
+	if plan.Introduction != SpawnIntroductionDormant || plan.OwnerObjectID != 0 || plan.IsBoss ||
+		profile.FirstAggroAbilityName == "FirstAggro_Anim" || profile.FirstAggroAbilityName == "FirstAggro_Anim_NonFacing" {
 		return profile
 	}
 	switch profile.FirstAggroAnimationName {

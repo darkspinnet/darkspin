@@ -67,6 +67,7 @@ type Session struct {
 	displayName           string
 	recentRequests        map[requestKey]requestRecord
 	pendingPlaygroupLeave *playgroupDisconnectLeave
+	presenceSubscriptions map[int64]struct{}
 	loginHistoryMutex     sync.Mutex
 	loginHistoryUsers     map[int64]struct{}
 }
@@ -284,8 +285,11 @@ func (s *Session) serve(ctx context.Context) {
 		s.logPlayerDisconnect()
 		s.server.traceConnection(s, "close")
 		_ = s.conn.Close()
-		s.server.removeSession(s.ID)
+		disconnectedUserID := s.server.removeSession(s.ID)
 		s.completeDisconnectedPlaygroupLeave(context.WithoutCancel(ctx))
+		if disconnectedUserID != 0 {
+			s.server.publishPresenceDeparture(disconnectedUserID)
+		}
 	}()
 	err := s.prepareConnection(ctx)
 	if err != nil {
@@ -616,6 +620,10 @@ func (s *Server) traceConnection(session *Session, kind string) {
 func (s *Session) send(frame Frame) error {
 	s.write.Lock()
 	defer s.write.Unlock()
+	presence := summarizePresenceNotification(frame)
+	if !s.canSendPresenceNotification(presence) {
+		return nil
+	}
 	timeout := defaultWriteTimeout
 	if s.server != nil && s.server.writeTimeout > 0 {
 		timeout = s.server.writeTimeout
@@ -624,6 +632,7 @@ func (s *Session) send(frame Frame) error {
 	if err != nil {
 		return fmt.Errorf("sessionWrite: %w", err)
 	}
+	s.recordPresenceNotification(presence)
 	return nil
 }
 
@@ -659,7 +668,9 @@ func (s *Server) addSessionForServe(
 	return true
 }
 
-func (s *Server) removeSession(id uint32) {
+func (s *Server) removeSession(id uint32) int64 {
+	s.registry.presenceMutex.Lock()
+	defer s.registry.presenceMutex.Unlock()
 	s.mu.Lock()
 	session := s.sessions[id]
 	delete(s.sessions, id)
@@ -672,32 +683,12 @@ func (s *Server) removeSession(id uint32) {
 			delete(s.sessionsByUser, session.userID)
 		}
 	}
-	recipients := make([]*Session, 0, len(s.sessions))
-	if disconnectedUserID != 0 && s.listener != nil {
-		for _, recipient := range s.sessions {
-			if recipient.userID == 0 || recipient.userID == disconnectedUserID {
-				continue
-			}
-			recipients = append(recipients, recipient)
-		}
-	}
 	if len(s.sessions) == 0 && s.sessionIdle != nil {
 		close(s.sessionIdle)
 		s.sessionIdle = nil
 	}
 	s.mu.Unlock()
-	for _, recipient := range recipients {
-		err := recipient.Notify(
-			UserSessionComponentID, userSessionUserUpdated,
-			userOfflineNotificationFields(disconnectedUserID),
-		)
-		if err != nil {
-			s.logger.Printf(
-				"Blaze offline presence notification failed user=%d recipient_session=%d: %v",
-				disconnectedUserID, recipient.ID, err,
-			)
-		}
-	}
+	return disconnectedUserID
 }
 
 func (s *Server) sessionsForUser(userID int64) []*Session {
@@ -731,6 +722,8 @@ func (s *Server) bindUserSession(session *Session, userID int64) {
 	if session == nil || userID == 0 {
 		return
 	}
+	s.registry.presenceMutex.Lock()
+	defer s.registry.presenceMutex.Unlock()
 	s.mu.Lock()
 	if s.sessionsByUser == nil {
 		s.sessionsByUser = make(map[int64]map[uint32]*Session)
@@ -756,6 +749,8 @@ func (s *Server) unbindUserSession(session *Session) {
 	if session == nil {
 		return
 	}
+	s.registry.presenceMutex.Lock()
+	defer s.registry.presenceMutex.Unlock()
 	s.mu.Lock()
 	userID := session.userID
 	if userID == 0 {

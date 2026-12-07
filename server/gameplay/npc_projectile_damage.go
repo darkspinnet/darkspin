@@ -38,6 +38,20 @@ func (r campaignNPCActionRuntime) applyEnemyProjectileDamage(
 	if target.IsHero && targetSession == nil {
 		return nil, sporenet.PlayerStatDelta{}, false, nil
 	}
+	if target.IsHero && targetSession.isGhostFormActive() {
+		effectPacket, err := ghostFormPassthroughPacket(target.ObjectID)
+		if err != nil {
+			return nil, sporenet.PlayerStatDelta{}, false, fmt.Errorf("enemyProjectilePassthrough: %w", err)
+		}
+		packets, err := projectileRun.ResolveCollision(context.Background(), deadline,
+			false, false, 0, 0, false, targetPosition, facing)
+		if err != nil {
+			return nil, sporenet.PlayerStatDelta{}, false, fmt.Errorf("enemyProjectilePassthroughResolve: %w", err)
+		}
+		packets, statDelta, err := r.deliverHeroTargetPackets(peerSession, targetSession, targetSessionKey,
+			append(packets, effectPacket), sporenet.PlayerStatDelta{})
+		return packets, statDelta, false, err
+	}
 	defenseReq := enemyDefenseRequest(plan.Profile, result.Damage, false, false)
 	plan.Profile.DamageSource = defenseReq.DamageSource
 	defenseFlags := uint16(0)
@@ -69,7 +83,7 @@ func (r campaignNPCActionRuntime) applyEnemyProjectileDamage(
 		}
 		hitPackets = filterProjectileCombatPackets(hitPackets)
 		packets, statDelta, err := targetSession.applyCampaignDamageHitPackets(
-			hitPackets, plan.SourceObjectID, target.HitPoint, timestamp, r.now(),
+			hitPackets, target.HitPoint, timestamp, r.now(),
 		)
 		if err != nil {
 			return nil, sporenet.PlayerStatDelta{}, false,
@@ -100,7 +114,7 @@ func (r campaignNPCActionRuntime) applyEnemyProjectileDamage(
 		}
 		hitPackets = append(hitPackets, immunePacket)
 		packets, statDelta, immunityErr := targetSession.applyCampaignDamageHitPackets(
-			hitPackets, plan.SourceObjectID, target.HitPoint, timestamp, r.now(),
+			hitPackets, target.HitPoint, timestamp, r.now(),
 		)
 		if immunityErr != nil {
 			return nil, sporenet.PlayerStatDelta{}, false,
@@ -127,6 +141,8 @@ func (r campaignNPCActionRuntime) applyEnemyProjectileDamage(
 	distribution := soulLinkDistribution{activeDamage: result.Damage}
 	shieldPackets := [][]byte(nil)
 	absorbedAmount := float32(0)
+	manaShield := equipmentManaShield{}
+	defer manaShield.rollbackUnaccepted(targetSession, r.logger, target.ObjectID)
 	defenseReq.Damage = result.Damage
 	if target.IsHero {
 		result.Damage = targetSession.applyPassiveDamageReduction(
@@ -168,6 +184,15 @@ func (r campaignNPCActionRuntime) applyEnemyProjectileDamage(
 			return nil, sporenet.PlayerStatDelta{}, false,
 				fmt.Errorf("enemyProjectileShield: %w", shieldErr)
 		}
+		manaShield = targetSession.prepareEquipmentManaShield(shield.Damage, peerSession.zone.NPCRandom())
+		manaPacket, manaErr := manaShield.commit(targetSession)
+		if manaErr != nil {
+			return nil, sporenet.PlayerStatDelta{}, false, fmt.Errorf("enemyProjectileManaShield: %w", manaErr)
+		}
+		shield.Damage, shield.Absorbed = manaShield.damage, shield.Absorbed+manaShield.absorbed
+		if manaPacket != nil {
+			shieldPackets = append(shieldPackets, manaPacket)
+		}
 		result.Damage = shield.Damage
 		absorbedAmount = shield.Absorbed
 		shieldPackets = append(shieldPackets, shield.Packets...)
@@ -190,12 +215,13 @@ func (r campaignNPCActionRuntime) applyEnemyProjectileDamage(
 			}
 			hitPackets = append(shieldPackets, hitPackets...)
 			packets, statDelta, hitErr := targetSession.applyCampaignDamageHitPackets(
-				hitPackets, plan.SourceObjectID, target.HitPoint, timestamp, r.now(),
+				hitPackets, target.HitPoint, timestamp, r.now(),
 			)
 			if hitErr != nil {
 				return nil, sporenet.PlayerStatDelta{}, false,
 					fmt.Errorf("enemyProjectileShieldHit: %w", hitErr)
 			}
+			manaShield.isAccepted = true
 			packets, statDelta, hitErr = r.deliverHeroTargetPackets(
 				peerSession, targetSession, targetSessionKey, packets, statDelta,
 			)
@@ -227,6 +253,7 @@ func (r campaignNPCActionRuntime) applyEnemyProjectileDamage(
 			r.now(),
 		)
 	}
+	manaShield.isAccepted = isApplied
 	if err != nil {
 		return nil, sporenet.PlayerStatDelta{}, false,
 			fmt.Errorf("enemyProjectileCommit: %w", err)
@@ -317,7 +344,7 @@ func (r campaignNPCActionRuntime) applyEnemyProjectileDamage(
 		return hitPackets, sporenet.PlayerStatDelta{}, !damage.IsDefeated, nil
 	}
 	packets, statDelta, err := r.commitHeroTargetDamage(
-		peerSession, targetSession, targetSessionKey, hitPackets, damage, distribution, timestamp,
+		peerSession, targetSession, targetSessionKey, hitPackets, damage, distribution, plan.Profile, result.IsCritical, timestamp,
 	)
 	if err != nil {
 		return nil, sporenet.PlayerStatDelta{}, false,

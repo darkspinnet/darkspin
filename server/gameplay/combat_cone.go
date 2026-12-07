@@ -33,37 +33,20 @@ type campaignConeSchedule struct {
 	twinLaserEndpointID uint32
 	twinLaserSecondID   uint32
 	isCorruptor         bool
+	isMerak             bool
 }
 
-func campaignCryosBossChainTargets(
-	primary zone.NPCTarget, targets []zone.NPCTarget, radius float32,
-	maximumTargetCount uint32,
-) []zone.NPCTarget {
-	selectedTargets := []zone.NPCTarget{primary}
-	selectedObjectIDs := map[uint32]bool{primary.ObjectID: true}
-	for uint32(len(selectedTargets)) < maximumTargetCount {
-		origin := selectedTargets[len(selectedTargets)-1].Position
-		candidateIndex := -1
-		candidateDistance := float32(math.MaxFloat32)
-		for index, target := range targets {
-			if selectedObjectIDs[target.ObjectID] || target.HitPoint <= 0 {
-				continue
-			}
-			distance := target.Position.Sub(origin).Length()
-			if distance > radius+target.ActorFootprintRadius || distance >= candidateDistance {
-				continue
-			}
-			candidateIndex = index
-			candidateDistance = distance
-		}
-		if candidateIndex < 0 {
-			break
-		}
-		candidate := targets[candidateIndex]
-		selectedTargets = append(selectedTargets, candidate)
-		selectedObjectIDs[candidate.ObjectID] = true
+// The cone template applies once, waits an interval, then repeats only
+// while the remaining channel time exceeds another full interval.
+func (e campaignConeSchedule) diseasePulses() []raknet.ScheduledPacketProducer {
+	const interval = 500 * time.Millisecond
+	pulses := make([]raknet.ScheduledPacketProducer, 0, 6)
+	for delay := e.plan.Profile.HitDelay; delay == e.plan.Profile.HitDelay || delay+interval < e.plan.Profile.ReleaseDelay; delay += interval {
+		pulse := e
+		pulse.hitDelay = delay
+		pulses = append(pulses, raknet.ScheduledPacketProducer{Delay: delay, Produce: pulse.hit})
 	}
-	return selectedTargets
+	return pulses
 }
 
 func (e campaignConeSchedule) resume(timestamp uint64) ([][]byte, error) {
@@ -79,7 +62,13 @@ func isCampaignConeTarget(
 	deltaX := target.Position.X - source.X
 	deltaY := target.Position.Y - source.Y
 	distance := float32(math.Hypot(float64(deltaX), float64(deltaY)))
-	if distance <= 0 || distance > radius+target.ActorFootprintRadius {
+	if distance > radius+target.ActorFootprintRadius {
+		return false
+	}
+	if angle >= 360 {
+		return true
+	}
+	if distance <= 0 {
 		return false
 	}
 	facingLength := float32(math.Hypot(float64(facing.X), float64(facing.Y)))
@@ -142,24 +131,36 @@ func campaignConeDamagePercent(
 }
 
 func (e campaignConeSchedule) hit() ([][]byte, error) {
+	if e.plan.Profile.AbilityName == "ChainLightningBolt" {
+		packets, err := e.hitMerakChain()
+		if err != nil {
+			return packets, fmt.Errorf("merakChain: %w", err)
+		}
+		return packets, nil
+	}
 	if e.laserZone != nil {
 		return e.startPersistentLaserZone()
 	}
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
-	isCurrent := isFound && peerSession.isCampaignNPCAttackGenerationActiveAt(
-		e.generation, e.objectID, e.plan.TargetObjectID,
-		e.actionGeneration, e.runtime.now(),
-	)
+	isOrcusGroundSlam := e.plan.Profile.AbilityName == "VerdanthBoss_GroundSlam"
+	isOrcusDisease := e.plan.Profile.AbilityName == "VerdanthBossDiseaseCone"
+	isCurrent := isFound && peerSession.isCampaignNPCSourceGenerationActive(e.generation, e.objectID, e.actionGeneration) &&
+		peerSession.isCampaignNPCActionActiveAt(e.generation, e.objectID, e.runtime.now())
 	if !isCurrent {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
 	source, isSourceFound := peerSession.zone.NPCs().NPC(e.objectID)
+	if isSourceFound && e.plan.Profile.AbilityName == "ZelemBossPush" {
+		peerSession.payPolarisCooldown(e.objectID, e.plan.Profile.AbilityName,
+			e.timestamp+uint64(e.plan.Profile.HitDelay/time.Millisecond), e.plan.Profile.Cooldown)
+		e.runtime.registry.sessions[e.sessionKey] = peerSession
+	}
 	primary, isPrimaryFound := peerSession.campaignNPCTarget(
 		e.generation, e.plan.TargetObjectID,
 	)
-	if !isSourceFound || !isPrimaryFound {
+	if !isSourceFound || !isOrcusGroundSlam && !isOrcusDisease && (!isPrimaryFound || primary.HitPoint <= 0) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -243,17 +244,9 @@ func (e campaignConeSchedule) hit() ([][]byte, error) {
 	}
 	packets := make([][]byte, 0)
 	isLightningBeam := e.plan.Profile.AbilityName == "CryosBasicLightningRanged"
-	isCryosBossChain := e.plan.Profile.AbilityName == "ChainLightningBolt"
 	isMaserBeam := e.plan.Profile.AbilityName == "ScaldronBasicMaser_Shot"
-	isOrcusDisease := e.plan.Profile.AbilityName == "VerdanthBossDiseaseCone"
-	isOrcusGroundSlam := e.plan.Profile.AbilityName == "VerdanthBoss_GroundSlam"
-	if isCryosBossChain {
-		chainPackets, err := npcraknet.CryosBossChainStart(e.plan)
-		if err != nil {
-			e.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("enemyConeCryosChainStart: %w", err)
-		}
-		packets = append(packets, chainPackets...)
+	if isOrcusDisease {
+		facing = source.Facing
 	}
 	if isOrcusGroundSlam {
 		areaPacket, err := npcraknet.PositionedEffect(
@@ -316,12 +309,6 @@ func (e campaignConeSchedule) hit() ([][]byte, error) {
 	timedModifierPlans := make([]zonenpc.AttackPlan, 0)
 	statDelta := sporenet.PlayerStatDelta{}
 	targets := peerSession.zone.LiveNPCTargets()
-	if isCryosBossChain {
-		targets = campaignCryosBossChainTargets(
-			primary, targets, e.plan.Profile.Radius,
-			e.plan.Profile.MaximumTargetCount,
-		)
-	}
 	if e.plan.Profile.MaximumTargetCount > 0 {
 		for index, target := range targets {
 			if target.ObjectID != primary.ObjectID {
@@ -332,13 +319,18 @@ func (e campaignConeSchedule) hit() ([][]byte, error) {
 		}
 	}
 	selectedTargetCount := uint32(0)
+	areaOrigin := source.Plan.Position
+	if isOrcusGroundSlam {
+		// The point-blank template samples its damage origin at cast time.
+		areaOrigin = e.plan.SourcePosition
+	}
 	for _, target := range targets {
 		if e.plan.Profile.MaximumTargetCount > 0 &&
 			selectedTargetCount >= e.plan.Profile.MaximumTargetCount {
 			break
 		}
 		isTargeted := isCampaignConeTarget(
-			source.Plan.Position, facing, target,
+			areaOrigin, facing, target,
 			e.plan.Profile.Radius, e.plan.Profile.Angle,
 		)
 		if (e.plan.Profile.AbilityName == "NomadBioSpecialTwoSwipe" ||
@@ -382,26 +374,12 @@ func (e campaignConeSchedule) hit() ([][]byte, error) {
 				source.Plan.Position, maserEndpoint, target,
 			)
 		}
-		if isCryosBossChain {
-			isTargeted = true
-		}
 		if !isTargeted {
 			continue
 		}
-		if isCryosBossChain {
-			if selectedTargetCount > 0 {
-				chainPlan := e.plan
-				chainPlan.SourceObjectID = targets[selectedTargetCount-1].ObjectID
-				chainPlan.TargetObjectID = target.ObjectID
-				chainPlan.Profile.TrailEffectName =
-					e.plan.Profile.SecondaryTrailEffectName
-				chainPacket, marshalErr := npcraknet.BeamEffect(chainPlan)
-				if marshalErr != nil {
-					e.runtime.registry.mutex.Unlock()
-					return nil, fmt.Errorf("enemyConeCryosChain: %w", marshalErr)
-				}
-				packets = append(packets, chainPacket)
-			}
+		// Build-103 Twin Laser checks Incorporeal before damage or impact effects.
+		if isTwinLaser && e.runtime.isGhostFormTarget(&peerSession, target) {
+			continue
 		}
 		if isOrcusDisease {
 			selectedTargetCount++
@@ -423,9 +401,6 @@ func (e campaignConeSchedule) hit() ([][]byte, error) {
 			source.Plan.Position, target.Position, e.plan.Profile.Radius,
 			e.plan.Profile.MinimumDamagePercent,
 		)
-		if isCryosBossChain {
-			damagePercent = float32(math.Pow(0.7, float64(selectedTargetCount-1)))
-		}
 		plan.Profile.MinimumDamage *= damagePercent
 		plan.Profile.MaximumDamage *= damagePercent
 		if plan.Profile.ImpactEffectName != "" {
@@ -459,11 +434,11 @@ func (e campaignConeSchedule) hit() ([][]byte, error) {
 		}
 		packets = append(packets, hitPackets...)
 		statDelta.PVEDamageTaken += targetStatDelta.PVEDamageTaken
-		if isApplied && (isCryosBossChain || plan.Profile.ModifierName != "" &&
-			plan.Profile.ModifierDuration > 0 && plan.Profile.MovementSpeedBuff < 0) {
+		if isApplied && plan.Profile.ModifierName != "" &&
+			plan.Profile.ModifierDuration > 0 && plan.Profile.MovementSpeedBuff < 0 {
 			timedModifierPlans = append(timedModifierPlans, plan)
 		}
-		if isApplied && plan.Profile.ModifierName == "Poison" &&
+		if isApplied && (plan.Profile.ModifierName == "Poison" || plan.Profile.ModifierName == "PoisonNovaModifier") &&
 			plan.Profile.ModifierChance > 0 {
 			liveTarget, isLiveTargetFound := peerSession.campaignNPCTarget(
 				e.generation, target.ObjectID,
@@ -498,9 +473,10 @@ func (e campaignConeSchedule) hit() ([][]byte, error) {
 		return nil, fmt.Errorf("enemyConeStats: %w", err)
 	}
 	for _, plan := range poisonPlans {
+		hitDelay := max(e.hitDelay, e.plan.Profile.HitDelay)
 		modifierPackets, modifierErr := e.runtime.applyCampaignNPCPoison(
 			e.packet, e.sessionKey, e.generation, plan,
-			e.timestamp+uint64(e.plan.Profile.HitDelay/time.Millisecond),
+			e.timestamp+uint64(hitDelay/time.Millisecond),
 		)
 		if modifierErr != nil {
 			return nil, fmt.Errorf("enemyConePoison: %w", modifierErr)
@@ -516,16 +492,6 @@ func (e campaignConeSchedule) hit() ([][]byte, error) {
 			return nil, fmt.Errorf("enemyConeModifier: %w", modifierErr)
 		}
 		packets = append(packets, modifierPackets...)
-	}
-	if isCryosBossChain {
-		cleanupDelay := e.plan.Profile.ReleaseDelay - e.plan.Profile.HitDelay
-		if cleanupDelay <= 0 {
-			return nil, errors.New("enemy cone Cryos chain cleanup delay invalid")
-		}
-		err := scheduleNPCProducer(e.runtime.registry, e.packet, cleanupDelay, e.releaseCryosBossChain)
-		if err != nil {
-			return nil, fmt.Errorf("enemyConeCryosChainCleanupSchedule: %w", err)
-		}
 	}
 	return packets, nil
 }
@@ -578,6 +544,15 @@ func (e campaignConeSchedule) releaseCryosBossChain() ([][]byte, error) {
 
 func (e campaignConeSchedule) next() ([][]byte, error) {
 	timestamp := e.timestamp + uint64(e.nextDelay/time.Millisecond)
+	if e.laserZone != nil {
+		e.runtime.registry.mutex.RLock()
+		member, isFound := e.runtime.registry.sessions[e.sessionKey]
+		isCurrent := isFound && member.isCampaignNPCSourceGenerationActive(e.generation, e.objectID, e.actionGeneration)
+		e.runtime.registry.mutex.RUnlock()
+		if !isCurrent {
+			return nil, nil
+		}
+	}
 	if e.runtime.finishScenarioNPCManualAction(e.sessionKey, e.generation,
 		e.objectID, e.actionGeneration) {
 		return nil, nil
@@ -613,7 +588,6 @@ func (e campaignConeSchedule) next() ([][]byte, error) {
 	if e.plan.Profile.AbilityName == "ZelemBossPush" {
 		return e.runtime.producePolarisPhaseTransition(
 			e.packet, e.sessionKey, e.generation, e.objectID, e.actionGeneration, timestamp,
-			polarisNextMarkSeeker,
 		)
 	}
 	if e.plan.Profile.AbilityName == "NomadBioSpecialTwoSwipe" {
@@ -630,6 +604,13 @@ func (e campaignConeSchedule) next() ([][]byte, error) {
 func (r campaignNPCActionRuntime) produceEnemyCone(
 	packet raknet.Packet, sessionKey string, generation uint64,
 	objectID uint32, timestamp uint64,
+) ([][]byte, error) {
+	return r.produceEnemyConeAttack(packet, sessionKey, generation, objectID, timestamp, 0)
+}
+
+func (r campaignNPCActionRuntime) produceEnemyConeAttack(
+	packet raknet.Packet, sessionKey string, generation uint64,
+	objectID uint32, timestamp uint64, polarisTargetID uint32,
 ) ([][]byte, error) {
 	launchPackets, isLaunchHandled, launchErr := r.produceArcturusLaunch(packet, sessionKey, generation, objectID, timestamp)
 	if launchErr != nil {
@@ -693,6 +674,18 @@ func (r campaignNPCActionRuntime) produceEnemyCone(
 		return nil, nil
 	}
 	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(objectID)
+	if isEnemyFound && isMerakPrioritySource(enemy) {
+		r.registry.mutex.RUnlock()
+		packets, merakErr := r.produceMerakPriority(packet, sessionKey, generation, enemy, timestamp)
+		if merakErr != nil {
+			r.releaseActionGeneration(sessionKey, generation, objectID, enemy.ActionGeneration)
+			return nil, fmt.Errorf("enemyConeMerak: %w", merakErr)
+		}
+		return packets, nil
+	}
+	if isEnemyFound && polarisTargetID != 0 {
+		enemy.TargetObjectID = polarisTargetID
+	}
 	target, isTargetFound := peerSession.campaignNPCTarget(generation, enemy.TargetObjectID)
 	if isTargetFound {
 		// Commands retain their start pose until the next owner update. Cone
@@ -707,16 +700,43 @@ func (r campaignNPCActionRuntime) produceEnemyCone(
 	profile, isProfileFound := campaignNPCActionProfile(
 		enemy.Plan, target.Position, target.ActorFootprintRadius,
 	)
+	if profile.AbilityName == "SawBladeShot" && r.now().Before(enemy.ArcturusSawReadyAt) {
+		profile, isProfileFound = zonenpc.ActionProfileForPlan(enemy.Plan)
+	}
+	if profile.AbilityName == "NomadBioSpecialTwoJumpAttack" && r.now().Before(enemy.NomadLeapReadyAt) {
+		profile, isProfileFound = zonenpc.ActionProfileForPlan(enemy.Plan)
+	}
 	nextDelay := profile.Cooldown
 	if profile.AbilityName == "ZelemBossPush" {
 		nextDelay = max(profile.HitDelay, profile.ReleaseDelay)
+	}
+	if profile.AbilityName == "StagnantNova" {
+		nextDelay = max(nextDelay, profile.ReleaseDelay)
+	}
+	laserHold := time.Duration(0)
+	if profile.AbilityName == "CitadelSpecialThree_LaserZone" && isEnemyFound && isTargetFound &&
+		target.Position.Sub(enemy.Plan.Position).Length() > campaignLaserHoldRange {
+		laserHold = r.registry.laserHoldUntilLocked(peerSession, objectID).Sub(r.now())
 	}
 	r.registry.mutex.RUnlock()
 	if !isEnemyFound || !isTargetFound || !isProfileFound {
 		r.releaseAction(sessionKey, generation, objectID)
 		return nil, nil
 	}
+	if profile.AbilityName == "ZelemBossPush" && polarisTargetID == 0 {
+		return r.producePolarisPhaseTransition(packet, sessionKey, generation, objectID, enemy.ActionGeneration, timestamp)
+	}
 	resume.actionGeneration = enemy.ActionGeneration
+	if laserHold > 0 {
+		delay := min(laserHold, 300*time.Millisecond)
+		resume.timestamp += uint64(delay / time.Millisecond)
+		err := scheduleNPCProducer(r.registry, packet, delay, resume.retryLaserGambit)
+		if err != nil {
+			r.releaseActionGeneration(sessionKey, generation, objectID, enemy.ActionGeneration)
+			return nil, fmt.Errorf("laserHoldSchedule: %w", err)
+		}
+		return nil, nil
+	}
 	_, resume.isCorruptor = zonenpc.ScaldronBossMeleeProfile(
 		enemy.Plan.NounName, profile,
 	)
@@ -813,8 +833,8 @@ func (r campaignNPCActionRuntime) produceEnemyCone(
 		if marshalErr != nil {
 			return nil, fmt.Errorf("enemyConePursuitMarshal: %w", marshalErr)
 		}
-		scheduleErr := r.pursuit.schedule(
-			packet, sessionKey, generation, objectID, timestamp,
+		scheduleErr := r.pursuit.scheduleTarget(
+			packet, sessionKey, generation, objectID, polarisTargetID, timestamp,
 			action.TargetPosition, action.Profile, resume.resume,
 		)
 		if scheduleErr != nil {
@@ -822,9 +842,17 @@ func (r campaignNPCActionRuntime) produceEnemyCone(
 		}
 		return packets, nil
 	}
-	startPackets, err := r.startNPCAttack(sessionKey, generation, plan, timestamp)
+	var startPackets [][]byte
+	if isLaserZone {
+		startPackets, err = r.startLaserWindup(sessionKey, generation, plan)
+	} else {
+		startPackets, err = r.startNPCAttack(sessionKey, generation, plan, timestamp)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("enemyConeStart: %w", err)
+	}
+	if isLaserZone && len(startPackets) == 0 {
+		return nil, nil
 	}
 	resume.plan = plan
 	resume.nextDelay = nextDelay
@@ -837,43 +865,47 @@ func (r campaignNPCActionRuntime) produceEnemyCone(
 		resume.twinLaserSecondID = endpointObjectID + 1
 	}
 	if isLaserZone {
-		// Each cast adds one persistent forty-metre zone, not one beam per hero.
-		direction := target.Position.Sub(enemy.Plan.Position)
-		if direction.Length() <= 0 {
-			return nil, nil
-		}
-		resume.laserEndpoints = []game.Vec3{enemy.Plan.Position.Add(direction.Scale(40 / direction.Length()))}
-		firstObjectID, reserveErr := peerSession.zone.ReserveObjectIDs(2)
-		if reserveErr != nil {
-			return nil, fmt.Errorf("laserMarkers: %w", reserveErr)
-		}
-		resume.laserZone = &campaignLaserZone{objectIDs: []uint32{firstObjectID, firstObjectID + 1}}
+		resume.laserZone = &campaignLaserZone{}
 	}
 	producers := []raknet.ScheduledPacketProducer{
 		{Delay: profile.HitDelay, Produce: resume.hit},
 		{Delay: nextDelay, Produce: resume.next},
 	}
+	if profile.AbilityName == "VerdanthBossDiseaseCone" {
+		producers = append(resume.diseasePulses(), producers[1])
+	}
 	if profile.AbilityName == "TwinLaser" {
 		producers = producers[:0]
-		channelDuration := time.Duration(
-			float64(plan.TargetPosition.Sub(plan.SourcePosition).Length())*
-				0.1*float64(time.Second),
-		) + 500*time.Millisecond
-		channelTickCount := uint32(math.Ceil(
-			float64(channelDuration) / float64(profile.TickDuration),
-		))
-		channelTickCount = max(channelTickCount, 1)
-		for tickIndex := uint32(0); tickIndex < channelTickCount; tickIndex++ {
-			delay := profile.HitDelay + time.Duration(tickIndex)*profile.TickDuration
-			pulse := resume
-			pulse.hitDelay = delay
-			producers = append(producers, raknet.ScheduledPacketProducer{
-				Delay: delay, Produce: pulse.hit,
-			})
+		_, sweepDuration := resume.twinLaserSweep()
+		holdDuration := time.Duration(
+			float64(plan.TargetPosition.Sub(plan.SourcePosition).Length()) *
+				0.1 * float64(time.Second),
+		)
+		channelDuration := holdDuration + sweepDuration
+		phaseDurations := []time.Duration{channelDuration}
+		if resume.isCorruptor && holdDuration > 0 {
+			// The Corruptor starts a fresh damage timer for the inward sweep.
+			phaseDurations = []time.Duration{holdDuration, sweepDuration}
+		}
+		phaseStart := profile.HitDelay
+		for _, phaseDuration := range phaseDurations {
+			phaseEnd := phaseStart + phaseDuration
+			for delay := phaseStart; delay < phaseEnd; delay += profile.TickDuration {
+				pulse := resume
+				pulse.hitDelay = delay
+				producers = append(producers, raknet.ScheduledPacketProducer{
+					Delay: delay, Produce: pulse.hit,
+				})
+			}
+			phaseStart = phaseEnd
 		}
 		finishDelay := profile.HitDelay + channelDuration
+		if resume.isCorruptor {
+			nextDelay = finishDelay + 900*time.Millisecond
+			resume.nextDelay = nextDelay
+		}
 		endAnimation := resume
-		endAnimation.hitDelay = finishDelay - 500*time.Millisecond
+		endAnimation.hitDelay = finishDelay - sweepDuration
 		producers = append(producers, raknet.ScheduledPacketProducer{
 			Delay: endAnimation.hitDelay, Produce: endAnimation.endTwinLaserAnimation,
 		})
@@ -900,6 +932,9 @@ func (r campaignNPCActionRuntime) produceEnemyCone(
 		err = errors.New("nil cancellation")
 	}
 	if err != nil {
+		if isLaserZone {
+			r.releaseActionGeneration(sessionKey, generation, objectID, enemy.ActionGeneration)
+		}
 		return nil, fmt.Errorf("enemyConeSchedule: %w", err)
 	}
 	return startPackets, nil

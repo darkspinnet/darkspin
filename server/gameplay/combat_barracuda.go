@@ -60,6 +60,26 @@ type campaignZelemBlinkSchedule struct {
 	plan       zonenpc.AttackPlan
 }
 
+type campaignBarracudaShotCooldown struct {
+	schedule campaignNPCProjectileSchedule
+}
+
+func (e campaignBarracudaShotCooldown) pay() ([][]byte, error) {
+	schedule := e.schedule
+	runtime := schedule.runtime
+	runtime.registry.mutex.RLock()
+	defer runtime.registry.mutex.RUnlock()
+	member, isFound := runtime.registry.sessions[schedule.sessionKey]
+	now := runtime.now()
+	if !isFound ||
+		!member.isCampaignNPCSourceGenerationActive(schedule.generation, schedule.sourceObjectID, schedule.plan.ActionGeneration) ||
+		!member.isCampaignNPCActionActiveAt(schedule.generation, schedule.sourceObjectID, now) {
+		return nil, nil
+	}
+	member.zone.NPCs().PayBarracudaCooldown(schedule.plan, now)
+	return nil, nil
+}
+
 func (e campaignZelemBlinkSchedule) resume(
 	timestamp uint64,
 ) ([][]byte, error) {
@@ -72,24 +92,43 @@ func (e campaignZelemBlinkSchedule) resume(
 	return packets, nil
 }
 
-func (e campaignZelemBlinkSchedule) shot() ([][]byte, error) {
+func (e campaignZelemBlinkSchedule) isCurrent() bool {
 	e.runtime.registry.mutex.RLock()
+	defer e.runtime.registry.mutex.RUnlock()
 	current, isFound := e.runtime.registry.sessions[e.sessionKey]
-	isCurrent := isFound && current.isCampaignNPCSourceGenerationActive(
+	return isFound && current.isCampaignNPCSourceGenerationActive(
 		e.generation, e.objectID, e.plan.ActionGeneration,
 	)
-	e.runtime.registry.mutex.RUnlock()
-	if !isCurrent {
+}
+
+func (e campaignZelemBlinkSchedule) retry() ([][]byte, error) {
+	if !e.isCurrent() {
 		return nil, nil
 	}
-	timestamp := e.timestamp + uint64(e.plan.Profile.HitDelay/time.Millisecond)
-	packets, err := e.runtime.produceZelemShot(
-		e.packet, e.sessionKey, e.generation, e.objectID, timestamp,
-	)
+	packets, err := e.resume(e.timestamp)
 	if err != nil {
-		return e.fail("barracudaShot", err)
+		return e.fail("barracudaRetry", err)
 	}
 	return packets, nil
+}
+
+func (e campaignZelemBlinkSchedule) wait(delay time.Duration) ([][]byte, error) {
+	e.timestamp += uint64(delay / time.Millisecond)
+	cancel, err := scheduleNPCProducers(e.runtime.registry, e.packet, []raknet.ScheduledPacketProducer{{
+		Delay: delay, Produce: e.retry,
+	}})
+	if err != nil {
+		return e.fail("barracudaWait", err)
+	}
+	if cancel == nil {
+		return e.fail("barracudaWaitCancel", errors.New("gambit wait cancellation unavailable"))
+	}
+	return nil, nil
+}
+
+func (e campaignZelemBlinkSchedule) afterHit() ([][]byte, error) {
+	e.timestamp += uint64(e.plan.Profile.HitDelay / time.Millisecond)
+	return e.retry()
 }
 
 func (e campaignZelemBlinkSchedule) fail(step string, err error) ([][]byte, error) {
@@ -110,8 +149,9 @@ func (e campaignZelemBlinkSchedule) hit() ([][]byte, error) {
 	}
 	if !current.isCampaignNPCActionActiveAt(e.generation, e.objectID, e.runtime.now()) {
 		e.runtime.registry.mutex.Unlock()
-		return e.shot()
+		return e.afterHit()
 	}
+	current.zone.NPCs().PayBarracudaCooldown(e.plan, e.runtime.now())
 	var err error
 	current, err = e.runtime.pursuit.advanceTargetPoseLocked(current, e.plan.TargetObjectID)
 	if err != nil {
@@ -133,7 +173,7 @@ func (e campaignZelemBlinkSchedule) hit() ([][]byte, error) {
 	)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
-		return e.shot()
+		return e.afterHit()
 	}
 	destination, isDestinationFound, err := zonenavigation.RandomTargetTeleportDestination(
 		current.zone.Navigation(), current.zone.NPCRandom(), currentNPC.Plan.Position,
@@ -151,14 +191,17 @@ func (e campaignZelemBlinkSchedule) hit() ([][]byte, error) {
 	}
 	if !isDestinationFound {
 		e.runtime.registry.mutex.Unlock()
-		e.runtime.logger.Printf("RakNet Barracuda blink skipped source=%d target=%d reason=no reachable landing; resuming ranged attack", e.objectID, target.ObjectID)
-		return e.shot()
+		e.runtime.logger.Printf("RakNet Barracuda blink skipped source=%d target=%d reason=no reachable landing", e.objectID, target.ObjectID)
+		return e.afterHit()
 	}
 	err = current.zone.NPCs().SetPosition(e.objectID, destination)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return e.fail("barracudaPosition", err)
 	}
+	current.zone.NPCs().ResetBarracudaShotCooldown(e.plan)
+	shotProfile := zonenpc.ApplyAffixTiming(zonenpc.ZelemRangedShotProfile(), currentNPC.Plan)
+	shotProfile.AnimationName = "zlm_minn_sp_1_attack1"
 	e.runtime.registry.sessions[e.sessionKey] = current
 	e.runtime.registry.mutex.Unlock()
 	e.runtime.logger.Printf("RakNet Barracuda blink completed source=%d target=%d destination=%.3f,%.3f,%.3f; resuming ranged attack", e.objectID, target.ObjectID, destination.X, destination.Y, destination.Z)
@@ -167,9 +210,11 @@ func (e campaignZelemBlinkSchedule) hit() ([][]byte, error) {
 	if err != nil {
 		return e.fail("barracudaTeleport", err)
 	}
-	shotPackets, err := e.shot()
+	shotPackets, err := e.runtime.produceZelemShotWithProfile(
+		e.packet, e.sessionKey, e.generation, e.objectID, timestamp, shotProfile,
+	)
 	if err != nil {
-		return nil, fmt.Errorf("enemyZelemShot: %w", err)
+		return e.fail("enemyZelemShot", err)
 	}
 	return append(packets, shotPackets...), nil
 }
@@ -192,27 +237,47 @@ func (e campaignNPCActionRuntime) produceZelemBlink(
 	if isDeferred {
 		return nil, nil
 	}
-	e.registry.mutex.RLock()
+	e.registry.mutex.Lock()
 	peerSession, isFound := e.registry.sessions[sessionKey]
 	isCurrent := isFound &&
 		peerSession.isCampaignNPCSourceActive(generation, objectID)
 	if !isCurrent {
-		e.registry.mutex.RUnlock()
+		e.registry.mutex.Unlock()
 		return nil, nil
 	}
 	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(objectID)
-	target, isTargetFound := peerSession.campaignNPCTarget(
-		generation, enemy.TargetObjectID,
-	)
-	e.registry.mutex.RUnlock()
-	if !isEnemyFound || enemy.IsDefeated || !isTargetFound {
+	if !isEnemyFound || enemy.IsDefeated {
+		e.registry.mutex.Unlock()
 		e.releaseAction(sessionKey, generation, objectID)
 		return nil, nil
 	}
-	plan, err := planCampaignNPCZelemBlink(
+	peerSession, err = e.pursuit.advanceTargetPoseLocked(peerSession, enemy.TargetObjectID)
+	if err != nil {
+		e.registry.mutex.Unlock()
+		e.releaseActionGeneration(sessionKey, generation, objectID, enemy.ActionGeneration)
+		return nil, fmt.Errorf("barracudaTargetPose: %w", err)
+	}
+	e.registry.sessions[sessionKey] = peerSession
+	target, isTargetFound := peerSession.campaignNPCTarget(
+		generation, enemy.TargetObjectID,
+	)
+	e.registry.mutex.Unlock()
+	if !isTargetFound {
+		e.releaseAction(sessionKey, generation, objectID)
+		return nil, nil
+	}
+	resume.plan.ActionGeneration = enemy.ActionGeneration
+	now := e.now()
+	shotProfile := zonenpc.ApplyAffixTiming(zonenpc.ZelemRangedShotProfile(), enemy.Plan)
+	_, shotPlanErr := zonenpc.PlanAttackWithProfile(
+		enemy, target.ObjectID, target.Position, shotProfile, target.ActorFootprintRadius,
+	)
+	isShotReady := !now.Before(enemy.BarracudaShotReadyAt)
+	blinkPlan, blinkErr := planCampaignNPCZelemBlink(
 		enemy, target.ObjectID, target.Position, target.FootprintRadius,
 	)
-	if err != nil {
+	isBlinkUsable := blinkErr == nil && !now.Before(enemy.BarracudaBlinkReadyAt)
+	if isShotReady && (shotPlanErr == nil || !isBlinkUsable) {
 		packets, shotErr := e.produceZelemShot(
 			packet, sessionKey, generation, objectID, timestamp,
 		)
@@ -222,18 +287,28 @@ func (e campaignNPCActionRuntime) produceZelemBlink(
 		}
 		return packets, nil
 	}
-	startPackets, err := e.startNPCAttack(sessionKey, generation, plan, timestamp)
+	if !isBlinkUsable {
+		readyAt := enemy.BarracudaShotReadyAt
+		if blinkErr == nil && enemy.BarracudaBlinkReadyAt.Before(readyAt) {
+			readyAt = enemy.BarracudaBlinkReadyAt
+		}
+		return resume.wait(readyAt.Sub(now))
+	}
+	startPackets, err := e.startNPCAttack(sessionKey, generation, blinkPlan, timestamp)
 	if err != nil {
-		e.releaseActionGeneration(sessionKey, generation, objectID, plan.ActionGeneration)
+		e.releaseActionGeneration(sessionKey, generation, objectID, blinkPlan.ActionGeneration)
 		return nil, fmt.Errorf("enemyZelemBlinkStart: %w", err)
+	}
+	if len(startPackets) == 0 {
+		return nil, nil
 	}
 	schedule := campaignZelemBlinkSchedule{
 		runtime: e, packet: packet, sessionKey: sessionKey,
 		generation: generation, objectID: objectID, timestamp: timestamp,
-		plan: plan,
+		plan: blinkPlan,
 	}
 	hitProducer := raknet.ScheduledPacketProducer{
-		Delay: plan.Profile.HitDelay, Produce: schedule.hit,
+		Delay: blinkPlan.Profile.HitDelay, Produce: schedule.hit,
 	}
 	// The hit hands ownership to the ranged attack chain. A second timer here
 	// races that chain and can replace every shot with another blink.

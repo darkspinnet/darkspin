@@ -3,11 +3,9 @@ package raknet103
 import (
 	"errors"
 	"fmt"
-	"math"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
-	"github.com/darkspinnet/darkspin/server/util"
 )
 
 type EventRequest struct {
@@ -27,46 +25,6 @@ type PositionedRequest struct {
 	AssetID  uint32
 	Position game.Vec3
 	Facing   game.Vec3
-}
-
-type CombatTextRequest struct {
-	ObjectID     uint32
-	Position     game.Vec3
-	Amount       float32
-	IsEnemyStyle bool
-	IsCritical   bool
-}
-
-func CombatText(req CombatTextRequest) ([]byte, error) {
-	if req.ObjectID == 0 || req.Amount <= 0 ||
-		math.IsNaN(float64(req.Amount)) || math.IsInf(float64(req.Amount), 0) {
-		return nil, errors.New("combat text invalid")
-	}
-	assetName := "combattext_damage.ServerEventDef"
-	if req.IsEnemyStyle {
-		assetName = "combattext_enemy_damage.ServerEventDef"
-	}
-	if req.IsCritical {
-		assetName = "combattext_damage_critical.ServerEventDef"
-		if req.IsEnemyStyle {
-			assetName = "combattext_enemy_damage_critical.ServerEventDef"
-		}
-	}
-	textAmount := uint32(req.Amount)
-	if textAmount == 0 {
-		textAmount = 1
-	}
-	packet, err := raknet.MarshalApplication(raknet.ServerEventMessage{
-		Asset: util.HashID(assetName), ObjectID: req.ObjectID,
-		Position: raknet.Vector3{
-			X: req.Position.X, Y: req.Position.Y, Z: req.Position.Z,
-		},
-		TextValue: textAmount,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("combatTextMarshal: %w", err)
-	}
-	return packet, nil
 }
 
 func ChainHit(req ChainHitRequest) ([][]byte, error) {

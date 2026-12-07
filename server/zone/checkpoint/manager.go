@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"sync"
 	"time"
 
@@ -574,9 +575,14 @@ func (e *Manager) save(
 	defer e.storeMu.Unlock()
 	e.mu.Lock()
 	_, isDiscarded := e.discardedZones[snapshot.ZoneID]
+	var pruneErr error
+	snapshot, pruneErr = checkpointWithoutMembers(snapshot, e.declinedMembers[snapshot.ZoneID])
 	snapshot = checkpointWithoutEquipment(snapshot, e.forfeitedEquipments[snapshot.ZoneID])
 	e.mu.Unlock()
-	if isDiscarded {
+	if pruneErr != nil {
+		return false, fmt.Errorf("saveMembers: %w", pruneErr)
+	}
+	if isDiscarded || len(snapshot.Members) == 0 {
 		return false, nil
 	}
 	err := e.store.Save(ctx, snapshot)
@@ -627,6 +633,7 @@ func (e *Manager) delete(ctx context.Context, zoneID uint64) error {
 }
 
 func cloneSnapshot(snapshot Snapshot) Snapshot {
+	snapshot.MissionDNAAwards = maps.Clone(snapshot.MissionDNAAwards)
 	snapshot.Members = append([]Member(nil), snapshot.Members...)
 	snapshot.Heroes = append([]Hero(nil), snapshot.Heroes...)
 	snapshot.Squads = append([]Squad(nil), snapshot.Squads...)
@@ -744,6 +751,9 @@ func checkpointWithoutMembers(
 		}
 	}
 	snapshot.ExperienceAwards = experienceAwards
+	for userID := range removedMembers {
+		delete(snapshot.MissionDNAAwards, userID)
+	}
 	for runtimeIndex, runtime := range snapshot.ObjectiveRuntimes {
 		objectiveID := runtime.ObjectiveID
 		for slot := range removedSlots {

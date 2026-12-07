@@ -54,6 +54,22 @@ func afflictionBoltLaunchAim(position raknet.Vector3, footprint float32, orienta
 	return raknet.Vector3(game.Vec3(position).Add(game.Vec3(facing).Scale(distance))), nil
 }
 
+func afflictionBoltLaunchPose(center game.Vec3, footprint float32, facing raknet.Vector3,
+	orientation raknet.Quaternion, offset game.Vec3,
+) (*sim.ProjectileLaunchPose, error) {
+	if offset == (game.Vec3{}) {
+		return nil, nil
+	}
+	rotatedOffset, err := geometryraknet.RotateVector(orientation, offset)
+	if err != nil {
+		return nil, fmt.Errorf("afflictionRotateOffset: %w", err)
+	}
+	// The shared projectile template chooses its heading before applying the
+	// rotated muzzle offset and retains that heading for flight.
+	origin := center.Add(game.Vec3(facing).Scale(footprint)).Add(rotatedOffset)
+	return &sim.ProjectileLaunchPose{Position: sim.Position(origin), Direction: sim.Position(facing)}, nil
+}
+
 type heroAfflictionBoltContact struct {
 	targetID   uint32
 	instanceID uint32

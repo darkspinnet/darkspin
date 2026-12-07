@@ -10,6 +10,31 @@ type DeathPresentation struct {
 	PresentationDuration time.Duration
 }
 
+type DeathAbility struct {
+	AnimationName string
+	DeleteDelay   time.Duration
+}
+
+// DeathAbilityForPlan projects reviewed build-103 abilities derived from
+// template_ability_death that explicitly set a zero-duration fade.
+func DeathAbilityForPlan(plan SpawnPlan) (DeathAbility, bool) {
+	graph := plan.NPCProfile.AIGraph
+	if graph == nil || !graph.IsResolved || graph.DeathAbility == nil ||
+		(graph.DeathCondition != nil && *graph.DeathCondition != "") {
+		return DeathAbility{}, false
+	}
+	switch strings.TrimSuffix(strings.ToLower(*graph.DeathAbility), ".ability") {
+	case "cryosbossdeath":
+		return DeathAbility{AnimationName: "cry_el_boss_death", DeleteDelay: 25 * time.Second}, true
+	case "verdanthbossdeath":
+		return DeathAbility{AnimationName: "ver_boss_lf_spawneater_death", DeleteDelay: 20500 * time.Millisecond}, true
+	case "scaldronbossdeath":
+		return DeathAbility{AnimationName: "sca_boss_death", DeleteDelay: 50 * time.Second}, true
+	default:
+		return DeathAbility{}, false
+	}
+}
+
 // ScaldronBoss_Stage1Death waits this raw Lua duration before retiring the
 // original body. The subsequent second-aggro camera has its own clock.
 const CorruptorStageOneDeathDuration = 11199999809 * time.Nanosecond

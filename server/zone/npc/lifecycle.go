@@ -27,6 +27,7 @@ func (s *Session) RetireMarkerSet(
 		}
 		npc.HitPoint = 0
 		npc.IsDefeated = true
+		npc.status.isAffixAuraSourceRetired = true
 		stopMutationLife(&npc, time.Now())
 		fiendObjectIDs := s.deactivateNashiraPassive(&npc)
 		for _, fiendObjectID := range fiendObjectIDs {

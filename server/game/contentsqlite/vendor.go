@@ -28,6 +28,7 @@ func LoadVendor(ctx context.Context, store vendorOfferStore) (*sporenet.Vendor, 
 	offers := make([]sporenet.PartOffer, 0, len(contentOffers))
 	for index, contentOffer := range contentOffers {
 		part := sporenet.NewPart(uint16(contentOffer.RigblockID))
+		part.Rarity = sporenet.PartUncommon
 		part.Level = uint16(contentOffer.ItemLevel)
 		part.Cost = contentOffer.Price
 		part.MarketStatus = sporenet.PartMarketOffer

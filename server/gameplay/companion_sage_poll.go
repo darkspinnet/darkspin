@@ -11,6 +11,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/util"
 	"github.com/darkspinnet/darkspin/server/zone"
 	zonecompanion "github.com/darkspinnet/darkspin/server/zone/companion"
+	companionraknet "github.com/darkspinnet/darkspin/server/zone/companion/raknet103"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 )
 
@@ -242,7 +243,7 @@ func (e *sagePassivePoll) advance(member *gameplayPeerSession, at time.Time) ([]
 			return packets, fmt.Errorf("sageSlotRetire: %w", err)
 		}
 		for _, req := range requests {
-			encoded, activation, marshalErr := marshalSummonPassiveWorldRequest(req, raknet.Vector3{})
+			encoded, activation, marshalErr := marshalSummonPassiveWorldRequest(req, raknet.Vector3{}, raknet.Vector3{})
 			if marshalErr != nil {
 				return packets, fmt.Errorf("sageSlotDelete: %w", marshalErr)
 			}
@@ -298,7 +299,9 @@ func (e *sagePassivePoll) spawnLocked(member *gameplayPeerSession, requests []su
 	if len(requests) == 0 {
 		return nil, nil
 	}
-	hitPoint := member.petHitPoint(e.runtime.program.NonPlayerHitPoint[util.HashID("HelperMelee")])
+	mirror := member.mirroredCompanionAttributes(e.runtime.program, util.HashID("HelperMelee.Noun"),
+		e.runtime.program.NonPlayerHitPoint[util.HashID("HelperMelee")])
+	hitPoint := mirror.MaximumHitPoint
 	footprintRadius, err := e.runtime.program.FootprintRadius("HelperMelee.Noun")
 	if err != nil {
 		return nil, fmt.Errorf("sageFootprint: %w", err)
@@ -318,7 +321,7 @@ func (e *sagePassivePoll) spawnLocked(member *gameplayPeerSession, requests []su
 		if placementErr != nil {
 			return packets, fmt.Errorf("sagePlacement: %w", placementErr)
 		}
-		encoded, activation, marshalErr := marshalSummonPassiveWorldRequest(req, position)
+		encoded, activation, marshalErr := marshalSummonPassiveWorldRequest(req, position, member.playerPosition)
 		if marshalErr != nil {
 			return packets, fmt.Errorf("sageMarshal: %w", marshalErr)
 		}
@@ -330,8 +333,10 @@ func (e *sagePassivePoll) spawnLocked(member *gameplayPeerSession, requests []su
 			ObjectID: req.ObjectID, OwnerObjectID: req.OwnerObjectID,
 			Noun: util.HashID(req.Spawn.NounName), Position: game.Vec3{X: position.X, Y: position.Y, Z: position.Z},
 			FootprintRadius: footprintRadius, HitPoint: hitPoint, MaximumHitPoint: hitPoint,
-			AggroRadius:  e.runtime.program.SupportHealerPetAggroRange,
-			IsTargetable: true, IsCombatant: true, IsSageCompanion: true,
+			MirroredAttributes: mirror,
+			MovementSpeedBuff:  mirror.MovementSpeedBuff,
+			AggroRadius:        e.runtime.program.SupportHealerPetAggroRange,
+			IsTargetable:       true, IsCombatant: true, IsSageCompanion: true,
 		})
 		if err != nil {
 			return packets, fmt.Errorf("sageWorldPut: %w", err)
@@ -339,7 +344,7 @@ func (e *sagePassivePoll) spawnLocked(member *gameplayPeerSession, requests []su
 		member.sagePassiveActivations[req.ObjectID] = *activation
 		packets = append(packets, encoded...)
 		maximumPacket, maximumErr := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
-			ObjectID: req.ObjectID, Value: map[uint8]float32{4: hitPoint},
+			ObjectID: req.ObjectID, Value: companionraknet.AttributesWithMirror(map[uint8]float32{4: hitPoint}, mirror),
 		})
 		if maximumErr != nil {
 			return packets, fmt.Errorf("sageMaximum: %w", maximumErr)

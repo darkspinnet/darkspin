@@ -16,6 +16,7 @@ const (
 	heroControlStun
 	heroControlRoot
 	heroControlSilence
+	heroControlTaunt
 )
 
 // A contribution follows its exact modifier lifetime, even when another peer

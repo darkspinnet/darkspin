@@ -67,7 +67,7 @@ func (r campaignAbilityCommandRuntime) handleArenaProjectileStatus(
 	abilityID uint32, targetObjectID uint32, sessionKey string, startedAt time.Time,
 ) ([][]byte, error) {
 	if abilityID == 0 || definition.Kind != sim.AbilityKindProjectileStatus ||
-		(definition.Name != "AfflictionBolt" && definition.Name != "Terrify") ||
+		definition.Name != "AfflictionBolt" ||
 		definition.Range <= 0 || definition.Speed <= 0 || definition.StatusDuration <= 0 ||
 		definition.RootModifierID == 0 || definition.ProjectileNoun == "" {
 		r.registry.mutex.Unlock()
@@ -124,6 +124,11 @@ func (r campaignAbilityCommandRuntime) handleArenaProjectileStatus(
 		r.registry.mutex.Unlock()
 		return req.reject("power unavailable")
 	}
+	actorHeight, err := r.afflictionBoltCenter(creature.Noun, 1)
+	if err != nil {
+		r.registry.mutex.Unlock()
+		return nil, fmt.Errorf("arenaAfflictionLaunchCenter: %w", err)
+	}
 	previousProjectileID := member.nextProjectileObjectID
 	projectileID, err := member.reserveCampaignProjectileIDs(1, 1000)
 	if err != nil {
@@ -140,14 +145,11 @@ func (r campaignAbilityCommandRuntime) handleArenaProjectileStatus(
 			return nil, fmt.Errorf("arenaStatusGeometry: %w", err)
 		}
 		_ = isGeometryFallback
+		geometry.ProjectileVolume = r.program.ProjectileDefinition(projected.ProjectileNoun, 0).CreatureVolumeFor(false)
 	}
 	actorFootprint := member.deployedCampaignFootprintRadius()
 	actorPosition := member.playerPosition
-	actorHeight := actorFootprint
-	if physics, isFound := r.program.NounPhysicsByID[creature.Noun]; isFound {
-		actorHeight = max(actorHeight, (physics.BoundMinimum.Z+physics.BoundMaximum.Z)*0.5)
-	}
-	actorPosition.Z += max(float32(0), actorHeight)
+	actorPosition.Z += actorHeight
 	targetPosition := campaignProjectileAimPosition(target.Plan.Position,
 		target.Plan.NPCProfile.FootprintRadius, geometry)
 	if isTargetless {
@@ -161,6 +163,19 @@ func (r campaignAbilityCommandRuntime) handleArenaProjectileStatus(
 	}
 	facing := zoneability.ProjectileDirection(actorPosition, raknet.Vector3(targetPosition))
 	launch := campaignProjectileLaunchPosition(game.Vec3(actorPosition), targetPosition, actorFootprint)
+	var launchPose *sim.ProjectileLaunchPose
+	if isTargetless {
+		launchPose, err = afflictionBoltLaunchPose(game.Vec3(actorPosition), actorFootprint,
+			facing, req.command.Common.Orientation, creature.SharedAbilityOffset)
+		if err != nil {
+			member.restoreCampaignProjectileID(previousProjectileID)
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("arenaAfflictionLaunchPose: %w", err)
+		}
+		if launchPose != nil {
+			launch = game.Vec3(launchPose.Position)
+		}
+	}
 	travelDistance := zoneability.Distance(launch, targetPosition)
 	travelDelay := max(abilityraknet.ProjectileCollisionTick,
 		time.Duration(float64(travelDistance)/float64(projected.Speed)*float64(time.Second)))
@@ -177,6 +192,7 @@ func (r campaignAbilityCommandRuntime) handleArenaProjectileStatus(
 		TargetObjectID: launchTargetID, ProjectileObjectID: projectileID,
 		ActorPosition: sim.Position(actorPosition), TargetPosition: sim.Position(targetPosition),
 		ActorFacing: sim.Position(facing), ImpactPosition: sim.Position(targetPosition),
+		LaunchPose:      launchPose,
 		FootprintRadius: actorFootprint, CollisionDelay: collisionDelay,
 		IsDirectHit: true, IsCollisionExternallyDriven: true,
 		Damage: damage.Maximum, TargetHitPoint: target.HitPoint, ActorTeam: 1,
@@ -282,9 +298,6 @@ func (r campaignAbilityCommandRuntime) handleArenaProjectileStatus(
 		}
 		producers = append(producers, raknet.ScheduledPacketProducer{Delay: projected.HitDelay + flight,
 			Produce: run.finishFlight})
-	} else {
-		producers = append(producers, raknet.ScheduledPacketProducer{Delay: run.impactDeadline,
-			Produce: run.impact})
 	}
 	sortScheduledPacketProducersByDelay(producers)
 	producers = r.registry.producerGuard.scheduledProducers(sessionKey, producers)
@@ -370,76 +383,9 @@ func (e arenaAfflictionScanStep) scan() ([][]byte, error) {
 	return e.run.scanAffliction(e.deadline)
 }
 
-func (e *arenaProjectileStatusRun) impact() ([][]byte, error) {
-	e.runtime.registry.mutex.Lock()
-	source, isCurrent := e.isCurrentLocked()
-	if !isCurrent {
-		e.runtime.registry.mutex.Unlock()
-		return nil, nil
-	}
-	remaining := e.projectile.RemainingFlightDelay(e.runtime.now())
-	if remaining > abilityraknet.ProjectileCollisionTick {
-		e.runtime.registry.mutex.Unlock()
-		err := scheduleNPCProducer(e.runtime.registry, e.packet,
-			min(remaining, campaignProjectileMotionPollInterval), e.impact)
-		if err != nil {
-			return nil, fmt.Errorf("arenaTerrifySlowResume: %w", err)
-		}
-		return nil, nil
-	}
-	e.impactDeadline = max(e.impactDeadline, e.projectile.Now())
-	targets := e.runtime.registry.abilityTargetsLocked(e.runtime, source, e.definition,
-		e.packet.SourceTime+uint64(e.impactDeadline/time.Millisecond)).(*arenaAbilityTargets)
-	target, isFound := targets.NPC(e.targetObjectID)
-	if !isFound || target.IsDefeated || target.HitPoint <= 0 {
-		packets, err := e.projectile.ResolveCollision(context.Background(), e.impactDeadline,
-			false, false, 0, e.damage.Maximum, false,
-			sim.Position(e.targetPosition), sim.Position(e.facing))
-		if err == nil {
-			e.queueLocked(packets)
-		}
-		e.runtime.registry.mutex.Unlock()
-		if err == nil {
-			_, finishErr := e.finishTerrify()
-			if finishErr != nil {
-				return nil, fmt.Errorf("arenaTerrifyMissFinish: %w", finishErr)
-			}
-		}
-		return nil, err
-	}
-	launch := campaignProjectileLaunchPosition(e.sourcePosition, e.targetPosition, e.actorFootprint)
-	collision, err := zonenpc.ResolveProjectileCollision(launch, e.targetPosition,
-		target.Plan.Position, e.travelDistance, e.geometry)
-	if err != nil {
-		e.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("arenaTerrifyCollision: %w", err)
-	}
-	if !collision.IsDirectHit {
-		packets, resolveErr := e.projectile.ResolveCollision(context.Background(), e.impactDeadline,
-			false, false, 0, e.damage.Maximum, false, collision.Position, sim.Position(e.facing))
-		if resolveErr == nil {
-			e.queueLocked(packets)
-		}
-		e.runtime.registry.mutex.Unlock()
-		if resolveErr != nil {
-			return nil, fmt.Errorf("arenaTerrifyDodge: %w", resolveErr)
-		}
-		_, finishErr := e.finishTerrify()
-		if finishErr != nil {
-			return nil, fmt.Errorf("arenaTerrifyDodgeFinish: %w", finishErr)
-		}
-		return nil, nil
-	}
-	facing := zoneability.ProjectileDirection(raknet.Vector3(e.sourcePosition), raknet.Vector3(collision.Position))
-	packets, err := e.projectile.ResolveCollision(context.Background(), e.impactDeadline,
-		true, true, target.HitPoint, e.damage.Maximum, false,
-		collision.Position, sim.Position(facing))
-	if err != nil {
-		e.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("arenaTerrifyImpact: %w", err)
-	}
-	e.queueLocked(filterProjectileCombatPackets(packets))
+func (e heroProjectileStatusSchedule) applyArenaTerrifyLocked(source gameplayPeerSession, targets *arenaAbilityTargets, target zonenpc.Snapshot, packets [][]byte) ([][]byte, error) {
 	timestamp := e.packet.SourceTime + uint64(e.impactDeadline/time.Millisecond)
+	var err error
 	var status *arenaHitStatus
 	// The final authored DOT tick can coincide with status expiry. Keep the
 	// recipient lease one timer quantum longer so the tick executes first;
@@ -448,7 +394,7 @@ func (e *arenaProjectileStatusRun) impact() ([][]byte, error) {
 	if e.definition.StatusKind == sim.AbilityStatusKindFear {
 		status, err = e.runtime.applyArenaFearStatusLocked(source, e.targetObjectID,
 			e.definition.RootModifierID, statusDuration, timestamp)
-	} else if e.definition.StatusKind == sim.AbilityStatusKindStun {
+	} else if e.definition.StatusKind == sim.AbilityStatusKindRoot {
 		plan := zoneability.AreaPlan{SourceObjectID: e.sourceObjectID,
 			Definition: e.definition, Center: target.Plan.Position}
 		plan.Definition.StatusDuration = statusDuration
@@ -480,38 +426,21 @@ func (e *arenaProjectileStatusRun) impact() ([][]byte, error) {
 			return nil, fmt.Errorf("arenaTerrifyTicks: %w", err)
 		}
 	}
-	if e.definition.SecondaryModifierID != 0 && e.definition.Radius > 0 {
+	// The splash callback checks that the primary victim is an NPC.
+	_, _, isPlayer := targets.member(e.targetObjectID)
+	if !isPlayer && e.definition.SecondaryModifierID != 0 && e.definition.Radius > 0 {
 		for _, candidate := range targets.LiveSnapshots() {
-			if candidate.Plan.ObjectID == e.targetObjectID ||
-				geometry.Distance(game.Vec3(collision.Position), candidate.Plan.Position) > e.definition.Radius {
+			if candidate.Plan.ObjectID == e.targetObjectID || !isTerrifyTarget(targets, candidate, e.runtime.now()) ||
+				geometry.Distance(target.Plan.Position, candidate.Plan.Position) > e.definition.Radius {
 				continue
 			}
 			fearErr := e.runtime.applyArenaFearLocked(source, candidate.Plan.ObjectID,
 				e.definition.SecondaryModifierID, e.definition.StatusDuration, timestamp)
 			if fearErr != nil && e.runtime.logger != nil {
-				e.runtime.logger.Printf("Arena Terrify splash fear failed target=%d: %v",
-					candidate.Plan.ObjectID, fearErr)
+				e.runtime.logger.Printf("Arena Terrify splash fear failed target=%d: %v", candidate.Plan.ObjectID, fearErr)
 			}
 		}
 	}
 	e.runtime.registry.mutex.Unlock()
-	err = scheduleNPCProducer(e.runtime.registry, e.packet, e.definition.StatusDuration, e.finishTerrify)
-	if err != nil {
-		return nil, fmt.Errorf("arenaTerrifyFinish: %w", err)
-	}
-	return nil, nil
-}
-
-func (e *arenaProjectileStatusRun) finishTerrify() ([][]byte, error) {
-	e.runtime.registry.mutex.Lock()
-	member, isCurrent := e.isCurrentLocked()
-	if isCurrent {
-		delete(member.heroProjectileRuns, e.projectileObjectID)
-		e.runtime.registry.sessions[e.sessionKey] = member
-	}
-	e.runtime.registry.mutex.Unlock()
-	if isCurrent {
-		e.wrapper.Stop()
-	}
-	return nil, nil
+	return packets, nil
 }

@@ -337,7 +337,7 @@ func (e *campaignEquipmentPickupStep) produce() ([][]byte, error) {
 			continue
 		}
 		packets := append([][]byte(nil), rollPackets...)
-		if candidateSessionKey == winnerSessionKey {
+		if awardPacket != nil && (candidateSessionKey == winnerSessionKey || isActivePartyRecipient(candidate, sourceSession)) {
 			packets = append(packets, awardPacket)
 		}
 		packets = append(packets, e.deletePacket)

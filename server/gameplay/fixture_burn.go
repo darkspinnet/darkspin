@@ -115,6 +115,17 @@ func (e campaignFixtureBlastStep) startBurnWithOrigin(targetID uint32, profile z
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
+	if profile.AbilityName == toxicactusDeathAbility {
+		isAdmitted, admissionErr := r.npc.poisonAdmissionLocked(member, targetID, r.npc.now())
+		if admissionErr != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("fixturePoisonImmunity: %w", admissionErr)
+		}
+		if !isAdmitted {
+			r.registry.mutex.Unlock()
+			return nil, nil
+		}
+	}
 	modifierID := util.HashID(profile.ModifierName)
 	for _, candidate := range r.registry.sessions {
 		if candidate.zone != member.zone {
@@ -136,7 +147,7 @@ func (e campaignFixtureBlastStep) startBurnWithOrigin(targetID uint32, profile z
 	run.record = zoneeffect.Modifier{
 		InstanceID: run.instanceID, GUID: modifierID,
 		SourceObjectID: e.source.Plan.ObjectID, TargetObjectID: targetID,
-		Rank: 1, Duration: profile.ModifierDuration, Kind: zoneeffect.ModifierKindDebuff,
+		Rank: uint32(max(1, profile.AbilityRank)), Duration: profile.ModifierDuration, Kind: zoneeffect.ModifierKindDebuff,
 		InitiatorObject: e.source.Plan.ObjectID,
 	}
 	blast := e
@@ -173,17 +184,19 @@ func (e campaignFixtureBlastStep) startBurnWithOrigin(targetID uint32, profile z
 	create, err := raknet.MarshalApplication(raknet.ModifierCreatedMessage{
 		TargetID: targetID, NPCAffixAssetID: 0,
 		ModifierGUID: modifierID, InstanceID: run.instanceID, StackCount: 1,
+		Rank:                 run.record.Rank,
 		DurationMilliseconds: uint32(profile.ModifierDuration.Milliseconds()), StartMilliseconds: e.timestamp,
 	})
 	if err != nil {
 		rollbackErr := e.rollbackBurn(run)
 		return nil, fmt.Errorf("fixtureBurnCreate: %w", errors.Join(err, rollbackErr))
 	}
+	tickDuration := fixtureBurnTickDuration(profile)
 	step := campaignFixtureBurnStep{
 		blast: blast, run: run, targetID: targetID, profile: profile,
-		remainingTickCount: uint32(profile.ModifierDuration / time.Second),
+		remainingTickCount: uint32(profile.ModifierDuration / tickDuration),
 		isPermanent:        profile.ModifierDuration == 0,
-		deadline:           time.Second, handoffGeneration: 1,
+		deadline:           tickDuration, handoffGeneration: 1,
 	}
 	r.registry.mutex.Lock()
 	member, isFound = r.registry.sessions[e.sessionKey]
@@ -347,8 +360,9 @@ func (e campaignFixtureBurnStep) produce() ([][]byte, error) {
 		profile.DamageType = profile.ModifierDamageType
 		profile.DamageSource = profile.ModifierDamageSource
 		profile.DescriptorMask = profile.ModifierDescriptorMask
+		profile.IsDamageProfileKnown = true
 	}
-	e.blast.timestamp += 1000
+	e.blast.timestamp += uint64(fixtureBurnTickDuration(e.profile) / time.Millisecond)
 	packets, isSurviving, err := e.blast.damageOwned(e.targetID, profile, true, e.run)
 	if err != nil {
 		deletePackets, deleteErr := e.stop()
@@ -365,4 +379,11 @@ func (e campaignFixtureBurnStep) produce() ([][]byte, error) {
 		return append(packets, deletePackets...), nil
 	}
 	return packets, nil
+}
+
+func fixtureBurnTickDuration(profile zonenpc.ActionProfile) time.Duration {
+	if profile.AbilityName == toxicactusDeathAbility {
+		return profile.ModifierTickDuration
+	}
+	return time.Second
 }

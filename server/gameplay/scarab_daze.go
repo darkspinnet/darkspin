@@ -23,6 +23,10 @@ func (e *gameplayPeerSession) isScarabDazed() bool {
 }
 
 func (e campaignNPCActionRuntime) refreshScarabDazeMovement(sessionKey string, generation uint64, targetObjectIDs ...uint32) ([][]byte, error) {
+	return e.refreshCampaignStatusSpeeds(sessionKey, generation, false, targetObjectIDs...)
+}
+
+func (e campaignNPCActionRuntime) refreshCampaignStatusSpeeds(sessionKey string, generation uint64, isCompanionAttackAffected bool, targetObjectIDs ...uint32) ([][]byte, error) {
 	e.registry.mutex.Lock()
 	defer e.registry.mutex.Unlock()
 	member, isFound := e.registry.sessions[sessionKey]
@@ -41,12 +45,19 @@ func (e campaignNPCActionRuntime) refreshScarabDazeMovement(sessionKey string, g
 		if !isActorFound || actor.UserID != member.binding.UserID || actor.PeerGeneration != generation || actor.HitPoint <= 0 {
 			return nil, nil
 		}
-		buff, isBuffFound := member.zone.Companion().MovementSpeedBuff(targetObjectID, e.now())
+		now := e.now()
+		buff, isBuffFound := member.zone.Companion().MovementSpeedBuff(targetObjectID, now)
 		if !isBuffFound {
 			return nil, nil
 		}
-		packet, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
-			ObjectID: targetObjectID, Value: map[uint8]float32{48: buff}})
+		attributes := map[uint8]float32{48: buff}
+		if isCompanionAttackAffected {
+			attackSpeed, isSpeedFound := member.zone.Companion().EffectiveAttackSpeed(targetObjectID, now)
+			if isSpeedFound {
+				attributes[23] = attackSpeed
+			}
+		}
+		packet, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{ObjectID: targetObjectID, Value: attributes})
 		if err != nil {
 			return nil, fmt.Errorf("companionSlowAttribute: %w", err)
 		}
@@ -54,7 +65,7 @@ func (e campaignNPCActionRuntime) refreshScarabDazeMovement(sessionKey string, g
 	}
 	if member.playerMotion != nil {
 		increase := max(float32(-0.9), e.registry.passiveMovementIncrease(member)+member.enemyMovementSpeedBuff())
-		err := member.playerMotion.SetSpeed(e.now(), zonePlayerMoveSpeed*(1+increase))
+		err := member.playerMotion.SetSpeed(e.now(), member.heroMovementSpeed()*(1+increase))
 		if err != nil {
 			return nil, fmt.Errorf("dazeMotion: %w", err)
 		}

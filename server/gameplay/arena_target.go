@@ -11,7 +11,6 @@ import (
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
-	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
@@ -19,11 +18,12 @@ import (
 // These adapters are used only while holding the gameplay registry mutex.
 // Snapshots are query projections; hits mutate the owning player's real squad.
 type arenaAbilityTargets struct {
-	runtime    campaignAbilityCommandRuntime
-	source     gameplayPeerSession
-	definition sim.AbilityDefinition
-	timestamp  uint64
-	hits       map[uint32]arenaAbilityHit
+	runtime       campaignAbilityCommandRuntime
+	source        gameplayPeerSession
+	definition    sim.AbilityDefinition
+	timestamp     uint64
+	hits          map[uint32]arenaAbilityHit
+	isEnvironment bool
 }
 
 type arenaAbilityHit struct {
@@ -41,13 +41,25 @@ type arenaAbilityHit struct {
 func (e arenaAbilityTargets) member(objectID uint32) (string, gameplayPeerSession, bool) {
 	for key, member := range e.runtime.registry.sessions {
 		if member.binding.Mode != game.ModeArena || member.binding.GameID != e.source.binding.GameID ||
-			member.binding.Team == e.source.binding.Team || !member.isArenaCombatActive ||
+			(!e.isEnvironment && member.binding.Team == e.source.binding.Team) || !member.isArenaCombatActive ||
 			!member.stage.IsDungeon() || member.deployedObjectID != objectID || member.deployedHitPoint() <= 0 {
 			continue
 		}
 		return key, member, true
 	}
 	return "", gameplayPeerSession{}, false
+}
+
+func (e arenaAbilityTargets) isIntangible(objectID uint32, at time.Time) bool {
+	if _, member, isFound := e.member(objectID); isFound {
+		return member.isHeroIntangible(at)
+	}
+	match := e.runtime.registry.arenaMatches[e.source.binding.GameID]
+	if match == nil || match.abilityWorld == nil || match.abilityWorld.companion == nil {
+		return false
+	}
+	actor, isFound := match.abilityWorld.companion.Snapshot(objectID)
+	return isFound && actor.IsIntangible
 }
 
 func (e arenaAbilityTargets) NPC(objectID uint32) (zonenpc.Snapshot, bool) {
@@ -69,10 +81,18 @@ func (e arenaAbilityTargets) NPC(objectID uint32) (zonenpc.Snapshot, bool) {
 		return zonenpc.Snapshot{}, false
 	}
 	e.runtime.registry.sessions[key] = member
+	profile := game.CampaignNPCProfile{FootprintRadius: member.deployedCampaignActorFootprintRadius(), IsTargetable: true}
+	if member.deployedCreatureIndex < uint32(len(member.binding.Creatures)) {
+		creature := member.binding.Creatures[member.deployedCreatureIndex]
+		footprint, isFootprintFound := e.runtime.program.NavigationFootprintsByNoun[creature.Noun]
+		if isFootprintFound {
+			profile.ActorFootprint = &footprint
+		}
+	}
 	return zonenpc.Snapshot{
 		Plan: zonenpc.SpawnPlan{
 			ObjectID: objectID, Position: game.Vec3(member.playerPosition),
-			NPCProfile: game.CampaignNPCProfile{FootprintRadius: member.deployedCampaignActorFootprintRadius(), IsTargetable: true},
+			NPCProfile: profile,
 		},
 		HitPoint: member.deployedHitPoint(), ManaPoint: member.deployedManaPoint(),
 		Faction: zonenpc.FactionNonPlayerAligned, IsPublished: true,
@@ -145,6 +165,8 @@ func (e *arenaAbilityTargets) Hit(req zonenpc.HitRequest) (zonenpc.DamageResult,
 		Damage: req.Damage, DamageSource: uint8(req.Metadata.DamageSource), DamageType: uint8(req.Metadata.DamageType),
 		IsSourceKnown: e.definition.IsDamageSourceFound, IsTypeKnown: e.definition.IsDamageTypeFound,
 		IsArea: req.IsArea, IsPeriodic: req.IsPeriodic,
+		IsDirectAttack:      req.SourceObjectID != 0 && req.SourcePosition != nil && req.Metadata.DescriptorMask&(4|8|1<<18) == 0,
+		IsProjectileContact: !req.IsArea && req.Metadata.DescriptorMask&4 == 0 && isGhostFormProjectile(e.definition),
 	}
 	flags, err := target.rollDefense(match.random, defenseReq, e.runtime.program.Critical)
 	if err != nil {
@@ -153,7 +175,8 @@ func (e *arenaAbilityTargets) Hit(req zonenpc.HitRequest) (zonenpc.DamageResult,
 	if target.isHeroDamageImmune(now) {
 		flags = 0x40
 	}
-	damage := arenaDamageAfterReduction(target, e.source, req.Damage, uint8(req.Metadata.DamageSource), now)
+	damage := e.runtime.registry.arenaDamageAfterReduction(target, e.source, req.Damage,
+		uint8(req.Metadata.DamageSource), req.SourceObjectID == e.source.deployedObjectID, now)
 	damage = combat.ReduceIncomingDamage(damage, target.equipmentDefense(), defenseReq)
 	if flags != 0 {
 		damage = 0
@@ -165,6 +188,8 @@ func (e *arenaAbilityTargets) Hit(req zonenpc.HitRequest) (zonenpc.DamageResult,
 	if err != nil {
 		return zonenpc.DamageResult{}, fmt.Errorf("arenaHitShield: %w", err)
 	}
+	manaShield := target.prepareEquipmentManaShield(shield.Damage, match.random)
+	shield.Damage, shield.Absorbed = manaShield.damage, shield.Absorbed+manaShield.absorbed
 	previousHealth := target.deployedHitPoint()
 	distribution, err := target.prepareSoulLinkDamage(shield.Damage)
 	if err != nil {
@@ -177,7 +202,7 @@ func (e *arenaAbilityTargets) Hit(req zonenpc.HitRequest) (zonenpc.DamageResult,
 	resourcePacket, err := raknet.MarshalApplication(raknet.LabsPlayerCharacterResourceMessage{
 		PlayerSlot: uint8(target.binding.Slot), CreatureIndex: creatureIndex,
 		Resource: raknet.LabsCharacterResource{Health: health, MaxHealth: target.characterHitPointMaximum(creatureIndex),
-			Mana: target.deployedManaPoint(), MaxMana: creature.PowerPoint},
+			Mana: manaShield.manaPoint, MaxMana: creature.PowerPoint},
 	})
 	if err != nil {
 		return zonenpc.DamageResult{}, fmt.Errorf("arenaHitResource: %w", err)
@@ -189,13 +214,9 @@ func (e *arenaAbilityTargets) Hit(req zonenpc.HitRequest) (zonenpc.DamageResult,
 		return zonenpc.DamageResult{}, fmt.Errorf("arenaHitHealth: %w", err)
 	}
 	var ghostPacket []byte
-	isGhostDodge := flags == 0x20 && target.ghostFormRun != nil &&
-		target.ghostFormRun.IsActive(creatureIndex, previousHealth > 0)
+	isGhostDodge := flags == 0x20 && defenseReq.IsProjectileContact && !defenseReq.IsPeriodic && target.isGhostFormActive()
 	if isGhostDodge {
-		ghostPacket, err = raknet.MarshalApplication(raknet.ServerEventMessage{
-			Asset:    util.HashID(zoneability.GhostFormPassthroughEffect),
-			ObjectID: req.TargetObjectID,
-		})
+		ghostPacket, err = ghostFormPassthroughPacket(req.TargetObjectID)
 		if err != nil {
 			return zonenpc.DamageResult{}, fmt.Errorf("arenaGhostEffect: %w", err)
 		}
@@ -216,8 +237,23 @@ func (e *arenaAbilityTargets) Hit(req zonenpc.HitRequest) (zonenpc.DamageResult,
 		}
 		return zonenpc.DamageResult{}, fmt.Errorf("arenaHitSoulShare: %w", err)
 	}
-	transitions, err := target.applyArenaDamageHitPoints(health, e.timestamp)
+	manaPacket, err := manaShield.commit(&target)
 	if err != nil {
+		if len(distribution.shares) != 0 {
+			rollbackErr := target.squad.CommitClone(backupSquad)
+			err = errors.Join(err, rollbackErr)
+		}
+		return zonenpc.DamageResult{}, fmt.Errorf("arenaHitManaShield: %w", err)
+	}
+	attack := e.definition
+	attack.DamageSource, attack.DamageType = req.Metadata.DamageSource, req.Metadata.DamageType
+	attack.IsDamageTypeFound = req.Metadata.IsDamageTypeKnown
+	deathState := target.heroCriticalDeathState(e.runtime.program.HeroCriticalDeathStates, attack,
+		req.IsCritical && damage > 0 && health <= 0)
+	transitions, err := target.applyArenaDamageHitPoints(health, e.timestamp, deathState)
+	if err != nil {
+		manaErr := manaShield.rollback(&target)
+		err = errors.Join(err, manaErr)
 		if len(distribution.shares) != 0 {
 			rollbackErr := target.squad.CommitClone(backupSquad)
 			err = errors.Join(err, rollbackErr)
@@ -226,6 +262,7 @@ func (e *arenaAbilityTargets) Hit(req zonenpc.HitRequest) (zonenpc.DamageResult,
 	}
 	if health > 0 && damage > 0 {
 		target.applyPassiveDamageTaken(now)
+		e.runtime.queueEquipmentShockLocked(&target, req.SourceObjectID, req.Metadata.DescriptorMask, damage, match.random, e.timestamp)
 		mantlePackets, mantleErr := target.presentHardenedMantle(e.runtime.modifierPool, e.runtime.effectPool, e.timestamp)
 		if mantleErr != nil {
 			if e.runtime.logger != nil {
@@ -237,7 +274,7 @@ func (e *arenaAbilityTargets) Hit(req zonenpc.HitRequest) (zonenpc.DamageResult,
 	privatePackets := arenaTargetPrivateTransitionPackets(transitions)
 	target.queuePackets(privatePackets)
 	e.runtime.registry.sessions[key] = target
-	if health > 0 && damage > 0 {
+	if !e.isEnvironment && health > 0 && damage > 0 {
 		quantumErr := e.reserveArenaQuantumStateLocked(key, &target, req.SourceObjectID)
 		if quantumErr != nil && e.runtime.logger != nil {
 			e.runtime.logger.Printf("Arena Quantum State reaction reservation failed target=%d: %v", req.TargetObjectID, quantumErr)
@@ -257,12 +294,19 @@ func (e *arenaAbilityTargets) Hit(req zonenpc.HitRequest) (zonenpc.DamageResult,
 		// against the current session rather than an earlier local copy.
 		e.runtime.registry.retireArenaForcePulseVictimLocked(e.source.binding.GameID, req.TargetObjectID)
 	}
-	match.result.recordDamage(e.source.binding.UserID, target.binding.UserID, damage+sharedDamage, health <= 0)
-	match.result.recordCombatExchange(e.source.binding.UserID, target.binding.UserID, damage, now)
 	match.recordRecentDamage(req.TargetObjectID, now, damage)
 	resourcePackets := append(sharePackets, resourcePacket)
-	e.runtime.registry.queueArenaAbilityResourcesLocked(e.source, resourcePackets)
+	if !e.isEnvironment {
+		match.result.recordDamage(e.source.binding.UserID, target.binding.UserID, damage+sharedDamage, health <= 0)
+		match.result.recordCombatExchange(e.source.binding.UserID, target.binding.UserID, damage, now)
+		e.runtime.registry.queueArenaAbilityResourcesLocked(e.source, resourcePackets)
+	} else if health <= 0 && damage > 0 {
+		match.result.recordEnvironmentDeath(target.binding.UserID)
+	}
 	packets := append(shield.Packets, healthPacket)
+	if manaPacket != nil {
+		packets = append(packets, manaPacket)
+	}
 	packets = append(packets, resourcePackets...)
 	if len(ghostPacket) != 0 {
 		packets = append(packets, ghostPacket)
@@ -286,6 +330,9 @@ func (e *arenaAbilityTargets) Hit(req zonenpc.HitRequest) (zonenpc.DamageResult,
 		isTeamDefeated: target.isZoneGameOver(),
 		isLethal:       health <= 0 && damage > 0,
 		isGhostDodge:   isGhostDodge,
+	}
+	if !e.isEnvironment {
+		e.runtime.queueArenaThornLocked(key, target, req.SourceObjectID, req.Metadata.DescriptorMask, damage, now, e.timestamp)
 	}
 	return zonenpc.DamageResult{
 		ObjectID: req.TargetObjectID, PreviousHealth: previousHealth, HitPoint: health,

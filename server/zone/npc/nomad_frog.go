@@ -53,7 +53,7 @@ func NomadSpecialFourPoisonProfile(rank int32) ActionProfile {
 	return ActionProfile{AbilityName: "NomadSpecialFourPoison", AbilityRank: rank,
 		ModifierName: "NomadSpecialFour_Poison", ModifierDuration: [...]time.Duration{6 * time.Second, 8 * time.Second, 10 * time.Second}[rank-1],
 		ModifierTickDuration: time.Second, ModifierMaximumStack: 1,
-		ModifierMinimumTickDamage: [...]float32{4, 6, 10}[rank-1], ModifierMaximumTickDamage: [...]float32{8, 12, 16}[rank-1],
+		ModifierMinimumTickDamage: [...]float32{4, 6, 8}[rank-1], ModifierMaximumTickDamage: [...]float32{8, 12, 16}[rank-1],
 		ModifierTickDamageCoefficient: .05, ModifierDescriptorMask: 1<<2 | 1<<5,
 		ModifierDamageType: 2, ModifierDamageSource: 1, IsModifierDamageProfileKnown: true,
 		IsDamageProfileKnown: true}

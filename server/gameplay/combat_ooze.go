@@ -1,14 +1,12 @@
 package gameplay
 
 import (
-	"errors"
 	"fmt"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
-	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
@@ -96,12 +94,11 @@ func (e campaignNPCOozeGrowthSchedule) hit() ([][]byte, error) {
 	packets := [][]byte{modifierPacket}
 	bodyScaleBonus := 0.1 * float32(result.StackCount)
 	targetPlan := result.Target.Plan
-	bodyScaleBonus += targetPlan.PermanentBodyScale()
 	bodyScalePacket, bodyScaleErr := raknet.MarshalApplication(
 		raknet.AttributeDataUpdateMessage{
 			ObjectID: e.targetObjectID,
 			Value: map[uint8]float32{
-				uint8(game.AttributeBodyScale): bodyScaleBonus,
+				uint8(game.AttributeBodyScale): targetPlan.BodyScaleAttribute(bodyScaleBonus),
 			},
 		},
 	)
@@ -162,15 +159,6 @@ func (e campaignNPCOozeGrowthSchedule) next() ([][]byte, error) {
 	return packets, nil
 }
 
-func oozeRetreatPosition(source game.Vec3, target game.Vec3) game.Vec3 {
-	delta := source.Sub(target)
-	length := delta.Length()
-	if length <= 0 {
-		return source
-	}
-	return source.Add(delta.Scale(3 / length))
-}
-
 func (r campaignNPCActionRuntime) produceVerdanthBasicOozeGrowth(
 	packet raknet.Packet, sessionKey string, generation uint64,
 	source zonenpc.Snapshot, timestamp uint64,
@@ -182,7 +170,7 @@ func (r campaignNPCActionRuntime) produceVerdanthBasicOozeGrowth(
 		return nil, false, nil
 	}
 	profile = zonenpc.ApplyAffixTiming(profile, source.Plan)
-	r.registry.mutex.Lock()
+	r.registry.mutex.RLock()
 	peerSession, isFound := r.registry.sessions[sessionKey]
 	isCurrent := isFound && peerSession.generation == generation &&
 		peerSession.isCampaignNPCSourceGenerationActive(
@@ -190,72 +178,65 @@ func (r campaignNPCActionRuntime) produceVerdanthBasicOozeGrowth(
 		) &&
 		peerSession.zone != nil && peerSession.zone.NPCs() != nil
 	if !isCurrent {
-		r.registry.mutex.Unlock()
+		r.registry.mutex.RUnlock()
 		return nil, true, nil
 	}
-	target, isTargetFound := peerSession.zone.NPCs().OozeGrowthTarget(
-		source.Plan.ObjectID,
-	)
-	if !isTargetFound {
-		r.registry.mutex.Unlock()
+	npcSession := peerSession.zone.NPCs()
+	now := r.now()
+	if !peerSession.isCampaignNPCActionActiveAt(generation, source.Plan.ObjectID, now) ||
+		npcSession.SilenceRemaining(source.Plan.ObjectID, now) > 0 {
+		r.registry.mutex.RUnlock()
 		return nil, false, nil
 	}
-	if !target.IsOozeGrowthReady(timestamp) {
-		r.registry.mutex.Unlock()
+	actor, isActorFound := npcSession.OozeGrowthTarget(source.Plan.ObjectID)
+	if !isActorFound || !actor.IsOozeGrowthReady(timestamp) {
+		r.registry.mutex.RUnlock()
 		return nil, false, nil
-	}
-	retreatPosition := oozeRetreatPosition(source.Plan.Position, target.Plan.Position)
-	projectedPosition, _, err := zoneaction.NPCProjectPosition(
-		peerSession.zone.Navigation(), retreatPosition,
-		source.NavigationRadius(), source.Navigation,
-	)
-	if err != nil {
-		r.registry.mutex.Unlock()
-		return nil, true, fmt.Errorf("oozeGrowthProject: %w", err)
-	}
-	err = peerSession.zone.NPCs().SetPosition(source.Plan.ObjectID, projectedPosition)
-	if err != nil {
-		r.registry.mutex.Unlock()
-		return nil, true, fmt.Errorf("oozeGrowthPosition: %w", err)
-	}
-	r.registry.sessions[sessionKey] = peerSession
-	r.registry.mutex.Unlock()
-	castPackets, err := npcraknet.OozeGrowthCast(
-		source.Plan.ObjectID, target.Plan.ObjectID, projectedPosition,
-		profile, timestamp,
-	)
-	if err != nil {
-		return nil, true, fmt.Errorf("oozeGrowthCast: %w", err)
 	}
 	schedule := campaignNPCOozeGrowthSchedule{
 		runtime: r, packet: packet, sessionKey: sessionKey,
-		generation: generation, sourceObjectID: source.Plan.ObjectID,
-		actionGeneration: source.ActionGeneration,
-		targetObjectID:   target.Plan.ObjectID, timestamp: timestamp,
+		generation: generation, sourceObjectID: actor.Plan.ObjectID,
+		actionGeneration: actor.ActionGeneration,
+		targetObjectID:   actor.Plan.ObjectID, timestamp: timestamp,
 		profile: profile,
 	}
-	cancel, err := scheduleNPCProducers(r.registry, packet, []raknet.ScheduledPacketProducer{
-		{Delay: profile.HitDelay, Produce: schedule.hit},
-		{Delay: profile.ReleaseDelay, Produce: schedule.next},
-	})
-	if err == nil && cancel == nil {
-		err = errors.New("nil cancellation")
+	retreat, isRetreat, err := schedule.planRetreat(peerSession.zone, actor, now)
+	r.registry.mutex.RUnlock()
+	if err != nil {
+		return nil, true, fmt.Errorf("oozeRetreatPlan: %w", err)
+	}
+	var packets [][]byte
+	var cancel raknet.CancelSchedule
+	if isRetreat {
+		packets, cancel, err = retreat.start()
+	} else {
+		packets, cancel, err = schedule.start(actor.Plan.Position)
 	}
 	if err != nil {
-		r.releaseActionGeneration(
-			sessionKey, generation, source.Plan.ObjectID, source.ActionGeneration,
-		)
+		r.releaseActionGeneration(sessionKey, generation, actor.Plan.ObjectID, actor.ActionGeneration)
 		return nil, true, fmt.Errorf("oozeGrowthSchedule: %w", err)
 	}
-	isCommitted := peerSession.zone.NPCs().CommitOozeGrowthAction(source, timestamp)
-	if !isCommitted {
+	if !npcSession.CommitOozeGrowthAction(actor, timestamp) {
 		cancel()
-		r.releaseActionGeneration(
-			sessionKey, generation, source.Plan.ObjectID, source.ActionGeneration,
-		)
+		r.releaseActionGeneration(sessionKey, generation, actor.Plan.ObjectID, actor.ActionGeneration)
 		return nil, true, nil
 	}
-	return castPackets, true, nil
+	return packets, true, nil
+}
+
+func (e campaignNPCOozeGrowthSchedule) start(position game.Vec3) ([][]byte, raknet.CancelSchedule, error) {
+	packets, err := npcraknet.OozeGrowthCast(e.sourceObjectID, e.targetObjectID, position, e.profile, e.timestamp)
+	if err != nil {
+		return nil, nil, fmt.Errorf("oozeGrowthCast: %w", err)
+	}
+	cancel, err := scheduleNPCProducers(e.runtime.registry, e.packet, []raknet.ScheduledPacketProducer{
+		{Delay: e.profile.HitDelay, Produce: e.hit},
+		{Delay: e.profile.ReleaseDelay, Produce: e.next},
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("oozeGrowthTicks: %w", err)
+	}
+	return packets, cancel, nil
 }
 
 func (r campaignNPCActionRuntime) stopOozeGrowth(

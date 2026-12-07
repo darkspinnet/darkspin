@@ -9,6 +9,7 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/sporenet"
 	"github.com/darkspinnet/darkspin/server/util"
 	"github.com/darkspinnet/darkspin/server/zone"
@@ -128,6 +129,8 @@ type enemyDamageReceipt struct {
 	IsComplete               bool
 	IsDefenseRolled          bool
 	DefenseFlags             uint16
+	isManaShieldRolled       bool
+	isManaShieldTriggered    bool
 	Target                   zone.NPCTarget
 	Plan                     zonenpc.AttackPlan
 	Result                   zonenpc.AttackResult
@@ -155,6 +158,16 @@ type enemyDamageReceipt struct {
 	IsHeroHeaderPrepared     bool
 	IsHeroRevivalPending     bool
 	IsHeroExpectedGameOver   bool
+}
+
+func (e *enemyDamageReceipt) planManaShield(member gameplayPeerSession, damage float32, random *sim.SimulatorRandom) equipmentManaShield {
+	if !e.isManaShieldRolled {
+		e.isManaShieldTriggered = member.rollEquipmentManaShield(damage, random)
+		e.isManaShieldRolled = true
+	}
+	// Before damage commits, a retry keeps the proc result but uses current
+	// mana. The earlier attempt may have rolled its tentative spend back.
+	return member.planEquipmentManaShield(damage, e.isManaShieldTriggered)
 }
 
 func mutationPrivateDamagePackets(packets [][]byte) [][]byte {
@@ -267,6 +280,17 @@ func (e gameplayPendingRuntime) applyMutationAuraDamageLocked(member *gameplayPe
 			receipt = &enemyDamageReceipt{registry: e.registry, EventID: event.ID, Faction: event.DamageSource.Faction, DeathRevision: target.DeathRevision}
 			run.targets[target.ObjectID] = receipt
 		}
+		if receipt.IsComplete {
+			// Damage, mana and packets already committed. Retry only the work
+			// record if its previous update failed.
+			target.IsCommitted, target.IsComplete = receipt.IsCommitted, true
+			target.PreviousHitPoint, target.HitPoint = receipt.Damage.PreviousHitPoint, receipt.Damage.HitPoint
+			err := world.NPCs().UpdateMutationDamageTarget(event.ID, target)
+			if err != nil {
+				damageErrors = append(damageErrors, fmt.Errorf("mutationComplete: %w", err))
+			}
+			continue
+		}
 		current, isCurrent := world.MutationTarget(event.DamageSource.Faction, target.ObjectID, e.now())
 		deathRevision, isLifeFound := mutationDamageTargetRevision(world, target.ObjectID, current.IsHero)
 		if !receipt.IsCommitted && (!isCurrent || !isLifeFound || deathRevision != target.DeathRevision || current.UserID != target.UserID || current.PeerGeneration != target.PeerGeneration || current.HitPoint <= 0 || target.Damage <= 0) {
@@ -288,7 +312,7 @@ func (e gameplayPendingRuntime) applyMutationAuraDamageLocked(member *gameplayPe
 		plan := zonenpc.AttackPlan{SourceObjectID: event.DamageSource.ObjectID, TargetObjectID: target.ObjectID,
 			SourcePosition: event.Position, TargetPosition: current.Position,
 			Profile: zonenpc.ActionProfile{AbilityName: "MutationAgent_AoE", Radius: 6,
-				DamageType: 5, DamageSource: 1, DescriptorMask: 72,
+				DamageType: 5, DamageSource: 1, DescriptorMask: 136,
 				IsDamageProfileKnown: true, IsRetainedVolumeDamage: true}}
 		packets, stats, isApplied, err := e.damage.npc.applyEnemyDamage(member, member.generation, plan,
 			zonenpc.AttackResult{Damage: target.Damage, IsCritical: target.IsCritical}, timestamp, false, true, false, receipt)
@@ -328,7 +352,7 @@ func (e gameplayPendingRuntime) prepareMutationDamageTargets(member *gameplayPee
 	}
 	// Generic is the sixth wire type and has no science-specific multiplier.
 	damage, err := game.ResolveAbilityDamageRange(game.AbilityDamage{Minimum: 6, Maximum: 10,
-		Descriptor: 72, DamageType: 5, DamageSource: 1,
+		Descriptor: 136, DamageType: 5, DamageSource: 1,
 		IsDescriptorFound: true, IsDamageSourceFound: true}, event.DamageSource.Profile)
 	if err != nil {
 		return nil, fmt.Errorf("mutationRange: %w", err)
@@ -467,7 +491,8 @@ func (e campaignNPCActionRuntime) finishEnemyDamage(peerSession *gameplayPeerSes
 			if targetSession != peerSession {
 				e.registry.storeMutationDamageMemberLocked(peerSession)
 			}
-			packets, stats, err := e.commitHeroTargetDamage(peerSession, targetSession, targetSessionKey, receipt.Packets, damage, receipt.Distribution, timestamp, receipt)
+			packets, stats, err := e.commitHeroTargetDamage(peerSession, targetSession, targetSessionKey, receipt.Packets,
+				damage, receipt.Distribution, receipt.Plan.Profile, receipt.Result.IsCritical, timestamp, receipt)
 			if targetSession != peerSession {
 				e.registry.refreshMutationDamageMemberLocked(peerSession)
 			}

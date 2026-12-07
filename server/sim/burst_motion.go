@@ -58,6 +58,14 @@ func (e *ProjectileBurstBehavior) advanceHomingShot(index int, elapsed time.Dura
 	shot.motionUpdated = elapsed
 }
 
+func (e *ProjectileBurstBehavior) HomingShotSnapshot(index int, elapsed time.Duration) ProjectileBurstShotSnapshot {
+	if e == nil || e.isCanceled || !e.input.IsHoming || index < 0 || index >= len(e.shots) ||
+		!e.shots[index].isLaunched || e.shots[index].isResolved {
+		return ProjectileBurstShotSnapshot{}
+	}
+	return e.homingShotSnapshot(index, elapsed)
+}
+
 // SampleHomingShot retains elapsed travel before steering the next interval.
 func (e *ProjectileBurstBehavior) SampleHomingShot(index int, elapsed time.Duration, target Position, isTargetValid bool) (ProjectileBurstShotSnapshot, []ProjectileMotionSegment, error) {
 	if e == nil || e.isCanceled || !e.input.IsHoming || index < 0 || index >= len(e.shots) || (isTargetValid && !isFinitePosition(target)) {

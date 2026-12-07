@@ -13,6 +13,7 @@ import (
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
 	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	zonecompanion "github.com/darkspinnet/darkspin/server/zone/companion"
+	companionraknet "github.com/darkspinnet/darkspin/server/zone/companion/raknet103"
 	geometryraknet "github.com/darkspinnet/darkspin/server/zone/geometry/raknet103"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
@@ -85,6 +86,7 @@ type heroTrapSchedule struct {
 	sourceObjectID      uint32
 	objectID            uint32
 	creatureIndex       uint32
+	abilityRank         int32
 	previousManaPoint   float32
 	position            raknet.Vector3
 	creature            game.GameplayCreature
@@ -129,6 +131,16 @@ func (e heroTrapSchedule) spawn() ([][]byte, error) {
 		packets = append(packets, muzzlePacket)
 	}
 	packets = append(packets, packet)
+	if e.definition.Name == "TurretTrap" || e.definition.Name == "PipeBomb" {
+		actor, isActorFound := peerSession.zone.Companion().Snapshot(e.objectID)
+		if isActorFound {
+			mirrorPackets, marshalErr := companionraknet.MirroredSpawnPackets(e.objectID, actor.HitPoint, actor.MirroredAttributes)
+			if marshalErr != nil {
+				return nil, fmt.Errorf("trapAttributes: %w", marshalErr)
+			}
+			packets = append(packets, mirrorPackets...)
+		}
+	}
 	if e.definition.ActivationEffectName != "" {
 		effectPacket, effectErr := abilityraknet.TrapObjectEffect(
 			e.definition.ActivationEffectName, e.objectID, e.sourceObjectID,
@@ -176,6 +188,9 @@ func (e heroTrapSchedule) tauntPipeBomb() ([][]byte, error) {
 	taunt.StatusKind = sim.AbilityStatusKindTaunt
 	taunt.RootModifierID = 0x658bb220
 	taunt.StatusDuration = 3 * time.Second
+	if e.abilityRank >= 2 {
+		taunt.StatusDuration = 2 * time.Second
+	}
 	timestamp := e.packet.SourceTime + uint64(e.definition.HitDelay/time.Millisecond)
 	packets := make([][]byte, 0, len(targetObjectIDs))
 	for _, targetObjectID := range targetObjectIDs {
@@ -478,7 +493,6 @@ func (e heroTrapSchedule) fireTurret() ([][]byte, error) {
 	presentationPackets, err := abilityraknet.TurretLaser(
 		abilityraknet.TurretLaserRequest{
 			SourceObjectID: e.objectID, TargetObjectID: target.Plan.ObjectID,
-			SourceTime: e.packet.SourceTime,
 		},
 	)
 	if err != nil {
@@ -679,7 +693,8 @@ func (r campaignAbilityCommandRuntime) handleHeroTrap(
 		if hitPoint <= 0 {
 			hitPoint = turretFallbackHitPoint
 		}
-		hitPoint = peerSession.petHitPoint(hitPoint)
+		mirror := peerSession.mirroredCompanionAttributes(r.program, util.HashID(projected.SpawnNoun), hitPoint)
+		hitPoint = mirror.MaximumHitPoint
 		footprint, footprintErr := r.program.FootprintRadius(projected.SpawnNoun)
 		if footprintErr != nil || footprint <= 0 {
 			footprint = turretFallbackFootprint
@@ -691,7 +706,9 @@ func (r campaignAbilityCommandRuntime) handleHeroTrap(
 			Noun:     util.HashID(projected.SpawnNoun),
 			Position: game.Vec3(position), FootprintRadius: footprint,
 			HitPoint: hitPoint, MaximumHitPoint: hitPoint,
-			IsTargetable: true, IsCombatant: false, IsStationary: true,
+			MirroredAttributes: mirror,
+			MovementSpeedBuff:  mirror.MovementSpeedBuff,
+			IsTargetable:       true, IsCombatant: false, IsStationary: true,
 		})
 		if err != nil {
 			_ = peerSession.setDeployedManaPoints(previousManaPoint)
@@ -720,6 +737,7 @@ func (r campaignAbilityCommandRuntime) handleHeroTrap(
 		runtime: r, packet: req.packet, sessionKey: sessionKey,
 		generation: generation, sourceObjectID: req.command.Common.ObjectID,
 		objectID: objectID, creatureIndex: creatureIndex,
+		abilityRank:       req.command.Ability.Rank,
 		previousManaPoint: previousManaPoint, position: position,
 		creature: creature, definition: projected, binding: binding, run: run,
 		cooldownReservation: cooldownReservation,

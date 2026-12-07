@@ -49,13 +49,31 @@ func (e *Session) prepareIntroduction(plan SpawnPlan) SpawnPlan {
 	if graph.UseSecondaryStart > 0 && e.startupRandom != nil {
 		plan.IsSecondaryStart = float64(graph.UseSecondaryStart) > e.startupRandom.Float64()
 	}
-	idle := graph.PreAggroIdle
-	if plan.IsSecondaryStart {
-		idle = graph.PreAggroIdle2
-	}
 	// Floor-warp encounters have their own reveal timeline and never enter the
 	// pre-aggro idle. Keep that presentation independent of ambient startup.
 	plan.IsIntroductionHidden = plan.Introduction != SpawnIntroductionFloorWarp &&
-		strings.EqualFold(idle, "nBehavior_Invisible")
+		isHiddenPreAggroIdle(plan.selectedPreAggroIdle())
 	return plan
+}
+
+func (e SpawnPlan) selectedPreAggroIdle() string {
+	graph := e.NPCProfile.AIGraph
+	if graph == nil || !graph.IsResolved {
+		return ""
+	}
+	if e.IsSecondaryStart {
+		return graph.PreAggroIdle2
+	}
+	return graph.PreAggroIdle
+}
+
+func isHiddenPreAggroIdle(idle string) bool {
+	return strings.EqualFold(idle, "nBehavior_Invisible") || strings.EqualFold(idle, "nBehavior_Stealthed")
+}
+
+// IsStealthedBeforeAggro projects the temporary behavior's supernatural
+// stealth. The entrance's visibility commitment retires the same projection.
+func (e SpawnPlan) IsStealthedBeforeAggro() bool {
+	return e.IsStartupInitialized && e.IsIntroductionHidden && e.Introduction != SpawnIntroductionFloorWarp &&
+		strings.EqualFold(e.selectedPreAggroIdle(), "nBehavior_Stealthed")
 }

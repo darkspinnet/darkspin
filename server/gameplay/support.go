@@ -272,7 +272,7 @@ func (e campaignNPCSupportStep) applyModifier() ([][]byte, error) {
 	}
 	createPacket, err := effectraknet.ModifierCreate(effectraknet.ModifierCreateRequest{
 		SourceObjectID: e.plan.SourceObjectID, TargetObjectID: e.plan.TargetObjectID,
-		ModifierID: profile.ModifierGUID(), InstanceID: run.instanceID, StackCount: 1, Duration: profile.ModifierDuration,
+		ModifierID: profile.ModifierGUID(), InstanceID: run.instanceID, Rank: run.record.Rank, StackCount: 1, Duration: profile.ModifierDuration,
 		Timestamp: e.timestamp + uint64(profile.HitDelay/time.Millisecond), IsIndefinite: e.spell.IsIndefinite})
 	if err != nil {
 		e.runtime.rollbackCampaignNPCTimedModifier(e.sessionKey, e.generation, run)

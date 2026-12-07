@@ -14,7 +14,15 @@ func IsAgentHealingChild(plan SpawnPlan) bool {
 }
 
 func NomadPetsMeleeProfile() ActionProfile {
-	return ActionProfile{Family: ActionMelee, AbilityName: "NomadPetsMelee", AnimationName: "nomad_lieu_el_3_melee_attack", Cooldown: 1500 * time.Millisecond, Range: 1.5, Radius: 2.5, HitDelay: 242424249 * time.Nanosecond, ReleaseDelay: 1500 * time.Millisecond, MinimumDamage: 5, MaximumDamage: 8, DescriptorMask: 67, DamageType: 3, DamageSource: 0, MovementSpeed: 5, IsDamageProfileKnown: true, IsFirstAggroDurationKnown: true, ImpactEffectName: "generic_impacts_charge_impact_effect.ServerEventDef"}
+	return ActionProfile{
+		Family: ActionMelee, AbilityName: "NomadPetsMelee", AnimationName: "nomad_lieu_el_3_melee_attack",
+		Cooldown: 1500 * time.Millisecond, Range: 1.5, Radius: 2.5,
+		HitDelay: 242424249 * time.Nanosecond, ReleaseDelay: 1500 * time.Millisecond,
+		MinimumDamage: 5, MaximumDamage: 8, DamageCoefficient: 0.05,
+		DescriptorMask: 67, DamageType: 3, DamageSource: 0, MovementSpeed: 5,
+		IsDamageProfileKnown: true, IsFirstAggroDurationKnown: true,
+		ImpactEffectName: "generic_impacts_charge_impact_effect.ServerEventDef",
+	}
 }
 
 func AgentChildProfile(nounName string, rank int32) ActionProfile {

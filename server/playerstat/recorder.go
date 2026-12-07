@@ -26,9 +26,10 @@ type Recorder struct {
 }
 
 type missionStatKey struct {
-	gameID uint32
-	level  string
-	slot   uint16
+	gameID     uint32
+	chainIndex uint32
+	level      string
+	slot       uint16
 }
 
 // MissionStat is one participant's accepted activity in a campaign mission.
@@ -55,7 +56,7 @@ func (r *Recorder) SnapshotMission(binding game.GameplayBinding) [4]MissionStat 
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	for slot := range stats {
-		key := missionStatKey{gameID: binding.GameID, level: binding.Level, slot: uint16(slot)}
+		key := missionStatKey{gameID: binding.GameID, chainIndex: binding.ChainLevelIndex, level: binding.Level, slot: uint16(slot)}
 		stats[slot] = r.missionStats[key]
 	}
 	return stats
@@ -75,7 +76,7 @@ func (r *Recorder) recordMission(binding game.GameplayBinding, delta sporenet.Pl
 			}
 		}
 	}
-	key := missionStatKey{gameID: binding.GameID, level: binding.Level, slot: binding.Slot}
+	key := missionStatKey{gameID: binding.GameID, chainIndex: binding.ChainLevelIndex, level: binding.Level, slot: binding.Slot}
 	stat := r.missionStats[key]
 	stat.Kills += delta.PVEMinionKill + delta.PVESpecialKill + delta.PVEBossKill
 	stat.DamageDealt += delta.PVEDamageDealt

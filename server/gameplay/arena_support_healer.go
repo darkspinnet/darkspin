@@ -67,10 +67,7 @@ func (e targetedAOESchedule) produceArenaSupportHealerLocked(
 					statusPlan.Definition.StatusKind = sim.AbilityStatusKindSlow
 					statusPlan.Definition.RootModifierID = util.HashID("DrainSnareModifier")
 					statusPlan.Definition.StatusDuration = time.Second
-					statusPlan.Definition.StatusMovementScale = 0.25
-					if e.rank == 7 || e.rank == 8 {
-						statusPlan.Definition.StatusMovementScale = 0.4
-					}
+					statusPlan.Definition.StatusMovementScale = supportHealerSnareScale(e.rank)
 					statusPlan.Definition.StatusAttackScale = 1
 					statusPackets, statusErr := e.runtime.applyArenaTargetStatusLocked(
 						e.sessionKey, e.generation, e.sourceObjectID, timestamp,
@@ -176,14 +173,9 @@ func (e targetedAOESchedule) healArenaSupportPartyLocked(
 		if err != nil {
 			return nil, fmt.Errorf("arenaBriarResource: %w", err)
 		}
-		if hitPoint > before {
-			isGameOver, commitErr := member.setDeployedHitPoints(hitPoint)
-			if commitErr != nil {
-				return nil, fmt.Errorf("arenaBriarCommit: %w", commitErr)
-			}
-			if isGameOver {
-				return nil, fmt.Errorf("arenaBriarCommit: healed squad became terminal")
-			}
+		overflowPackets, err := member.commitHeroHealing(member.deployedCreatureIndex, before, hitPoint, reduced)
+		if err != nil {
+			return nil, fmt.Errorf("arenaBriarCommit: %w", err)
 		}
 		e.runtime.registry.sessions[key] = member
 		match := e.runtime.registry.arenaMatches[caster.binding.GameID]
@@ -192,7 +184,8 @@ func (e targetedAOESchedule) healArenaSupportPartyLocked(
 		}
 		packets = append(packets, healingPackets...)
 		packets = append(packets, resourcePacket)
-		e.runtime.registry.queueArenaAbilityResourcesLocked(caster, [][]byte{resourcePacket})
+		packets = append(packets, overflowPackets...)
+		e.runtime.registry.queueArenaAbilityResourcesLocked(caster, append([][]byte{resourcePacket}, overflowPackets...))
 	}
 	return packets, nil
 }

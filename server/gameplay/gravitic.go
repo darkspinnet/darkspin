@@ -28,11 +28,33 @@ func graviticProjectileGeometry(plan zonenpc.SpawnPlan, halfExtent sim.Position)
 	}
 }
 
-func (e *gameplayPeerSession) graviticMovementSpeedBuff() float32 {
-	if e.graviticSlowObjectID == 0 || e.graviticSlowObjectID != e.deployedObjectID {
-		return 0
+type graviticSlow struct {
+	movement    float32
+	attack      float32
+	isNomadDrag bool
+	fieldID     uint32
+	rank        uint32
+}
+
+func (e graviticSlow) modifierGUID() uint32 {
+	if e.isNomadDrag {
+		return util.HashID("NomadDragSphere")
 	}
-	return zonenpc.GraviticMovementSpeedBuff
+	return util.HashID("ZelemSlow")
+}
+
+func (e graviticSlow) effectAsset() uint32 {
+	if e.isNomadDrag {
+		return util.HashID("status_slowed.ServerEventDef")
+	}
+	return util.HashID("status_snared.ServerEventDef")
+}
+
+func (e *gameplayPeerSession) deployedGraviticSlow() graviticSlow {
+	if e.graviticSlowObjectID == 0 || e.graviticSlowObjectID != e.deployedObjectID {
+		return graviticSlow{}
+	}
+	return e.graviticSlow
 }
 
 // Poll each member independently, including stationary heroes whose nearby
@@ -48,19 +70,27 @@ func (e gameplayPendingRuntime) pollGraviticFields(packet raknet.Packet) ([][]by
 		e.registry.mutex.Unlock()
 		return nil, nil
 	}
-	packets, err := e.updateSinkholeContactLocked(&member, e.now())
+	now := e.now()
+	packets, err := e.updateSinkholeContactLocked(&member, now)
 	if err != nil {
 		e.registry.mutex.Unlock()
 		return nil, fmt.Errorf("sinkholeContact: %w", err)
 	}
-	graviticPackets, err := e.updateGraviticContactLocked(&member, e.now())
-	if err == nil {
-		e.registry.sessions[sessionKey] = member
-	}
-	e.registry.mutex.Unlock()
+	graviticPackets, err := e.updateGraviticContactLocked(&member, now)
 	if err != nil {
+		e.registry.mutex.Unlock()
 		return nil, fmt.Errorf("graviticContact: %w", err)
 	}
+	e.registry.sessions[sessionKey] = member
+	for _, objectID := range member.zone.NPCs().RetireGravityFields(now) {
+		fieldPacket, marshalErr := marshalGravityField(objectID, zonenpc.GravityField{})
+		if marshalErr != nil {
+			e.registry.mutex.Unlock()
+			return nil, fmt.Errorf("gravityRetire: %w", marshalErr)
+		}
+		packets = append(packets, fieldPacket)
+	}
+	e.registry.mutex.Unlock()
 	packets = append(packets, graviticPackets...)
 	err = publishCampaignPeersAfterCommit(e.registry, packet, packets)
 	if err != nil {
@@ -79,7 +109,8 @@ func (e gameplayPendingRuntime) updateGraviticContactLocked(
 		}
 		stabilizer, isFound := member.zone.NPCs().NPC(plan.ObjectID)
 		if isFound && !stabilizer.IsDefeated && stabilizer.HitPoint > 0 {
-			fields = append(fields, graviticField{objectID: plan.ObjectID, position: stabilizer.Plan.Position, radius: zonenpc.GraviticFieldRadius})
+			fields = append(fields, graviticField{position: stabilizer.Plan.Position, radius: zonenpc.GraviticFieldRadius,
+				slow: graviticSlow{movement: zonenpc.GraviticMovementSpeedBuff}})
 		}
 	}
 	for _, sourceMember := range e.registry.sessions {
@@ -88,14 +119,24 @@ func (e gameplayPendingRuntime) updateGraviticContactLocked(
 		}
 		for _, shield := range sourceMember.campaignNPCDragShields {
 			if now.Before(shield.expiresAt) {
-				fields = append(fields, graviticField{objectID: shield.objectID, position: shield.position, radius: shield.radius})
+				rank := max(int32(1), min(int32(3), shield.rank))
+				fields = append(fields, graviticField{position: shield.position, radius: shield.radius,
+					slow: graviticSlow{movement: -0.5, attack: [...]float32{-0.33, -0.4, -0.5}[rank-1],
+						isNomadDrag: true, fieldID: shield.objectID, rank: uint32(rank)}})
 			}
 		}
 	}
+	member.nomadDragPoll++
 	packets, err := e.updateGraviticProjectilesLocked(member, fields, now)
 	if err != nil {
 		return nil, fmt.Errorf("graviticProjectiles: %w", err)
 	}
+	companionPackets, err := e.updateNomadDragCompanionsLocked(member, fields, now)
+	if err != nil {
+		return nil, fmt.Errorf("nomadDragCompanions: %w", err)
+	}
+	packets = append(packets, companionPackets...)
+	defer member.pruneNomadDragContacts()
 	if len(fields) == 0 && member.graviticSlowObjectID == 0 {
 		return packets, nil
 	}
@@ -108,19 +149,21 @@ func (e gameplayPendingRuntime) updateGraviticContactLocked(
 		position = game.Vec3(sampledPosition)
 	}
 	nextObjectID := uint32(0)
+	var nextSlow graviticSlow
 	if member.deployedObjectID != 0 && member.deployedHitPoint() > 0 &&
 		!member.isHeroSelectionPending &&
 		!e.damage.npc.isTargetStatusImmuneLocked(member, member.deployedObjectID) {
-		if graviticFieldSource(fields, position) != 0 {
+		nextSlow = member.graviticActorContact(fields, member.deployedObjectID, position)
+		if nextSlow.movement != 0 {
 			nextObjectID = member.deployedObjectID
 		}
 	}
 	previousObjectID := member.graviticSlowObjectID
-	isSpeedCurrent := previousObjectID == nextObjectID && member.isGraviticSpeedPresented
+	isSpeedCurrent := previousObjectID == nextObjectID && member.graviticSlow == nextSlow && member.isGraviticSpeedPresented
 	if isSpeedCurrent && (nextObjectID == 0 || member.isGraviticEffectAttached) {
 		return packets, nil
 	}
-	presentationPackets, err := e.updateGraviticPresentationLocked(member, nextObjectID)
+	presentationPackets, err := e.updateGraviticPresentationLocked(member, nextObjectID, nextSlow)
 	if err != nil {
 		return nil, fmt.Errorf("graviticPresentation: %w", err)
 	}
@@ -129,6 +172,7 @@ func (e gameplayPendingRuntime) updateGraviticContactLocked(
 		return packets, nil
 	}
 	member.graviticSlowObjectID = nextObjectID
+	member.graviticSlow = nextSlow
 	// Also clear a switched-out hero, so returning to that squad slot cannot
 	// inherit a field it no longer occupies.
 	if previousObjectID != 0 && previousObjectID != member.deployedObjectID {
@@ -151,7 +195,7 @@ func (e gameplayPendingRuntime) updateGraviticContactLocked(
 	if member.playerMotion != nil {
 		increase := max(float32(-0.9),
 			e.registry.passiveMovementIncrease(*member)+member.enemyMovementSpeedBuff())
-		err = member.playerMotion.SetSpeed(now, zonePlayerMoveSpeed*(1+increase))
+		err = member.playerMotion.SetSpeed(now, member.heroMovementSpeed()*(1+increase))
 		if err != nil {
 			return nil, fmt.Errorf("graviticMotion: %w", err)
 		}
@@ -161,10 +205,12 @@ func (e gameplayPendingRuntime) updateGraviticContactLocked(
 }
 
 func (e gameplayPendingRuntime) updateGraviticPresentationLocked(
-	member *gameplayPeerSession, nextObjectID uint32,
+	member *gameplayPeerSession, nextObjectID uint32, nextSlow graviticSlow,
 ) ([][]byte, error) {
 	messages := make([]raknet.ApplicationMessage, 0, 2)
-	if member.graviticModifierID != 0 && member.graviticSlowObjectID != nextObjectID {
+	isReplacing := member.graviticSlowObjectID != nextObjectID || member.graviticSlow.isNomadDrag != nextSlow.isNomadDrag ||
+		member.graviticSlow.fieldID != nextSlow.fieldID
+	if member.graviticModifierID != 0 && isReplacing {
 		messages = append(messages, raknet.ModifierDeletedMessage{
 			TargetID: member.graviticSlowObjectID, InstanceID: member.graviticModifierID,
 		})
@@ -174,7 +220,7 @@ func (e gameplayPendingRuntime) updateGraviticPresentationLocked(
 		}
 		member.graviticModifierID = 0
 	}
-	if member.isGraviticEffectAttached && member.graviticSlowObjectID != nextObjectID {
+	if member.isGraviticEffectAttached && isReplacing {
 		messages = append(messages, raknet.AttachedEffectMessage{
 			ObjectID: member.graviticSlowObjectID, Slot: member.graviticEffectSlot + 1,
 			IsRemovalRequested: true, IsHardStop: true,
@@ -197,7 +243,7 @@ func (e gameplayPendingRuntime) updateGraviticPresentationLocked(
 		}
 		if isNewModifier || !member.isGraviticSpeedPresented {
 			messages = append(messages, raknet.ModifierCreatedMessage{
-				TargetID: nextObjectID, ModifierGUID: util.HashID("ZelemSlow"),
+				TargetID: nextObjectID, ModifierGUID: nextSlow.modifierGUID(),
 				InstanceID: member.graviticModifierID, StackCount: 1, StartMilliseconds: 1,
 			})
 		}
@@ -208,14 +254,14 @@ func (e gameplayPendingRuntime) updateGraviticPresentationLocked(
 				member.isGraviticEffectAttached = true
 			}
 		}
-		// ZelemSlow's authored statusFootEffect owns the entry and sustained
-		// snare presentation; removing the attachment stops its looping effect.
+		// The authored statusFootEffect owns the entry and sustained visual;
+		// removing the attachment stops its looping effect.
 		// Slot pressure may defer only the cosmetic attachment, never the
 		// modifier, authoritative slow or peer. A later poll retries it.
 		if member.isGraviticEffectAttached {
 			messages = append(messages, raknet.AttachedEffectMessage{
 				ObjectID: nextObjectID, Slot: member.graviticEffectSlot + 1,
-				Asset: util.HashID("status_snared.ServerEventDef"), IsForceAttached: true,
+				Asset: nextSlow.effectAsset(), IsForceAttached: true,
 			})
 		}
 	}

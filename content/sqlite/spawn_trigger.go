@@ -71,13 +71,16 @@ func triggerSpatialRadius(trigger *TriggerVolumeDefinition) (float32, error) {
 // Preserve each authored slot rather than pairing printable strings. Native
 // callbacks and named events share a slot; Lua bindings remain separate.
 func decodeSpawnTriggerEvents(definition *SpawnTriggerDefinition) ([]decodedMarkerEvent, error) {
-	trigger := definition.TriggerVolume
+	return decodeTriggerVolumeEvents(definition.TriggerVolume)
+}
+
+func decodeTriggerVolumeEvents(trigger *TriggerVolumeDefinition) ([]decodedMarkerEvent, error) {
 	if trigger == nil {
 		return nil, nil
 	}
 	radius, err := triggerSpatialRadius(trigger)
 	if err != nil {
-		return nil, fmt.Errorf("spawnEventRadius: %w", err)
+		return nil, fmt.Errorf("triggerEventRadius: %w", err)
 	}
 	names := []*string{trigger.OnEnter, trigger.OnExit, trigger.OnStay}
 	events := []*string{nil, nil, nil}

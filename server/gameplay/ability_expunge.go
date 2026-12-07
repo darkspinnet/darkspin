@@ -379,7 +379,9 @@ func consumeExpungeDamageOverTime(
 		})
 		delete(peerSession.heroProjectileRuns, projectileObjectID)
 		deleted := run.Cleanup()
-		run.projectile.Finish()
+		if run.projectile != nil {
+			run.projectile.Finish()
+		}
 		if cancel != nil {
 			cancels = append(cancels, cancel)
 		}

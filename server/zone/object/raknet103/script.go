@@ -19,9 +19,48 @@ func ScriptUse(use game.CampaignScriptUse) ([][]byte, error) {
 
 // ScriptUseSnapshot restores consumed state without replaying the use effect.
 func ScriptUseSnapshot(use game.CampaignScriptUse) ([][]byte, error) {
+	if use.IsRetired {
+		packet, err := Delete([]uint32{use.Invocation.TargetObjectID})
+		if err != nil {
+			return nil, fmt.Errorf("obeliskSnapshot: %w", err)
+		}
+		return [][]byte{packet}, nil
+	}
+	if use.Invocation.CallbackName == game.SecuritySwitchAbility {
+		packets, err := SecuritySwitchUse(use, 1)
+		if err != nil {
+			return nil, fmt.Errorf("switchSnapshot: %w", err)
+		}
+		return packets, nil
+	}
 	packets, err := scriptUse(use, true)
 	if err != nil {
 		return nil, fmt.Errorf("scriptSnapshot: %w", err)
+	}
+	return packets, nil
+}
+
+func SecuritySwitchUse(use game.CampaignScriptUse, timestamp uint64) ([][]byte, error) {
+	publication, err := zoneobject.PublishScriptUse(use)
+	if err != nil {
+		return nil, fmt.Errorf("switchPublication: %w", err)
+	}
+	messages := []raknet.ApplicationMessage{
+		raknet.InteractableDataUpdateMessage{ObjectID: publication.ObjectID, TimesUsed: publication.UseCount,
+			UsesAllowed: publication.UseLimit, Ability: util.HashID(publication.AbilityName)},
+		raknet.ObjectInteractableStateMessage{ObjectID: publication.ObjectID, State: publication.State, MarkerID: publication.MarkerID},
+	}
+	if use.UseCount == game.SecuritySwitchClearUseCount {
+		messages = append(messages, raknet.SetObjectGFXStateMessage{ObjectID: publication.ObjectID,
+			State: util.HashID("slide_in"), Timestamp: timestamp})
+	}
+	packets := make([][]byte, 0, len(messages))
+	for _, message := range messages {
+		packet, err := raknet.MarshalApplication(message)
+		if err != nil {
+			return nil, fmt.Errorf("switchStateMarshal: %w", err)
+		}
+		packets = append(packets, packet)
 	}
 	return packets, nil
 }
@@ -95,6 +134,15 @@ func Script(plan zoneobject.ScriptPlan) ([][]byte, error) {
 		return nil, fmt.Errorf("scriptUpdateMarshal: %w", err)
 	}
 	packets := [][]byte{createPacket, updatePacket}
+	if publication.AbilityName == game.SecuritySwitchAbility {
+		// The fixed switch has a placed client object. Retire it before the
+		// shared script object takes ownership of clicks and use state.
+		deletePacket, err := DeleteScenery([]uint32{publication.MarkerID})
+		if err != nil {
+			return nil, fmt.Errorf("switchTakeover: %w", err)
+		}
+		packets = append([][]byte{deletePacket}, packets...)
+	}
 	if publication.AbilityName == "" {
 		return packets, nil
 	}

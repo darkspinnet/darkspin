@@ -3,6 +3,7 @@ package pvp
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -20,8 +21,9 @@ const (
 )
 
 var (
-	ErrMatchmakingInvalid     = errors.New("matchmaking request invalid")
-	ErrMatchmakingUnsupported = errors.New("matchmaking request unsupported")
+	ErrMatchmakingInvalid       = errors.New("matchmaking request invalid")
+	ErrMatchmakingUnsupported   = errors.New("matchmaking request unsupported")
+	ErrMatchmakingAlreadyQueued = errors.New("matchmaking player already queued")
 )
 
 // MatchmakingCriteria is the transport-neutral queue contract.
@@ -33,21 +35,32 @@ type MatchmakingCriteria struct {
 	IsRanked            bool
 }
 
+type MatchmakingPresentation struct {
+	GameName string
+	Settings uint64
+}
+
 // MatchmakingRequest identifies one authenticated queue entrant.
 type MatchmakingRequest struct {
-	UserID   int64
-	UserIDs  []int64
-	PartyID  uint32
-	Criteria MatchmakingCriteria
+	UserID       int64
+	UserIDs      []int64
+	PartyID      uint32
+	Criteria     MatchmakingCriteria
+	Presentation MatchmakingPresentation
+	Timeout      *time.Duration
 }
 
 // MatchmakingSession is one owned queue reservation.
 type MatchmakingSession struct {
-	ID       uint64
-	OwnerID  int64
-	UserID   int64
-	PartyID  uint32
-	Criteria MatchmakingCriteria
+	ID           uint64
+	OwnerID      int64
+	UserID       int64
+	PartyID      uint32
+	Criteria     MatchmakingCriteria
+	Presentation MatchmakingPresentation
+	CreatedAt    time.Time
+	Deadline     time.Time
+	Done         <-chan struct{}
 }
 
 // MatchmakingAdmission contains the caller's queue session and, when the
@@ -69,12 +82,15 @@ type Matchmaking struct {
 }
 
 type matchmakingReservation struct {
-	ID        uint64
-	OwnerID   int64
-	UserIDs   []int64
-	PartyID   uint32
-	Criteria  MatchmakingCriteria
-	CreatedAt time.Time
+	ID           uint64
+	OwnerID      int64
+	UserIDs      []int64
+	PartyID      uint32
+	Criteria     MatchmakingCriteria
+	Presentation MatchmakingPresentation
+	CreatedAt    time.Time
+	Deadline     time.Time
+	Done         chan struct{}
 }
 
 func NewMatchmaking() *Matchmaking {
@@ -87,7 +103,7 @@ func NewMatchmaking() *Matchmaking {
 // Enter validates and reserves one supported queue session. Repeated entry by
 // the same user is idempotent while the original session remains active.
 func (e *Matchmaking) Enter(req MatchmakingRequest) (MatchmakingAdmission, error) {
-	if e == nil || req.UserID <= 0 {
+	if e == nil || req.UserID <= 0 || req.Timeout != nil && *req.Timeout < 0 {
 		return MatchmakingAdmission{}, ErrMatchmakingInvalid
 	}
 	userIDs, err := matchmakingUserIDs(req)
@@ -102,6 +118,9 @@ func (e *Matchmaking) Enter(req MatchmakingRequest) (MatchmakingAdmission, error
 	if !isCampaign && !isArena {
 		return MatchmakingAdmission{}, ErrMatchmakingUnsupported
 	}
+	if isCampaign && (len(userIDs) > int(CampaignExpectedPlayerCount) || len(userIDs) > 1 && req.PartyID == 0) {
+		return MatchmakingAdmission{}, ErrMatchmakingInvalid
+	}
 	if isArena && !IsArenaPartySizeAllowed(req.Criteria, req.PartyID, len(userIDs)) {
 		return MatchmakingAdmission{}, ErrMatchmakingInvalid
 	}
@@ -110,44 +129,35 @@ func (e *Matchmaking) Enter(req MatchmakingRequest) (MatchmakingAdmission, error
 	if sessionID, isFound := e.sessionByUsers[req.UserID]; isFound {
 		reservation := e.sessions[sessionID]
 		if reservation.Criteria != req.Criteria {
-			return MatchmakingAdmission{}, ErrMatchmakingInvalid
+			return MatchmakingAdmission{}, fmt.Errorf("queueCriteria: %w: %w", ErrMatchmakingInvalid, ErrMatchmakingAlreadyQueued)
 		}
-		return MatchmakingAdmission{Session: MatchmakingSession{
-			ID: sessionID, OwnerID: reservation.OwnerID, UserID: req.UserID,
-			PartyID: reservation.PartyID, Criteria: reservation.Criteria,
-		}}, nil
+		return MatchmakingAdmission{Session: reservation.session(req.UserID)}, nil
 	}
 	for _, userID := range userIDs {
 		if _, isFound := e.sessionByUsers[userID]; isFound {
-			return MatchmakingAdmission{}, ErrMatchmakingInvalid
+			return MatchmakingAdmission{}, fmt.Errorf("queueMember: %w: %w", ErrMatchmakingInvalid, ErrMatchmakingAlreadyQueued)
 		}
 	}
+	now := time.Now()
 	reservation := matchmakingReservation{
 		ID: e.nextID, OwnerID: req.UserID, UserIDs: userIDs,
-		PartyID: req.PartyID, Criteria: req.Criteria, CreatedAt: time.Now(),
+		PartyID: req.PartyID, Criteria: req.Criteria, CreatedAt: now, Done: make(chan struct{}),
+		Presentation: req.Presentation,
+	}
+	if req.Timeout != nil {
+		reservation.Deadline = now.Add(*req.Timeout)
 	}
 	e.nextID++
 	e.sessions[reservation.ID] = reservation
 	for _, userID := range reservation.UserIDs {
 		e.sessionByUsers[userID] = reservation.ID
 	}
-	compatibleSessions := e.compatibleSessions(req.Criteria)
-	if len(compatibleSessions) != int(req.Criteria.ExpectedPlayerCount) {
-		return MatchmakingAdmission{Session: MatchmakingSession{
-			ID: reservation.ID, OwnerID: reservation.OwnerID,
-			UserID: req.UserID, PartyID: reservation.PartyID,
-			Criteria: req.Criteria,
-		}, IsNewSession: true}, nil
+	sessions := e.compatibleSessions(req.Criteria, now, 0)
+	if len(sessions) != int(req.Criteria.ExpectedPlayerCount) || !includesMatchmakingSession(sessions, reservation.ID) {
+		return MatchmakingAdmission{Session: reservation.session(req.UserID), IsNewSession: true}, nil
 	}
-	for _, matchedSession := range compatibleSessions {
-		delete(e.sessionByUsers, matchedSession.UserID)
-		delete(e.sessions, matchedSession.ID)
-	}
-	return MatchmakingAdmission{Session: MatchmakingSession{
-		ID: reservation.ID, OwnerID: reservation.OwnerID,
-		UserID: req.UserID, PartyID: reservation.PartyID,
-		Criteria: req.Criteria,
-	}, Sessions: compatibleSessions, IsNewSession: true}, nil
+	e.removeRoster(sessions)
+	return MatchmakingAdmission{Session: reservation.session(req.UserID), Sessions: sessions, IsNewSession: true}, nil
 }
 
 // PartialSessions snapshots compatible reservations without consuming them.
@@ -162,12 +172,30 @@ func (e *Matchmaking) PartialSessions(sessionID uint64) []MatchmakingSession {
 	if !isFound {
 		return nil
 	}
-	return e.compatibleSessions(reservation.Criteria)
+	return e.compatibleSessions(reservation.Criteria, time.Now(), sessionID)
+}
+
+// PendingCampaignPartyMembers snapshots members of queued campaign parties so
+// the caller can cancel reservations whose members are no longer available.
+func (e *Matchmaking) PendingCampaignPartyMembers() []MatchmakingSession {
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
+	var sessions []MatchmakingSession
+	for _, reservation := range e.sessions {
+		if reservation.Criteria.GameType != CampaignGameType || reservation.PartyID == 0 {
+			continue
+		}
+		for _, userID := range reservation.UserIDs {
+			sessions = append(sessions, reservation.session(userID))
+		}
+	}
+	return sessions
 }
 
 // ClaimPartial atomically consumes a compatible roster only while the anchor
-// reservation still exists and has waited at least minAge. Cancellation and
-// ordinary full-human formation invalidate previously scheduled claims.
+// reservation still exists and has waited at least minAge. A bot fill due at
+// the anchor's deadline wins that tie, even when the callback runs late.
+// Other expired reservations cannot enter the roster.
 func (e *Matchmaking) ClaimPartial(sessionID uint64, minAge time.Duration) []MatchmakingSession {
 	if e == nil {
 		return nil
@@ -175,43 +203,69 @@ func (e *Matchmaking) ClaimPartial(sessionID uint64, minAge time.Duration) []Mat
 	e.mutex.Lock()
 	defer e.mutex.Unlock()
 	reservation, isFound := e.sessions[sessionID]
-	if !isFound || time.Since(reservation.CreatedAt) < minAge {
+	now := time.Now()
+	fillAt := reservation.CreatedAt.Add(minAge)
+	if !isFound || now.Before(fillAt) || !reservation.Deadline.IsZero() && fillAt.After(reservation.Deadline) {
 		return nil
 	}
-	sessions := e.compatibleSessions(reservation.Criteria)
-	isAnchorFound := false
-	for _, session := range sessions {
-		if session.ID == sessionID {
-			isAnchorFound = true
-		}
-	}
-	if !isAnchorFound {
+	sessions := e.compatibleSessions(reservation.Criteria, now, sessionID)
+	if !includesMatchmakingSession(sessions, sessionID) {
 		return nil
 	}
-	for _, session := range sessions {
-		delete(e.sessionByUsers, session.UserID)
-		delete(e.sessions, session.ID)
-	}
+	e.removeRoster(sessions)
 	return sessions
 }
 
+func includesMatchmakingSession(sessions []MatchmakingSession, sessionID uint64) bool {
+	for _, session := range sessions {
+		if session.ID == sessionID {
+			return true
+		}
+	}
+	return false
+}
+
 // compatibleSessions requires the matchmaking mutex to be held.
-func (e *Matchmaking) compatibleSessions(criteria MatchmakingCriteria) []MatchmakingSession {
+func (e *Matchmaking) compatibleSessions(criteria MatchmakingCriteria, at time.Time, anchorID uint64) []MatchmakingSession {
 	sessions := make([]MatchmakingSession, 0, criteria.ExpectedPlayerCount)
 	for sessionID := uint64(1); sessionID < e.nextID; sessionID++ {
 		reservation, isFound := e.sessions[sessionID]
 		if !isFound || reservation.Criteria != criteria ||
+			sessionID != anchorID && reservation.isExpiredAt(at) ||
 			len(sessions)+len(reservation.UserIDs) > int(criteria.ExpectedPlayerCount) {
 			continue
 		}
 		for _, userID := range reservation.UserIDs {
-			sessions = append(sessions, MatchmakingSession{
-				ID: reservation.ID, OwnerID: reservation.OwnerID,
-				UserID: userID, PartyID: reservation.PartyID, Criteria: criteria,
-			})
+			sessions = append(sessions, reservation.session(userID))
 		}
 	}
 	return sessions
+}
+
+func (e matchmakingReservation) session(userID int64) MatchmakingSession {
+	return MatchmakingSession{ID: e.ID, OwnerID: e.OwnerID, UserID: userID, PartyID: e.PartyID,
+		Criteria: e.Criteria, Presentation: e.Presentation, CreatedAt: e.CreatedAt, Deadline: e.Deadline, Done: e.Done}
+}
+
+func (e matchmakingReservation) isExpiredAt(at time.Time) bool {
+	return !e.Deadline.IsZero() && !at.Before(e.Deadline)
+}
+
+func (e *Matchmaking) removeRoster(sessions []MatchmakingSession) {
+	for _, session := range sessions {
+		reservation, isFound := e.sessions[session.ID]
+		if isFound {
+			e.removeReservation(reservation)
+		}
+	}
+}
+
+func (e *Matchmaking) removeReservation(reservation matchmakingReservation) {
+	delete(e.sessions, reservation.ID)
+	for _, userID := range reservation.UserIDs {
+		delete(e.sessionByUsers, userID)
+	}
+	close(reservation.Done)
 }
 
 // IsArenaPartySizeAllowed includes build 103's native Unranked 1v1 start:
@@ -275,20 +329,39 @@ func matchmakingUserIDs(req MatchmakingRequest) ([]int64, error) {
 // Cancel removes a session only when it belongs to the authenticated user.
 // Missing and already-cancelled sessions are harmless.
 func (e *Matchmaking) Cancel(userID int64, sessionID uint64) bool {
+	return len(e.CancelReservation(userID, sessionID)) != 0
+}
+
+// CancelReservation returns only participants in the owned search being removed.
+func (e *Matchmaking) CancelReservation(userID int64, sessionID uint64) []MatchmakingSession {
 	if e == nil || userID <= 0 || sessionID == 0 {
-		return false
+		return nil
 	}
 	e.mutex.Lock()
 	defer e.mutex.Unlock()
 	reservation, isFound := e.sessions[sessionID]
 	if !isFound || reservation.OwnerID != userID {
-		return false
+		return nil
 	}
-	delete(e.sessions, sessionID)
-	for _, participantID := range reservation.UserIDs {
-		delete(e.sessionByUsers, participantID)
+	sessions := reservation.sessions()
+	e.removeReservation(reservation)
+	return sessions
+}
+
+// Expire consumes exactly the named reservation if its original deadline has
+// elapsed. Matched, canceled and replacement searches cannot be expired twice.
+func (e *Matchmaking) Expire(sessionID uint64) (MatchmakingSession, bool) {
+	if e == nil || sessionID == 0 {
+		return MatchmakingSession{}, false
 	}
-	return true
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
+	reservation, isFound := e.sessions[sessionID]
+	if !isFound || !reservation.isExpiredAt(time.Now()) {
+		return MatchmakingSession{}, false
+	}
+	e.removeReservation(reservation)
+	return reservation.session(reservation.OwnerID), true
 }
 
 // IsQueued reports whether a user participates in an active reservation.

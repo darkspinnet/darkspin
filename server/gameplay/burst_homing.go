@@ -3,6 +3,7 @@ package gameplay
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
@@ -22,22 +23,17 @@ func (e heroBurstStep) produceHomingImpactLocked(peerSession gameplayPeerSession
 	}
 	enemies := schedule.runtime.registry.abilityTargetsLocked(schedule.runtime, peerSession,
 		schedule.definition, schedule.packet.SourceTime+uint64(e.deadline.Milliseconds()))
-	aim := sim.Position{}
-	target, isTargetFound := enemies.NPC(schedule.targetObjectID)
-	isTargetValid := isTargetFound && zoneability.IsHostileTarget(target)
-	if isTargetValid {
-		geometry, isFallback, geometryErr := abilityTargetProjectileGeometryLocked(schedule.runtime, peerSession, target)
-		if geometryErr != nil {
-			schedule.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("burstHomingAim: %w", geometryErr)
-		}
-		if isFallback && geometry.TargetMinimum == geometry.TargetMaximum {
-			isTargetValid = false
-		} else {
-			aim = sim.Position(campaignProjectileAimPosition(target.Plan.Position, target.Plan.NPCProfile.FootprintRadius, geometry))
-		}
+	motion := schedule.run.HomingShotSnapshot(e.index, now)
+	if !motion.IsActive {
+		schedule.runtime.registry.mutex.Unlock()
+		return nil, nil
 	}
-	snapshot, segments, err := schedule.run.SampleHomingShot(e.index, now, aim, isTargetValid)
+	targetObjectID, aim, err := e.homingShotAim(peerSession, enemies, motion, now)
+	if err != nil {
+		schedule.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("burstHomingAim: %w", err)
+	}
+	snapshot, segments, err := schedule.run.SampleHomingShot(e.index, now, aim, targetObjectID != 0)
 	if err != nil {
 		schedule.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("burstHomingSample: %w", err)
@@ -54,8 +50,8 @@ func (e heroBurstStep) produceHomingImpactLocked(peerSession gameplayPeerSession
 		}
 		flight, err = sim.NewProjectileFlight(sim.ProjectileFlightInput{
 			Position: position, Direction: direction,
-			HalfExtent: schedule.runtime.program.ProjectileHalfExtent,
-			Speed:      schedule.definition.Speed, MaximumDistance: schedule.definition.Distance,
+			Volume: schedule.runtime.program.ProjectileDefinition(schedule.definition.ProjectileNoun, 0).CreatureVolumeFor(false),
+			Speed:  schedule.definition.Speed, MaximumDistance: schedule.definition.Distance,
 		})
 		if err != nil {
 			schedule.runtime.registry.mutex.Unlock()
@@ -65,7 +61,7 @@ func (e heroBurstStep) produceHomingImpactLocked(peerSession gameplayPeerSession
 	}
 	targets := make([]sim.ProjectileCollisionTarget, 0)
 	for _, candidate := range enemies.LiveSnapshots() {
-		if !zoneability.IsHostileTarget(candidate) {
+		if !zoneability.IsHostileTarget(candidate) || candidate.IsIntangibleAt(now) {
 			continue
 		}
 		geometry, isFallback, geometryErr := abilityTargetProjectileGeometryLocked(schedule.runtime, peerSession, candidate)
@@ -82,7 +78,12 @@ func (e heroBurstStep) produceHomingImpactLocked(peerSession gameplayPeerSession
 		})
 	}
 	if peerSession.zone != nil {
-		segments = clipProjectileObstacles(peerSession.zone.Navigation(), segments)
+		volume := schedule.runtime.program.ProjectileDefinition(schedule.definition.ProjectileNoun, 0).OtherVolume
+		segments, err = clipProjectileObstacles(peerSession.zone.Navigation(), segments, volume)
+		if err != nil {
+			schedule.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("burstHomingObstacles: %w", err)
+		}
 	}
 	result, err := flight.AdvanceMotion(now.Sub(schedule.startedAt)-schedule.definition.HitDelays[e.index],
 		segments, snapshot.RemainingDistance <= 0, targets)
@@ -91,6 +92,17 @@ func (e heroBurstStep) produceHomingImpactLocked(peerSession gameplayPeerSession
 		return nil, fmt.Errorf("burstHomingCollision: %w", err)
 	}
 	if !result.IsResolved {
+		var packets [][]byte
+		if schedule.definition.Name == "SoulRavagerSupport" {
+			homingPacket, homingErr := schedule.run.SetDeferredHomingShotTarget(e.index, targetObjectID, aim)
+			if homingErr != nil {
+				schedule.runtime.registry.mutex.Unlock()
+				return nil, fmt.Errorf("burstHomingReflect: %w", homingErr)
+			}
+			if homingPacket != nil {
+				packets = append(packets, homingPacket)
+			}
+		}
 		schedule.runtime.registry.mutex.Unlock()
 		e.deadline += abilityraknet.ProjectileCollisionTick
 		err = scheduleNPCProducer(schedule.runtime.registry, schedule.packet,
@@ -98,7 +110,7 @@ func (e heroBurstStep) produceHomingImpactLocked(peerSession gameplayPeerSession
 		if err != nil {
 			return nil, fmt.Errorf("burstHomingResume: %w", err)
 		}
-		return nil, nil
+		return packets, nil
 	}
 	delete(schedule.homingFlights, e.index)
 	if result.TargetObjectID == 0 {
@@ -129,8 +141,34 @@ func (e heroBurstStep) produceHomingImpactLocked(peerSession gameplayPeerSession
 	plan := schedule.plan
 	plan.TargetObjectID = result.TargetObjectID
 	plan.SourcePosition = schedule.shotSourcePositions[e.index]
-	e.schedule.targetObjectID = result.TargetObjectID
 	return e.finishTargetedImpactLocked(peerSession, enemies, plan, liveNPC, random,
 		sim.ProjectileBoxCollision{Position: result.Position, TravelDistance: result.Distance, IsDirectHit: true},
 		game.Vec3(result.Position).Sub(game.Vec3(snapshot.Direction)), raknet.Vector3(result.Position))
+}
+
+func (e heroBurstStep) homingShotAim(member gameplayPeerSession, enemies zoneability.TargetReader,
+	motion abilityraknet.ProjectileSnapshot, now time.Time,
+) (uint32, sim.Position, error) {
+	schedule := e.schedule
+	if schedule.definition.Name == "SoulRavagerSupport" {
+		target := findHeroHomingTarget(member, enemies, schedule.sourceObjectID, motion, now)
+		aim, err := heroHomingAim(schedule.runtime, member, target)
+		if err != nil {
+			return 0, sim.Position{}, fmt.Errorf("burstDefaultHomingAim: %w", err)
+		}
+		return target.Plan.ObjectID, aim, nil
+	}
+	target, isFound := enemies.NPC(schedule.targetObjectID)
+	if !isFound || !zoneability.IsHostileTarget(target) {
+		return 0, sim.Position{}, nil
+	}
+	geometry, isFallback, err := abilityTargetProjectileGeometryLocked(schedule.runtime, member, target)
+	if err != nil {
+		return 0, sim.Position{}, fmt.Errorf("burstHomingGeometry: %w", err)
+	}
+	if isFallback && geometry.TargetMinimum == geometry.TargetMaximum {
+		return 0, sim.Position{}, nil
+	}
+	aim := campaignProjectileAimPosition(target.Plan.Position, target.Plan.NPCProfile.FootprintRadius, geometry)
+	return target.Plan.ObjectID, sim.Position(aim), nil
 }

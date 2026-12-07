@@ -17,12 +17,12 @@ func (e campaignEnrageState) ApplyEnrageModifier(creatureIndex, targetObjectID u
 		}
 		return nil
 	}
-	if e.session == nil || e.session.zone == nil || e.session.zone.Companion() == nil {
+	companion := e.companionSession()
+	if companion == nil {
 		return errors.New("companion Enrage unavailable")
 	}
-	companion := e.session.zone.Companion()
 	err := companion.ReplaceBuffModifierWithHitPoint(targetObjectID, instanceID, previousID,
-		zonecompanion.Buff{DamageBuff: damageBonus}, hitPoint)
+		zonecompanion.Buff{DirectAttackDamage: damageBonus}, hitPoint)
 	if err != nil {
 		return fmt.Errorf("companionEnrage: %w", err)
 	}
@@ -39,8 +39,19 @@ func (e campaignEnrageState) RemoveEnrageModifier(creatureIndex, targetObjectID 
 		}
 		return nil
 	}
-	if e.session != nil && e.session.zone != nil && e.session.zone.Companion() != nil {
-		e.session.zone.Companion().ClearBuffModifier(targetObjectID, instanceID)
+	companion := e.companionSession()
+	if companion != nil {
+		companion.ClearBuffModifier(targetObjectID, instanceID)
 	}
 	return nil
+}
+
+func (e campaignEnrageState) companionSession() *zonecompanion.Session {
+	if e.companions != nil {
+		return e.companions
+	}
+	if e.session == nil || e.session.zone == nil {
+		return nil
+	}
+	return e.session.zone.Companion()
 }

@@ -162,8 +162,7 @@ func PlanTeleport(
 	return teleport, true, nil
 }
 
-// IsInsideTrigger requires the hero's whole collision footprint to fit inside
-// the sphere. Sweeping the accepted movement catches entry between updates.
+// IsInsideTrigger sweeps the hero's footprint against the pad sphere.
 func IsInsideTrigger(
 	previous, current, source game.Vec3, triggerRadius, footprintRadius float32,
 ) bool {
@@ -175,9 +174,8 @@ func IsInsideTrigger(
 	if triggerRadius <= 0 {
 		triggerRadius = TriggerRadius
 	}
-	entryRadius := triggerRadius - max(float32(0), footprintRadius)
-	return entryRadius >= 0 &&
-		segmentDistanceSquared(previous, current, source) <= entryRadius*entryRadius
+	entryRadius := triggerRadius + max(float32(0), footprintRadius)
+	return segmentDistanceSquared(previous, current, source) <= entryRadius*entryRadius
 }
 
 func PlanActivation(

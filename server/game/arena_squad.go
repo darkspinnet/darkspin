@@ -28,7 +28,8 @@ func (e *GameplayJoin) SelectArenaSquad(
 		if view.Account.UnlockPVPDecks == 0 || squad.IsLockedFor(view.Account) || !isKnownCategory {
 			return GameplayBinding{}, ErrGameplaySquadInvalid
 		}
-		creatures := selectedGameplayCreatures(view, e.partCatalog.forGameplayMode(binding.Mode), squadID)
+		matchCatalog := e.partCatalog.forGameplayMode(binding.Mode)
+		creatures := selectedGameplayCreatures(view, matchCatalog, squadID)
 		for index, creature := range creatures {
 			if creature.ID == 0 || creature.Noun == 0 {
 				return GameplayBinding{}, ErrGameplaySquadInvalid
@@ -51,7 +52,8 @@ func (e *GameplayJoin) SelectArenaSquad(
 		}
 		binding.SquadID = squadID
 		binding.Creatures = creatures
-		activatedCreatures := activatedGameplayCreatures(view, e.partCatalog.forGameplayMode(binding.Mode))
+		binding.DeckScore = matchCatalog.deckScore(creatures)
+		activatedCreatures := activatedGameplayCreatures(view, matchCatalog)
 		for index := range activatedCreatures {
 			for _, previous := range binding.ActivatedCreatures {
 				if activatedCreatures[index].ID == previous.ID {

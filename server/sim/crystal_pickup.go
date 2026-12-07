@@ -285,26 +285,24 @@ func (e CrystalInventory) Links() CrystalLinks {
 
 // Attributes derives server-owned catalyst contributions and matching-line
 // bonuses using the build-103 item attribute indices consumed by gameplay.
-func (i CrystalInventory) Attributes() map[int]float32 {
-	links := i.Links()
+func (e CrystalInventory) Attributes() map[int]float32 {
+	links := e.Links()
 	attributes := make(map[int]float32)
-	for index, slot := range i.Slots {
+	for index, slot := range e.Slots {
 		if !slot.IsOccupied {
 			continue
 		}
-		attributeIndex, isPercentage, isFound := crystalAttribute(slot.CrystalType)
-		if !isFound {
-			continue
-		}
-		amount := float32(max(slot.CrystalLevel, int32(1)))
-		fixedIndex, fixedAmount, isFixed := fixedCrystalAttribute(slot)
-		if isFixed {
-			attributeIndex = fixedIndex
-			amount = fixedAmount
-		} else if isPercentage {
-			amount *= 0.01
-		}
-		if !isFixed {
+		attributeIndex, amount, isAuthored := authoredCrystalAttribute(slot)
+		if !isAuthored {
+			var isPercentage, isFound bool
+			attributeIndex, isPercentage, isFound = crystalAttribute(slot.CrystalType)
+			if !isFound {
+				continue
+			}
+			amount = float32(max(slot.CrystalLevel, int32(1)))
+			if isPercentage {
+				amount *= 0.01
+			}
 			amount *= 1 + 0.5*float32(max(slot.Rarity, int32(0)))
 		}
 		amount *= 1 + crystalLinkBonus*float32(links.LinkCounts[index])
@@ -313,17 +311,30 @@ func (i CrystalInventory) Attributes() map[int]float32 {
 	return attributes
 }
 
-// Fixed catalyst modifiers use authored coefficients, independent of the
-// pickup's level. Rating and core-stat effects follow a separate level scale.
-func fixedCrystalAttribute(slot CrystalSlot) (int, float32, bool) {
+// ThornsDamages returns the independent TookDamage hits of the active Thorns
+// catalysts. Build 103 Modifiers/0x547C6FFA.lua floors before the link bonus.
+func (e CrystalInventory) ThornsDamages() []float32 {
+	var damages []float32
+	links := e.Links()
+	for index, slot := range e.Slots {
+		if !slot.IsOccupied || slot.CrystalType != 34 {
+			continue
+		}
+		rarity := min(max(slot.Rarity, int32(0)), int32(2))
+		divisor := [...]float32{21, 10.5, 7}[rarity]
+		damage := scaledCrystalAmount(slot.CrystalLevel, divisor) * (1 + crystalLinkBonus*float32(links.LinkCounts[index]))
+		if damage > 0 {
+			damages = append(damages, damage)
+		}
+	}
+	return damages
+}
+
+// Authored catalyst modifiers use flat amounts or divide GetCrystalPoints by
+// a rarity coefficient before the matching-line bonus is applied.
+func authoredCrystalAttribute(slot CrystalSlot) (int, float32, bool) {
 	rarity := min(max(slot.Rarity, int32(0)), int32(2))
 	switch slot.CrystalType {
-	case 14:
-		// Build 103 HealthCrystal (chunk 80) divides GetCrystalPoints
-		// (chunk 827) by the rarity coefficient, then floors the result.
-		points := 25 * math.Pow(float64(float32(1.0333)), float64(slot.CrystalLevel))
-		divisor := [...]float32{1.25, 0.67, 0.42}[rarity]
-		return 4, float32(math.Floor(points / float64(divisor))), true
 	case 0:
 		return 37, [...]float32{0.06, 0.12, 0.18}[rarity], true
 	case 1:
@@ -332,13 +343,27 @@ func fixedCrystalAttribute(slot CrystalSlot) (int, float32, bool) {
 		return 93, [...]float32{0.10, 0.20, 0.30}[rarity], true
 	case 4:
 		return 24, [...]float32{0.05, 0.10, 0.15}[rarity], true
+	case 5:
+		return 10, scaledCrystalAmount(slot.CrystalLevel, [...]float32{1.1, 0.55, 0.367}[rarity]), true
 	case 6:
 		return 13, [...]float32{0.04, 0.08, 0.12}[rarity], true
+	case 11:
+		return 9, scaledCrystalAmount(slot.CrystalLevel, [...]float32{0.8, 0.4, 0.267}[rarity]), true
+	case 12:
+		return 1, scaledCrystalAmount(slot.CrystalLevel, [...]float32{10, 6.67, 5}[rarity]), true
+	case 13:
+		return 7, scaledCrystalAmount(slot.CrystalLevel, [...]float32{0.6, 0.3, 0.2}[rarity]), true
+	case 14:
+		return 4, scaledCrystalAmount(slot.CrystalLevel, [...]float32{1.25, 0.67, 0.42}[rarity]), true
 	case 20:
 		return 35, [...]float32{0.02, 0.03, 0.04}[rarity], true
+	case 21:
+		return 5, scaledCrystalAmount(slot.CrystalLevel, [...]float32{3, 1.5, 1}[rarity]), true
 	case 23:
 		// Build 103 ManaLeechCrystal (chunk 435) contributes ManaSteal.
 		return 52, [...]float32{0.01, 0.015, 0.02}[rarity], true
+	case 24:
+		return 2, scaledCrystalAmount(slot.CrystalLevel, [...]float32{10, 6.67, 5}[rarity]), true
 	case 25:
 		// The ordinary epic noun is authored with AttackSpeedCrystalEpic.
 		if strings.EqualFold(slot.NounName, "crystal_movespeed_epic.noun") {
@@ -351,11 +376,21 @@ func fixedCrystalAttribute(slot CrystalSlot) (int, float32, bool) {
 		return 69, [...]float32{0.10, 0.15, 0.20}[rarity], true
 	case 30:
 		return 26, [...]float32{0.15, 0.30, 0.45}[rarity], true
+	case 32:
+		return 0, scaledCrystalAmount(slot.CrystalLevel, [...]float32{10, 6.67, 5}[rarity]), true
 	case 33:
 		return 72, [...]float32{0.10, 0.20, 0.30}[rarity], true
 	default:
 		return 0, 0, false
 	}
+}
+
+func scaledCrystalAmount(level int32, divisor float32) float32 {
+	// Build 103 Lua stores the result of each arithmetic opcode as float32.
+	power := float32(math.Pow(float64(float32(1.0333)), float64(level)))
+	points := float32(25 * power)
+	amount := float32(points / divisor)
+	return float32(math.Floor(float64(amount)))
 }
 
 func crystalRowMatches(first CrystalSlot, second CrystalSlot, third CrystalSlot) bool {
@@ -416,8 +451,6 @@ func crystalAttribute(crystalType int32) (int, bool, bool) {
 		return 93, true, true
 	case 4:
 		return 24, true, true
-	case 5:
-		return 10, false, true
 	case 6:
 		return 109, true, true
 	case 7:
@@ -427,12 +460,6 @@ func crystalAttribute(crystalType int32) (int, bool, bool) {
 	case 9:
 		return 53, true, true
 	case 10:
-		return 7, false, true
-	case 11:
-		return 27, true, true
-	case 12:
-		return 1, false, true
-	case 13:
 		return 7, false, true
 	case 14:
 		return 4, false, true
@@ -446,12 +473,8 @@ func crystalAttribute(crystalType int32) (int, bool, bool) {
 		return 73, false, true
 	case 20:
 		return 35, true, true
-	case 21:
-		return 5, false, true
 	case 23:
 		return 52, true, true
-	case 24:
-		return 2, false, true
 	case 25:
 		return 48, true, true
 	case 26:
@@ -466,12 +489,8 @@ func crystalAttribute(crystalType int32) (int, bool, bool) {
 		return 26, true, true
 	case 31:
 		return 67, true, true
-	case 32:
-		return 0, false, true
 	case 33:
 		return 72, true, true
-	case 34:
-		return 38, true, true
 	default:
 		return 0, false, false
 	}

@@ -157,14 +157,19 @@ func (e campaignDamageRuntime) applyAcceptedHitPushes(
 			continue
 		}
 		target, isTargetFound := peerSession.zone.NPCs().NPC(result.Damage.ObjectID)
-		isBossKnockbackImmune := target.Plan.IsBoss
-		if !isComet {
-			// Build 103 BinarySentinelSupport selects the stationary boss
-			// modifier by NPCType.Boss (2), not captain encounter ownership.
-			isBossKnockbackImmune = target.Plan.NPCProfile.NPCType == 2
+		if !isTargetFound || target.IsDefeated || target.IsTurtleActive {
+			continue
 		}
-		if !isTargetFound || target.IsDefeated || target.IsTurtleActive ||
-			target.IsMutationKnockbackImmune() || isBossKnockbackImmune || target.HasAffixModifier(surefootedNPCAffixModifierName) {
+		if !isComet && target.Plan.NPCProfile.NPCType == 2 {
+			err := e.applyBinaryBossDisplacementLocked(sessionKey, &peerSession, sourceObjectID, hero.Position, target, timestamp, false)
+			if err != nil {
+				return packets, fmt.Errorf("binaryBossPush[%d]: %w", result.Damage.ObjectID, err)
+			}
+			continue
+		}
+		// Binary Sentinel uses native NPCType above. Comet keeps the
+		// existing broader encounter-boss exclusion.
+		if target.IsMutationKnockbackImmune() || isComet && target.Plan.IsBoss || target.HasAffixModifier(surefootedNPCAffixModifierName) {
 			continue
 		}
 		if peerSession.zone.NPCs().RootRemaining(target.Plan.ObjectID, e.npc.now()) > 0 {

@@ -280,22 +280,23 @@ func (u *User) CurrentPlaygroupID() uint32 {
 
 // UserManager owns active users and delegates durable profiles to a repository.
 type UserManager struct {
-	repository            UserRepository
-	partScorer            PartScorer
-	admissionPolicy       AdmissionPolicy
-	gameplayAdmissionGate *admission.Gate
-	activityObserver      GameplayActivityObserver
-	activityLogger        *log.Logger
-	editorLogger          *log.Logger
-	loginIPRecorder       GameplayLoginIPRecorder
-	roomManager           *RoomManager
-	mu                    sync.RWMutex
-	activeUsers           map[string]*User
-	activeUsersByID       map[int64]*User
-	usersByToken          map[string]*User
-	template              *TemplateDatabase
-	worldPlayerLimit      uint32
-	sessions              [256]sync.Mutex
+	repository             UserRepository
+	partScorer             PartScorer
+	admissionPolicy        AdmissionPolicy
+	gameplayAdmissionGate  *admission.Gate
+	activityObserver       GameplayActivityObserver
+	activityLogger         *log.Logger
+	editorLogger           *log.Logger
+	loginIPRecorder        GameplayLoginIPRecorder
+	roomManager            *RoomManager
+	roomDeparturePublisher func([]RoomLeaveResult)
+	mu                     sync.RWMutex
+	activeUsers            map[string]*User
+	activeUsersByID        map[int64]*User
+	usersByToken           map[string]*User
+	template               *TemplateDatabase
+	worldPlayerLimit       uint32
+	sessions               [256]sync.Mutex
 }
 
 // CreatureTemplates returns the immutable installed hero catalog for match-local bots.
@@ -328,6 +329,13 @@ func (m *UserManager) SetPartScorer(partScorer PartScorer) {
 func (e *UserManager) SetRoomManager(roomManager *RoomManager) {
 	e.mu.Lock()
 	e.roomManager = roomManager
+	e.mu.Unlock()
+}
+
+// UseRoomDeparturePublisher projects room departures from account-side logout.
+func (e *UserManager) UseRoomDeparturePublisher(publish func([]RoomLeaveResult)) {
+	e.mu.Lock()
+	e.roomDeparturePublisher = publish
 	e.mu.Unlock()
 }
 
@@ -747,8 +755,24 @@ func (m *UserManager) login(ctx context.Context, loginName string, verify func(s
 
 // Logout saves and removes an active user.
 func (m *UserManager) Logout(ctx context.Context, user *User) error {
+	departures, err := m.LogoutWithRoomDepartures(ctx, user)
+	if err != nil {
+		return fmt.Errorf("logout: %w", err)
+	}
+	m.mu.RLock()
+	publish := m.roomDeparturePublisher
+	m.mu.RUnlock()
+	if publish != nil && len(departures) != 0 {
+		publish(departures)
+	}
+	return nil
+}
+
+// LogoutWithRoomDepartures lets an authenticated transport queue notification
+// after its reply without writing sockets during the account transaction.
+func (m *UserManager) LogoutWithRoomDepartures(ctx context.Context, user *User) ([]RoomLeaveResult, error) {
 	if user == nil {
-		return nil
+		return nil, nil
 	}
 	session := m.sessionLock(user.LoginName)
 	session.Lock()
@@ -758,8 +782,9 @@ func (m *UserManager) Logout(ctx context.Context, user *User) error {
 	err := m.repository.Save(ctx, user.Record())
 	user.mutation.Unlock()
 	if err != nil {
-		return fmt.Errorf("logoutSave: %w", err)
+		return nil, fmt.Errorf("logoutSave: %w", err)
 	}
+	var departures []RoomLeaveResult
 	m.mu.Lock()
 	key := loginKey(user.LoginName)
 	if m.activeUsers[key] == user {
@@ -767,14 +792,14 @@ func (m *UserManager) Logout(ctx context.Context, user *User) error {
 		// deletion/recreation. Build 103 merges users by name and can then lose
 		// the new player's Blaze ID during native game creation.
 		if m.roomManager != nil {
-			m.roomManager.RemoveUser(user)
+			departures = m.roomManager.LeaveRooms(user)
 		}
 		delete(m.activeUsers, key)
 		delete(m.activeUsersByID, user.Account.ID)
 		delete(m.usersByToken, user.AuthToken)
 	}
 	m.mu.Unlock()
-	return nil
+	return departures, nil
 }
 
 // DeleteProfile archives an inactive durable profile and releases its identity.

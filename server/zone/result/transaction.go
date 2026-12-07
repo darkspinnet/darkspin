@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 )
@@ -37,6 +38,7 @@ type Snapshot struct {
 	Difficulty             uint32
 	BossObjectID           uint32
 	CompletedTime          uint64
+	CompletionDuration     time.Duration
 	CompletedIndex         uint32
 	PlanetsCompleted       uint8
 	Phase                  Phase
@@ -45,8 +47,14 @@ type Snapshot struct {
 	IsNextReplayRandomized bool
 	IsNextNoReplay         bool
 	IsTerminal             bool
+	VoteLeaders            [game.MaxGamePlayers]uint64
+	IsStayingInParty       bool
 	EnemyNouns             [6]uint32
 	MedalCounts            [4]MedalCount
+	DNAAwards              [4]uint32
+	XPAwards               [4]uint32
+	RoundStats             [4]PlayerStat
+	ChainStats             [4]PlayerStat
 	StartingExperience     uint32
 	FinalExperience        uint32
 	FinalLevel             uint32
@@ -59,6 +67,22 @@ type MedalCount struct {
 	Gold   uint32
 	Silver uint32
 	Bronze uint32
+}
+
+type PlayerStat struct {
+	Kills           uint64
+	DamageDealt     float64
+	DamageTaken     float64
+	HealingDone     float64
+	HealingReceived float64
+}
+
+func (e PlayerStat) Add(round PlayerStat) PlayerStat {
+	return PlayerStat{
+		Kills: e.Kills + round.Kills, DamageDealt: e.DamageDealt + round.DamageDealt,
+		DamageTaken: e.DamageTaken + round.DamageTaken, HealingDone: e.HealingDone + round.HealingDone,
+		HealingReceived: e.HealingReceived + round.HealingReceived,
+	}
 }
 
 // Session owns the mutable result lifecycle for one campaign participant.

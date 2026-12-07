@@ -12,6 +12,14 @@ import (
 func projectHeroAbilityRank(
 	definition sim.AbilityDefinition, rank int32,
 ) sim.AbilityDefinition {
+	if definition.Name == "LightningRogueActive" {
+		// Ride the Lightning passes its cast rank to ShockModifier. The
+		// modifier's duration table has only two entries and clamps.
+		definition.StatusDuration = 3 * time.Second
+		if rank >= 2 {
+			definition.StatusDuration = time.Second
+		}
+	}
 	if rank <= 1 {
 		return definition
 	}
@@ -19,11 +27,39 @@ func projectHeroAbilityRank(
 		definition = projectEvenHeroAbilityRank(definition)
 	}
 	switch definition.Name {
+	case "SupportHealerBasic":
+		definition.DamageHealingFraction = 0.10
+	case "FieldMedicActive":
+		definition.Cooldown = 16 * time.Second
+	case "MissileTempestActive":
+		definition.Speed = 30
+	case "EnergySentinelActive":
+		definition.ChainLightning.LeapRadius = definition.ChainLightning.UpgradedLeapRadius
+	case "EnergySentinelSupport":
+		definition.StatusDuration = 2 * time.Second
+	case "SpacetimeRandom2":
+		definition.Radius = 5.5
+		definition.ActivationEffectName = "spacetime_aoe_slow_globe_effect_enemy.ServerEventDef"
+	case "ShadowRavagerActive":
+		definition.StatusPhysicalIncrease = 0.5
+	case "TreeOfLife":
+		// The two-entry tables clamp to rank two for every stronger rank.
+		definition.Cooldown = 16 * time.Second
+		definition.MinimumFinalHealing = 8
+		definition.MaximumFinalHealing = 14
+	case "PlasmaRandom_LightningBall":
+		definition.MinimumDamage = 16
+		definition.MaximumDamage = 24
+		definition.Speed = 6
+		definition.LightningSecondary.MinimumDamage = 6
+		definition.LightningSecondary.MaximumDamage = 12
 	case "FireRavagerSupport":
 		if rank == 5 || rank == 6 {
 			definition.StatusDuration = 4 * time.Second
+			definition.TrailEffectName = "el_fireravager_support_projectile_pow.ServerEventDef"
 		}
 		if rank >= 7 {
+			definition.TrailEffectName = "el_fireravager_support_projectile_no_pow.ServerEventDef"
 			definition.ShotCount = 3
 			definition.HitDelays = []time.Duration{
 				200 * time.Millisecond, 400 * time.Millisecond,
@@ -35,7 +71,7 @@ func projectHeroAbilityRank(
 		}
 	case "Terrify":
 		if rank == 5 || rank == 6 {
-			definition.StatusKind = sim.AbilityStatusKindStun
+			definition.StatusKind = sim.AbilityStatusKindRoot
 			definition.RootModifierID = util.HashID("TerrifyFreezeDebuff")
 		}
 		if rank >= 7 {
@@ -79,11 +115,16 @@ func projectHeroAbilityRank(
 		if rank == 5 || rank == 6 {
 			definition.MinimumDamagePercent = 0.625
 			definition.IsFixedDamageScale = true
+			definition.MuzzleEffectName = "spacetime_push_eqDmg_effect.ServerEventDef"
 		}
 		if rank >= 7 {
 			definition.ManaCost = 24
 			definition.ManaCoefficient = 0.12
 			definition.LargeTargetDamageMultiplier = 1.5
+		}
+	case poisonNovaName:
+		if rank >= 7 {
+			definition.MuzzleEffectName = "Thornado_Spines_Doubled.ServerEventDef"
 		}
 	}
 	return definition
@@ -93,6 +134,8 @@ func projectEvenHeroAbilityRank(
 	definition sim.AbilityDefinition,
 ) sim.AbilityDefinition {
 	switch definition.Name {
+	case "Ghostform":
+		definition.Duration = 4 * time.Second
 	case "LightningTempest_Support":
 		definition.ChainLightning.LeapRadius = definition.ChainLightning.UpgradedLeapRadius
 	case "PlasmaRandom":
@@ -107,7 +150,6 @@ func projectEvenHeroAbilityRank(
 		definition.MinimumHealingPerTick = 8
 		definition.MaximumHealingPerTick = 8
 		definition.StatusDamageReduction = 0.25
-		definition.Cooldown = 8 * time.Second
 	case "SoulRavagerSupport":
 		definition.MinimumDamage = 6
 		definition.MaximumDamage = 12

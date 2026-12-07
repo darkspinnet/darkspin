@@ -61,6 +61,7 @@ func (e campaignNPCActionRuntime) produceOrcusConsume(packet raknet.Packet,
 		return nil, false, nil
 	}
 	definition.ServantProfile = authoredProfile
+	profile = zonenpc.RankedActionProfile(profile, boss.Plan)
 	run := &orcusConsumeRun{zone: member.zone, request: campaignOrcusRequest{runtime: e, packet: packet.Autonomous(),
 		sessionKey: sessionKey, generation: generation, objectID: objectID, timestamp: timestamp},
 		actionGeneration: boss.ActionGeneration, profile: profile, followers: make(map[uint32]orcusFollower)}
@@ -92,7 +93,7 @@ func (e campaignNPCActionRuntime) produceOrcusConsume(packet raknet.Packet,
 		run.followers[servant.Plan.ObjectID] = follower
 	}
 	run.reductionExpiresAt = e.now().Add(time.Second)
-	err = member.zone.NPCs().ApplyVerdanthShield(objectID, .75, run.reductionExpiresAt)
+	err = member.zone.NPCs().ApplyVerdanthShield(objectID, profile.SelfDamageReduction, run.reductionExpiresAt)
 	e.registry.mutex.Unlock()
 	if err != nil {
 		run.finish()
@@ -210,7 +211,7 @@ func (e *orcusConsumeRun) follow() ([][]byte, error) {
 		return e.finish(), nil
 	}
 	e.reductionExpiresAt = runtime.now().Add(time.Second)
-	err := member.zone.NPCs().ApplyVerdanthShield(e.request.objectID, .75, e.reductionExpiresAt)
+	err := member.zone.NPCs().ApplyVerdanthShield(e.request.objectID, e.profile.SelfDamageReduction, e.reductionExpiresAt)
 	if err != nil {
 		runtime.registry.mutex.Unlock()
 		e.finish()

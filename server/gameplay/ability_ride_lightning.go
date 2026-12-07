@@ -17,8 +17,6 @@ import (
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
-const rideLightningShockDuration = 3 * time.Second
-
 func (e campaignCharacterAbilityRequest) rejectScenarioAbility(reason string) ([][]byte, error) {
 	e.recordScenarioRideRejection(reason)
 	packets, err := e.reject(reason)
@@ -157,7 +155,7 @@ func (e rideLightningSchedule) produceImpact() ([][]byte, error) {
 		shockPackets, shockErr := e.runtime.damage.publishNPCStuns(
 			e.packet, e.sessionKey, e.generation, e.sourceObjectID, timestamp,
 			[]zoneability.AreaResult{areaResult}, util.HashID("ShockModifier"),
-			rideLightningShockDuration,
+			e.plan.Definition.StatusDuration,
 		)
 		if shockErr != nil {
 			return nil, fmt.Errorf("campaignRideShock: %w", shockErr)

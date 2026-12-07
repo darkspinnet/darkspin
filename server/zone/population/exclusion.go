@@ -30,6 +30,17 @@ func spawnExclusionVolumes(director game.CampaignDirector) []exclusionVolume {
 	return volumes
 }
 
+// Build 103 9FD490 records each overlapping spike's marker-set asset and
+// retires the other director points from that same selected asset.
+func hasOverlappingSpike(set game.CampaignDirectorMarkerSet, volumes []exclusionVolume) bool {
+	for _, marker := range set.Markers {
+		if marker.IsSpawnKindKnown && marker.SpawnKind == 8 && isSpikeExcluded(marker, volumes) {
+			return true
+		}
+	}
+	return false
+}
+
 // isSpikeExcluded mirrors sub_9F7E10's spatial query (sub_A162F0): strict
 // 3D sphere overlap against each candidate's indexed sphere, not containment
 // of the marker's center. No encounter RNG or occupancy decision is involved.

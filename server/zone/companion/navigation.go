@@ -3,10 +3,12 @@ package companion
 import (
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/navigation"
+	zonehorde "github.com/darkspinnet/darkspin/server/zone/horde"
 )
 
 // ConfigureNavigation shares the selected zone's collision lifetime. Walking
@@ -139,11 +141,11 @@ func (e Actor) walkingPosition(points []game.Vec3, fraction float32) walkingSamp
 	for index := 1; index < len(points); index++ {
 		traversal := e.navigationMesh.TraversalSegment(navigation.Vec3(position), navigation.Vec3(points[index]))
 		if traversal.MarkerID != 0 {
-			if !traversal.IsEnabled {
+			if !traversal.IsEnabled || traversal.MarkerID == e.hordeGateContactMarkerID &&
+				e.navigationMesh.IsInsideTraversal(traversal.MarkerID, navigation.Vec3(points[0])) {
 				return walkingSample{position: position, nextIndex: index, isBlocked: true}
 			}
-			return walkingSample{position: game.Vec3(traversal.Destination), nextIndex: index + 1,
-				traversals: []navigation.Traversal{traversal}}
+			return e.sampleTraversal(traversal, position, index+1, false)
 		}
 		delta := points[index].Sub(position)
 		length := delta.Length()
@@ -159,12 +161,10 @@ func (e Actor) walkingPosition(points []game.Vec3, fraction float32) walkingSamp
 			for linkIndex := index; linkIndex < len(points); linkIndex++ {
 				planned := e.navigationMesh.TraversalSegment(navigation.Vec3(points[linkIndex-1]), navigation.Vec3(points[linkIndex]))
 				if planned.MarkerID == traversal.MarkerID {
-					return walkingSample{position: game.Vec3(traversal.Destination), nextIndex: linkIndex + 1,
-						traversals: []navigation.Traversal{traversal}}
+					return e.sampleTraversal(traversal, position, linkIndex+1, false)
 				}
 			}
-			return walkingSample{position: game.Vec3(traversal.Destination), nextIndex: len(points), isBlocked: true,
-				traversals: []navigation.Traversal{traversal}}
+			return e.sampleTraversal(traversal, position, len(points), true)
 		}
 		if e.navigationMesh != nil && !e.navigationMesh.IsSegmentClear(navigation.Vec3(position), navigation.Vec3(next), e.Navigation.PlanLayer) {
 			return walkingSample{position: position, nextIndex: index, isBlocked: true}
@@ -176,6 +176,30 @@ func (e Actor) walkingPosition(points []game.Vec3, fraction float32) walkingSamp
 		position = next
 	}
 	return walkingSample{position: position, nextIndex: len(points)}
+}
+
+func (e Actor) sampleTraversal(traversal navigation.Traversal, previous game.Vec3, nextIndex int, isBlocked bool) walkingSample {
+	position := game.Vec3(traversal.Destination)
+	if traversal.IsHordeGate {
+		landing, isCapped := zonehorde.GateDisplacement(game.Vec3(traversal.Source), position)
+		if isCapped {
+			projection, err := e.navigationMesh.ProjectNearest(navigation.Vec3(landing), e.Navigation.PlanLayer)
+			if err != nil {
+				if !errors.Is(err, navigation.ErrProjectionUnavailable) && !errors.Is(err, navigation.ErrProjectionObstructed) {
+					log.Printf("companion horde gate projection object=%d marker=%d: %v", e.ObjectID, traversal.MarkerID, err)
+				}
+				position = previous
+			} else {
+				position = game.Vec3(projection.Position)
+			}
+			// The cached leg after the authored endpoint is invalid from the
+			// capped landing. Let normal follow or pursuit select a new route.
+			isBlocked = true
+			traversal.Destination = navigation.Vec3(position)
+		}
+	}
+	return walkingSample{position: position, nextIndex: nextIndex,
+		isBlocked: isBlocked, traversals: []navigation.Traversal{traversal}}
 }
 
 func remainingWalkingPaths(points []game.Vec3, position game.Vec3, index int) []game.Vec3 {
@@ -193,7 +217,7 @@ func (e *Session) refreshWalkingPathsLocked(actor Actor, at time.Time) Actor {
 	if len(actor.followPaths) != 0 && actor.IsFollowing && at.After(actor.followStartedAt) {
 		sample := actor.walkingPosition(actor.followPaths, walkingFraction(actor.followStartedAt, actor.followDeadline, at))
 		actor.Position = sample.position
-		e.recordNavigationTraversals(actor.ObjectID, sample.traversals)
+		e.recordNavigationTraversals(&actor, sample.traversals)
 		actor.followPaths = remainingWalkingPaths(actor.followPaths, sample.position, sample.nextIndex)
 		actor.followPlan.Position = sample.position
 		actor.followPlan.Waypoint, actor.followPlan.IsWaypointKnown = gateWaypointForPaths(actor.followPaths, e.navigationMesh)
@@ -210,7 +234,7 @@ func (e *Session) refreshWalkingPathsLocked(actor Actor, at time.Time) Actor {
 	if len(actor.pursuitPaths) != 0 && actor.PursuitObjectID != 0 && at.After(actor.pursuitStartedAt) {
 		sample := actor.walkingPosition(actor.pursuitPaths, walkingFraction(actor.pursuitStartedAt, actor.pursuitDeadline, at))
 		actor.Position = sample.position
-		e.recordNavigationTraversals(actor.ObjectID, sample.traversals)
+		e.recordNavigationTraversals(&actor, sample.traversals)
 		actor.pursuitPaths = remainingWalkingPaths(actor.pursuitPaths, sample.position, sample.nextIndex)
 		actor.pursuitSource = sample.position
 		actor.pursuitStartedAt = at
@@ -225,9 +249,11 @@ func (e *Session) refreshWalkingPathsLocked(actor Actor, at time.Time) Actor {
 }
 
 type NavigationTeleport struct {
-	ObjectID uint32
-	MarkerID uint32
-	Position game.Vec3
+	ObjectID    uint32
+	MarkerID    uint32
+	Source      game.Vec3
+	Position    game.Vec3
+	IsHordeGate bool
 }
 
 func (e *Session) DrainNavigationTeleports() []NavigationTeleport {
@@ -241,10 +267,18 @@ func (e *Session) DrainNavigationTeleports() []NavigationTeleport {
 	return teleports
 }
 
-func (e *Session) recordNavigationTraversals(objectID uint32, traversals []navigation.Traversal) {
+func (e *Session) recordNavigationTraversals(actor *Actor, traversals []navigation.Traversal) {
 	for _, traversal := range traversals {
+		if traversal.IsHordeGate {
+			actor.hordeGateContactMarkerID = traversal.MarkerID
+		}
 		e.navigationTeleports = append(e.navigationTeleports, NavigationTeleport{
-			ObjectID: objectID, MarkerID: traversal.MarkerID, Position: game.Vec3(traversal.Destination),
+			ObjectID: actor.ObjectID, MarkerID: traversal.MarkerID,
+			Source: game.Vec3(traversal.Source), Position: game.Vec3(traversal.Destination),
+			IsHordeGate: traversal.IsHordeGate,
 		})
+	}
+	if !e.navigationMesh.IsInsideTraversal(actor.hordeGateContactMarkerID, navigation.Vec3(actor.Position)) {
+		actor.hordeGateContactMarkerID = 0
 	}
 }

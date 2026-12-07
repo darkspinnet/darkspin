@@ -65,8 +65,9 @@ func (e *Motion) setGoal(
 			ProjectionOptions: navigation.ProjectionOptions{
 				PlanLayer: planLayer, MaxDistance: projectionRange,
 			},
-			MaxVisitedPolygon:  maximumVisitedPolygon,
-			IsTraversalAllowed: true,
+			MaxVisitedPolygon:        maximumVisitedPolygon,
+			IsTraversalAllowed:       true,
+			IsPlayerTraversalAllowed: true,
 		},
 	)
 	if err != nil {

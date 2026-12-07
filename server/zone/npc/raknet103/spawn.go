@@ -8,6 +8,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
+	actionraknet "github.com/darkspinnet/darkspin/server/zone/action/raknet103"
 	zoneeffect "github.com/darkspinnet/darkspin/server/zone/effect"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	zoneobject "github.com/darkspinnet/darkspin/server/zone/object"
@@ -28,6 +29,10 @@ func SpawnSnapshot(snapshot zonenpc.Snapshot, now time.Time, sourceTime uint64) 
 		return nil, nil
 	}
 	animationName, elapsed, isPlaying := snapshot.IntroductionAnimation(now)
+	splitAnimation, splitElapsed, isSplitPlaying := snapshot.NashiraSplitAnimation(now)
+	if isSplitPlaying {
+		animationName, elapsed, isPlaying = splitAnimation, splitElapsed, true
+	}
 	deathNounName, deathElapsed, isStageOneDeathPlaying := snapshot.CorruptorStageOneDeath(now)
 	if isStageOneDeathPlaying {
 		// The authoritative actor has accepted stage two, but existing clients
@@ -43,10 +48,20 @@ func SpawnSnapshot(snapshot zonenpc.Snapshot, now time.Time, sourceTime uint64) 
 		elapsed = max(time.Duration(0), now.Sub(snapshot.Mutation.Transform.CompleteAt.Add(-zonenpc.MutationAgentTransformDuration)))
 		isPlaying = true
 	}
+	isBlastopodDeployed := snapshot.IsBlastopodDeployed && !snapshot.IsDefeated && snapshot.HitPoint > 0
+	if isBlastopodDeployed && !isPlaying {
+		animationName = zonenpc.BlastopodStanceIdleAnimation
+		isPlaying = true
+	}
+	var animationState uint32
+	if isPlaying {
+		animationState = util.HashID(animationName)
+	} else {
+		animationState, elapsed = snapshot.PassiveIdleAnimation(now)
+	}
 	elapsedMilliseconds := uint64(elapsed / time.Millisecond)
 	reflection := raknet.ObjectReflection{}
-	if isPlaying {
-		animationState := util.HashID(animationName)
+	if animationState != 0 {
 		// Both clients subtract clock origins then FILD the signed 64-bit
 		// result. Preserve that bit pattern for starts before a fresh uptime.
 		animationTime := sourceTime - elapsedMilliseconds
@@ -61,6 +76,36 @@ func SpawnSnapshot(snapshot zonenpc.Snapshot, now time.Time, sourceTime uint64) 
 		!snapshot.IsDefeated && snapshot.HitPoint > 0, reflection)
 	if err != nil {
 		return nil, fmt.Errorf("snapshotSpawn: %w", err)
+	}
+	if snapshot.IsNashiraSplitShaderActive(now) {
+		shader, shaderErr := NashiraSplitShader(snapshot.Plan.ObjectID, false)
+		if shaderErr != nil {
+			return nil, fmt.Errorf("snapshotNashiraSplit: %w", shaderErr)
+		}
+		packets = append(packets, shader)
+	}
+	if destination, isSliding := snapshot.NashiraSplitSlide(now); isSliding {
+		jump, jumpErr := actionraknet.ChargeSlide(snapshot.Plan.ObjectID, snapshot.Plan.Position, destination, zonenpc.NashiraSplitSpeed)
+		if jumpErr != nil {
+			return nil, fmt.Errorf("snapshotNashiraSlide: %w", jumpErr)
+		}
+		packets = append(packets, jump)
+	}
+	if isBlastopodDeployed {
+		packet, stanceErr := BlastopodStance(snapshot.Plan.ObjectID, sourceTime, true)
+		if stanceErr != nil {
+			return nil, fmt.Errorf("snapshotBlastopod: %w", stanceErr)
+		}
+		packets = append(packets, packet)
+	}
+	if snapshot.IsStalkerResurrectionEffectActive(now) {
+		packet, statusErr := StalkerResurrectionStatus(zonenpc.StalkerResurrectionEffect{
+			ObjectID: snapshot.Plan.ObjectID, IsActive: true,
+		})
+		if statusErr != nil {
+			return nil, fmt.Errorf("snapshotStalkerStatus: %w", statusErr)
+		}
+		packets = append(packets, packet)
 	}
 	if snapshot.OrbitDirection.Length() > 0 && !snapshot.IsDefeated && snapshot.HitPoint > 0 {
 		// Native mode 5 otherwise normalizes (position-owner) again, adding
@@ -102,7 +147,8 @@ func SpawnSnapshot(snapshot zonenpc.Snapshot, now time.Time, sourceTime uint64) 
 			packets = append(packets, movementPackets...)
 		}
 	}
-	if bodyScale := snapshot.MutationBodyScale(); bodyScale != snapshot.Plan.PermanentBodyScale() {
+	bodyScale := snapshot.BodyScaleAt(time.Now())
+	if bodyScale != snapshot.Plan.BodyScaleAttribute(0) {
 		packet, scaleErr := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
 			ObjectID: snapshot.Plan.ObjectID,
 			Value:    map[uint8]float32{uint8(game.AttributeBodyScale): bodyScale},
@@ -113,6 +159,21 @@ func SpawnSnapshot(snapshot zonenpc.Snapshot, now time.Time, sourceTime uint64) 
 		packets = append(packets, packet)
 	}
 	return packets, nil
+}
+
+func StalkerResurrectionStatus(effect zonenpc.StalkerResurrectionEffect) ([]byte, error) {
+	message := raknet.AttachedEffectMessage{
+		Slot: 16, ObjectID: effect.ObjectID,
+		IsRemovalRequested: !effect.IsActive, IsForceAttached: effect.IsActive,
+	}
+	if effect.IsActive {
+		message.Asset = util.HashID("status_self_rezzing.ServerEventDef")
+	}
+	packet, err := raknet.MarshalApplication(message)
+	if err != nil {
+		return nil, fmt.Errorf("stalkerStatus: %w", err)
+	}
+	return packet, nil
 }
 
 func spawn(plan zonenpc.SpawnPlan, isRemnant bool) ([][]byte, error) {
@@ -179,7 +240,7 @@ func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant, isLiving bool, reflec
 	}
 	isElite := plan.IsEliteModifierApplied()
 	if isElite {
-		attribute[uint8(game.AttributeBodyScale)] = plan.PermanentBodyScale()
+		attribute[uint8(game.AttributeBodyScale)] = plan.BodyScaleAttribute(0)
 	}
 	// The noun already owns its authored graphics scale. The create field is a
 	// runtime multiplier, so replaying the noun scale here enlarges major actors
@@ -283,6 +344,15 @@ func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant, isLiving bool, reflec
 			StackCount:           1,
 		})
 	}
+	if !isRemnant && zonenpc.HasCryosBasicFieryPassive(plan) {
+		messages = append(messages, raknet.ModifierCreatedMessage{
+			TargetID: plan.ObjectID, ModifierGUID: util.HashID(zonenpc.CryosBasicFieryPassive),
+			InstanceID:           zoneeffect.NounPassiveModifierInstanceID(plan.ObjectID),
+			StartMilliseconds:    permanentModifierStartMilliseconds,
+			DurationMilliseconds: uint32(zonenpc.EliteModifierDuration.Milliseconds()),
+			StackCount:           1,
+		})
+	}
 	// HUD_NPCBar reads live modifier instances, not ClassAttributes alone.
 	// Replicate each authored affix after object creation on spawn and rejoin.
 	for affixIndex, affixName := range plan.BossIdentity.AffixNames {
@@ -324,15 +394,22 @@ func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant, isLiving bool, reflec
 			Slot: 19, ObjectID: plan.ObjectID, IsForceAttached: true, Asset: util.HashID(effectName),
 		})
 	}
-	if isActionKnown && actionProfile.StealthType != 0 {
+	stealthType := actionStealthType(plan)
+	if !isElite && stealthType != 0 {
 		messages = append(messages, raknet.AgentBlackboardUpdateMessage{
-			ObjectID: plan.ObjectID, Stealth: uint8(actionProfile.StealthType),
+			ObjectID: plan.ObjectID, Stealth: uint8(stealthType),
 			IsInCombat:   plan.IsArena,
 			IsTargetable: profile.IsTargetable && !plan.IsIntroductionHidden,
 		})
 	}
 	createEffectName := actionProfile.PassiveCreateEffectName
 	effectName := actionProfile.PassiveEffectName
+	if isRemnant && zonenpc.NativePassiveAura(plan) == "RuptionPassive" {
+		effectName = "" // The authored smoke stops on death.
+	}
+	if effectName == zonenpc.NashiraSplitShader && plan.OwnerObjectID != 0 && zonenpc.IsNashiraNoun(plan.NounName) {
+		effectName = "" // Old clone checkpoints retained the temporary shader as a passive.
+	}
 	if plan.HasAffixModifier(zonenpc.ShieldedModifierName) {
 		createEffectName = "cyber_shield_generate_shield.ServerEventDef"
 		effectName = "citadelBasicShield_Shield.ServerEventDef"
@@ -420,6 +497,9 @@ func TargetedSpawn(
 }
 
 func actionStealthType(plan zonenpc.SpawnPlan) game.StealthType {
+	if plan.IsStealthedBeforeAggro() {
+		return 2 // build-103 nStealthTypes.Supernatural
+	}
 	profile, isFound := zonenpc.ActionProfileForPlan(plan)
 	if !isFound {
 		return 0

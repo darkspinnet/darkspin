@@ -559,7 +559,6 @@ func (r campaignAbilityCommandRuntime) handleHeroChannelArea(
 		AbilityID: activeAbilityID, AbilityIndex: req.command.Ability.Index,
 		SourceTime: req.packet.SourceTime, AnimationName: definition.AnimationName,
 		HitDelay: definition.HitDelay, ReleaseDelay: releaseAt, Cooldown: cooldown,
-		ChannelDuration: timeToSlam,
 	})
 	if err != nil {
 		r.effectPool.Release(effectObjectID, effectSlot)

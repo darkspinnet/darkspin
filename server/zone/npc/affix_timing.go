@@ -4,6 +4,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 )
 
@@ -87,7 +88,7 @@ func ApplyAffixTiming(profile ActionProfile, plan SpawnPlan) ActionProfile {
 	}
 	profile = RankedActionProfile(profile, plan)
 	attackSpeed := EffectiveAttackSpeedBonus(plan)
-	cooldownReduction := plan.AffixCooldownReductionBonus
+	cooldownReduction := EffectiveCooldownReductionBonus(plan)
 	if attackSpeed == 0 && cooldownReduction == 0 {
 		return profile
 	}
@@ -150,5 +151,9 @@ func EffectiveAttackSpeedBonus(plan SpawnPlan) float32 {
 	if plan.InvincitronRage.IsActive(time.Now()) {
 		bonus += plan.InvincitronRage.AttackBonus
 	}
-	return bonus
+	return min(bonus, game.MaximumAttackSpeed)
+}
+
+func EffectiveCooldownReductionBonus(plan SpawnPlan) float32 {
+	return min(plan.AffixCooldownReductionBonus, game.MaximumCooldownReduction)
 }

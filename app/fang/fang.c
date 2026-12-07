@@ -2694,14 +2694,14 @@ static void* __fastcall hooked_message_construct(
             trace_client_state("combat_controlled_handle", controlled_handle);
             trace_client_state("combat_controlled_object", controlled_object);
             trace_client_state("combat_player_index", *(const unsigned char*)(player + 4660));
-            if (data != NULL && size >= 19 && *(const unsigned char*)data == 0x9B) {
+            if (data != NULL && size >= 21 && *(const unsigned char*)data == 0x9B) {
                 unsigned int target_object;
                 unsigned int source_object;
                 unsigned int integer_hp_change;
                 unsigned int relation = 0;
-                memcpy(&target_object, (const BYTE*)data + 7, sizeof(target_object));
-                memcpy(&source_object, (const BYTE*)data + 11, sizeof(source_object));
-                memcpy(&integer_hp_change, (const BYTE*)data + 15, sizeof(integer_hp_change));
+                memcpy(&target_object, (const BYTE*)data + 9, sizeof(target_object));
+                memcpy(&source_object, (const BYTE*)data + 13, sizeof(source_object));
+                memcpy(&integer_hp_change, (const BYTE*)data + 17, sizeof(integer_hp_change));
                 if (controlled_object == source_object) {
                     relation |= 1;
                 }

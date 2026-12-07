@@ -5,7 +5,7 @@ import zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 func nativeNPCPoisonKey(plan zonenpc.AttackPlan) campaignNPCPoisonKey {
 	key := campaignNPCPoisonKey{targetObjectID: plan.TargetObjectID, modifierName: plan.Profile.ModifierName}
 	switch plan.Profile.ModifierName {
-	case "Poison", "RuptionBurn":
+	case "Poison", "RuptionBurn", "PoisonNovaModifier":
 		// Build-103 modifiers620/809 inherit CasterUnique from DOT149 and
 		// never replace that activation type. Distinct initiators therefore
 		// own independent handles, damage snapshots, expiry and cancellation.

@@ -56,7 +56,7 @@ func (e gameplayPendingRuntime) consumeScenarioNPCControl(ctx context.Context, p
 		err = e.registry.validateFixtureRetirementLocked(peer, req.Identity.ObjectID)
 	}
 	if err == nil && req.Operation == "ability" {
-		selectedAbility, selectedErr := scenarioSelectedNPCAbility(peer, req.Identity.ObjectID, req.TargetObjectID, packet.SourceTime)
+		selectedAbility, selectedErr := scenarioSelectedNPCAbility(peer, req.Identity.ObjectID, req.TargetObjectID, packet.SourceTime, e.damage.npc.now())
 		if selectedErr != nil {
 			err = selectedErr
 		} else if selectedAbility != req.AbilityName {
@@ -226,7 +226,7 @@ func (e gameplayPendingRuntime) consumeScenarioNPCControl(ctx context.Context, p
 	return packets, true, nil
 }
 
-func scenarioSelectedNPCAbility(peer gameplayPeerSession, objectID uint32, targetObjectID uint32, timestamp uint64) (string, error) {
+func scenarioSelectedNPCAbility(peer gameplayPeerSession, objectID uint32, targetObjectID uint32, timestamp uint64, at time.Time) (string, error) {
 	actor, isActorFound := peer.zone.NPCs().NPC(objectID)
 	target, isTargetFound := peer.campaignNPCTarget(peer.generation, targetObjectID)
 	if !isActorFound || !isTargetFound {
@@ -271,7 +271,7 @@ func scenarioSelectedNPCAbility(peer gameplayPeerSession, objectID uint32, targe
 			return wellProfile.AbilityName, nil
 		}
 	}
-	if profile.AbilityName == "ZelemBasicPackMeleeAttack" &&
+	if profile.AbilityName == "ZelemBasicPackMeleeAttack" && actor.CanPackCower(at) &&
 		!peer.zone.NPCs().HasLivingAlly(objectID, 20) {
 		return "ZelemBasicPackMeleeCower", nil
 	}
@@ -288,7 +288,10 @@ func scenarioSelectedNPCAbility(peer gameplayPeerSession, objectID uint32, targe
 			}
 		}
 	}
-	if profile.AbilityName == "CryosBasicCharge" && zonenpc.ShouldCryosBasicChargeHeadbutt(distance) {
+	if profile.AbilityName == "CryosBasicCharge" &&
+		(peer.campaignNPCChargeReadiness[objectID] > timestamp || zonenpc.ShouldCryosBasicChargeHeadbutt(
+			campaignNPCSurfaceDistance(actor.Plan, target.Position, target.ActorFootprintRadius),
+		)) {
 		return "CryosBasicChargeHeadbutt", nil
 	}
 	if profile.AbilityName == "VerdanthBasicPicky" {

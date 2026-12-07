@@ -25,8 +25,18 @@ func (e *Session) ApplyRules(director game.CampaignDirector, plans []zonenpc.Spa
 				}
 			}
 		}
+		for _, plan := range plans {
+			if plan.NPCProfile.NPCType == directorAgentNPCType {
+				countsBySection[e.sectionForLocus(plan.LocusID)]++
+			}
+		}
 		for index := range plans {
 			plan := &plans[index]
+			// Mixed spikes already spend their challenge budget and agent slots in
+			// the composer. Fixed replacement here would bypass both checks.
+			if plan.Kind == sim.DirectorLocusSpike || plan.NPCProfile.NPCType == directorAgentNPCType {
+				continue
+			}
 			section := e.sectionForLocus(plan.LocusID)
 			if section == 0 || section == sim.DirectorRouteSectionAny || countsBySection[section] >= rules.AgentsPerSection || !isOrdinaryPolicyPlan(*plan) {
 				continue

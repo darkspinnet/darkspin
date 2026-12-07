@@ -36,7 +36,16 @@ func (e campaignProjectileStep) produceFlight(
 		return e.produceWaveFlight(peerSession, now, isFinalScheduledStep, packets)
 	}
 	enemies := schedule.runtime.registry.abilityTargetsLocked(schedule.runtime, peerSession, schedule.definition, schedule.packet.SourceTime)
-	if schedule.projectile.IsHoming && schedule.targetObjectID != 0 {
+	if isHeroProjectileTargetRevalidated(schedule.projectile) {
+		homingPacket, homingErr := schedule.revalidateHeroHomingTarget(peerSession, enemies, now)
+		if homingErr != nil {
+			schedule.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("flightHomingTarget: %w", homingErr)
+		}
+		if homingPacket != nil {
+			packets = append(packets, homingPacket)
+		}
+	} else if schedule.projectile.IsHoming && schedule.targetObjectID != 0 {
 		target, isTargetFound := enemies.NPC(schedule.targetObjectID)
 		if isTargetFound && target.IsPublished && !target.IsDefeated && target.HitPoint > 0 {
 			geometry, isFallback, geometryErr := abilityTargetProjectileGeometryLocked(schedule.runtime, peerSession, target)
@@ -56,10 +65,12 @@ func (e campaignProjectileStep) produceFlight(
 		}
 	}
 	targets := make([]sim.ProjectileCollisionTarget, 0)
+	var ghostIDs []uint32
+	arenaTargets, isArena := enemies.(*arenaAbilityTargets)
 	fallbackObjectIDs := make(map[uint32]bool)
 	fallbackCount := 0
 	for _, target := range enemies.LiveSnapshots() {
-		if !target.IsPublished || target.IsDefeated || target.HitPoint <= 0 ||
+		if !target.IsPublished || target.IsDefeated || target.HitPoint <= 0 || target.IsIntangibleAt(now) ||
 			!isSupportHealerBasicImpactTarget(target) {
 			continue
 		}
@@ -76,6 +87,9 @@ func (e campaignProjectileStep) produceFlight(
 			ObjectID: target.Plan.ObjectID, Position: sim.Position(target.Plan.Position),
 			Minimum: geometry.TargetMinimum, Maximum: geometry.TargetMaximum,
 		})
+		if isArena && arenaTargets.isGhostFormTarget(target.Plan.ObjectID) {
+			ghostIDs = append(ghostIDs, target.Plan.ObjectID)
+		}
 	}
 	if schedule.definition.Name == "MissileTempestBasic" {
 		homingPackets, homingErr := schedule.trackMissileTarget(peerSession, now)
@@ -86,15 +100,21 @@ func (e campaignProjectileStep) produceFlight(
 		packets = append(packets, homingPackets...)
 	}
 	snapshot, segments := schedule.run.SampleCollisionMotion(now)
-	segments = clipProjectileObstacles(peerSession.zone.Navigation(), segments)
-	result, err := schedule.flight.AdvanceMotion(
-		e.deadline-schedule.projectile.HitDelay, segments,
-		snapshot.IsActive && snapshot.RemainingDistance <= 0, targets,
+	volume := schedule.runtime.program.ProjectileDefinition(schedule.projectile.ProjectileNoun, 0).OtherVolume
+	segments, err = clipProjectileObstacles(peerSession.zone.Navigation(), segments, volume)
+	if err != nil {
+		schedule.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("flightObstacles: %w", err)
+	}
+	result, ghostPackets, err := schedule.retirement.ghostContacts.advance(schedule.flight,
+		e.deadline-schedule.projectile.HitDelay, segments, snapshot.IsActive && snapshot.RemainingDistance <= 0,
+		targets, ghostIDs,
 	)
 	if err != nil {
 		schedule.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("flightCollision: %w", err)
 	}
+	packets = append(packets, ghostPackets...)
 	if !result.IsResolved {
 		schedule.runtime.registry.mutex.Unlock()
 		// Freeze and slow can extend flight beyond its original final callback.
@@ -113,10 +133,10 @@ func (e campaignProjectileStep) produceFlight(
 		return packets, nil
 	}
 	if result.TargetObjectID == 0 {
-		if schedule.definition.Name == "MissileTempestBasic" {
-			impactPackets, impactErr := e.produceMissileExplosion(peerSession, result.Position, 0)
+		if schedule.isAreaImpact() {
+			impactPackets, impactErr := e.produceProjectileAreaImpact(peerSession, result.Position, schedule.plan.Damage)
 			if impactErr != nil {
-				return nil, fmt.Errorf("missileExpiry: %w", impactErr)
+				return nil, fmt.Errorf("projectileAreaExpiry: %w", impactErr)
 			}
 			return append(packets, impactPackets...), nil
 		}

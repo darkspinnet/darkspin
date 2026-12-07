@@ -125,6 +125,7 @@ func (e campaignNPCPoisonStep) produce() ([][]byte, error) {
 		}
 		delete(peerSession.campaignNPCPoisons, e.run.key)
 		peerSession.untrackCampaignNPCModifier(e.run.modifier)
+		e.expireDiseaseLocked(&peerSession)
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 		e.runtime.registry.mutex.Unlock()
 		isCreated, err := e.run.modifier.release(e.runtime.modifierPool)
@@ -197,18 +198,11 @@ func (e campaignNPCPoisonStep) produce() ([][]byte, error) {
 	if isFinal {
 		delete(peerSession.campaignNPCPoisons, e.run.key)
 		peerSession.untrackCampaignNPCModifier(e.run.modifier)
-		if e.run.disease != nil {
-			e.run.disease.expire(e.run.plan.TargetObjectID)
-			if peerSession.campaignNPCDiseaseImmunityEnds == nil {
-				peerSession.campaignNPCDiseaseImmunityEnds = make(map[uint32]uint64)
-			}
-			peerSession.campaignNPCDiseaseImmunityEnds[e.run.plan.TargetObjectID] =
-				e.timestamp + uint64(campaignNPCDiseaseImmunityPeriod/time.Millisecond)
-		}
+		e.expireDiseaseLocked(&peerSession)
 	}
 	spreadPlan := make([]zonenpc.AttackPlan, 0)
 	isDiseaseSpreader := profile.ModifierName == "LifePlagueSpread" ||
-		profile.ModifierName == "VerdanthBossPrimaryPlague"
+		profile.ModifierName == "VerdanthBossPrimaryPlague" || isDiseasedPlague(profile.ModifierName)
 	if isApplied && e.run.disease != nil && isDiseaseSpreader {
 		target, isTargetFound := peerSession.campaignNPCTarget(
 			e.generation, e.run.plan.TargetObjectID,
@@ -226,6 +220,9 @@ func (e campaignNPCPoisonStep) produce() ([][]byte, error) {
 				plan.TargetPosition = candidate.Position
 				if profile.ModifierName == "VerdanthBossPrimaryPlague" {
 					plan.Profile.ModifierName = "VerdanthBossSecondaryPlague"
+				} else if isDiseasedPlague(profile.ModifierName) {
+					plan.Profile.ModifierName = "SecondaryPlague"
+					plan.Profile.ModifierID = 0xa672a96b
 				}
 				spreadPlan = append(spreadPlan, plan)
 			}
@@ -233,9 +230,14 @@ func (e campaignNPCPoisonStep) produce() ([][]byte, error) {
 	}
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
+	var retainedTickDamages []game.DamageRange
+	if isDiseasedPlague(profile.ModifierName) {
+		retainedTickDamages = []game.DamageRange{e.run.tickDamage}
+	}
 	for index, plan := range spreadPlan {
 		spreadPackets, spreadErr := e.runtime.applyCampaignNPCDisease(
 			e.run.disease, e.run.packet, e.sessionKey, e.generation, plan, e.timestamp,
+			retainedTickDamages...,
 		)
 		if spreadErr != nil {
 			return nil, fmt.Errorf("enemyPoisonSpread[%d]: %w", index, spreadErr)
@@ -271,6 +273,18 @@ func (e campaignNPCPoisonStep) produce() ([][]byte, error) {
 	return packets, nil
 }
 
+func (e campaignNPCPoisonStep) expireDiseaseLocked(member *gameplayPeerSession) {
+	if e.run.disease == nil {
+		return
+	}
+	objectID := e.run.plan.TargetObjectID
+	e.run.disease.expire(objectID)
+	if member.campaignNPCDiseaseImmunityEnds == nil {
+		member.campaignNPCDiseaseImmunityEnds = make(map[uint32]uint64)
+	}
+	member.campaignNPCDiseaseImmunityEnds[objectID] = e.timestamp + uint64(campaignNPCDiseaseImmunityPeriod/time.Millisecond)
+}
+
 func (r campaignNPCActionRuntime) applyCampaignNPCPoison(
 	packet raknet.Packet,
 	sessionKey string,
@@ -296,7 +310,8 @@ func (r campaignNPCActionRuntime) applyCampaignNPCDisease(
 	if sessionKey == "" || generation == 0 ||
 		plan.SourceObjectID == 0 || plan.TargetObjectID == 0 ||
 		!isCampaignNPCDamageOverTimeProfile(profile) ||
-		profile.ModifierDuration%profile.ModifierTickDuration != 0 {
+		(!isCadencedNPCPoison(profile.ModifierName) && !isDiseasedPlague(profile.ModifierName) &&
+			profile.ModifierDuration%profile.ModifierTickDuration != 0) {
 		return nil, errors.New("enemy damage over time request invalid")
 	}
 
@@ -320,9 +335,22 @@ func (r campaignNPCActionRuntime) applyCampaignNPCDisease(
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
+	if isDiseasedPlague(profile.ModifierName) &&
+		r.hasDiseasedPlagueProtectionLocked(&peerSession, plan.TargetObjectID, timestamp) {
+		r.registry.mutex.Unlock()
+		return nil, nil
+	}
 	if r.isTargetStatusImmuneLocked(&peerSession, plan.TargetObjectID) {
 		r.registry.mutex.Unlock()
 		return nil, nil
+	}
+	if immunity := equipmentDamageOverTimeImmunity(profile.ModifierName); immunity != 0 {
+		recipient, recipientKey := r.heroTargetSession(&peerSession, target)
+		_ = recipientKey // Admission only reads the recipient.
+		if recipient.hasChainEquipmentImmunity(immunity) {
+			r.registry.mutex.Unlock()
+			return nil, nil
+		}
 	}
 	if target.IsHero && (profile.ModifierName == "RuptionBurn" || profile.ModifierName == "NoctFlyerPoison") {
 		recipient, recipientKey := r.heroTargetSession(&peerSession, target)
@@ -334,7 +362,7 @@ func (r campaignNPCActionRuntime) applyCampaignNPCDisease(
 		// IsDebuff|IsDoT. Their shared template149 waits indefinitely;
 		// recipient attributes shorten the lifetime, not the tick interval.
 		duration, err := projectRecipientModifierDuration(profile.ModifierDuration, 36,
-			recipient.binding.Creatures[recipient.deployedCreatureIndex])
+			recipient.binding.Creatures[recipient.deployedCreatureIndex], 0)
 		if err != nil {
 			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("poisonDuration: %w", err)
@@ -461,6 +489,7 @@ func (r campaignNPCActionRuntime) applyCampaignNPCDisease(
 			TargetObjectID: plan.TargetObjectID,
 			ModifierID:     profile.ModifierGUID(),
 			InstanceID:     run.modifier.instanceID,
+			Rank:           uint32(max(1, profile.AbilityRank)),
 			StackCount:     stackCount,
 			Duration:       profile.ModifierDuration,
 			Timestamp:      timestamp,
@@ -571,7 +600,28 @@ func isCampaignNPCDamageOverTimeProfile(profile zonenpc.ActionProfile) bool {
 func isCampaignNPCDiseaseProfile(profile zonenpc.ActionProfile) bool {
 	return profile.ModifierName == "LifePlagueSpread" ||
 		profile.ModifierName == "VerdanthBossPrimaryPlague" ||
-		profile.ModifierName == "VerdanthBossSecondaryPlague"
+		profile.ModifierName == "VerdanthBossSecondaryPlague" || isDiseasedPlague(profile.ModifierName)
+}
+
+func isDiseasedPlague(name string) bool {
+	return name == "PrimaryPlague" || name == "SecondaryPlague"
+}
+
+func (r campaignNPCActionRuntime) hasDiseasedPlagueProtectionLocked(
+	peerSession *gameplayPeerSession, targetObjectID uint32, timestamp uint64,
+) bool {
+	primary := campaignNPCPoisonKey{targetObjectID: targetObjectID, modifierName: "PrimaryPlague"}
+	secondary := campaignNPCPoisonKey{targetObjectID: targetObjectID, modifierName: "SecondaryPlague"}
+	for _, member := range r.registry.sessions {
+		if member.zone != peerSession.zone {
+			continue
+		}
+		if member.campaignNPCPoisons[primary] != nil || member.campaignNPCPoisons[secondary] != nil ||
+			timestamp < member.campaignNPCDiseaseImmunityEnds[targetObjectID] {
+			return true
+		}
+	}
+	return false
 }
 
 func (r campaignNPCActionRuntime) rollbackCampaignNPCPoison(

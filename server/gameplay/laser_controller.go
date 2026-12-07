@@ -17,6 +17,47 @@ type campaignLaserController struct {
 	origin game.Vec3
 }
 
+const campaignLaserHoldRange = 20
+const campaignLaserHoldDuration = 2 * time.Second
+
+func (e *gameplaySessionRegistry) laserHoldUntilLocked(member gameplayPeerSession, objectID uint32) time.Time {
+	var holdUntil time.Time
+	for _, observer := range e.sessions {
+		if observer.zone != member.zone {
+			continue
+		}
+		controller := observer.campaignNPCLaserZones[objectID]
+		if controller == nil {
+			continue
+		}
+		for _, beam := range controller.zones {
+			if !beam.isActive || beam.lastDamageAt.IsZero() {
+				continue
+			}
+			until := beam.lastDamageAt.Add(campaignLaserHoldDuration)
+			if holdUntil.Before(until) {
+				holdUntil = until
+			}
+		}
+	}
+	return holdUntil
+}
+
+func (e campaignConeSchedule) retryLaserGambit() ([][]byte, error) {
+	e.runtime.registry.mutex.RLock()
+	member, isFound := e.runtime.registry.sessions[e.sessionKey]
+	isCurrent := isFound && member.isCampaignNPCSourceGenerationActive(e.generation, e.objectID, e.actionGeneration)
+	e.runtime.registry.mutex.RUnlock()
+	if !isCurrent {
+		return nil, nil
+	}
+	packets, err := e.resume(e.timestamp)
+	if err != nil {
+		return nil, fmt.Errorf("laserHoldRetry: %w", err)
+	}
+	return packets, nil
+}
+
 func (e *campaignLaserController) finish() ([][]byte, error) {
 	packets := make([][]byte, 0)
 	for _, laserZone := range e.zones {
@@ -25,6 +66,35 @@ func (e *campaignLaserController) finish() ([][]byte, error) {
 			return nil, fmt.Errorf("laserControllerCleanup: %w", err)
 		}
 		packets = append(packets, cleanupPackets...)
+	}
+	return packets, nil
+}
+
+func (e campaignNPCActionRuntime) startLaserWindup(sessionKey string, generation uint64, plan zonenpc.AttackPlan) ([][]byte, error) {
+	e.registry.mutex.RLock()
+	defer e.registry.mutex.RUnlock()
+	member, isFound := e.registry.sessions[sessionKey]
+	if !isFound || !member.isCampaignNPCSourceGenerationActive(generation, plan.SourceObjectID, plan.ActionGeneration) {
+		return nil, nil
+	}
+	npcSession := member.zone.NPCs()
+	actor, isActorFound := npcSession.NPC(plan.SourceObjectID)
+	if !isActorFound {
+		return nil, nil
+	}
+	packets, isWindupOwned, err := prepareNPCIdleWindow(npcSession, actor, e.now(), plan.Profile.ReleaseDelay, plan.Profile.Cooldown)
+	if err != nil {
+		return nil, fmt.Errorf("laserWindupIdle: %w", err)
+	}
+	if !isWindupOwned {
+		return nil, nil
+	}
+	if len(packets) != 0 {
+		return packets, nil
+	}
+	packets, err = npcraknet.StopAtPose(actor.Plan.ObjectID, actor.Plan.Position, actor.Facing)
+	if err != nil {
+		return nil, fmt.Errorf("laserWindupStop: %w", err)
 	}
 	return packets, nil
 }
@@ -48,6 +118,20 @@ func (e campaignConeSchedule) startPersistentLaserZone() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("laserPrimarySample: %w", sampleErr)
 	}
+	source, isSourceFound := member.zone.NPCs().NPC(e.objectID)
+	if !isSourceFound {
+		e.runtime.registry.mutex.Unlock()
+		return nil, nil
+	}
+	e.plan.SourcePosition, e.plan.TargetPosition = source.Plan.Position, primary.Position
+	direction := primary.Position.Sub(source.Plan.Position)
+	distance := direction.Length()
+	if distance <= 0 {
+		e.runtime.registry.mutex.Unlock()
+		return nil, nil
+	}
+	// The cast samples its beam direction after standing still for one second.
+	e.laserEndpoints = []game.Vec3{source.Plan.Position.Add(direction.Scale(40 / distance))}
 	controller := member.campaignNPCLaserZones[e.objectID]
 	if controller == nil {
 		for _, ally := range e.runtime.registry.sessions {
@@ -77,6 +161,18 @@ func (e campaignConeSchedule) startPersistentLaserZone() ([][]byte, error) {
 			return nil, nil
 		}
 	}
+	firstObjectID, reserveErr := member.zone.ReserveObjectIDs(2)
+	if reserveErr != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("laserMarkers: %w", reserveErr)
+	}
+	animationPacket, err := npcraknet.AnimationState(e.objectID, e.plan.Profile.AnimationName,
+		e.timestamp+uint64(e.plan.Profile.HitDelay/time.Millisecond))
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("laserCastAnimation: %w", err)
+	}
+	e.laserZone.objectIDs = []uint32{firstObjectID, firstObjectID + 1}
 	e.laserZone.origin = e.plan.SourcePosition
 	e.laserZone.endpoint = e.laserEndpoints[0]
 	packets, err := npcraknet.LaserZoneStart(e.plan, e.laserZone.objectIDs, e.laserEndpoints)
@@ -84,6 +180,7 @@ func (e campaignConeSchedule) startPersistentLaserZone() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("laserPlacement: %w", err)
 	}
+	cleanupPackets = append(cleanupPackets, animationPacket)
 	packets = append(cleanupPackets, packets...)
 	limit := max(1, int(e.plan.Profile.MaximumTargetCount))
 	if len(controller.zones) >= limit {
@@ -153,7 +250,8 @@ func (e campaignLaserPulse) produce() ([][]byte, error) {
 			return nil, fmt.Errorf("laserTargetsSample: %w", sampleErr)
 		}
 		for _, target := range targets {
-			if !isCampaignLaserZoneTarget(cast.plan.SourcePosition, cast.laserEndpoints[0], target) {
+			if !isCampaignLaserZoneTarget(cast.plan.SourcePosition, cast.laserEndpoints[0], target) ||
+				cast.runtime.isGhostFormTarget(&member, target) {
 				continue
 			}
 			profile := cast.plan.Profile
@@ -175,6 +273,9 @@ func (e campaignLaserPulse) produce() ([][]byte, error) {
 				registry.mutex.Unlock()
 				return nil, fmt.Errorf("laserDamageApply: %w", err)
 			}
+			// The Lua updates this zone after attempting damage, including a
+			// mitigated hit, but skips Incorporeal targets before the attempt.
+			cast.laserZone.lastDamageAt = now
 			packets = append(packets, hits...)
 			if isApplied {
 				member.queueStatDelta(delta)

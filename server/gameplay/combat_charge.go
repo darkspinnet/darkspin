@@ -55,6 +55,7 @@ func (e campaignChargeSchedule) fail(
 
 func (e campaignChargeSchedule) restoreMovementState() ([][]byte, error) {
 	if e.plan.Profile.AbilityName != "BoomerCharge" &&
+		e.plan.Profile.AbilityName != "DartingAttack" &&
 		e.plan.Profile.AbilityName != "CryosBasicCharge" &&
 		e.plan.Profile.AbilityName != "NocturnaSpecialDriftCharge" &&
 		e.plan.Profile.AbilityName != "VerdanthBasicPicky" &&
@@ -75,6 +76,7 @@ func (e campaignChargeSchedule) restoreMovementState() ([][]byte, error) {
 	}
 	if e.plan.Profile.AbilityName == "NomadSpecialOneCharge" ||
 		e.plan.Profile.AbilityName == "ScaldronBoss_ShadowCharge" ||
+		e.plan.Profile.AbilityName == "DartingAttack" ||
 		e.plan.Profile.AbilityName == "VerdanthBasicPicky" {
 		packets, err := npcraknet.ChargeMovementSpeed(
 			e.objectID, zonenpc.EffectiveMovementSpeedBuff(enemy.Plan),
@@ -114,6 +116,17 @@ func (e campaignGhostProtectionExpiryStep) produce() ([][]byte, error) {
 func (e campaignChargeSchedule) move() ([][]byte, error) {
 	e.runtime.registry.mutex.RLock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
+	if isFound && e.plan.Profile.AbilityName == "VerdanthBasicPicky" &&
+		peerSession.isCampaignNPCSourceGenerationActive(e.generation, e.objectID, e.plan.ActionGeneration) {
+		source, isSourceFound := peerSession.zone.NPCs().NPC(e.objectID)
+		target, isTargetFound := peerSession.campaignNPCTarget(e.generation, e.plan.TargetObjectID)
+		if !isSourceFound || !isTargetFound || target.HitPoint <= 0 || !source.IsGambitTargetAllowed(target.ObjectID, e.runtime.now()) {
+			e.runtime.registry.mutex.RUnlock()
+			e.effects.stop()
+			e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.objectID, e.plan.ActionGeneration)
+			return nil, nil
+		}
+	}
 	isCurrent := isFound && peerSession.isCampaignNPCAttackActiveAt(
 		e.generation, e.objectID, e.plan.TargetObjectID, e.runtime.now(),
 	)
@@ -150,6 +163,10 @@ func (e campaignChargeSchedule) move() ([][]byte, error) {
 		e.runtime.releaseAction(e.sessionKey, e.generation, e.objectID)
 		return nil, nil
 	}
+	if e.plan.Profile.AbilityName == "BoomerCharge" && !e.payBoomerChargeCooldown() {
+		e.effects.stop()
+		return nil, nil
+	}
 	movementProfile := e.plan.Profile
 	movementProfile.Range = movementProfile.ForcedMovementStopDistance
 	if movementProfile.AbilityName == "NomadSpecialOneCharge" && !e.isLanding {
@@ -160,6 +177,7 @@ func (e campaignChargeSchedule) move() ([][]byte, error) {
 	movementProfile.MovementSpeed *= 1 + movementProfile.MovementSpeedBuff
 	movementProfile.MovementSpeed += movementProfile.ForcedMovementSpeed
 	if movementProfile.AbilityName == "BoomerCharge" ||
+		movementProfile.AbilityName == "DartingAttack" ||
 		movementProfile.AbilityName == "NomadSpecialOneCharge" ||
 		movementProfile.AbilityName == "VerdanthBasicPicky" ||
 		movementProfile.AbilityName == "CryosBasicCharge" ||
@@ -174,6 +192,8 @@ func (e campaignChargeSchedule) move() ([][]byte, error) {
 				baseSpeed = 4
 			} else if movementProfile.AbilityName == "VerdanthBasicPicky" {
 				baseSpeed = 4.5
+			} else if movementProfile.AbilityName == "DartingAttack" {
+				baseSpeed = e.plan.Profile.MovementSpeed / max(0.05, 1+zonenpc.EffectiveMovementSpeedBuff(enemy.Plan))
 			} else if movementProfile.AbilityName == "CryosBasicCharge" {
 				baseSpeed = e.plan.Profile.MovementSpeed
 			} else if movementProfile.AbilityName == "NocturnaSpecialDriftCharge" {
@@ -184,7 +204,17 @@ func (e campaignChargeSchedule) move() ([][]byte, error) {
 			(1 + zonenpc.EffectiveMovementSpeedBuff(enemy.Plan) + movementProfile.ForcedMovementSpeed)
 	}
 	isGhostCharge := movementProfile.AbilityName == "NoctGhostCharge"
+	ghostMovementBuff := float32(0)
 	if isGhostCharge {
+		// Chunk 342 adds rank 40/60/80 to attribute 48 after the class
+		// baseline cap. The final LabsTuning table has no cap for this stat.
+		baseBuff := zonenpc.EffectiveMovementSpeedBuff(enemy.Plan)
+		ghostMovementBuff = baseBuff + e.plan.Profile.MovementSpeedBuff
+		baseSpeed := enemy.Plan.NPCProfile.BaseCombatSpeed
+		if baseSpeed <= 0 && 1+baseBuff > 0 {
+			baseSpeed = e.plan.Profile.MovementSpeed / (1 + baseBuff)
+		}
+		movementProfile.MovementSpeed = baseSpeed * (1 + ghostMovementBuff)
 		expiresAt := e.runtime.now().Add(8 * time.Second)
 		err := peerSession.zone.NPCs().ApplyChargeProtection(
 			e.objectID, expiresAt,
@@ -299,9 +329,9 @@ func (e campaignChargeSchedule) move() ([][]byte, error) {
 		return e.fail("enemyChargeMoveMarshal", err)
 	}
 	if movementProfile.AbilityName == "NomadSpecialOneCharge" ||
+		movementProfile.AbilityName == "DartingAttack" ||
 		movementProfile.AbilityName == "VerdanthBasicPicky" {
-		// Abilities/0x5FEB4BF9.lua and 0x14E8B3F5.lua add
-		// MovementSpeedBuff=3 until the charge's final approach completes.
+		// These scripts add their ranked speed to MovementSpeedBuff during the approach.
 		statePackets, stateErr := npcraknet.ChargeMovementSpeed(
 			e.objectID, zonenpc.EffectiveMovementSpeedBuff(enemy.Plan)+
 				movementProfile.ForcedMovementSpeed,
@@ -318,8 +348,7 @@ func (e campaignChargeSchedule) move() ([][]byte, error) {
 		movementSpeedBuff := zonenpc.EffectiveMovementSpeedBuff(enemy.Plan) +
 			movementProfile.ForcedMovementSpeed
 		if isGhostCharge {
-			movementSpeedBuff = (1+zonenpc.EffectiveMovementSpeedBuff(enemy.Plan))*
-				(1+e.plan.Profile.MovementSpeedBuff) - 1
+			movementSpeedBuff = ghostMovementBuff
 		}
 		statePackets, stateErr := npcraknet.ChargeMovementState(
 			e.objectID, movementSpeedBuff, 0, true,
@@ -341,10 +370,13 @@ func (e campaignChargeSchedule) move() ([][]byte, error) {
 		}
 		packets = append(speedPackets, packets...)
 	}
-	err = e.runtime.pursuit.schedule(
-		e.packet, e.sessionKey, e.generation, e.objectID,
-		movementTimestamp, action.TargetPosition, action.Profile, e.arrive,
-	)
+	if movementProfile.AbilityName == "VerdanthBasicPicky" {
+		err = e.runtime.pursuit.scheduleTarget(e.packet, e.sessionKey, e.generation, e.objectID,
+			e.plan.TargetObjectID, movementTimestamp, action.TargetPosition, action.Profile, e.arrive)
+	} else {
+		err = e.runtime.pursuit.schedule(e.packet, e.sessionKey, e.generation, e.objectID,
+			movementTimestamp, action.TargetPosition, action.Profile, e.arrive)
+	}
 	if err != nil {
 		if isGhostCharge {
 			peerSession.zone.NPCs().ClearChargeProtection(e.objectID)
@@ -413,6 +445,7 @@ func chargeCancelSpeed(
 	}
 	if profile.AbilityName != "NomadSpecialOneCharge" &&
 		profile.AbilityName != "ScaldronBoss_ShadowCharge" &&
+		profile.AbilityName != "DartingAttack" &&
 		profile.AbilityName != "VerdanthBasicPicky" {
 		return nil, nil
 	}
@@ -428,34 +461,6 @@ func chargeCancelSpeed(
 func isTemplateContactCharge(abilityName string) bool {
 	return abilityName == "DartingAttack" || abilityName == "CryosBasicCharge" ||
 		abilityName == "ScaldronBoss_ShadowCharge"
-}
-
-func verdanthBasicPickyFarthestTarget(
-	enemy zonenpc.Snapshot, targets []zone.NPCTarget,
-) (zone.NPCTarget, bool) {
-	selected := zone.NPCTarget{}
-	selectedDistance := float32(-1)
-	for _, candidate := range targets {
-		if candidate.ObjectID == 0 || candidate.HitPoint <= 0 {
-			continue
-		}
-		centerDistance := zonegeometry.Distance(
-			enemy.Plan.Position, candidate.Position,
-		)
-		if centerDistance > 30 {
-			continue
-		}
-		surfaceDistance := max(
-			float32(0), centerDistance-
-				enemy.Plan.NPCProfile.FootprintRadius-candidate.FootprintRadius,
-		)
-		if surfaceDistance < 10 || surfaceDistance <= selectedDistance {
-			continue
-		}
-		selected = candidate
-		selectedDistance = surfaceDistance
-	}
-	return selected, selected.ObjectID != 0
 }
 
 func noctGhostChargeDestination(
@@ -553,12 +558,15 @@ func (e campaignChargeSchedule) followup(timestamp uint64) ([][]byte, error) {
 		e.effects.stop()
 		return nil, nil
 	}
+	if e.plan.Profile.AbilityName == "BoomerCharge" {
+		return e.finishBoomerCharge(timestamp)
+	}
 	e.effects.finishAfter(e.plan.Profile.EndAnimationDelay)
 	var restoredStatePackets [][]byte
 	if e.plan.Profile.AbilityName == "NocturnaSpecialDriftCharge" ||
+		e.plan.Profile.AbilityName == "DartingAttack" ||
 		e.plan.Profile.AbilityName == "CryosBasicCharge" ||
 		e.plan.Profile.AbilityName == "NoctGhostCharge" ||
-		e.plan.Profile.AbilityName == "BoomerCharge" ||
 		e.plan.Profile.AbilityName == "ScaldronBoss_ShadowCharge" ||
 		e.plan.Profile.AbilityName == "NomadSpecialOneCharge" {
 		var stateErr error
@@ -600,10 +608,6 @@ func (e campaignChargeSchedule) followup(timestamp uint64) ([][]byte, error) {
 		uint64(e.plan.Profile.EndAnimationDelay/time.Millisecond)
 	var followupPackets [][]byte
 	switch e.plan.Profile.AbilityName {
-	case "BoomerCharge":
-		followupPackets, err = e.runtime.produceBoomerSmash(
-			e.packet, e.sessionKey, e.generation, e.objectID, followupTimestamp,
-		)
 	case "NomadSpecialOneCharge":
 		followupPackets, err = e.runtime.produceNomadChargeAttack(
 			e.packet, e.sessionKey, e.generation, e.objectID, followupTimestamp,
@@ -642,12 +646,6 @@ func (e campaignChargeSchedule) followup(timestamp uint64) ([][]byte, error) {
 	if e.plan.Profile.AbilityName == "NocturnaSpecialDriftCharge" {
 		if relaxPacket != nil {
 			followupPackets = append(followupPackets, relaxPacket)
-		}
-		return append(followupPackets, restoredStatePackets...), nil
-	}
-	if e.plan.Profile.AbilityName == "BoomerCharge" {
-		if relaxPacket != nil {
-			followupPackets = append([][]byte{relaxPacket}, followupPackets...)
 		}
 		return append(followupPackets, restoredStatePackets...), nil
 	}
@@ -803,6 +801,9 @@ func (r campaignNPCActionRuntime) produceChargeContactHit(
 		return append(packets, nextPackets...), nil
 	}
 	nextTimestamp := max(timestamp, readyTimestamp)
+	if chargePlan.Profile.AbilityName == "DartingAttack" {
+		nextTimestamp = timestamp
+	}
 	if chargePlan.Profile.AbilityName == "CryosBasicCharge" {
 		relaxPacket, relaxErr := npcraknet.ChargeRelax(
 			objectID, chargePlan.Profile.EndAnimationName, timestamp,
@@ -961,6 +962,7 @@ func (r campaignNPCActionRuntime) produceChargeSegmentCollision(
 	packets := make([][]byte, 0)
 	modifierPlan := make([]zonenpc.AttackPlan, 0, len(targets))
 	statDelta := sporenet.PlayerStatDelta{}
+	drifterHealing := float32(0)
 	for _, target := range targets {
 		plan, planErr := zonenpc.PlanAreaAttackWithProfile(
 			enemy, target.ObjectID, target.Position, profile,
@@ -997,74 +999,19 @@ func (r campaignNPCActionRuntime) produceChargeSegmentCollision(
 		}
 		packets = append(packets, hitPackets...)
 		statDelta.PVEDamageTaken += targetStatDelta.PVEDamageTaken
+		if isApplied && zonenpc.HasDrifterAura(enemy.Plan) {
+			drifterHealing += drifterAcceptedDamage(peerSession.zone, target) * zonenpc.NocturnaSpecialDriftAuraProfile(enemy.Plan).LifeSteal
+		}
 		if isApplied && profile.ModifierName != "" &&
 			profile.ModifierDuration > 0 {
 			modifierPlan = append(modifierPlan, plan)
 		}
 	}
-	auraProfile, isAuraProfileFound := zonenpc.NocturnaSpecialDriftAuraProfile(
-		enemy.Plan.NounName,
-	)
-	auraHealing := float32(0)
-	if isAuraProfileFound {
-		for _, target := range peerSession.zone.LiveNPCTargets() {
-			if zonegeometry.Distance(enemy.Plan.Position, target.Position) >
-				auraProfile.Radius+enemy.Plan.NPCProfile.FootprintRadius+
-					target.ActorFootprintRadius {
-				continue
-			}
-			plan, planErr := zonenpc.PlanAreaAttackWithProfile(
-				enemy, target.ObjectID, target.Position, auraProfile,
-			)
-			if planErr != nil {
-				continue
-			}
-			result, commitErr := zonenpc.CommitAttack(
-				peerSession.zone.NPCRandom(), plan,
-				enemy.EffectiveCriticalRating(), r.program.Critical,
-			)
-			if commitErr != nil {
-				r.registry.mutex.Unlock()
-				cancel()
-				return nil, fmt.Errorf("enemyDriftAuraCommit: %w", commitErr)
-			}
-			hitPackets, targetStatDelta, isApplied, damageErr :=
-				r.applyEnemyAreaAttackDamage(
-					&peerSession, generation, plan, result, timestamp,
-				)
-			if damageErr != nil {
-				r.registry.mutex.Unlock()
-				cancel()
-				return nil, fmt.Errorf("enemyDriftAuraDamage: %w", damageErr)
-			}
-			packets = append(packets, hitPackets...)
-			statDelta.PVEDamageTaken += targetStatDelta.PVEDamageTaken
-			if isApplied {
-				auraHealing += result.Damage * auraProfile.LifeSteal
-			}
-		}
+	healPackets, healErr := healDrifter(peerSession.zone, enemy.Plan.ObjectID, drifterHealing)
+	if healErr != nil {
+		r.logger.Printf("Drifter charge healing omitted source=%d: %v", enemy.Plan.ObjectID, healErr)
 	}
-	if auraHealing > 0 {
-		healed, amount, healErr := peerSession.zone.NPCs().Heal(
-			enemy.Plan.ObjectID, auraHealing,
-		)
-		if healErr != nil {
-			r.registry.mutex.Unlock()
-			cancel()
-			return nil, fmt.Errorf("enemyDriftAuraHeal: %w", healErr)
-		}
-		if amount > 0 {
-			healPackets, marshalErr := npcraknet.HealDelta(
-				enemy.Plan.ObjectID, healed, amount,
-			)
-			if marshalErr != nil {
-				r.registry.mutex.Unlock()
-				cancel()
-				return nil, fmt.Errorf("enemyDriftAuraHealMarshal: %w", marshalErr)
-			}
-			packets = append(packets, healPackets...)
-		}
-	}
+	packets = append(packets, healPackets...)
 	binding := peerSession.binding
 	r.registry.sessions[sessionKey] = peerSession
 	r.registry.mutex.Unlock()
@@ -1102,39 +1049,51 @@ func (r campaignNPCActionRuntime) produceEnemyCharge(
 	}
 	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(objectID)
 	profile, isProfileFound := zonenpc.ActionProfileForPlan(enemy.Plan)
-	if isEnemyFound && isProfileFound &&
-		profile.AbilityName == "VerdanthBasicPicky" {
-		selected, isSelected := verdanthBasicPickyFarthestTarget(
-			enemy, peerSession.zone.LiveNPCTargets(),
+	target, isTargetFound := peerSession.campaignNPCTarget(generation, enemy.TargetObjectID)
+	isPicky := isEnemyFound && isProfileFound && profile.AbilityName == "VerdanthBasicPicky"
+	if isPicky {
+		isChargeReady := timestamp >= peerSession.campaignNPCChargeReadiness[objectID]
+		isChargeSelected := isTargetFound && isChargeReady && zonenpc.ShouldVerdanthBasicPickyCharge(
+			campaignNPCSurfaceDistance(enemy.Plan, target.Position, target.ActorFootprintRadius),
 		)
-		if isSelected && selected.ObjectID != enemy.TargetObjectID {
-			replaced, isReplaced, replaceErr := peerSession.zone.NPCs().Retarget(
-				objectID, zonenpc.Target{
-					ObjectID: selected.ObjectID, Position: selected.Position,
-					FootprintRadius: selected.FootprintRadius,
-					Faction:         zonenpc.FactionPlayerAligned,
-					Owner: zonenpc.ActionOwner{
-						UserID:         selected.UserID,
-						PeerGeneration: selected.PeerGeneration,
-					},
-					IsAlive: true,
-				},
-			)
-			if replaceErr != nil {
+		if enemy.IsScenarioAIEnabled() {
+			selected, isCharge, selectionErr := r.selectPickyTargetLocked(&peerSession, enemy, isChargeReady)
+			if selectionErr != nil {
 				r.registry.mutex.Unlock()
-				return nil, fmt.Errorf("enemyPickyRetarget: %w", replaceErr)
+				r.releaseActionGeneration(sessionKey, generation, objectID, enemy.ActionGeneration)
+				return nil, fmt.Errorf("enemyPickySelect: %w", selectionErr)
 			}
-			if isReplaced {
-				enemy = replaced
-			}
+			target, isTargetFound, isChargeSelected = selected, selected.ObjectID != 0, isCharge
+		}
+		if !isTargetFound || target.HitPoint <= 0 {
+			r.registry.mutex.Unlock()
+			r.releaseActionGeneration(sessionKey, generation, objectID, enemy.ActionGeneration)
+			return nil, nil
+		}
+		if !isChargeSelected {
+			r.registry.mutex.Unlock()
+			return r.produceVerdanthBasicPickyAttack(packet, sessionKey, generation, objectID, timestamp, false, target.ObjectID)
 		}
 	}
-	target, isTargetFound := peerSession.campaignNPCTarget(generation, enemy.TargetObjectID)
-	// Build 103 NomadSpecialOne.Phase admits charge only beyond distance 10;
+	if isEnemyFound && isTargetFound && isProfileFound && profile.AbilityName == "BoomerCharge" {
+		sampled, sampleErr := r.registry.sampleNPCTargetLocked(peerSession.zone, target, r.now())
+		if sampleErr != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("boomerChargeTarget: %w", sampleErr)
+		}
+		target = sampled
+		distance := campaignNPCSurfaceDistance(enemy.Plan, target.Position, target.ActorFootprintRadius)
+		isChargeReady := timestamp >= peerSession.campaignNPCChargeReadiness[objectID]
+		if !peerSession.zone.NPCs().SelectBoomerCharge(objectID, distance, isChargeReady) {
+			r.registry.mutex.Unlock()
+			return r.produceBoomerSmash(packet, sessionKey, generation, objectID, timestamp)
+		}
+	}
+	// Build 103 NomadSpecialOne.Phase admits charge at least distance 10;
 	// its independent cleave remains available while charge is cooling down.
 	if isEnemyFound && isTargetFound && isProfileFound && profile.AbilityName == "NomadSpecialOneCharge" {
-		surfaceDistance := max(float32(0), zonegeometry.Distance(enemy.Plan.Position, target.Position)-enemy.Plan.ActorFootprintRadius()-target.ActorFootprintRadius)
-		if surfaceDistance <= 10 || peerSession.campaignNPCChargeReadiness[objectID] > timestamp {
+		surfaceDistance := campaignNPCSurfaceDistance(enemy.Plan, target.Position, target.ActorFootprintRadius)
+		if surfaceDistance < 10 || peerSession.campaignNPCChargeReadiness[objectID] > timestamp {
 			r.registry.mutex.Unlock()
 			return r.produceNomadCleave(packet, sessionKey, generation, objectID, timestamp)
 		}
@@ -1164,49 +1123,35 @@ func (r campaignNPCActionRuntime) produceEnemyCharge(
 			runtime: r, packet: packet, sessionKey: sessionKey,
 			generation: generation, objectID: objectID,
 		}
-		scheduleErr := r.pursuit.schedule(
-			packet, sessionKey, generation, objectID, timestamp,
-			chargePursuit.TargetPosition, chargePursuit.Profile, step.resume,
-		)
+		var scheduleErr error
+		if isPicky {
+			scheduleErr = r.pursuit.scheduleTarget(packet, sessionKey, generation, objectID,
+				target.ObjectID, timestamp, chargePursuit.TargetPosition, chargePursuit.Profile, step.resume)
+		} else {
+			scheduleErr = r.pursuit.schedule(packet, sessionKey, generation, objectID,
+				timestamp, chargePursuit.TargetPosition, chargePursuit.Profile, step.resume)
+		}
 		if scheduleErr != nil {
 			return nil, fmt.Errorf("enemyChargePursuitSchedule: %w", scheduleErr)
 		}
 		return packets, nil
 	}
-	pickySurfaceDistance := float32(0)
-	if isEnemyFound && isTargetFound {
-		pickySurfaceDistance = max(
-			float32(0), zonegeometry.Distance(enemy.Plan.Position, target.Position)-
-				enemy.Plan.ActorFootprintRadius()-target.ActorFootprintRadius,
-		)
-	}
-	isPickyMelee := isEnemyFound && isTargetFound && isProfileFound &&
-		profile.AbilityName == "VerdanthBasicPicky" &&
-		(!zonenpc.ShouldVerdanthBasicPickyCharge(
-			pickySurfaceDistance,
-		) || peerSession.campaignNPCChargeReadiness[objectID] > timestamp)
-	if isPickyMelee {
-		r.registry.mutex.Unlock()
-		return r.produceVerdanthBasicPickyAttack(
-			packet, sessionKey, generation, objectID, timestamp, false,
-		)
-	}
+	readyTimestamp := peerSession.campaignNPCChargeReadiness[objectID]
 	isCryosHeadbutt := isEnemyFound && isTargetFound && isProfileFound &&
 		profile.AbilityName == "CryosBasicCharge" &&
-		zonenpc.ShouldCryosBasicChargeHeadbutt(
-			zonegeometry.Distance(enemy.Plan.Position, target.Position),
-		)
+		(readyTimestamp > timestamp || zonenpc.ShouldCryosBasicChargeHeadbutt(
+			campaignNPCSurfaceDistance(enemy.Plan, target.Position, target.ActorFootprintRadius),
+		))
 	if isCryosHeadbutt {
 		r.registry.mutex.Unlock()
 		return r.produceCryosBasicChargeHeadbutt(
 			packet, sessionKey, generation, objectID, timestamp,
 		)
 	}
-	readyTimestamp := peerSession.campaignNPCChargeReadiness[objectID]
 	if readyTimestamp > timestamp && profile.AbilityName != "ScaldronBoss_ShadowCharge" {
 		r.registry.mutex.Unlock()
-		if profile.AbilityName == "BoomerCharge" {
-			return r.produceBoomerSmash(packet, sessionKey, generation, objectID, timestamp)
+		if isProfileFound && profile.AbilityName == "DartingAttack" {
+			return r.produceVerdanthBasicSkeetCircle(packet, sessionKey, generation, objectID, timestamp)
 		}
 		if isProfileFound && profile.AbilityName == "NoctGhostCharge" {
 			return r.produceNoctGhostChargerPose(
@@ -1235,7 +1180,7 @@ func (r campaignNPCActionRuntime) produceEnemyCharge(
 		}
 	}
 	if isEnemyFound && isTargetFound && isProfileFound &&
-		profile.Family == zonenpc.ActionCharge {
+		profile.Family == zonenpc.ActionCharge && profile.AbilityName != "BoomerCharge" {
 		peerSession.campaignNPCChargeReadiness[objectID] = timestamp +
 			uint64(profile.Cooldown/time.Millisecond)
 		r.registry.sessions[sessionKey] = peerSession
@@ -1332,12 +1277,19 @@ type campaignPickyLandingStep struct {
 }
 
 func (e campaignPickyLandingStep) attack(timestamp uint64) ([][]byte, error) {
+	e.runtime.registry.mutex.RLock()
+	member, isFound := e.runtime.registry.sessions[e.sessionKey]
+	isCurrent := isFound && member.isCampaignNPCSourceGenerationActive(e.generation, e.objectID, e.charge.plan.ActionGeneration)
+	e.runtime.registry.mutex.RUnlock()
+	if !isCurrent {
+		return nil, nil
+	}
 	restorePackets, restoreErr := e.charge.restoreMovementState()
 	if restoreErr != nil {
 		return e.charge.fail("pickySpeedRestore", restoreErr)
 	}
 	attackPackets, attackErr := e.runtime.produceVerdanthBasicPickyAttack(
-		e.packet, e.sessionKey, e.generation, e.objectID, timestamp, true,
+		e.packet, e.sessionKey, e.generation, e.objectID, timestamp, true, e.charge.plan.TargetObjectID,
 	)
 	if attackErr != nil {
 		return e.charge.fail("pickyLandingAttack", attackErr)
@@ -1413,8 +1365,8 @@ func (r campaignNPCActionRuntime) produceVerdanthBasicPickyLanding(
 	if speedErr != nil {
 		return charge.fail("pickyApproachSpeed", speedErr)
 	}
-	err = r.pursuit.schedule(
-		packet, sessionKey, generation, objectID, timestamp,
+	err = r.pursuit.scheduleTarget(
+		packet, sessionKey, generation, objectID, target.ObjectID, timestamp,
 		action.TargetPosition, action.Profile, step.attack,
 	)
 	if err != nil {
@@ -1426,7 +1378,7 @@ func (r campaignNPCActionRuntime) produceVerdanthBasicPickyLanding(
 
 func (r campaignNPCActionRuntime) produceVerdanthBasicPickyAttack(
 	packet raknet.Packet, sessionKey string, generation uint64,
-	objectID uint32, timestamp uint64, isCharging bool,
+	objectID uint32, timestamp uint64, isCharging bool, targetObjectID uint32,
 ) ([][]byte, error) {
 	kind := campaignNPCAttackPickyMelee
 	profile := zonenpc.VerdanthBasicPickyMeleeProfile()
@@ -1437,7 +1389,7 @@ func (r campaignNPCActionRuntime) produceVerdanthBasicPickyAttack(
 	request := campaignNPCAttackRequest{
 		runtime: r, packet: packet, sessionKey: sessionKey,
 		generation: generation, objectID: objectID, timestamp: timestamp,
-		kind: kind,
+		kind: kind, targetObjectID: targetObjectID,
 	}
 	isDeferred, err := r.pursuit.deferAction(
 		packet, sessionKey, generation, objectID, timestamp, request.resume,
@@ -1459,13 +1411,22 @@ func (r campaignNPCActionRuntime) produceVerdanthBasicPickyAttack(
 	}
 	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(objectID)
 	target, isTargetFound := peerSession.campaignNPCTarget(
-		generation, enemy.TargetObjectID,
+		generation, targetObjectID,
 	)
-	r.registry.mutex.RUnlock()
-	if !isEnemyFound || !isTargetFound {
-		r.releaseAction(sessionKey, generation, objectID)
+	if !isEnemyFound || !isTargetFound || target.HitPoint <= 0 || !enemy.IsGambitTargetAllowed(targetObjectID, r.now()) {
+		r.registry.mutex.RUnlock()
+		if isEnemyFound {
+			r.releaseActionGeneration(sessionKey, generation, objectID, enemy.ActionGeneration)
+		}
 		return nil, nil
 	}
+	target, err = r.registry.sampleNPCTargetLocked(peerSession.zone, target, r.now())
+	r.registry.mutex.RUnlock()
+	if err != nil {
+		r.releaseActionGeneration(sessionKey, generation, objectID, enemy.ActionGeneration)
+		return nil, fmt.Errorf("enemyPickyTargetSample: %w", err)
+	}
+	enemy.TargetObjectID = targetObjectID
 	profile = zonenpc.ApplyAffixTiming(profile, enemy.Plan)
 	plan, err := zonenpc.PlanAttackWithProfile(
 		enemy, target.ObjectID, target.Position, profile, target.ActorFootprintRadius,
@@ -1482,8 +1443,8 @@ func (r campaignNPCActionRuntime) produceVerdanthBasicPickyAttack(
 		if marshalErr != nil {
 			return nil, fmt.Errorf("enemyPickyAttackPursuitMarshal: %w", marshalErr)
 		}
-		scheduleErr := r.pursuit.schedule(
-			packet, sessionKey, generation, objectID, timestamp,
+		scheduleErr := r.pursuit.scheduleTarget(
+			packet, sessionKey, generation, objectID, targetObjectID, timestamp,
 			action.TargetPosition, action.Profile, request.resume,
 		)
 		if scheduleErr != nil {
@@ -1785,20 +1746,27 @@ func (r campaignNPCActionRuntime) produceBoomerSmash(
 	}
 	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(objectID)
 	target, isTargetFound := peerSession.campaignNPCTarget(generation, enemy.TargetObjectID)
-	chargeReadyTimestamp := peerSession.campaignNPCChargeReadiness[objectID]
+	if isTargetFound {
+		sampled, sampleErr := r.registry.sampleNPCTargetLocked(peerSession.zone, target, r.now())
+		if sampleErr != nil {
+			r.registry.mutex.RUnlock()
+			return nil, fmt.Errorf("boomerSmashTarget: %w", sampleErr)
+		}
+		target = sampled
+	}
 	r.registry.mutex.RUnlock()
 	if !isEnemyFound || !isTargetFound {
 		r.releaseAction(sessionKey, generation, objectID)
 		return nil, nil
 	}
-	profile := zonenpc.BoomerSmashProfile()
+	profile := zonenpc.RankedActionProfile(zonenpc.BoomerSmashProfile(), enemy.Plan)
 	profile = zonenpc.ApplyAffixTiming(profile, enemy.Plan)
 	plan, err := zonenpc.PlanAttackWithProfile(
 		enemy, target.ObjectID, target.Position, profile, target.ActorFootprintRadius,
 	)
 	if err != nil {
-		if timestamp >= chargeReadyTimestamp {
-			return r.produceEnemyCharge(packet, sessionKey, generation, objectID, timestamp)
+		if !errors.Is(err, zonenpc.ErrControlTargetOutOfRange) {
+			return nil, fmt.Errorf("enemySmashPlan: %w", err)
 		}
 		action, actionErr := campaignNPCActionWithProfile(
 			enemy.Plan, target.ObjectID, target.Position, profile,

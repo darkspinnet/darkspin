@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/zone"
 )
@@ -59,8 +60,8 @@ func (e *gameplaySessionRegistry) overdriveAttributesLocked(member gameplayPeerS
 	creature := e.projectPassiveCreature(member, member.deployedCreatureIndex, at)
 	return overdriveAttributes{
 		objectID: member.deployedObjectID, energyDefense: creature.EnergyDefense,
-		criticalRating: creature.CriticalRating, attackSpeed: creature.TimingProfile.AttackSpeed,
-		cooldownReduction: creature.TimingProfile.CooldownReduction, isSet: true,
+		criticalRating: creature.CriticalRating, attackSpeed: min(creature.TimingProfile.AttackSpeed, game.MaximumAttackSpeed),
+		cooldownReduction: min(creature.TimingProfile.CooldownReduction, game.MaximumCooldownReduction), isSet: true,
 	}
 }
 

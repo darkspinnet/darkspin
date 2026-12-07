@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	zoneeffect "github.com/darkspinnet/darkspin/server/zone/effect"
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
+	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
 type campaignNPCTimedModifierExpiryStep struct {
@@ -18,6 +21,7 @@ type campaignNPCTimedModifierExpiryStep struct {
 	generation     uint64
 	targetObjectID uint32
 	run            *campaignNPCModifierRun
+	expiresAt      time.Time
 }
 
 func (e campaignNPCTimedModifierExpiryStep) produce() ([][]byte, error) {
@@ -34,6 +38,9 @@ func (e campaignNPCTimedModifierExpiryStep) produce() ([][]byte, error) {
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := isFound && peerSession.generation == e.generation &&
 		peerSession.campaignNPCModifiers[e.run.instanceID] == e.run
+	if isCurrent && !e.expiresAt.IsZero() && e.run.record.ExpiresAt != e.expiresAt {
+		isCurrent = false
+	}
 	if isCurrent {
 		peerSession.untrackCampaignNPCModifier(e.run)
 		if peerSession.zone != nil && peerSession.zone.Effect() != nil {
@@ -62,8 +69,24 @@ func (e campaignNPCTimedModifierExpiryStep) produce() ([][]byte, error) {
 		return nil, fmt.Errorf("enemyTimedModifierDelete: %w", err)
 	}
 	packets := [][]byte{packet}
+	if e.run.record.GUID == fistTauntGUID {
+		e.runtime.registry.mutex.Lock()
+		member, isMemberFound := e.runtime.registry.sessions[e.sessionKey]
+		if isMemberFound && member.generation == e.generation {
+			member.clearHeroControl(e.run.instanceID, e.targetObjectID)
+			mindControlPackets, mindControlErr := member.refreshEnemyMindControl(e.runtime.now())
+			if mindControlErr != nil {
+				e.runtime.registry.mutex.Unlock()
+				return packets, fmt.Errorf("fistTauntExpiry: %w", mindControlErr)
+			}
+			e.runtime.registry.sessions[e.sessionKey] = member
+			packets = append(packets, mindControlPackets...)
+		}
+		e.runtime.registry.mutex.Unlock()
+	}
 	if e.run.record.MovementSpeedBuff != 0 {
-		speedPackets, speedErr := e.runtime.refreshScarabDazeMovement(e.sessionKey, e.generation, e.targetObjectID)
+		speedPackets, speedErr := e.runtime.refreshCampaignStatusSpeeds(e.sessionKey, e.generation,
+			e.run.record.AttackSpeed != 0, e.targetObjectID)
 		if speedErr != nil {
 			return nil, fmt.Errorf("dazeExpirySpeed: %w", speedErr)
 		}
@@ -80,9 +103,11 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 	timestamp uint64,
 ) ([][]byte, error) {
 	profile := plan.Profile
-	if profile.MovementSpeedBuff < 0 || profile.ModifierName == "CryosBossShock" ||
-		profile.ModifierName == "SleepModifier" || profile.ModifierName == "StalkerShock" ||
-		profile.ModifierName == "AcFreeze" || profile.ModifierName == "SilenceModifier" ||
+	isFistTaunt := profile.ModifierGUID() == fistTauntGUID
+	isStun := profile.ModifierName == "StalkerShock" || profile.ModifierName == "CitadelSpecialTwo_StunModifier" ||
+		profile.ModifierName == "AcFreeze" || profile.ModifierName == "CryosBossShock"
+	if profile.MovementSpeedBuff < 0 || isStun || isFistTaunt ||
+		profile.ModifierName == "SleepModifier" || profile.ModifierName == "SilenceModifier" ||
 		profile.ModifierName == "EntangleModifier" || profile.ModifierName == "VerdanthBasicRootmobModifier" {
 		r.registry.mutex.RLock()
 		sourceMember, isSourceFound := r.registry.sessions[sessionKey]
@@ -114,12 +139,7 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 	}
 	isRoot := profile.ModifierName == "EntangleModifier" ||
 		profile.ModifierName == "VerdanthBasicRootmobModifier"
-	isStun := profile.ModifierName == "StalkerShock" || profile.ModifierName == "AcFreeze" ||
-		profile.ModifierName == "CryosBossShock"
-	if (profile.ModifierName == "SleepModifier" ||
-		profile.ModifierName == "StalkerShock" ||
-		profile.ModifierName == "CryosBossShock" ||
-		profile.ModifierName == "AcFreeze" ||
+	if (profile.ModifierName == "SleepModifier" || isStun ||
 		profile.ModifierName == "SilenceModifier" || profile.ModifierName == "CitadelMinionSuicide_Daze" || isRoot) && r.now == nil {
 		return nil, errors.New("enemy modifier clock unavailable")
 	}
@@ -142,6 +162,10 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 		Kind: zoneeffect.ModifierKindDebuff, InitiatorObject: plan.SourceObjectID,
 		MovementSpeedBuff: profile.MovementSpeedBuff,
 	}
+	if zonenpc.IsOperativeCage(profile.ModifierName) {
+		run.cageStartedAt = r.now()
+		run.cageStartTimestamp = timestamp
+	}
 	if !isIndefinite {
 		run.record.ExpiresAt = r.now().Add(profile.ModifierDuration)
 	}
@@ -154,10 +178,18 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 			generation, plan.TargetObjectID,
 		)
 	}
-	if isCurrent && r.isTargetStatusImmuneLocked(&peerSession, plan.TargetObjectID) {
-		isCurrent = false
+	if isCurrent {
+		if isFistTaunt {
+			isCurrent = !r.isTargetDebuffImmuneLocked(&peerSession, plan.TargetObjectID) &&
+				(peerSession.binding.Mode != game.ModeChain || !peerSession.isOverdriveActiveAt(r.now()))
+		} else {
+			isCurrent = !r.isTargetStatusImmuneLocked(&peerSession, plan.TargetObjectID)
+		}
 	}
 	if isCurrent && r.registry.isNativeIrreplaceableModifierBlocked(&peerSession, plan.TargetObjectID, profile.ModifierGUID()) {
+		isCurrent = false
+	}
+	if isCurrent && r.isEquipmentModifierBlockedLocked(&peerSession, plan.TargetObjectID, profile.ModifierName) {
 		isCurrent = false
 	}
 	if isCurrent {
@@ -176,6 +208,26 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 	}
 	if isCurrent && profile.ModifierName == "CitadelMinionSuicide_Daze" && plan.TargetObjectID == peerSession.deployedObjectID && peerSession.isScarabDazed() {
 		isCurrent = false
+	}
+	if isCurrent && profile.ModifierName == "VerdanthMeleeSlow" {
+		packets, slowErr := r.applyVerdanthMeleeSlowLocked(packet, sessionKey, &peerSession, run, profile.ModifierMaximumStack, timestamp)
+		r.registry.mutex.Unlock()
+		if slowErr != nil {
+			return nil, fmt.Errorf("verdanthSlow: %w", slowErr)
+		}
+		if run.isActive() {
+			objectiveErr := peerSession.zone.RecordModifierCreated(context.Background(), run.instanceID,
+				plan.SourceObjectID, plan.TargetObjectID, campaignNPCDebuffDescriptor(profile.ModifierName))
+			if objectiveErr != nil && r.logger != nil {
+				r.logger.Printf("RakNet Verdanth modifier objective skipped source=%d target=%d: %v",
+					plan.SourceObjectID, plan.TargetObjectID, objectiveErr)
+			}
+		}
+		speeds, speedErr := r.refreshCampaignStatusSpeeds(sessionKey, generation, true, plan.TargetObjectID)
+		if speedErr != nil {
+			return packets, fmt.Errorf("verdanthSlowSpeed: %w", speedErr)
+		}
+		return append(packets, speeds...), nil
 	}
 	if isCurrent {
 		err = peerSession.trackCampaignNPCModifier(run)
@@ -202,6 +254,7 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 			TargetObjectID: plan.TargetObjectID,
 			ModifierID:     profile.ModifierGUID(),
 			InstanceID:     run.instanceID,
+			Rank:           run.record.Rank,
 			Duration:       profile.ModifierDuration, IsIndefinite: isIndefinite,
 			Timestamp: timestamp, IsBound: isStun,
 		},
@@ -273,6 +326,20 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 		packets = append(packets, visualPackets...)
 	}
 	if zonenpc.IsOperativeCage(profile.ModifierName) {
+		trapAnimation, animationErr := npcraknet.AnimationState(plan.TargetObjectID, operativeCageAnimation(profile.ModifierName), timestamp)
+		if animationErr != nil {
+			cancel()
+			r.rollbackCampaignNPCTimedModifier(sessionKey, generation, run)
+			return nil, fmt.Errorf("cageTrapAnimation: %w", animationErr)
+		}
+		trappedPacket, marshalErr := raknet.MarshalApplication(raknet.ClientEventMessage{
+			ClientEventID: operativePlayerTrappedEvent, ObjectID: plan.TargetObjectID,
+		})
+		if marshalErr != nil {
+			cancel()
+			r.rollbackCampaignNPCTimedModifier(sessionKey, generation, run)
+			return nil, fmt.Errorf("cageTrapEvent: %w", marshalErr)
+		}
 		stopPackets, isBound, bindErr := r.bindOperativeCage(peerSession, run)
 		if bindErr != nil || !isBound {
 			cancel()
@@ -283,6 +350,7 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 			return nil, nil
 		}
 		packets = append(packets, stopPackets...)
+		packets = append(packets, trapAnimation, trappedPacket)
 	}
 	if profile.ModifierName == "SleepModifier" {
 		at := r.now()
@@ -415,6 +483,15 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 		// animation ownership; otherwise the stop can replace status_sleep.
 		packets = append(packets[1:], createPacket)
 	}
+	if isFistTaunt {
+		controlPackets, controlErr := r.admitFistTaunt(sessionKey, generation, run)
+		if controlErr != nil {
+			cancel()
+			r.rollbackCampaignNPCTimedModifier(sessionKey, generation, run)
+			return nil, fmt.Errorf("fistTauntControl: %w", controlErr)
+		}
+		packets = append(packets, controlPackets...)
+	}
 	if isVerifiedNativeReplacingModifier(profile.ModifierGUID()) {
 		admission := campaignAbilityCommandRuntime{
 			registry: r.registry, modifierPool: r.modifierPool, logger: r.logger,
@@ -450,10 +527,13 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 
 func campaignNPCDebuffDescriptor(modifierName string) uint32 {
 	normalized := strings.ToLower(strings.TrimSpace(modifierName))
+	if normalized == "citadelspecifictwo_tauntmodifier" {
+		return 512
+	}
 	if strings.Contains(normalized, "root") || strings.Contains(normalized, "entangle") {
 		return 1
 	}
-	if strings.Contains(normalized, "slow") || strings.Contains(normalized, "stagnant") || normalized == "chilled" {
+	if strings.Contains(normalized, "slow") || strings.Contains(normalized, "stagnant") || normalized == "chilled" || normalized == "citadelspecialtwo_snare" {
 		return 2
 	}
 	return 0

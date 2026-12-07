@@ -157,6 +157,20 @@ func BeamOut(
 	return marshalMessages(messages, "heroBeamOut")
 }
 
+// MissionBeamOutStart projects the HUD BeamOutModifier's activation. Its
+// owner schedules visibility separately from this immediate animation.
+func MissionBeamOutStart(objectID uint32, assetName string, position game.Vec3, timestamp uint64) ([][]byte, error) {
+	if objectID == 0 || assetName == "" || !isFinitePosition(position) {
+		return nil, errors.New("mission beam out invalid")
+	}
+	messages := []raknet.ApplicationMessage{
+		raknet.AttributeDataUpdateMessage{ObjectID: objectID, Value: map[uint8]float32{15: 1}},
+		raknet.PositionedEffectMessage{Asset: util.HashID(assetName), Position: vector(position)},
+		raknet.SetAnimationStateMessage{ObjectID: objectID, State: util.HashID("character_beam_out"), Timestamp: timestamp, Scale: 1},
+	}
+	return marshalMessages(messages, "missionBeamOut")
+}
+
 func marshalMessages(
 	messages []raknet.ApplicationMessage, operation string,
 ) ([][]byte, error) {

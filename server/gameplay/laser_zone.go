@@ -2,6 +2,7 @@ package gameplay
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
@@ -9,10 +10,11 @@ import (
 
 // Shared by the cast's scheduled pulses; accessed under the registry mutex.
 type campaignLaserZone struct {
-	objectIDs []uint32
-	isActive  bool
-	origin    game.Vec3
-	endpoint  game.Vec3
+	objectIDs    []uint32
+	isActive     bool
+	origin       game.Vec3
+	endpoint     game.Vec3
+	lastDamageAt time.Time
 }
 
 func (e *campaignLaserZone) finish() ([][]byte, error) {

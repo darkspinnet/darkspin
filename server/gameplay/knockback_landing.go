@@ -23,19 +23,20 @@ func (e *gameplayPeerSession) retainKnockbackLanding(
 ) {
 	// A newer forced reaction replaces the previous one, including a pull.
 	e.heroKnockbackLanding = heroKnockbackLanding{}
-	if plan.Profile.ForcedMovementReactionName != "react_knockback" ||
+	jump, isNativeJump := plan.Profile.NativeForcedJump()
+	if (!isNativeJump && plan.Profile.ForcedMovementReactionName != "react_knockback") ||
 		plan.Profile.ForcedMovementSpeed <= 0 {
 		return
 	}
-	duration := time.Duration(float64(destination.Sub(origin).Length()/
-		plan.Profile.ForcedMovementSpeed) * float64(time.Second))
+	duration := forcedMovementTravel(origin, destination, plan.Profile.ForcedMovementSpeed)
 	e.heroKnockbackLanding = heroKnockbackLanding{
 		objectID: plan.TargetObjectID, readyAt: now.Add(duration),
+		holdUntil: now.Add(duration + jump.Outro), isNativeJump: isNativeJump,
 	}
-	if plan.Profile.ModifierName == "NomadShielderBashKnockback" {
-		e.heroKnockbackLanding.isNativeJump = true
-		e.heroKnockbackLanding.holdUntil = now.Add(duration + 500*time.Millisecond)
-	}
+}
+
+func forcedMovementTravel(origin, destination game.Vec3, speed float32) time.Duration {
+	return time.Duration(float64(destination.Sub(origin).Length()/speed) * float64(time.Second))
 }
 
 func (e *gameplayPeerSession) isKnockbackActive(at time.Time) bool {

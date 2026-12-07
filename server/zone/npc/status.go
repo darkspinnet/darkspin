@@ -8,15 +8,20 @@ import (
 )
 
 type status struct {
+	controlHistories             [controlCategoryCount]controlHistory
 	beastVulnerability           BeastVulnerability
 	basicModifiers               map[BasicModifierKey]BasicModifier
 	repairBlockedUntil           time.Time
 	stealthReadyAt               time.Time
+	mendingHealReadyAt           time.Time
+	mendingEntangleReadyAt       time.Time
+	packCowerReadyAt             time.Time
 	swiftMovementSpeedBuff       float32
 	areaShiftExpiresAt           time.Time
 	absorptionShieldAmount       float32
 	absorptionShieldMaximum      float32
 	absorptionShieldReadyAt      time.Time
+	isDynosphereShield           bool
 	absorptionShieldRecharge     time.Duration
 	carapaceDamageMaximum        float32
 	banishExpiresAt              time.Time
@@ -25,7 +30,7 @@ type status struct {
 	curseDamage                  CurseDamageProfile
 	damageTakenIncrease          float32
 	damageVulnerabilityOwner     uint32
-	physicalTakenIncrease        float32
+	physicalTakenFlat            float32
 	physicalVulnerabilityEnd     time.Time
 	damageReduction              float32
 	damageReductionEnd           time.Time
@@ -47,14 +52,17 @@ type status struct {
 	energyBuffExpiresAt          time.Time
 	energyDamageIncrease         float32
 	fearExpiresAt                time.Time
+	forcedJumpExpiresAt          time.Time
+	binaryDisplacementExpiresAt  time.Time
+	binaryDisplacementInstanceID uint32
 	intangibleExpiresAt          time.Time
 	damageImmunityEnd            time.Time
 	chargeProtectionEnd          time.Time
 	munchExpiresAt               time.Time
 	munchDamageIncrease          float32
 	munchStack                   uint32
-	passiveDamageIncrease        float32
-	passiveEnrageStack           uint32
+	ragetuskEnrage               RagetuskEnrage
+	polarisBlinkDamage           float32
 	oozeBaseGraphicsScale        float32
 	oozeBaseMaximumHitPoint      float32
 	oozeGrowthDamageIncrease     float32
@@ -63,6 +71,7 @@ type status struct {
 	corpseConsumerCount          uint32
 	isCorpseFading               bool
 	isCorpseFadePublished        bool
+	isAffixAuraSourceRetired     bool
 	isStealthed                  bool
 	isHauntInitialized           bool
 	rootExpiresAt                time.Time
@@ -106,9 +115,10 @@ func (e *Session) ClearCorpseStatuses(objectID uint32) {
 		return
 	}
 	corpse.status = status{
-		corpseConsumerCount:   corpse.status.corpseConsumerCount,
-		isCorpseFading:        corpse.status.isCorpseFading,
-		isCorpseFadePublished: corpse.status.isCorpseFadePublished,
+		corpseConsumerCount:      corpse.status.corpseConsumerCount,
+		isCorpseFading:           corpse.status.isCorpseFading,
+		isCorpseFadePublished:    corpse.status.isCorpseFadePublished,
+		isAffixAuraSourceRetired: corpse.status.isAffixAuraSourceRetired,
 	}
 	e.npcs[objectID] = corpse
 }
@@ -136,12 +146,11 @@ func (s *Session) HasDebuff(objectID uint32, at time.Time) bool {
 		status.energyVulnerabilityIncrease(at) > 0 ||
 		at.Before(status.healingReductionEnd) ||
 		at.Before(status.fearExpiresAt) ||
-		at.Before(status.intangibleExpiresAt) ||
 		at.Before(status.rootEnd()) || at.Before(status.bioEntangleExpiresAt) || at.Before(status.supportHealerRootExpiresAt) ||
 		at.Before(status.silenceEnd()) ||
 		at.Before(status.sleepEnd()) ||
 		at.Before(status.slowEnd()) ||
-		at.Before(status.stunEnd()) ||
+		at.Before(controlEnd(status.stunExpiresAt, status.stunModifiers)) ||
 		at.Before(status.tauntExpiresAt)
 }
 
@@ -176,7 +185,6 @@ func (s *Session) PurgeDebuffs(objectID uint32) bool {
 		!status.energyVulnerabilityEnd.IsZero() || len(status.energyVulnerabilityModifiers) != 0 ||
 		!status.healingReductionEnd.IsZero() ||
 		!status.fearExpiresAt.IsZero() ||
-		!status.intangibleExpiresAt.IsZero() ||
 		!status.rootExpiresAt.IsZero() || len(status.rootModifiers) != 0 || !status.bioEntangleExpiresAt.IsZero() || !status.supportHealerRootExpiresAt.IsZero() ||
 		!status.silenceExpiresAt.IsZero() || len(status.silenceModifiers) != 0 || len(status.auraSilences) != 0 ||
 		!status.sleepExpiresAt.IsZero() || len(status.sleepModifiers) != 0 || len(status.auraSleeps) != 0 ||
@@ -193,7 +201,7 @@ func (s *Session) PurgeDebuffs(objectID uint32) bool {
 	status.damageTakenIncrease = 0
 	status.damageVulnerabilityOwner = 0
 	status.beastVulnerability = BeastVulnerability{}
-	status.physicalTakenIncrease = 0
+	status.physicalTakenFlat = 0
 	status.physicalVulnerabilityEnd = time.Time{}
 	status.energyTakenIncrease = 0
 	status.energyVulnerabilityOwner = 0
@@ -202,7 +210,6 @@ func (s *Session) PurgeDebuffs(objectID uint32) bool {
 	status.healingReduction = 0
 	status.healingReductionEnd = time.Time{}
 	status.fearExpiresAt = time.Time{}
-	status.intangibleExpiresAt = time.Time{}
 	status.rootExpiresAt = time.Time{}
 	status.rootModifiers = nil
 	status.bioEntangleExpiresAt = time.Time{}
@@ -226,6 +233,12 @@ func (s *Session) PurgeDebuffs(objectID uint32) bool {
 	status.tauntTargetObjectID = 0
 	s.npcs[objectID] = npc
 	return true
+}
+
+// IsGambitTargetAllowed keeps explicit taunt ownership authoritative when an
+// attack gambit selects a recipient independently of the threat list.
+func (e Snapshot) IsGambitTargetAllowed(targetObjectID uint32, at time.Time) bool {
+	return e.TargetObjectID == targetObjectID || !at.Before(e.status.tauntExpiresAt)
 }
 
 func (s *Session) ApplyStealth(objectID uint32) error {
@@ -517,6 +530,10 @@ func (s *Session) ClearHaste(objectID uint32, expiresAt time.Time) {
 	s.npcs[objectID] = npc
 }
 
+func (e Snapshot) IsZelemHasted(at time.Time) bool {
+	return at.Before(e.status.hasteExpiresAt)
+}
+
 func (s *Session) HasteProfile(
 	objectID uint32, at time.Time,
 ) (float32, float32, float32) {
@@ -631,11 +648,20 @@ func (s *Session) IntangibleRemaining(
 	if !isFound || npc.IsDefeated {
 		return 0
 	}
-	expiresAt := npc.status.intangibleExpiresAt
-	if expiresAt.Before(npc.cinematic.intangibleUntil) {
-		expiresAt = npc.cinematic.intangibleUntil
+	return max(time.Duration(0), npc.intangibleExpiry().Sub(at))
+}
+
+// IsIntangibleAt distinguishes collision pass-through from damage immunity.
+// Build 103's projectile creature filter at 0xA2F7F0 reads Intangible (29).
+func (e Snapshot) IsIntangibleAt(at time.Time) bool {
+	return !at.IsZero() && at.Before(e.intangibleExpiry())
+}
+
+func (e Snapshot) intangibleExpiry() time.Time {
+	if e.status.intangibleExpiresAt.Before(e.cinematic.intangibleUntil) {
+		return e.cinematic.intangibleUntil
 	}
-	return max(time.Duration(0), expiresAt.Sub(at))
+	return e.status.intangibleExpiresAt
 }
 
 func (s *Session) ApplyDamageVulnerability(
@@ -731,7 +757,7 @@ func (s *Session) ApplyPhysicalDamageVulnerability(
 		return nil
 	}
 	if npc.status.physicalVulnerabilityEnd.Before(expiresAt) {
-		npc.status.physicalTakenIncrease = increase
+		npc.status.physicalTakenFlat = increase
 		npc.status.physicalVulnerabilityEnd = expiresAt
 		s.npcs[objectID] = npc
 	}
@@ -750,7 +776,7 @@ func (s *Session) ClearPhysicalDamageVulnerability(
 	if !isFound || npc.status.physicalVulnerabilityEnd != expiresAt {
 		return
 	}
-	npc.status.physicalTakenIncrease = 0
+	npc.status.physicalTakenFlat = 0
 	npc.status.physicalVulnerabilityEnd = time.Time{}
 	s.npcs[objectID] = npc
 }

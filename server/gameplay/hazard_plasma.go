@@ -69,7 +69,7 @@ func plasmaPoolContact(member *gameplayPeerSession, position game.Vec3) (game.Ca
 				continue
 			}
 			definition, isSelected := director.SelectedMarkerDefinition(marker.MarkerID)
-			if !isSelected || game.SceneryHazardAbility(definition.NounName) != "CitadelPlasmaBurn" {
+			if !isSelected || director.SceneryHazardAbility(definition.NounName) != "CitadelPlasmaBurn" {
 				continue
 			}
 			if position.Sub(marker.Position).Length() <= 5 {
@@ -103,6 +103,11 @@ func (e campaignNPCActionRuntime) applyPlasmaPoolContact(
 		return packets, sporenet.PlayerStatDelta{}, false, nil
 	}
 	if member.plasmaBurn == nil {
+		// CitadelPlasmaBurn delegates admission to the native damage-over-time
+		// template, which rejects IsBurn on recipients with Chain burn immunity.
+		if member.hasChainEquipmentImmunity(equipmentBurnImmunity) {
+			return packets, sporenet.PlayerStatDelta{}, true, nil
+		}
 		createPackets, err := e.createPlasmaBurn(member, pool.MarkerID, timestamp)
 		if err != nil {
 			return nil, sporenet.PlayerStatDelta{}, false, fmt.Errorf("plasmaCreate: %w", err)

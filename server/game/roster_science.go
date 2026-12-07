@@ -24,7 +24,7 @@ func selectReplayScienceTypes(director CampaignDirector, runSeed uint64) (Campai
 	if director.Difficulty >= 49 {
 		configKind = "minion"
 	}
-	tertiaryTypes, err := replayScienceTypes(director, excludedTypes, configKind, director.Difficulty >= 49)
+	tertiaryTypes, err := replayScienceTypes(director, excludedTypes, configKind)
 	if err != nil {
 		return CampaignDirector{}, fmt.Errorf("tertiaryPool: %w", err)
 	}
@@ -40,7 +40,7 @@ func selectReplayScienceTypes(director CampaignDirector, runSeed uint64) (Campai
 		return director, nil
 	}
 	excludedTypes[director.TertiaryType] = true
-	quaternaryTypes, err := replayScienceTypes(director, excludedTypes, "special", false)
+	quaternaryTypes, err := replayScienceTypes(director, excludedTypes, "special")
 	if err != nil {
 		return CampaignDirector{}, fmt.Errorf("quaternaryPool: %w", err)
 	}
@@ -55,13 +55,13 @@ func selectReplayScienceTypes(director CampaignDirector, runSeed uint64) (Campai
 	return director, nil
 }
 
-func replayScienceTypes(director CampaignDirector, excludedTypes map[uint32]bool, configKind string, isPlanet bool) ([]uint32, error) {
+func replayScienceTypes(director CampaignDirector, excludedTypes map[uint32]bool, configKind string) ([]uint32, error) {
 	types := make([]uint32, 0, 5)
 	for scienceType := uint32(0); scienceType < 5; scienceType++ {
 		if excludedTypes[scienceType] {
 			continue
 		}
-		configName, err := campaignScienceConfig(scienceType, isPlanet)
+		configName, err := campaignScienceConfig(scienceType)
 		if err != nil {
 			return nil, fmt.Errorf("scienceConfig[%d]: %w", scienceType, err)
 		}

@@ -130,6 +130,7 @@ type heroDrainSchedule struct {
 	definition     sim.AbilityDefinition
 	binding        game.GameplayBinding
 	run            *heroDrainRun
+	payment        *manualAbilityPayment
 }
 
 type heroDrainTickStep struct {
@@ -155,7 +156,7 @@ func (e heroDrainSchedule) isCurrent(
 func (e heroDrainSchedule) tick(deadline time.Duration) ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
-	if !e.isCurrent(peerSession, isFound) {
+	if !e.isCurrent(peerSession, isFound) || e.payment != nil && !e.run.cast.isActivated {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -173,7 +174,7 @@ func (e heroDrainSchedule) tick(deadline time.Duration) ([][]byte, error) {
 				Y: target.Plan.Position.Y,
 				Z: target.Plan.Position.Z,
 			},
-			e.definition.Range,
+			e.definition.MaximumDrainDistance,
 		) {
 		peerSession.heroDrain = nil
 		e.run.cast.release.Rollback(e.run.cast.releaseReservation)
@@ -199,8 +200,9 @@ func (e heroDrainSchedule) tick(deadline time.Duration) ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("heroDrainDamageProjection: %w", err)
 	}
+	random := peerSession.zone.Population().Random()
 	results, err := zoneability.CommitArea(
-		peerSession.zone.Population().Random(), peerSession.zone.NPCs(),
+		random, peerSession.zone.NPCs(),
 		zoneability.AreaPlan{
 			SourceObjectID: e.sourceObjectID,
 			AbilityID:      util.HashID(e.definition.Name),
@@ -225,14 +227,7 @@ func (e heroDrainSchedule) tick(deadline time.Duration) ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("heroDrainTransition: %w", err)
 	}
-	healing, err := zoneability.ProjectHealing(
-		e.creature, e.definition, e.definition.MinimumHealingPerTick,
-	)
-	if err == nil {
-		healing, err = game.ApplyTargetHealingReduction(
-			healing, peerSession.healingTargetProfile(peerSession.deployedCreatureIndex),
-		)
-	}
+	healing, isCritical, err := e.resolveHealing(random, peerSession)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("heroDrainHealingProjection: %w", err)
@@ -244,13 +239,10 @@ func (e heroDrainSchedule) tick(deadline time.Duration) ([][]byte, error) {
 	}
 	previousHitPoint := peerSession.deployedHitPoint()
 	hitPoint := min(maximumHitPoint, previousHitPoint+healing)
-	healedAmount := hitPoint - previousHitPoint
-	if healedAmount > 0 {
-		_, err = peerSession.setDeployedHitPoints(hitPoint)
-		if err != nil {
-			e.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("heroDrainHealing: %w", err)
-		}
+	overflowPackets, err := peerSession.commitHeroHealing(peerSession.deployedCreatureIndex, previousHitPoint, hitPoint, healing)
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("heroDrainHealing: %w", err)
 	}
 	effectPackets, err := e.run.attachEffects(
 		e.definition.MuzzleEffectName, e.definition.HitEffectName,
@@ -271,16 +263,31 @@ func (e heroDrainSchedule) tick(deadline time.Duration) ([][]byte, error) {
 		return nil, fmt.Errorf("heroDrainPublish: %w", err)
 	}
 	packets := damagePackets
-	if healedAmount > 0 {
-		healingPackets, healingErr := abilityraknet.ChannelDrainHealing(
-			e.sourceObjectID, hitPoint, healedAmount,
+	if healing > 0 {
+		healingPackets, healingErr := supportHealerHealingPackets(
+			e.sourceObjectID, e.sourceObjectID, previousHitPoint, hitPoint, healing, isCritical,
 		)
 		if healingErr != nil {
 			return nil, fmt.Errorf("heroDrainHealingMarshal: %w", healingErr)
 		}
 		packets = append(packets, healingPackets...)
 	}
-	return packets, nil
+	return append(packets, overflowPackets...), nil
+}
+
+func (e heroDrainSchedule) resolveHealing(random *sim.SimulatorRandom, source gameplayPeerSession) (float32, bool, error) {
+	roll := heroHealingRoll{random: random, creature: e.creature, definition: e.definition,
+		tuning: e.runtime.program.Critical, difficulty: e.binding.Difficulty,
+		minimum: e.definition.MinimumHealingPerTick, maximum: e.definition.MaximumHealingPerTick}
+	critical, err := roll.resolve()
+	if err != nil {
+		return 0, false, fmt.Errorf("drainHealRoll: %w", err)
+	}
+	healing, err := game.ApplyTargetHealingReduction(critical.Damage, source.healingTargetProfile(source.deployedCreatureIndex))
+	if err != nil {
+		return 0, false, fmt.Errorf("drainHealReduction: %w", err)
+	}
+	return healing, critical.IsCritical, nil
 }
 
 func (e heroDrainSchedule) endPackets(deadline time.Duration) ([][]byte, error) {
@@ -374,7 +381,7 @@ func (r campaignAbilityCommandRuntime) handleHeroChannelDrain(
 		definition.Range <= 0 || definition.NumberOfTicks == 0 ||
 		definition.TickDuration <= 0 || definition.MinimumDamagePerTick <= 0 ||
 		definition.MaximumDamagePerTick < definition.MinimumDamagePerTick ||
-		definition.MinimumHealingPerTick <= 0 ||
+		definition.MinimumHealingPerTick <= 0 || definition.MaximumDrainDistance <= 0 ||
 		definition.MaximumHealingPerTick < definition.MinimumHealingPerTick ||
 		definition.AnimationName == "" || definition.OutAnimationName == "" ||
 		definition.MuzzleEffectName == "" || definition.HitEffectName == "" {
@@ -428,18 +435,24 @@ func (r campaignAbilityCommandRuntime) handleHeroChannelDrain(
 		return req.reject("power unavailable")
 	}
 	remainingManaPoint := peerSession.deployedManaPoint() - manaCost
-	channelStart := req.packet.SourceTime + uint64(projected.HitDelay/time.Millisecond)
-	channelEnd := channelStart + uint64(projected.Duration/time.Millisecond)
-	// Build 103's response handler (0x4D64D0) copies wire offsets 16 and 24
-	// into the channel HUD's start/end timestamps. Sending the first-hit time
-	// at offset 24 expires both the bar and native key-release handling at 0.3s.
+	channelStart := req.packet.SourceTime
+	channelEnd := channelStart + uint64(projected.ReleaseDelay/time.Millisecond)
+	cooldownEnd := channelStart + uint64(projected.Cooldown/time.Millisecond)
+	var payment *manualAbilityPayment
+	if projected.Name == "NecroRandom" {
+		payment = newManualDrainPayment(activeAbilityID, projected.Cooldown, manaCost, abilityStartTime, channelStart)
+		cooldownEnd = channelStart
+		if !peerSession.abilityCooldownSession().IsReady(payment.key, abilityStartTime) {
+			r.registry.mutex.Unlock()
+			return req.reject("channel drain cooldown unavailable")
+		}
+	}
 	ackPacket, err := abilityraknet.Acknowledge(abilityraknet.AcknowledgeRequest{
 		SyncStamp: req.command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 		ObjectID: activeAbilityID, AbilityIndex: req.command.Ability.Index,
 		SourceStartMilliseconds:  channelStart,
 		SourceCommitMilliseconds: channelEnd,
-		SourceEndMilliseconds: channelStart +
-			uint64(projected.Cooldown/time.Millisecond),
+		SourceEndMilliseconds:    cooldownEnd,
 	})
 	if err != nil {
 		r.registry.mutex.Unlock()
@@ -460,16 +473,16 @@ func (r campaignAbilityCommandRuntime) handleHeroChannelDrain(
 			State:     util.HashID(projected.AnimationName),
 			Timestamp: req.packet.SourceTime, Scale: 1,
 		},
-		raknet.CooldownUpdateMessage{
+	}
+	if payment == nil {
+		messages = append(messages, raknet.CooldownUpdateMessage{
 			ObjectID: req.command.Common.ObjectID, AbilityKey: uint64(activeAbilityID),
-			DurationMilliseconds: projected.Cooldown.Milliseconds(),
-			SourceStartMilliseconds: int64(req.packet.SourceTime) +
-				projected.HitDelay.Milliseconds(),
-		},
-		raknet.CombatantDataDeltaMessage{
+			DurationMilliseconds:    projected.Cooldown.Milliseconds(),
+			SourceStartMilliseconds: int64(channelStart),
+		}, raknet.CombatantDataDeltaMessage{
 			ObjectID: req.command.Common.ObjectID, ManaPoints: remainingManaPoint,
 			IsManaPointChanged: true,
-		},
+		})
 	}
 	startPackets := make([][]byte, 0, len(messages)+1)
 	for index, message := range messages {
@@ -480,14 +493,17 @@ func (r campaignAbilityCommandRuntime) handleHeroChannelDrain(
 		}
 		startPackets = append(startPackets, packet)
 	}
-	cooldownReservation, isCooldownReserved :=
-		peerSession.abilityCooldownSession().Reserve(
+	var cooldownReservation zoneability.CooldownReservation
+	if payment == nil {
+		var isCooldownReserved bool
+		cooldownReservation, isCooldownReserved = peerSession.abilityCooldownSession().Reserve(
 			zoneability.HeroAbilityCooldown(activeAbilityID),
 			abilityStartTime, projected.Cooldown,
 		)
-	if !isCooldownReserved {
-		r.registry.mutex.Unlock()
-		return req.reject("channel drain cooldown unavailable")
+		if !isCooldownReserved {
+			r.registry.mutex.Unlock()
+			return req.reject("channel drain cooldown unavailable")
+		}
 	}
 	releaseReservation, isReleaseReserved :=
 		peerSession.abilityReleaseSession().Reserve(
@@ -517,7 +533,7 @@ func (r campaignAbilityCommandRuntime) handleHeroChannelDrain(
 	}
 	cast := r.registry.reserveChannelCastLocked(peerSession, req.command.Common.ObjectID, cooldownReservation, releaseReservation)
 	err = peerSession.stopPlayerMovement(abilityStartTime)
-	if err == nil {
+	if err == nil && payment == nil {
 		err = cast.debitLocked(&peerSession, manaCost)
 	}
 	if err != nil {
@@ -563,8 +579,9 @@ func (r campaignAbilityCommandRuntime) handleHeroChannelDrain(
 		generation: generation, sourceObjectID: req.command.Common.ObjectID,
 		targetObjectID: targetObjectID, creature: creature,
 		definition: projected, binding: binding, run: run,
+		payment: payment,
 	}
-	producers := make([]raknet.ScheduledPacketProducer, 0, projected.NumberOfTicks+1)
+	producers := schedule.appendPaymentProducer(make([]raknet.ScheduledPacketProducer, 0, projected.NumberOfTicks+2))
 	for tick := uint32(0); tick < projected.NumberOfTicks; tick++ {
 		deadline := projected.HitDelay + time.Duration(tick)*projected.TickDuration
 		step := heroDrainTickStep{schedule: schedule, deadline: deadline}
@@ -593,11 +610,13 @@ func (r campaignAbilityCommandRuntime) handleHeroChannelDrain(
 		return nil, fmt.Errorf("heroDrainSchedule: %w", err)
 	}
 	run.setCancel(cancel)
-	admission := channelDrainAdmission{run: run, revision: cast.revision}
-	err = req.packet.AfterResponseCommit(admission.commit)
-	if err != nil {
-		schedule.fail(err)
-		return nil, fmt.Errorf("drainAdmissionCommit: %w", err)
+	if payment == nil {
+		admission := channelDrainAdmission{run: run, revision: cast.revision}
+		err = req.packet.AfterResponseCommit(admission.commit)
+		if err != nil {
+			schedule.fail(err)
+			return nil, fmt.Errorf("drainAdmissionCommit: %w", err)
+		}
 	}
 	r.logger.Printf(
 		"RakNet hero channel drain accepted ability=%s source=%d target=%d ticks=%d channel=%s",

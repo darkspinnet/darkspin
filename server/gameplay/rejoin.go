@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
@@ -13,7 +14,6 @@ import (
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
-	barrierraknet "github.com/darkspinnet/darkspin/server/zone/barrier/raknet103"
 	zoneboss "github.com/darkspinnet/darkspin/server/zone/boss"
 	bossraknet "github.com/darkspinnet/darkspin/server/zone/boss/raknet103"
 	zonecompanion "github.com/darkspinnet/darkspin/server/zone/companion"
@@ -165,6 +165,11 @@ func (r gameplaySetupRuntime) publishRejoin(
 		return nil, fmt.Errorf("rejoinOmniShield: %w", err)
 	}
 	baseline = append(baseline, omniPackets...)
+	deployPackets, err := r.registry.heroDeployShieldReplay(peerSession.zone, baselineTime, packet.SourceTime)
+	if err != nil {
+		return nil, fmt.Errorf("rejoinDeployShield: %w", err)
+	}
+	baseline = append(baseline, deployPackets...)
 	if peerSession.zone.TreeOfLife() != nil && peerSession.zone.TreeOfLife().Revision() != treeRevision {
 		return nil, fmt.Errorf("rejoinTreeCapture: %w", errRejoinSnapshotActive)
 	}
@@ -460,30 +465,16 @@ func marshalGameplayRejoinBaselineState(
 		}
 		packets = append(packets, usePackets...)
 	}
-	activeBarrierPlans := peerSession.zone.ActiveHordeBarrierPlans()
-	for index, plans := range peerSession.zone.OpenHordeBarrierPlans() {
-		barrierPackets, marshalErr := barrierraknet.CreateOpened(plans)
-		if marshalErr != nil {
-			return nil, fmt.Errorf("rejoinOpenBarrier[%d]: %w", index, marshalErr)
-		}
-		packets = append(packets, barrierPackets...)
+	barrierPackets, err := marshalCampaignHordeBarriers(peerSession.zone)
+	if err != nil {
+		return nil, fmt.Errorf("rejoinBarriers: %w", err)
 	}
-	for index, plans := range activeBarrierPlans {
-		barrierPackets, marshalErr := barrierraknet.Create(plans)
-		if marshalErr != nil {
-			return nil, fmt.Errorf("rejoinBarrier[%d]: %w", index, marshalErr)
-		}
-		packets = append(packets, barrierPackets...)
+	packets = append(packets, barrierPackets...)
+	doorPackets, err := marshalPlacedDoorStates(peerSession.zone, sourceTime)
+	if err != nil {
+		return nil, fmt.Errorf("rejoinPlacedDoors: %w", err)
 	}
-	if len(activeBarrierPlans) != 0 {
-		statePacket, stateErr := raknet.MarshalApplication(raknet.DirectorStateMessage{
-			IsHordeSpawned: true, IsHordeSpawnedPresent: true,
-		})
-		if stateErr != nil {
-			return nil, fmt.Errorf("rejoinHordeState: %w", stateErr)
-		}
-		packets = append(packets, statePacket)
-	}
+	packets = append(packets, doorPackets...)
 	objectiveMessages, err := campaignObjectiveMessages(
 		peerSession.zone.Objective().State(), uint8(binding.Slot),
 	)
@@ -533,6 +524,11 @@ func marshalGameplayRejoinBaselineState(
 		packets = append(packets, resourcePacket)
 	}
 	bossState := peerSession.zone.Boss().Snapshot()
+	displayedBossObjectID := bossState.LeaderObjectID
+	if bossState.IsDisplayedBossSet {
+		displayedBossObjectID = bossState.DisplayedBossObjectID
+	}
+	isBossDisplayProjected := false
 	if bossState.Phase == zoneboss.PhaseActive ||
 		(bossState.Phase == zoneboss.PhaseArming && bossState.IsSecondWaveRequested) {
 		if bossState.IsLeaderDeferred && !bossState.IsSecondWaveAdmitted {
@@ -546,17 +542,25 @@ func marshalGameplayRejoinBaselineState(
 				if npc.Plan.ObjectID != bossState.LeaderObjectID || !npc.IsPublished || !npc.IsIntroductionBossActive() || npc.IsCorruptorTransitionHidden(introTime) {
 					continue
 				}
-				activePacket, activeErr := bossraknet.Active(
-					bossState.LeaderObjectID,
+				activePacket, activeErr := bossraknet.ActiveWithDisplayedBoss(
+					displayedBossObjectID,
 					zoneboss.IsFinalBossNoun(npc.Plan.NounName),
 				)
 				if activeErr != nil {
 					return nil, fmt.Errorf("rejoinBossActive: %w", activeErr)
 				}
 				packets = append(packets, activePacket)
+				isBossDisplayProjected = true
 				break
 			}
 		}
+	}
+	if bossState.IsDisplayedBossSet && !isBossDisplayProjected {
+		packet, displayErr := bossraknet.DisplayedBoss(displayedBossObjectID)
+		if displayErr != nil {
+			return nil, fmt.Errorf("rejoinBossDisplay: %w", displayErr)
+		}
+		packets = append(packets, packet)
 	}
 	remnantPackets, err := npcraknet.Remnants(peerSession.zone.NPCs().Snapshots())
 	if err != nil {
@@ -651,9 +655,13 @@ func marshalGameplayRejoinBaselineState(
 	}
 	packets = append(packets, resourcePackets...)
 	if activeHitPoint <= 0 {
+		deathState := uint32(0)
+		if peerSession.heroDeathStateObjectID == peerSession.deployedObjectID {
+			deathState = peerSession.heroDeathState
+		}
 		deathPacket, marshalErr := raknet.MarshalApplication(raknet.SetAnimationStateMessage{
 			ObjectID: peerSession.deployedObjectID,
-			State:    util.HashID("gen_player_death"), Timestamp: sourceTime, Scale: 1,
+			State:    heroDeathAnimationState(deathState), Timestamp: sourceTime, Scale: 1,
 		})
 		if marshalErr != nil {
 			return nil, fmt.Errorf("rejoinDeath: %w", marshalErr)
@@ -920,6 +928,16 @@ func marshalGameplayRejoinPickupPayload(
 		if !isFound {
 			return nil, errors.New("orb payload unavailable")
 		}
+		if strings.EqualFold(payload.Request.NounName, "HealthOrbPlaced.Noun") ||
+			strings.EqualFold(payload.Request.NounName, "ManaOrbPlaced.Noun") {
+			packets, err := marshalTutorialCapsule(tutorialCapsulePlan{
+				objectID: pickup.ObjectID, nounName: payload.Request.NounName, position: pickup.Position,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("placedOrb: %w", err)
+			}
+			return packets, nil
+		}
 		err := peerSession.validateOrbNounType(payload.Request)
 		if err != nil {
 			return nil, fmt.Errorf("orbNounType: %w", err)
@@ -1022,29 +1040,29 @@ func marshalGameplayCompanions(
 		if err != nil {
 			return nil, fmt.Errorf("create[%d]: %w", index, err)
 		}
-		movementSpeed := float32(zonecompanion.CompatibilityMovementSpeed)
 		movementBuff, isMovementFound := peerSession.zone.Companion().MovementSpeedBuff(companion.ObjectID, at)
 		if !isMovementFound {
 			return nil, fmt.Errorf("companionMovement[%d]: actor missing", index)
 		}
-		if companion.MovementSpeed > 0 {
-			movementSpeed = companion.MovementSpeed
-		}
-		if motion.IsFollowing {
-			movementSpeed = motion.MovementSpeed / (1 + movementBuff)
-			if movementSpeed <= 0 || math.IsNaN(float64(movementSpeed)) || math.IsInf(float64(movementSpeed), 0) {
+		combatSpeed := companion.CombatSpeed(zonecompanion.CompatibilityMovementSpeed)
+		nonCombatSpeed := companion.NonCombatSpeed(zonecompanion.CompatibilityMovementSpeed)
+		if motion.IsFollowing && companion.MirroredAttributes.NonCombatSpeed <= 0 {
+			nonCombatSpeed = motion.MovementSpeed / (1 + movementBuff)
+			if nonCombatSpeed <= 0 || math.IsNaN(float64(nonCombatSpeed)) || math.IsInf(float64(nonCombatSpeed), 0) {
 				return nil, fmt.Errorf("companionSpeed[%d]: invalid retained motion", index)
 			}
+			if companion.MirroredAttributes.CombatSpeed <= 0 {
+				combatSpeed = nonCombatSpeed
+			}
 		}
+		attributes := companionraknet.AttributesWithMirror(map[uint8]float32{
+			11: nonCombatSpeed, 12: combatSpeed, 113: companion.BodyScale,
+		}, companion.MirroredAttributes)
+		attributes[4] = companion.MaximumHitPoint
+		attributes[48] = movementBuff
 		attribute, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
 			ObjectID: companion.ObjectID,
-			Value: map[uint8]float32{
-				4:   companion.MaximumHitPoint,
-				11:  movementSpeed,
-				12:  movementSpeed,
-				48:  movementBuff,
-				113: companion.BodyScale,
-			},
+			Value:    attributes,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("attribute[%d]: %w", index, err)

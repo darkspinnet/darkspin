@@ -68,16 +68,19 @@ func decodeOptionalCombatant(cursor *assetCursor, fieldOffset int) (*CombatantDe
 }
 
 type sharedComponentDefinition struct {
-	audio        *AudioTriggerDefinition
-	teleporter   *TeleporterDefinition
-	listener     *EventListenerDefinition
-	spawn        *SpawnTriggerDefinition
-	interactable *InteractableDefinition
-	combatant    *CombatantDefinition
+	audio                *AudioTriggerDefinition
+	teleporter           *TeleporterDefinition
+	listener             *EventListenerDefinition
+	spawn                *SpawnTriggerDefinition
+	interactable         *InteractableDefinition
+	combatant            *CombatantDefinition
+	trigger              *TriggerVolumeDefinition
+	defaultGraphicsState uint32
 }
 
 // SharedComponentData is inline in markers and nouns. Reflection visits
-// spawnPoint before spawnTrigger, then interactable, defaultGfx and combatant.
+// spawnPoint before spawnTrigger, then interactable, defaultGfx, combatant,
+// triggerComponent and spaceshipSpawnPoint.
 func decodeSharedComponents(cursor *assetCursor, base int) (sharedComponentDefinition, error) {
 	definition := sharedComponentDefinition{}
 	var err error
@@ -107,6 +110,7 @@ func decodeSharedComponents(cursor *assetCursor, base int) (sharedComponentDefin
 		return definition, fmt.Errorf("sharedGraphics: %w", err)
 	}
 	if graphicsBase >= 0 {
+		definition.defaultGraphicsState = binary.LittleEndian.Uint32(cursor.payload[graphicsBase:])
 		err = cursor.references(graphicsBase + 12)
 		if err != nil {
 			return definition, fmt.Errorf("sharedGraphicsReference: %w", err)
@@ -116,6 +120,21 @@ func decodeSharedComponents(cursor *assetCursor, base int) (sharedComponentDefin
 	if err != nil {
 		return definition, fmt.Errorf("sharedCombatant: %w", err)
 	}
+	triggerBase, err := cursor.optionalBody(base+32, 4)
+	if err != nil {
+		return definition, fmt.Errorf("sharedTriggerComponent: %w", err)
+	}
+	if triggerBase >= 0 {
+		definition.trigger, err = decodeOptionalTriggerVolume(cursor, triggerBase)
+		if err != nil {
+			return definition, fmt.Errorf("sharedTriggerVolume: %w", err)
+		}
+	}
+	shipPointBase, err := cursor.optionalBody(base+36, 4)
+	if err != nil {
+		return definition, fmt.Errorf("sharedShipPoint: %w", err)
+	}
+	_ = shipPointBase // Front-end SpaceshipSpawnPointDef contains a single index.
 	return definition, nil
 }
 

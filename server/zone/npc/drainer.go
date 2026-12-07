@@ -7,12 +7,35 @@ import (
 
 const DrainerDeathDelay = 930000007 * time.Nanosecond
 
+const DrainerOverloadMana = 5
+
+func (e Snapshot) DrainerWarningStage() uint8 {
+	graph := e.Plan.NPCProfile.AIGraph
+	if !e.IsPublished || e.IsBirthPending || e.IsDefeated || e.HitPoint <= 0 ||
+		graph == nil || graph.PassiveAbility == nil || *graph.PassiveAbility != "ManaOverloadWarningModifier" {
+		return 0
+	}
+	// Build 103 chunk 362 computes the ratio in Lua and expressly suppresses
+	// stage one at exactly one mana.
+	ratio := float64(e.ManaPoint) / DrainerOverloadMana
+	switch {
+	case ratio > 0.6669999957084656:
+		return 3
+	case ratio > 0.3330000042915344:
+		return 2
+	case e.ManaPoint != 1:
+		return 1
+	default:
+		return 0
+	}
+}
+
 // IsDrainerDeath matches the installed condition/ability pair, rather than a
 // name heuristic. Chunk 745 admits the death callback only at five mana.
 func IsDrainerDeath(source Snapshot) bool {
 	graph := source.Plan.NPCProfile.AIGraph
 	return graph != nil && graph.DeathAbility != nil && *graph.DeathAbility == "DrainerDeathDetonate" &&
-		graph.DeathCondition != nil && *graph.DeathCondition == "manaOverload" && source.ManaPoint >= 5
+		graph.DeathCondition != nil && *graph.DeathCondition == "manaOverload" && source.ManaPoint >= DrainerOverloadMana
 }
 
 // CaptureDrainerDeath captures chunk 621's snapshot before its fixed wait.

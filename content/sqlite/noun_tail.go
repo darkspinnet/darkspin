@@ -3,6 +3,7 @@ package sqlite
 import (
 	"encoding/binary"
 	"fmt"
+	"strings"
 )
 
 type NounLocomotionTuning struct {
@@ -110,7 +111,21 @@ func decodeNounTail(payload []byte, noun *NounNavigation) error {
 		return fmt.Errorf("nounEliteAssets: %w", err)
 	}
 	_ = eliteStart // uint64 elements have no reference tails.
-	err = cursor.references(204, 212, 232, 236, 240, 244, 248)
+	err = cursor.references(204)
+	if err != nil {
+		return fmt.Errorf("nounAttributeReference: %w", err)
+	}
+	aiName, err := cursor.reference(212)
+	if err != nil {
+		return fmt.Errorf("nounAIReference: %w", err)
+	}
+	if aiName != nil {
+		stem, isDefinition := strings.CutSuffix(strings.ToLower(*aiName), ".aidefinition")
+		if isDefinition && stem != "" {
+			noun.AIDefinitionInstanceID = hashID(stem)
+		}
+	}
+	err = cursor.references(232, 236, 240, 244, 248)
 	if err != nil {
 		return fmt.Errorf("nounBehaviorReferences: %w", err)
 	}
@@ -126,12 +141,9 @@ func decodeNounTail(payload []byte, noun *NounNavigation) error {
 	isProjectilePresent := projectileBase >= 0
 	noun.IsProjectilePresent = &isProjectilePresent
 	if projectileBase >= 0 {
-		for index := range 2 {
-			volumeBase, volumeErr := cursor.optionalBody(projectileBase+index*4, 20)
-			if volumeErr != nil {
-				return fmt.Errorf("projectileVolume[%d]: %w", index, volumeErr)
-			}
-			_ = volumeBase // CollisionVolumeDef contains only fixed scalars.
+		noun.Projectile, err = decodeNounProjectile(&cursor, projectileBase)
+		if err != nil {
+			return fmt.Errorf("projectileDefinition: %w", err)
 		}
 	}
 	orbitBase, err := cursor.optionalBody(300, 12)
@@ -171,6 +183,9 @@ func decodeNounTail(payload []byte, noun *NounNavigation) error {
 	noun.audioTrigger = definition.audio
 	noun.Interactable = definition.interactable
 	noun.Combatant = definition.combatant
+	if noun.TriggerVolume == nil {
+		noun.TriggerVolume = definition.trigger
+	}
 	return nil
 }
 

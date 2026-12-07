@@ -160,16 +160,17 @@ func (e *gameplaySessionRegistry) ScenarioWorldState(ctx context.Context, userID
 				IsBoss:      true, IsSecurity: true, IsActivationAvailable: isFound, IsActive: matched.isTutorialTeleporterActive})
 		}
 	}
+	sceneryDirector := matched.zone.DirectorDefinition()
 	for _, sceneryPlan := range matched.zone.SceneryPlans() {
 		publication, publishErr := zoneobject.PublishScenery(sceneryPlan)
 		if publishErr != nil {
 			return result, fmt.Errorf("hazardScenery: %w", publishErr)
 		}
-		abilityName := game.SceneryHazardAbility(publication.NounName)
+		abilityName := sceneryDirector.SceneryHazardAbility(publication.NounName)
 		if abilityName == "" {
 			continue
 		}
-		definition, isSelected := matched.zone.DirectorDefinition().SelectedMarkerDefinition(publication.ObjectID)
+		definition, isSelected := sceneryDirector.SelectedMarkerDefinition(publication.ObjectID)
 		if !isSelected || definition.NounName != publication.NounName {
 			continue
 		}

@@ -101,19 +101,14 @@ func (r gameplaySwitchRuntime) heroSwapArrivalKnockback(
 		if !isHeroSwapKnockbackTarget(target, hero.Position) {
 			continue
 		}
-		delta := target.Plan.Position.Sub(hero.Position)
-		distance := delta.Length()
-		if distance <= 0 {
-			delta = game.Vec3{X: 1}
-			distance = 1
+		if peerSession.zone.NPCs().BlocksTemplateKnockback(target.Plan.ObjectID, r.now(), peerSession.binding.Mode == game.ModeChain) {
+			continue
 		}
 		var destination game.Vec3
 		isDestinationFound := false
 		knockbackDistances := [...]float32{heroSwapKnockbackDistance, 3, 2, 1}
 		for _, knockbackDistance := range knockbackDistances {
-			desired := target.Plan.Position.Add(
-				delta.Scale(knockbackDistance / distance),
-			)
+			desired := knockbackDestination(hero.Position, target.Plan.Position, knockbackDistance)
 			var err error
 			destination, isDestinationFound, err =
 				zoneaction.NPCDirectMovementDestination(
@@ -148,6 +143,7 @@ func (r gameplaySwitchRuntime) heroSwapArrivalKnockback(
 			SourcePosition: hero.Position,
 			TargetPosition: target.Plan.Position,
 			Profile: zonenpc.ActionProfile{
+				ModifierName:               "Deploy_Knockback",
 				ForcedMovementSpeed:        heroSwapKnockbackSpeed,
 				ForcedMovementDistance:     heroSwapKnockbackDistance,
 				ForcedMovementReactionName: "react_knockback",

@@ -28,21 +28,13 @@ func (e *gameplayPeerSession) observeCampaignTunnel(
 	transferRoutes := routes
 	isTunnelReady := e.campaignTunnelTransfer != nil
 	if isTunnelReady {
-		if now.Before(e.campaignTunnelTransfer.readyAt) {
+		if e.isCampaignPortalTransferActive() || now.Before(e.campaignTunnelTransfer.readyAt) {
 			return statePackets, game.CampaignTeleportRoute{}, false, nil
-		}
-		if e.campaignTunnelTransfer.isArrivalPending {
-			e.campaignTunnelTransfer = nil
-			controlPackets, controlErr := e.refreshEnemyImmobilizedAttributes(now)
-			if controlErr != nil {
-				return nil, game.CampaignTeleportRoute{}, false, fmt.Errorf("portalRelease: %w", controlErr)
-			}
-			return append(statePackets, controlPackets...), game.CampaignTeleportRoute{}, false, nil
 		}
 		transferRoutes = []game.CampaignTeleportRoute{e.campaignTunnelTransfer.route}
 	}
 	if e.isCampaignTunnelExitPending {
-		footprintRadius := e.deployedCampaignFootprintRadius()
+		footprintRadius := e.deployedCampaignActorFootprintRadius()
 		if isCampaignTunnelContact(
 			previous, current, e.campaignTunnelExitSource,
 			e.campaignTunnelExitRadius, footprintRadius,
@@ -73,7 +65,7 @@ func (e *gameplayPeerSession) observeCampaignTunnel(
 		) {
 			continue
 		}
-		if !isTunnelReady && !isCampaignTeleportRouteContact(previous, current, route, e.deployedCampaignFootprintRadius()) {
+		if !isTunnelReady && !isCampaignTeleportRouteContact(previous, current, route, e.deployedCampaignActorFootprintRadius()) {
 			continue
 		}
 		if route.IsTunnel && !isTunnelReady {
@@ -83,16 +75,14 @@ func (e *gameplayPeerSession) observeCampaignTunnel(
 			}
 			return append(statePackets, entryPackets...), game.CampaignTeleportRoute{}, false, nil
 		}
-		if !route.IsTunnel && !route.IsSecurity && !isTunnelReady {
+		if !route.IsTunnel && !isTunnelReady {
 			entryPackets, entryErr := e.beginCampaignPortal(route, timestamp, now)
 			if entryErr != nil {
 				return nil, game.CampaignTeleportRoute{}, false, fmt.Errorf("portalEntry: %w", entryErr)
 			}
 			return append(statePackets, entryPackets...), game.CampaignTeleportRoute{}, false, nil
 		}
-		packets, err := campaignTeleportPackets(
-			e.deployedObjectID, route, teleport, orientation, timestamp,
-		)
+		packets, err := campaignTeleportPackets(e.deployedObjectID, route, orientation, timestamp)
 		if err != nil {
 			return nil, game.CampaignTeleportRoute{}, false,
 				fmt.Errorf("campaignTunnelMarshal: %w", err)
@@ -129,7 +119,7 @@ func (e *gameplayPeerSession) observeCampaignTunnel(
 				fmt.Errorf("campaignTunnelDestinationState: %w", err)
 		}
 		exitSource, exitRadius, isExitFound := campaignTunnelExitTrigger(
-			routes, route, e.deployedCampaignFootprintRadius(),
+			routes, route, e.deployedCampaignActorFootprintRadius(),
 		)
 		if isExitFound {
 			e.campaignTunnelExitSource = exitSource
@@ -138,14 +128,7 @@ func (e *gameplayPeerSession) observeCampaignTunnel(
 		}
 		packets = append(packets, companionPackets...)
 		packets = append(packets, destinationStatePackets...)
-		if !route.IsTunnel && !route.IsSecurity {
-			// Build-103 TeleporterModifier retains immobilization through the
-			// half-second arrival animation before accepting more movement.
-			e.campaignTunnelTransfer.isArrivalPending = true
-			e.campaignTunnelTransfer.readyAt = now.Add(campaignPortalAnimationDuration)
-		} else {
-			e.campaignTunnelTransfer = nil
-		}
+		e.campaignTunnelTransfer = nil
 		return append(statePackets, packets...), route, true, nil
 	}
 	return statePackets, game.CampaignTeleportRoute{}, false, nil
@@ -222,6 +205,7 @@ func (e *gameplayPeerSession) syncCampaignTeleporterStates() ([][]byte, error) {
 		}
 		previousState, isPresented := e.campaignTeleporterStates[route.MarkerID]
 		isActive := isCampaignTeleporterLinkActive(route, routes, threats)
+		e.zone.Navigation().SetTraversalLinkEnabled(route.MarkerID, isActive)
 		if isPresented && previousState == isActive {
 			continue
 		}
@@ -251,16 +235,9 @@ func isCampaignTeleporterLinkActive(
 }
 
 func campaignTeleportPackets(
-	objectID uint32, route game.CampaignTeleportRoute,
-	teleport zonesecurity.Teleport, orientation raknet.Quaternion,
+	objectID uint32, route game.CampaignTeleportRoute, orientation raknet.Quaternion,
 	timestamp uint64,
 ) ([][]byte, error) {
-	if route.IsSecurity {
-		return securityraknet.Teleport(securityraknet.TeleportRequest{
-			ObjectID: objectID, Teleport: teleport,
-			Orientation: orientation, Timestamp: timestamp,
-		})
-	}
 	packets, err := actionraknet.Teleport(actionraknet.TeleportRequest{
 		ObjectID: objectID,
 		Position: route.Destination,
@@ -293,7 +270,7 @@ func isCampaignTeleportRouteContact(
 	previous game.Vec3, current game.Vec3, route game.CampaignTeleportRoute, footprintRadius float32,
 ) bool {
 	if !route.IsSecurity && route.TriggerVolume != nil {
-		return route.CrossesTrigger(previous, current)
+		return route.CrossesTrigger(previous, current, footprintRadius)
 	}
 	return isCampaignTunnelContact(previous, current, route.Source, route.TriggerRadius, footprintRadius)
 }

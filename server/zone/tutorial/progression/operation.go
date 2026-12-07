@@ -14,6 +14,7 @@ type Completion struct {
 type Experience struct {
 	CumulativeXP uint32
 	Level        uint32
+	AwardedXP    uint32
 }
 
 type CompletionStore interface {

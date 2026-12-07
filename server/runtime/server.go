@@ -1073,6 +1073,8 @@ func New(options Options) (application *Server, resultErr error) {
 		}
 		blazeServers = append(blazeServers, blazeServer)
 	}
+	registry.UseRoomDisconnect(roomManager, allBlazeServers)
+	userManager.UseRoomDeparturePublisher(registry.PublishRoomDepartures)
 	httpServers := make([]*recaphttp.Server, 0, len(httpPorts))
 	for _, port := range httpPorts {
 		if containsPort(sharedPorts, port) {
@@ -1085,6 +1087,8 @@ func New(options Options) (application *Server, resultErr error) {
 		return nil, fmt.Errorf("gameplayJoin: %w", err)
 	}
 	gameplayJoin.UseTutorialEndPublisher(tutorialEndPublisher{servers: allBlazeServers})
+	gameplayJoin.UseCampaignKick(checkpointManager, campaignKickPublisher{servers: allBlazeServers})
+	gameplayJoin.UsePartyDirectory(partyService)
 	gameplayJoin.UseInventoryPublisher(inventoryPublisher{servers: allBlazeServers})
 	gameplayJoin.UseSystemChatPublisher(systemChatPublisher{servers: allBlazeServers})
 	gameplayJoin.SetAppearanceStore(appearancefs.Store{Root: runtimePath, Templates: webFileSystem, Logger: logger})
@@ -1250,12 +1254,13 @@ func loadCreatureTemplates(store *contentsqlite.Store, database *sporenet.Templa
 		abilityRandom := runtimeAbilityID(record.AbilityRandomAsset, record.AbilityRandom)
 		abilitySpecial1 := runtimeAbilityID(record.AbilitySpecial1Asset, record.AbilitySpecial1)
 		abilitySpecial2 := runtimeAbilityID(record.AbilitySpecial2Asset, record.AbilitySpecial2)
+		abilityIDs := map[string]uint32{
+			"passive": abilityPassive, "basic": abilityBasic, "random": abilityRandom,
+			"special_1": abilitySpecial1, "special_2": abilitySpecial2,
+		}
 		abilityLocale := make(map[uint32]sporenet.AbilityLocale, len(record.AbilityLocale))
 		for slot, locale := range record.AbilityLocale {
-			abilityID := map[string]uint32{
-				"passive": abilityPassive, "basic": abilityBasic, "random": abilityRandom,
-				"special_1": abilitySpecial1, "special_2": abilitySpecial2,
-			}[slot]
+			abilityID := abilityIDs[slot]
 			if abilityID == 0 {
 				continue
 			}
@@ -1267,10 +1272,7 @@ func loadCreatureTemplates(store *contentsqlite.Store, database *sporenet.Templa
 		}
 		abilityProperty := make(map[uint32][]sporenet.AbilityProperty, len(record.AbilityProperty))
 		for slot, properties := range record.AbilityProperty {
-			abilityID := map[string]uint32{
-				"passive": abilityPassive, "basic": abilityBasic, "random": abilityRandom,
-				"special_1": abilitySpecial1, "special_2": abilitySpecial2,
-			}[slot]
+			abilityID := abilityIDs[slot]
 			if abilityID == 0 {
 				continue
 			}
@@ -1282,6 +1284,13 @@ func loadCreatureTemplates(store *contentsqlite.Store, database *sporenet.Templa
 					AuthoredMaximum: property.AuthoredMaximum,
 					Coefficient:     property.Coefficient, Evidence: property.Evidence,
 				})
+			}
+		}
+		abilityHeadlines := make(map[uint32]sporenet.AbilityHeadline, len(record.AbilityHeadlines))
+		for slot, headline := range record.AbilityHeadlines {
+			abilityID := abilityIDs[slot]
+			if abilityID != 0 && headline.DisplayType != 0 {
+				abilityHeadlines[abilityID] = sporenet.AbilityHeadline(headline)
 			}
 		}
 		templates = append(templates, &sporenet.TemplateCreature{
@@ -1299,6 +1308,7 @@ func loadCreatureTemplates(store *contentsqlite.Store, database *sporenet.Templa
 			StatsTemplate:        record.StatTemplate,
 			StatCaps:             record.StatCaps,
 			StatCapScales:        statCapScales,
+			SharedAbilityOffset:  record.SharedAbilityOffset,
 			AbilityPassive:       abilityPassive,
 			AbilityBasic:         abilityBasic,
 			AbilityRandom:        abilityRandom,
@@ -1311,6 +1321,7 @@ func loadCreatureTemplates(store *contentsqlite.Store, database *sporenet.Templa
 			AbilitySpecial2Asset: record.AbilitySpecial2Asset,
 			AbilityLocale:        abilityLocale,
 			AbilityProperty:      abilityProperty,
+			AbilityHeadlines:     abilityHeadlines,
 			AreHandsPresent:      record.IsHandPresent,
 			AreFeetPresent:       record.IsFootPresent,
 		})

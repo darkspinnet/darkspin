@@ -28,9 +28,10 @@ var (
 )
 
 const (
-	legacyProtocolVersion byte = 0x0d
-	legacyOpenRequest     byte = 0x09
-	legacyOpenReply       byte = 0x0a
+	legacyProtocolVersion  byte = 0x0d
+	legacyOpenRequest      byte = 0x09
+	legacyOpenReply        byte = 0x0a
+	legacyAlreadyConnected byte = 0x10
 )
 
 // IsLegacyOpenRequest reports whether packet has the complete build-103
@@ -334,6 +335,7 @@ type peer struct {
 	isClockSynced           bool
 	lastClockDriftLogSource uint64
 	lastReceive             time.Time
+	ackRoundTrip            time.Duration
 	pendingDatagrams        map[uint32]outboundDatagram
 	receive                 receiveState
 }
@@ -570,6 +572,18 @@ func (s *Server) legacyOpenReply(
 		defer previousPeer.outboundMu.Unlock()
 	}
 	s.mu.Lock()
+	if previousPeer != nil && previousPeer.clientGUID == clientGUID {
+		isConnected, mtu := previousPeer.isConnected, previousPeer.mtu
+		s.mu.Unlock()
+		if isConnected {
+			writer := NewWriter(1 + len(offlineMagic) + 8)
+			writer.Uint8(legacyAlreadyConnected)
+			writer.WriteBytes(offlineMagic[:])
+			writer.Uint64(s.guid)
+			return writer.Bytes(), nil
+		}
+		return s.marshalLegacyOpenReply(address, mtu), nil
+	}
 	if s.peers == nil {
 		s.peers = make(map[string]*peer)
 	}
@@ -593,14 +607,17 @@ func (s *Server) legacyOpenReply(
 		go s.notifyExpiredPeers([]peerDeparture{departure})
 	}
 
-	writer := NewWriter(len(packet))
+	return s.marshalLegacyOpenReply(address, len(packet)), nil
+}
+
+func (s *Server) marshalLegacyOpenReply(address *net.UDPAddr, mtu int) []byte {
+	writer := NewWriter(mtu)
 	writer.Uint8(legacyOpenReply)
 	writer.WriteBytes(offlineMagic[:])
 	writer.Uint64(s.guid)
 	writeLegacySystemAddress(writer, address)
 	response := writer.Bytes()
-	response = append(response, make([]byte, len(packet)-len(response))...)
-	return response, nil
+	return append(response, make([]byte, mtu-len(response))...)
 }
 
 func (s *Server) lockPeerForReplacement(

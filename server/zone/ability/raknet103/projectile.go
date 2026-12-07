@@ -28,11 +28,14 @@ type ProjectileInput struct {
 	ActorPosition               sim.Position
 	TargetPosition              sim.Position
 	ActorFacing                 sim.Position
+	LaunchPose                  *sim.ProjectileLaunchPose
 	ImpactPosition              sim.Position
 	FootprintRadius             float32
 	CollisionDelay              time.Duration
 	HomingDelay                 time.Duration
 	IsHoming                    bool
+	IsHomingTargetDeferred      bool
+	ExpectedGeometryCollision   *sim.Position
 	IsDirectHit                 bool
 	IsPiercing                  bool
 	IsCollisionExternallyDriven bool
@@ -44,6 +47,7 @@ type ProjectileInput struct {
 	TargetManaPoint             float32
 	ActorTeam                   uint8
 	SourceTime                  uint64
+	ActionSyncStamp             uint8
 	IsActivationSuppressed      bool
 	IsTurnSuppressed            bool
 	IsCooldownSuppressed        bool
@@ -126,7 +130,8 @@ type ProjectileCollisionTrajectory struct {
 
 type poisonCloudOutbox struct {
 	*simraknet103.PacketOutbox
-	affliction *afflictionProjection
+	affliction             *afflictionProjection
+	deferredHomingObjectID uint32
 }
 
 type poisonCloudObjectOutbox struct {
@@ -147,6 +152,7 @@ func NewProjectileRun(input ProjectileInput) (*ProjectileRun, [][]byte, error) {
 	resolver := roleResolver{
 		poisonCloudActorRole: {
 			ObjectID: input.ActorObjectID, Position: input.ActorPosition, Team: input.ActorTeam,
+			AnimationSyncStamp: sequenceAnimationStamp(input.Ability, input.ActionSyncStamp),
 		},
 		poisonCloudTargetRole: {
 			ObjectID: input.TargetObjectID, Position: input.TargetPosition, ManaPoints: input.TargetManaPoint,
@@ -164,6 +170,9 @@ func NewProjectileRun(input ProjectileInput) (*ProjectileRun, [][]byte, error) {
 		return nil, nil, fmt.Errorf("outboxCreate: %w", err)
 	}
 	outbox := &poisonCloudOutbox{PacketOutbox: packetOutbox}
+	if input.IsHomingTargetDeferred {
+		outbox.deferredHomingObjectID = input.ProjectileObjectID
+	}
 	if input.Ability.Name == "AfflictionBolt" {
 		outbox.affliction = &afflictionProjection{
 			objectID: input.ProjectileObjectID, targetID: input.TargetObjectID,
@@ -202,8 +211,10 @@ func NewProjectileRun(input ProjectileInput) (*ProjectileRun, [][]byte, error) {
 		ImpactEffectName:     input.Ability.ImpactEffectName,
 		ActorPosition:        input.ActorPosition, TargetPosition: input.TargetPosition,
 		ActorFacing: input.ActorFacing, ImpactPosition: input.ImpactPosition,
+		LaunchPose:      input.LaunchPose,
 		FootprintRadius: input.FootprintRadius, CollisionDelay: input.CollisionDelay,
 		HomingDelay: input.HomingDelay, IsHoming: input.IsHoming,
+		ExpectedGeometryCollision:   input.ExpectedGeometryCollision,
 		IsCollisionExternallyDriven: input.IsCollisionExternallyDriven,
 		ShotDelay:                   input.Ability.HitDelay, ReleaseDelay: input.Ability.ReleaseDelay,
 		Cooldown: input.Ability.Cooldown, ProjectileSpeed: input.Ability.Speed,
@@ -253,6 +264,10 @@ func NewProjectileRun(input ProjectileInput) (*ProjectileRun, [][]byte, error) {
 		run.direction = sim.Position{
 			X: delta.X / length, Y: delta.Y / length, Z: delta.Z / length,
 		}
+	}
+	if input.LaunchPose != nil {
+		launchPosition = input.LaunchPose.Position
+		run.direction = input.LaunchPose.Direction
 	}
 	startedAt := input.StartedAt
 	if startedAt.IsZero() {
@@ -385,6 +400,9 @@ func (r *ProjectileRun) advanceMotionLocked(now time.Time) {
 			Position: r.motionPosition, Direction: r.direction, Distance: distance,
 			Speed:        r.speed * r.effectiveSpeedScaleLocked(),
 			Acceleration: r.acceleration * r.effectiveSpeedScaleLocked(),
+			// This authored mode ignores terrain even if its current mover
+			// cannot home. Client-only retarget updates do not change this.
+			IsGroundCollisionIgnored: r.ability.Name == "AfflictionBolt",
 		})
 	}
 	r.motionPosition.X += r.direction.X * distance
@@ -901,6 +919,14 @@ func (o *poisonCloudOutbox) Move(
 ) error {
 	if o.affliction != nil {
 		return o.moveAffliction(ctx, meta, intent)
+	}
+	if o.deferredHomingObjectID != 0 && intent.IsHoming {
+		packet, err := marshalDeferredHomingMotion(o.deferredHomingObjectID, intent)
+		if err != nil {
+			return fmt.Errorf("deferredHomingMotion: %w", err)
+		}
+		o.Append(packet)
+		return nil
 	}
 	return o.Encode(ctx, meta, intent)
 }

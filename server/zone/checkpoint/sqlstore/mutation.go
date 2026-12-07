@@ -19,6 +19,7 @@ type mutationDamageProfilePayload struct {
 	PrimaryAttributeBaseline        float32
 	IsPrimaryAttributeBaselineFound bool
 	BasicDefenseBoost               float32
+	PhysicalDefenseDamageBoost      float32
 	DefenseRatingPerPercent         float32
 	PhysicalDefenseBoost            float32
 	EnergyDefenseBoost              float32
@@ -175,13 +176,57 @@ func decodeMutationTime(clock mutationTimePayload, capturedAt time.Time) time.Ti
 
 func encodeMutationDamage(source zonenpc.MutationDamageSource) mutationDamagePayload {
 	return mutationDamagePayload{ObjectID: source.ObjectID, Generation: source.Generation,
-		Faction: uint8(source.Faction), Profile: mutationDamageProfilePayload(source.Profile),
+		Faction: uint8(source.Faction), Profile: mutationDamageProfilePayload{
+			PrimaryAttribute:                source.Profile.PrimaryAttribute,
+			IsPrimaryAttributeFound:         source.Profile.IsPrimaryAttributeFound,
+			PrimaryAttributeBaseline:        source.Profile.PrimaryAttributeBaseline,
+			IsPrimaryAttributeBaselineFound: source.Profile.IsPrimaryAttributeBaselineFound,
+			BasicDefenseBoost:               source.Profile.BasicDefenseBoost,
+			PhysicalDefenseDamageBoost:      source.Profile.PhysicalDefenseDamageBoost,
+			DefenseRatingPerPercent:         source.Profile.DefenseRatingPerPercent,
+			PhysicalDefenseBoost:            source.Profile.PhysicalDefenseBoost,
+			EnergyDefenseBoost:              source.Profile.EnergyDefenseBoost,
+			DamageBuff:                      source.Profile.DamageBuff,
+			ScienceDamage:                   source.Profile.ScienceDamage,
+			ProjectileDamage:                source.Profile.ProjectileDamage,
+			EnergyDamageBuff:                source.Profile.EnergyDamageBuff,
+			AreaDamage:                      source.Profile.AreaDamage,
+			DamageOverTimeIncrease:          source.Profile.DamageOverTimeIncrease,
+			DirectAttackDamagePercent:       source.Profile.DirectAttackDamagePercent,
+			PhysicalDamage:                  source.Profile.PhysicalDamage,
+			PhysicalAbilityDamageIncrease:   source.Profile.PhysicalAbilityDamageIncrease,
+			EnergyDamage:                    source.Profile.EnergyDamage,
+			EnergyAbilityDamageIncrease:     source.Profile.EnergyAbilityDamageIncrease,
+			DirectAttackDamage:              source.Profile.DirectAttackDamage,
+		},
 		CriticalRating: source.CriticalRating, DifficultyMultiplier: source.DifficultyMultiplier}
 }
 
 func decodeMutationDamage(source mutationDamagePayload) zonenpc.MutationDamageSource {
 	return zonenpc.MutationDamageSource{ObjectID: source.ObjectID, Generation: source.Generation,
-		Faction: zonenpc.Faction(source.Faction), Profile: game.DamageProfile(source.Profile),
+		Faction: zonenpc.Faction(source.Faction), Profile: game.DamageProfile{
+			PrimaryAttribute:                source.Profile.PrimaryAttribute,
+			IsPrimaryAttributeFound:         source.Profile.IsPrimaryAttributeFound,
+			PrimaryAttributeBaseline:        source.Profile.PrimaryAttributeBaseline,
+			IsPrimaryAttributeBaselineFound: source.Profile.IsPrimaryAttributeBaselineFound,
+			BasicDefenseBoost:               source.Profile.BasicDefenseBoost,
+			PhysicalDefenseDamageBoost:      source.Profile.PhysicalDefenseDamageBoost,
+			DefenseRatingPerPercent:         source.Profile.DefenseRatingPerPercent,
+			PhysicalDefenseBoost:            source.Profile.PhysicalDefenseBoost,
+			EnergyDefenseBoost:              source.Profile.EnergyDefenseBoost,
+			DamageBuff:                      source.Profile.DamageBuff,
+			ScienceDamage:                   source.Profile.ScienceDamage,
+			ProjectileDamage:                source.Profile.ProjectileDamage,
+			EnergyDamageBuff:                source.Profile.EnergyDamageBuff,
+			AreaDamage:                      source.Profile.AreaDamage,
+			DamageOverTimeIncrease:          source.Profile.DamageOverTimeIncrease,
+			DirectAttackDamagePercent:       source.Profile.DirectAttackDamagePercent,
+			PhysicalDamage:                  source.Profile.PhysicalDamage,
+			PhysicalAbilityDamageIncrease:   source.Profile.PhysicalAbilityDamageIncrease,
+			EnergyDamage:                    source.Profile.EnergyDamage,
+			EnergyAbilityDamageIncrease:     source.Profile.EnergyAbilityDamageIncrease,
+			DirectAttackDamage:              source.Profile.DirectAttackDamage,
+		},
 		CriticalRating: source.CriticalRating, DifficultyMultiplier: source.DifficultyMultiplier}
 }
 

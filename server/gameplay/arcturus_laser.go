@@ -20,13 +20,21 @@ func (e campaignConeSchedule) twinLaserEndpoints() [2]game.Vec3 {
 	side := game.Vec3{X: direction.Y / length, Y: -direction.X / length}
 	hold := float64(e.plan.TargetPosition.Sub(e.plan.SourcePosition).Length()) * 0.1
 	elapsed := max(0, (e.hitDelay - e.plan.Profile.HitDelay).Seconds())
-	// Chunk 565 holds at 0.001 units/second, then accelerates by
-	// 2*sweepLength/sweepTime^2 (24) for the half-second inward sweep.
-	sweep := min(0.5, max(0, elapsed-hold))
-	distance := max(float32(0), 3-float32(min(elapsed, hold)*0.001+sweep*0.001+12*sweep*sweep))
+	lengthToSweep, duration := e.twinLaserSweep()
+	sweep := min(duration.Seconds(), max(0, elapsed-hold))
+	// Both scripts hold at 0.001 units/second, then accelerate inward.
+	sweepFraction := sweep / duration.Seconds()
+	distance := max(float32(0), float32(lengthToSweep*(1-sweepFraction*sweepFraction)-(min(elapsed, hold)+sweep)*0.001))
 	// TrackProjectile explicitly sets mIgnoreGroundCollide=true. Projecting
 	// these markers onto navigation terrain changes both beam height and hits.
 	return [2]game.Vec3{e.plan.TargetPosition.Add(side.Scale(distance)), e.plan.TargetPosition.Sub(side.Scale(distance))}
+}
+
+func (e campaignConeSchedule) twinLaserSweep() (float64, time.Duration) {
+	if e.isCorruptor {
+		return 3.5, time.Second
+	}
+	return 3, 500 * time.Millisecond
 }
 
 func (e campaignConeSchedule) twinLaserOrigin(source zonenpc.Snapshot, index int) game.Vec3 {

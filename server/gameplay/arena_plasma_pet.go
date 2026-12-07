@@ -86,7 +86,8 @@ func (r campaignNPCActionRuntime) spawnArenaPlasmaSentinelPet(
 	if hitPoint <= 0 {
 		hitPoint = plasmaSentinelFallbackHitPoint
 	}
-	hitPoint = peerSession.petHitPoint(hitPoint)
+	mirror := peerSession.mirroredCompanionAttributes(r.program, util.HashID("PlasmaSentinelPet.Noun"), hitPoint)
+	hitPoint = mirror.MaximumHitPoint
 	footprint, footprintErr := r.program.FootprintRadius("PlasmaSentinelPet.Noun")
 	if footprintErr != nil || footprint <= 0 {
 		footprint = plasmaSentinelFallbackFootprint
@@ -140,11 +141,11 @@ func (r campaignNPCActionRuntime) spawnArenaPlasmaSentinelPet(
 		return nil, fmt.Errorf("arenaPlasmaCreate: %w", err)
 	}
 	attributePacket, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
-		ObjectID: objectID, Value: map[uint8]float32{
+		ObjectID: objectID, Value: companionraknet.AttributesWithMirror(map[uint8]float32{
 			4:  hitPoint,
 			11: zonecompanion.CompatibilityMovementSpeed,
 			12: zonecompanion.CompatibilityMovementSpeed, 48: 0,
-		},
+		}, mirror),
 	})
 	if err != nil {
 		r.releaseArenaPlasmaModifier(instanceID)
@@ -158,7 +159,7 @@ func (r campaignNPCActionRuntime) spawnArenaPlasmaSentinelPet(
 		return nil, fmt.Errorf("arenaPlasmaHealth: %w", err)
 	}
 	spawnPacket, err := raknet.MarshalApplication(raknet.ServerEventMessage{
-		Asset: util.HashID("PlasmaSentinelPetSpawn"), ObjectID: objectID,
+		Asset: util.HashID("plasmasentinel_pet_land.ServerEventDef"), ObjectID: objectID,
 		Position: raknet.Vector3{X: position.X, Y: position.Y, Z: position.Z},
 	})
 	if err != nil {
@@ -175,8 +176,10 @@ func (r campaignNPCActionRuntime) spawnArenaPlasmaSentinelPet(
 		ObjectID: objectID, OwnerObjectID: run.ownerObjectID,
 		Noun: util.HashID("PlasmaSentinelPet.Noun"), Position: position,
 		FootprintRadius: footprint, HitPoint: hitPoint, MaximumHitPoint: hitPoint,
-		AggroRadius:  r.program.NonPlayerAggroRanges[util.HashID("PlasmaSentinelPet.Noun")],
-		IsTargetable: true, IsCombatant: true,
+		MirroredAttributes: mirror,
+		MovementSpeedBuff:  mirror.MovementSpeedBuff,
+		AggroRadius:        r.program.NonPlayerAggroRanges[util.HashID("PlasmaSentinelPet.Noun")],
+		IsTargetable:       true, IsCombatant: true,
 	})
 	if err != nil {
 		r.releaseArenaPlasmaModifier(instanceID)

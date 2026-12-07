@@ -65,14 +65,13 @@ func (e campaignAbilityCommandRuntime) handleArenaHeroCharge(
 	if isBeast || isRoar {
 		targets := e.registry.abilityTargetsLocked(e, source, definition, packet.SourceTime).(*arenaAbilityTargets)
 		beastTarget, isFound = targets.NPC(command.Ability.TargetID)
-		if !isFound && isRoar {
-			e.registry.mutex.Unlock()
-			return e.rejectArenaCharacter(command, "Arena charge target unavailable")
-		}
 		if isFound {
 			position = raknet.Vector3(beastTarget.Plan.Position)
 		} else {
 			targetObjectID = 0
+			if isRoar && isReportedZonePosition(command.Ability.TargetPosition) {
+				position = command.Ability.TargetPosition
+			}
 		}
 	}
 	creature := e.registry.projectPassiveCreature(source, source.deployedCreatureIndex, startedAt)
@@ -97,8 +96,14 @@ func (e campaignAbilityCommandRuntime) handleArenaHeroCharge(
 		return e.rejectArenaCharacter(command, "Arena charge position unavailable")
 	}
 	destination := position
-	if isRush || isRoar {
+	if isRush {
 		destination = chargeDestination(source.playerPosition, position, projected.Distance)
+	} else if isRoar {
+		stopDistance := source.deployedCampaignActorFootprintRadius() * 0.5
+		if targetObjectID != 0 {
+			stopDistance = beastTarget.Plan.ActorFootprintRadius()
+		}
+		destination = chargeDestination(source.playerPosition, position, stopDistance)
 	} else if isBeast {
 		stopDistance := source.deployedCampaignActorFootprintRadius() * 0.5
 		if targetObjectID != 0 {
@@ -136,8 +141,9 @@ func (e campaignAbilityCommandRuntime) handleArenaHeroCharge(
 		e.registry.mutex.Unlock()
 		return e.rejectArenaCharacter(command, "Arena charge power unavailable")
 	}
+	chargeSpeed := source.chargeTravelSpeed(e.registry, projected)
 	travel := time.Duration(float64(chargeDistance(source.playerPosition, destination)) /
-		float64(zonePlayerMoveSpeed*projected.MovementSpeedMultiplier) * float64(time.Second))
+		float64(chargeSpeed) * float64(time.Second))
 	impactDelay := projected.HitDelay + max(travel, 50*time.Millisecond)
 	releaseDelay := impactDelay + projected.ReleaseDelay
 	ackPacket, err := abilityraknet.Acknowledge(abilityraknet.AcknowledgeRequest{
@@ -164,8 +170,8 @@ func (e campaignAbilityCommandRuntime) handleArenaHeroCharge(
 		e.registry.mutex.Unlock()
 		return nil, fmt.Errorf("arenaChargeStart: %w", err)
 	}
-	speedPacket, err := heroChargeSpeedPacket(command.Common.ObjectID,
-		zonePlayerMoveSpeed*projected.MovementSpeedMultiplier)
+	source.chargeMovement = &heroChargeMovement{objectID: command.Common.ObjectID, increase: projected.MovementSpeedMultiplier}
+	speedPacket, err := source.chargeMovementPacket(e.registry, command.Common.ObjectID)
 	if err != nil {
 		e.registry.mutex.Unlock()
 		return nil, fmt.Errorf("arenaChargeSpeedStart: %w", err)
@@ -180,7 +186,7 @@ func (e campaignAbilityCommandRuntime) handleArenaHeroCharge(
 	if projected.HitDelay == 0 {
 		slidePacket, slideErr := actionraknet.ChargeSlide(command.Common.ObjectID,
 			game.Vec3(source.playerPosition), game.Vec3(destination),
-			zonePlayerMoveSpeed*projected.MovementSpeedMultiplier)
+			chargeSpeed)
 		if slideErr != nil {
 			e.registry.mutex.Unlock()
 			return nil, fmt.Errorf("arenaChargeImmediateSlide: %w", slideErr)
@@ -249,9 +255,9 @@ func (e campaignAbilityCommandRuntime) handleArenaHeroCharge(
 		sessionKey: sessionKey, gameID: source.binding.GameID, generation: source.generation,
 		objectID: command.Common.ObjectID, abilityID: abilityID, start: source.playerPosition, destination: destination,
 		targetPosition: position, targetObjectID: targetObjectID,
-		creature: creature, definition: projected, damage: damage, impactDelay: impactDelay,
+		creature: creature, definition: projected, damage: damage, impactDelay: impactDelay, chargeSpeed: chargeSpeed,
 		releaseDelay: releaseDelay, releasePacket: releasePacket,
-		effectSlot: effectSlot, startedAt: startedAt}
+		effectSlot: effectSlot, startedAt: startedAt, movement: source.chargeMovement}
 	if isPhantom {
 		run.removePacket = removePackets[0]
 	}
@@ -284,6 +290,7 @@ func (e campaignAbilityCommandRuntime) handleArenaHeroCharge(
 		}
 		e.registry.mutex.Lock()
 		latest, isCurrent := run.currentLocked()
+		run.movement.end()
 		if isCurrent {
 			delete(world.charges, run.objectID)
 			latest.abilityCooldownSession().Rollback(cooldownReservation)

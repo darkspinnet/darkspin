@@ -29,9 +29,10 @@ var ErrProjectionUnavailable = errors.New("navigation projection unavailable")
 
 type PathOptions struct {
 	ProjectionOptions
-	MaxVisitedPolygon  int
-	MaxObstacleEdges   int // Zero leaves obstacle detours uncapped.
-	IsTraversalAllowed bool
+	MaxVisitedPolygon        int
+	MaxObstacleEdges         int // Zero leaves obstacle detours uncapped.
+	IsTraversalAllowed       bool
+	IsPlayerTraversalAllowed bool
 }
 
 type Path struct {

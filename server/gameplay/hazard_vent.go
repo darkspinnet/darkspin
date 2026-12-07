@@ -6,10 +6,13 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/sporenet"
 	"github.com/darkspinnet/darkspin/server/util"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
+
+const fireVentWarningDuration = 2 * time.Second
 
 // VentFlameCone (chunk 1008) waits a random 3–5 seconds, warns for two
 // seconds, then emits hazard_plasma_geyser and one Elements/Energy hit.
@@ -57,8 +60,7 @@ func (e *gameplayPeerSession) pollFireVents(runtime campaignNPCActionRuntime, re
 			state.rest(e, now)
 		}
 		if !now.Before(state.warningAt) && e.fireVentWarnings[objectID] != state.cycle {
-			asset := util.HashID("effect_Environment_Cryos_Geyser_Warning.ServerEventDef")
-			packet, err := raknet.MarshalApplication(raknet.ServerEventContractMessage{Asset: &asset, ObjectID: &objectID})
+			packet, err := fireVentWarningPacket(objectID)
 			if err != nil {
 				return nil, stats, fmt.Errorf("ventWarning: %w", err)
 			}
@@ -70,12 +72,7 @@ func (e *gameplayPeerSession) pollFireVents(runtime campaignNPCActionRuntime, re
 			continue
 		}
 		if e.fireVentEruptions[objectID] != cycle {
-			asset := util.HashID("hazard_plasma_geyser")
-			position := raknet.Vector3(vent.Plan.Position)
-			facing := raknet.Vector3(vent.Facing.Scale(-1))
-			packet, err := raknet.MarshalApplication(raknet.ServerEventContractMessage{
-				SimpleSwarmEffectID: &asset, Position: &position, Facing: &facing,
-			})
+			packet, err := fireVentEruptionPacket(vent.Plan.Position, vent.Facing)
 			if err != nil {
 				return nil, stats, fmt.Errorf("ventEruption: %w", err)
 			}
@@ -112,7 +109,7 @@ func (e *gameplayPeerSession) pollFireVents(runtime campaignNPCActionRuntime, re
 					peerPackets := append([][]byte(nil), hits...)
 					stats.PVEDamageTaken += delta.PVEDamageTaken
 					if isApplied {
-						asset = 0x78da313e
+						asset := uint32(0x78da313e)
 						packet, err = raknet.MarshalApplication(raknet.ServerEventContractMessage{SimpleSwarmEffectID: &asset, ObjectID: &target.ObjectID})
 						if err != nil {
 							return nil, stats, fmt.Errorf("ventHit: %w", err)
@@ -155,8 +152,9 @@ func (e gameplayPeerSession) publishFireVentHitAfterCommit(registry *gameplaySes
 func (e *gameplayPeerSession) fireVentSources() []zonenpc.Snapshot {
 	vents := make([]zonenpc.Snapshot, 0)
 	seenObjectIDs := make(map[uint32]bool)
+	director := e.zone.DirectorDefinition()
 	for _, vent := range e.zone.NPCs().SelectedSnapshots(zonenpc.SelectFireVent) {
-		if game.SceneryHazardAbility(vent.Plan.NounName) != "VentFlameCone" {
+		if director.SceneryHazardAbility(vent.Plan.NounName) != "VentFlameCone" {
 			continue
 		}
 		seenObjectIDs[vent.Plan.ObjectID] = true
@@ -164,14 +162,13 @@ func (e *gameplayPeerSession) fireVentSources() []zonenpc.Snapshot {
 			vents = append(vents, vent)
 		}
 	}
-	director := e.zone.DirectorDefinition()
 	if !director.IsInitialLayoutSelected {
 		return vents
 	}
 	for _, set := range director.MarkerSets {
 		for _, definition := range set.Definitions {
 			if definition.MarkerID == 0 || seenObjectIDs[definition.MarkerID] ||
-				game.SceneryHazardAbility(definition.NounName) != "VentFlameCone" {
+				director.SceneryHazardAbility(definition.NounName) != "VentFlameCone" {
 				continue
 			}
 			fixture, isFixtureFound := e.zone.NPCs().NPC(definition.MarkerID)
@@ -188,7 +185,33 @@ func (e *gameplayPeerSession) fireVentSources() []zonenpc.Snapshot {
 }
 
 func (e *campaignFireVent) rest(member *gameplayPeerSession, now time.Time) {
-	rest := 3 + int(member.zone.NPCRandom().Float64()*3)
-	e.warningAt = now.Add(time.Duration(rest) * time.Second)
-	e.eruptionAt = e.warningAt.Add(2 * time.Second)
+	e.warningAt, e.eruptionAt = fireVentDeadlines(member.zone.NPCRandom(), now)
+}
+
+func fireVentDeadlines(random *sim.SimulatorRandom, now time.Time) (time.Time, time.Time) {
+	rest := 3 + int(random.Float64()*3)
+	warningAt := now.Add(time.Duration(rest) * time.Second)
+	return warningAt, warningAt.Add(fireVentWarningDuration)
+}
+
+func fireVentWarningPacket(objectID uint32) ([]byte, error) {
+	asset := util.HashID("effect_Environment_Cryos_Geyser_Warning.ServerEventDef")
+	packet, err := raknet.MarshalApplication(raknet.ServerEventContractMessage{Asset: &asset, ObjectID: &objectID})
+	if err != nil {
+		return nil, fmt.Errorf("ventWarningEncode: %w", err)
+	}
+	return packet, nil
+}
+
+func fireVentEruptionPacket(position, facing game.Vec3) ([]byte, error) {
+	asset := util.HashID("hazard_plasma_geyser")
+	location := raknet.Vector3(position)
+	direction := raknet.Vector3(facing.Scale(-1))
+	packet, err := raknet.MarshalApplication(raknet.ServerEventContractMessage{
+		SimpleSwarmEffectID: &asset, Position: &location, Facing: &direction,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("ventEruptionEncode: %w", err)
+	}
+	return packet, nil
 }

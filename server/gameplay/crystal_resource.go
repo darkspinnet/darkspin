@@ -11,7 +11,7 @@ import (
 )
 
 // Binding creatures and their part attributes are fixed arrays, so this value
-// copy isolates stat changes. Clone the mutable squad before capping resources.
+// copy isolates stat changes. Clone the mutable squad before rescaling resources.
 func (e gameplayPeerSession) prepareCrystalInventory(inventory sim.CrystalInventory) (gameplayPeerSession, error) {
 	if e.squad == nil {
 		return gameplayPeerSession{}, errors.New("crystal squad unavailable")
@@ -29,8 +29,9 @@ func (e gameplayPeerSession) prepareCrystalInventory(inventory sim.CrystalInvent
 			continue
 		}
 		maximum := staged.characterResourceMaximums(uint32(index))
-		hitPoint := min(character.HitPoints, maximum.hitPoint)
-		manaPoint := min(character.ManaPoints, maximum.manaPoint)
+		previous := e.characterResourceMaximums(uint32(index))
+		hitPoint := rescaledResource(character.HitPoints, previous.hitPoint, maximum.hitPoint)
+		manaPoint := rescaledResource(character.ManaPoints, previous.manaPoint, maximum.manaPoint)
 		if hitPoint != character.HitPoints {
 			isGameOver, healthErr := staged.squad.SetHitPoints(uint32(index), hitPoint)
 			if healthErr != nil {

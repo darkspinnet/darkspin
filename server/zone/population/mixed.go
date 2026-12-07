@@ -7,12 +7,41 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/sim"
+	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
-// GroupCompositionContext supplies the live state read by sub_9F5110.
+const directorAgentNPCType = uint32(5)
+
+// GroupCompositionContext supplies the party and cumulative agent counts read
+// by build 103 9FAA40. Defeated actors still spend their group's agent budget.
 type GroupCompositionContext struct {
-	AlivePartyCount  int
-	ActiveAgentCount int
+	agentEntries            []game.CampaignDirectorEntry
+	agentCountsBySection    [sim.DirectorRouteSectionAny + 1]uint32
+	alivePartyCount         int
+	spawnedAgentCount       int
+	maximumAgentsPerSection uint32
+}
+
+func (e *Session) GroupCompositionContext(director game.CampaignDirector, alivePartyCount int, snapshots []zonenpc.Snapshot) GroupCompositionContext {
+	rules := director.EnemyPopulationRules.Resolved()
+	context := GroupCompositionContext{alivePartyCount: alivePartyCount, maximumAgentsPerSection: rules.AgentsPerSection}
+	if rules.AgentSelection != "authored_external" || rules.AgentsPerSection == 0 {
+		return context
+	}
+	context.agentEntries = director.PlanetAgentEntries()
+	for _, actor := range snapshots {
+		if actor.Plan.LocusID != 0 && actor.Plan.NPCProfile.NPCType == directorAgentNPCType {
+			context.countAgent(e.sectionForLocus(actor.Plan.LocusID))
+		}
+	}
+	return context
+}
+
+func (e *GroupCompositionContext) countAgent(section sim.DirectorRouteSection) {
+	e.spawnedAgentCount++
+	if section <= sim.DirectorRouteSectionAny {
+		e.agentCountsBySection[section]++
+	}
 }
 
 type groupMember struct {
@@ -47,7 +76,6 @@ func (s *Session) composeSpikeGroup(
 	}
 	minionEntries := PoolEntries(director, "minion")
 	specialEntries := PoolEntries(director, "special")
-	agentEntries := PoolEntries(director, "agent")
 	currentMinionEntries := minionEntries
 	currentSpecialEntries := specialEntries
 	nextMinionEntries := minionEntries
@@ -67,7 +95,7 @@ func (s *Session) composeSpikeGroup(
 	globalMinions := NewGroupRoster(minionEntries)
 	currentSpecials := NewGroupRoster(currentSpecialEntries)
 	globalSpecials := NewGroupRoster(specialEntries)
-	agents := NewGroupRoster(agentEntries)
+	agents := NewGroupRoster(context.agentEntries)
 	composer, err := NewGroupComposer(GroupComposerInput{
 		Random: s.Random(), Budget: decision.Challenge, Multiplier: s.groupChallengeMultiplier,
 		IsSourceWeighted: director.EnemyPopulationRules.Resolved().RosterSelection == "local_and_external", ExternalWeightPercent: director.EnemyPopulationRules.Resolved().ExternalRosterWeightPercent,
@@ -76,7 +104,8 @@ func (s *Session) composeSpikeGroup(
 		return nil, fmt.Errorf("mixedComposer: %w", err)
 	}
 	specialCeiling := mixedSpecialCeiling(s.mixedRandom.draw())
-	isAgentAllowed := director.Difficulty >= 9 && mixedAgentAllowed(context)
+	// Build 103 LabsTuning keys 0xDBAE1599 and 0xDF7E68D1.
+	isAgentAllowed := director.Difficulty >= 7 && agents.Count() != 0
 	members := make([]groupMember, 0, maximumGroupMemberCount)
 	minionCount, specialCount, agentCount := 0, 0, 0
 	activeMinions := currentMinions
@@ -100,7 +129,7 @@ func (s *Session) composeSpikeGroup(
 		if activeSpecials.Count() != 0 && specialCount+agentCount < specialCeiling {
 			chosenRoster = activeSpecials
 			isSpecial = true
-			if agents.Count() != 0 && isAgentAllowed && s.mixedRandom.draw() < 0.10 {
+			if isAgentAllowed && context.isAgentAllowed(decision.Section) && s.mixedRandom.draw() < 0.10 {
 				chosenRoster = agents
 				isAgent = true
 				isSpecial = false
@@ -121,6 +150,7 @@ func (s *Session) composeSpikeGroup(
 		switch {
 		case isAgent:
 			agentCount++
+			context.countAgent(decision.Section)
 		case isSpecial:
 			specialCount++
 		default:
@@ -143,12 +173,15 @@ func mixedSpecialCeiling(draw float64) int {
 	}
 }
 
-func mixedAgentAllowed(context GroupCompositionContext) bool {
-	limit := context.AlivePartyCount - 2
-	if context.AlivePartyCount == 2 {
+func (e GroupCompositionContext) isAgentAllowed(section sim.DirectorRouteSection) bool {
+	if section > sim.DirectorRouteSectionAny || e.agentCountsBySection[section] >= e.maximumAgentsPerSection {
+		return false
+	}
+	limit := e.alivePartyCount - 2
+	if e.alivePartyCount == 2 {
 		limit = 1
 	}
-	return context.ActiveAgentCount < limit
+	return e.spawnedAgentCount < limit
 }
 
 func nextMixedSection(section sim.DirectorRouteSection) sim.DirectorRouteSection {

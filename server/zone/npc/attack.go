@@ -13,9 +13,9 @@ import (
 
 var ErrControlTargetOutOfRange = errors.New("npc control target out of range")
 
-// Chunk 802 adds this to a captain's EliteModifier DamageBuff. Its authored
-// 1.5 captain total subtracts the lieutenant elite bonus of 0.5.
-const captainDamageBonus = float32(1.5 - 0.5)
+// Build 103 CaptainModifier adds the difference between its 1.0 total and
+// EliteModifier's 0.5 lieutenant DamageBuff.
+const captainDamageBonus = float32(1 - 0.5)
 
 type AttackPlan struct {
 	SourceObjectID uint32
@@ -46,9 +46,15 @@ func TimelineForAttack(plan AttackPlan) (AttackTimeline, error) {
 		profile.Cooldown <= 0 {
 		return AttackTimeline{}, errors.New("npc attack timeline invalid")
 	}
+	nextDelay := max(profile.Cooldown, profile.ReleaseDelay)
+	if profile.AbilityName == "Entangle" {
+		// Chunk 497 holds the agent in its post-root animation for four
+		// seconds. Its separate reuse cooldown does not hold the agent.
+		nextDelay = max(4*time.Second, profile.ReleaseDelay)
+	}
 	return AttackTimeline{
 		HitDelay:  profile.HitDelay,
-		NextDelay: max(profile.Cooldown, profile.ReleaseDelay),
+		NextDelay: nextDelay,
 	}, nil
 }
 
@@ -155,7 +161,7 @@ func DamageProfileAt(npc Snapshot, at time.Time) game.DamageProfile {
 	if at.Before(npc.status.munchExpiresAt) {
 		damageProfile.DamageBuff += npc.status.munchDamageIncrease
 	}
-	damageProfile.DamageBuff += npc.status.passiveDamageIncrease
+	damageProfile.DamageBuff += npc.RagetuskEnrage(at).DamageBuff()
 	damageProfile.DamageBuff -= npc.status.basicWeakness(at)
 	damageProfile.DamageBuff += npc.status.oozeGrowthDamageIncrease
 	if npc.Plan.IsCaptain || npc.Plan.IsElite || npc.Plan.IsBoss ||

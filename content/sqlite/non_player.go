@@ -424,9 +424,9 @@ func decodeClassAttributes(entry dbpf.Entry, payload []byte) (nonPlayerClassAsse
 		classAttributePayload: append([]byte(nil), payload...),
 		instanceID:            uint32(entry.Instance), hitPoint: field(0), powerPoint: field(1),
 		strength: field(2), dexterity: field(3), mind: field(4),
-		dodgeRating:       field(5) + field(3)*6,
-		resistRating:      field(7) + field(4)*6,
-		criticalRating:    field(8) + field(3)*4,
+		dodgeRating:       field(5),
+		resistRating:      field(7),
+		criticalRating:    field(8),
 		idleMovementSpeed: field(10),
 		baseCombatSpeed:   field(9),
 	}

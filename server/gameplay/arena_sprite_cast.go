@@ -88,13 +88,14 @@ func (e campaignAbilityCommandRuntime) handleArenaSprite(
 	if hitPoint <= 0 {
 		hitPoint = spriteFallbackHitPoint
 	}
-	hitPoint = source.petHitPoint(hitPoint)
+	mirror := source.mirroredCompanionAttributes(e.program, util.HashID(projected.SpawnNoun), hitPoint)
+	hitPoint = mirror.MaximumHitPoint
 	footprint, footprintErr := e.program.FootprintRadius(projected.SpawnNoun)
 	if footprintErr != nil || footprint <= 0 {
 		footprint = spriteFallbackFootprint
 	}
 	spawnRun := &heroSummonRun{objectID: objectID, ownerID: command.Common.ObjectID,
-		hitPoint: hitPoint, definition: projected}
+		hitPoint: hitPoint, definition: projected, mirror: mirror}
 	spawnPackets, err := marshalHeroSummonSpawnForTeam(spawnRun, position, footprint, uint8(source.binding.Team))
 	if err != nil {
 		e.registry.mutex.Unlock()
@@ -162,7 +163,9 @@ func (e campaignAbilityCommandRuntime) handleArenaSprite(
 		ObjectID: objectID, OwnerObjectID: command.Common.ObjectID,
 		Noun: util.HashID(projected.SpawnNoun), Position: position, Facing: game.Vec3(facing),
 		FootprintRadius: footprint, HitPoint: hitPoint, MaximumHitPoint: hitPoint,
-		MovementSpeed: spriteMovementSpeed, FollowDistance: spriteFollowDistance,
+		MirroredAttributes: mirror,
+		MovementSpeedBuff:  mirror.MovementSpeedBuff,
+		MovementSpeed:      spriteMovementSpeed, FollowDistance: spriteFollowDistance,
 		IsTargetable: true, IsCombatant: false, IsFollowManaged: true,
 	})
 	if err != nil {

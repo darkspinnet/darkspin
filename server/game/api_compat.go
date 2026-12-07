@@ -157,11 +157,7 @@ func writeXMLDocument(writer http.ResponseWriter, status int, document any) {
 		http.Error(writer, "encode XML response", http.StatusInternalServerError)
 		return
 	}
-	writer.Header().Set("Content-Type", "text/xml")
-	writer.Header().Set("Content-Language", "en-us")
-	writer.WriteHeader(status)
-	_, _ = writer.Write([]byte(xml.Header))
-	_, _ = writer.Write(contents)
+	writeXML(writer, status, string(contents))
 }
 
 func queryBool(values interface{ Get(string) string }, names ...string) bool {

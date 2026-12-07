@@ -25,6 +25,13 @@ var nextSystemMessageID atomic.Uint64
 const roomViewDisplayShownSessionKey = "rooms.viewDisplayShown"
 
 const (
+	playgroupJoinNotAuthorized   uint16 = 0x0002
+	playgroupJoinFull            uint16 = 0x0003
+	playgroupJoinInvalidEntity   uint16 = 0x0004
+	playgroupJoinNotFound        uint16 = 0x0005
+	playgroupJoinClosed          uint16 = 0x0006
+	playgroupJoinAlreadyInGroup  uint16 = 0x0009
+	associationMemberNotInList   uint16 = 0x0006
 	roomsErrorNotFound           uint16 = 0x000b
 	roomsErrorFull               uint16 = 0x000c
 	roomsErrorUnknownCategory    uint16 = 0x0019
@@ -130,9 +137,27 @@ func associationUpdateHandler(userManager socialUserManager, isAddition bool) Ha
 			return &Response{ErrorCode: authInvalidUser}, nil
 		}
 		listType := associationListType(request.Fields)
-		members, isResolved := associationMembers(userManager, request.Fields)
-		if !isAddition {
-			members, isResolved = storedAssociationMembers(user, listType, request.Fields)
+		var members []sporenet.AssociationMember
+		var isResolved bool
+		if isAddition {
+			directory, isAvailable := userManager.(interface {
+				SocialAccounts(context.Context, *sporenet.User) ([]sporenet.SocialAccount, error)
+			})
+			if !isAvailable {
+				return &Response{ErrorCode: 0x0001}, nil
+			}
+			accounts, err := directory.SocialAccounts(ctx, user)
+			if err != nil {
+				return nil, fmt.Errorf("associationDirectory: %w", err)
+			}
+			members, isResolved = associationMembers(accounts, request.Fields)
+		} else {
+			var resolveErr error
+			members, resolveErr = storedAssociationMembers(user, listType, request.Fields)
+			if errors.Is(resolveErr, sporenet.ErrAssociationMemberMissing) {
+				return &Response{ErrorCode: associationMemberNotInList}, nil
+			}
+			isResolved = resolveErr == nil
 		}
 		if !isResolved {
 			return &Response{ErrorCode: 0x0001}, nil
@@ -144,6 +169,9 @@ func associationUpdateHandler(userManager socialUserManager, isAddition bool) Ha
 			return &Response{ErrorCode: 0x0005}, nil
 		}
 		err := userManager.UpdateUserAssociations(ctx, user, listType, members, isAddition)
+		if errors.Is(err, sporenet.ErrAssociationMemberMissing) {
+			return &Response{ErrorCode: associationMemberNotInList}, nil
+		}
 		if err != nil {
 			return nil, fmt.Errorf("associationUpdate: %w", err)
 		}
@@ -249,7 +277,7 @@ func associationGetListsHandler(_ context.Context, request *Request) (*Response,
 	return &Response{Fields: []tdf.Field{tdf.FieldNamed("LMAP", tdf.ListValue(tdf.Struct, lists...))}}, nil
 }
 
-func associationMembers(userManager socialUserManager, fields []tdf.Field) ([]sporenet.AssociationMember, bool) {
+func associationMembers(accounts []sporenet.SocialAccount, fields []tdf.Field) ([]sporenet.AssociationMember, bool) {
 	value, isFound := tdf.Find(fields, "BIDL")
 	if !isFound || value.Type != tdf.List {
 		return nil, false
@@ -265,25 +293,39 @@ func associationMembers(userManager socialUserManager, fields []tdf.Field) ([]sp
 		if hasID && memberIDValue.Type == tdf.Struct {
 			memberFields = memberIDValue.Fields
 		}
-		memberID := int64(fieldInteger(memberFields, "BLID"))
-		memberName := fieldString(memberFields, "PNAM")
-		target := userManager.UserByID(memberID)
-		if target == nil && memberName != "" {
-			target = userManager.UserByDisplayName(memberName)
-			if target == nil {
-				target = userManager.UserByLoginName(memberName)
-			}
+		memberID, hasID := tdf.Find(memberFields, "BLID")
+		memberName, hasName := tdf.Find(memberFields, "PNAM")
+		if hasID && memberID.Type != tdf.Integer || hasName && memberName.Type != tdf.String {
+			return nil, false
 		}
-		if target == nil {
+		target, isResolved := associationAccount(accounts, memberID.Integer, strings.TrimSpace(memberName.String))
+		if !isResolved {
 			return nil, false
 		}
 		members = append(members, sporenet.AssociationMember{
-			ID:   target.Account.ID,
+			ID:   target.ID,
 			Name: target.DisplayName,
 			Time: uint64(time.Now().Unix()),
 		})
 	}
 	return members, len(members) != 0
+}
+
+func associationAccount(accounts []sporenet.SocialAccount, id uint64, name string) (sporenet.SocialAccount, bool) {
+	if id > math.MaxInt64 || id == 0 && name == "" {
+		return sporenet.SocialAccount{}, false
+	}
+	var target sporenet.SocialAccount
+	for _, account := range accounts {
+		if id != 0 && int64(id) != account.ID || name != "" && !strings.EqualFold(name, account.DisplayName) {
+			continue
+		}
+		if target.ID != 0 {
+			return sporenet.SocialAccount{}, false
+		}
+		target = account
+	}
+	return target, target.ID != 0
 }
 
 func associationMemberFields(member sporenet.AssociationMember) []tdf.Field {
@@ -339,6 +381,9 @@ func messagingSendHandler(messenger *chat.Service, partyService *party.Service) 
 		target, err := messagingTarget(request.Fields)
 		if err != nil {
 			return &Response{ErrorCode: messagingErrorTargetType}, nil
+		}
+		if messageType == 0 {
+			return forwardPartyInviteStatus(request, user, target, partyService)
 		}
 		partyID, isPartyInvite := messagingPartyInvite(request.Fields)
 		if isPartyInvite {
@@ -1022,11 +1067,8 @@ func forwardPartyInvite(
 		Inviter: party.Member{ID: inviter.Account.ID, Name: inviter.DisplayName, AvatarID: inviter.Account.AvatarID},
 		Invitee: party.Member{ID: inviteeID},
 	})
-	if errors.Is(err, party.ErrAlreadyMember) {
-		return &Response{ErrorCode: messagingErrorTargetNotFound}, nil
-	}
 	if errors.Is(err, party.ErrPartyMissing) || errors.Is(err, party.ErrFull) ||
-		errors.Is(err, party.ErrClosed) {
+		errors.Is(err, party.ErrClosed) || errors.Is(err, party.ErrCampaignRejoin) {
 		return &Response{ErrorCode: messagingErrorTargetNotFound}, nil
 	}
 	if err != nil {
@@ -1466,6 +1508,9 @@ func playgroupsComponent(
 	commands[0x04] = playgroupLeaveHandler(
 		partyService, networkRegistry, matchmaking,
 	)
+	commands[0x05] = playgroupAttributeHandler(partyService, false)
+	commands[0x06] = playgroupAttributeHandler(partyService, true)
+	commands[0x07] = playgroupKickHandler(partyService, userManager, networkRegistry)
 	commands[0x0a] = playgroupLookupHandler(partyService, networkRegistry)
 	return Component{ID: PlaygroupsComponentID, Name: "Playgroups", Commands: commands}
 }
@@ -1650,24 +1695,43 @@ func playgroupCreateHandler(
 			return &Response{ErrorCode: authInvalidUser}, nil
 		}
 		playgroup := playgroupCreateInfo(request.Fields)
-		before, isExisting := partyService.PartyForMember(user.Account.ID)
-		partySnapshot, err := partyService.Create(ctx, party.CreateRequest{
+		attributes := playgroupCreateAttributes(playgroup, userManager)
+		var matchGameID uint32
+		// Build 103 derives the JOIN key from the co-op game ID. A key only
+		// authorizes shared creation for the caller's server-assigned game.
+		activeGameID := user.CurrentGameID()
+		if activeGameID != 0 && fieldInteger(request.Fields, "JOIN") == 1 &&
+			fieldString(playgroup.Fields, "UKEY") == strconv.FormatUint(uint64(activeGameID), 10) {
+			matchGameID = activeGameID
+		}
+		result, err := partyService.CreateOrJoin(ctx, party.CreateRequest{
 			Actor: party.Member{ID: user.Account.ID, Name: user.DisplayName, AvatarID: user.Account.AvatarID},
-			Name:  fieldString(playgroup.Fields, "NAME"), JoinControl: uint8(fieldInteger(request.Fields, "JOIN")),
+			Name:  fieldString(playgroup.Fields, "NAME"), IsClosed: fieldInteger(playgroup.Fields, "JOIN") == 1,
+			Attributes: playgroupAttributeStrings(attributes),
+			GameID:     matchGameID,
 		})
+		if errors.Is(err, party.ErrFull) || errors.Is(err, party.ErrClosed) || errors.Is(err, party.ErrCampaignRejoin) {
+			return &Response{ErrorCode: 0x0006}, nil
+		}
 		if err != nil {
 			return nil, fmt.Errorf("playgroupCreate: %w", err)
 		}
-		attributes := playgroupCreateAttributes(playgroup, userManager)
-		isExisting = isExisting && before.ID == partySnapshot.ID
-		if !isExisting {
+		partySnapshot := result.Snapshot
+		attributes = stringMapValue(partySnapshot.Attributes)
+		if result.IsAdded {
 			publishedNetwork, isPublishedNetworkFound := requestNetwork(request)
 			if !isPublishedNetworkFound {
 				publishedNetwork = tdf.Value{}
 			}
-			networkRegistry.recordHost(
-				partySnapshot.ID, user.Account.ID, playgroup, publishedNetwork,
-			)
+			if partySnapshot.LeaderID == user.Account.ID {
+				networkRegistry.recordHost(partySnapshot.ID, user.Account.ID, playgroup, publishedNetwork)
+			} else {
+				networkRegistry.recordMember(partySnapshot.ID, user.Account.ID, playgroup.Fields, publishedNetwork)
+				err = queuePlaygroupGameMember(request, partySnapshot, user.Account.ID, networkRegistry)
+				if err != nil {
+					return nil, fmt.Errorf("playgroupGameMember: %w", err)
+				}
+			}
 		}
 		rosterFields := playgroupJoinFields(
 			partySnapshot, user.Account.ID, networkRegistry, attributes,
@@ -1694,6 +1758,37 @@ func playgroupCreateHandler(
 	}
 }
 
+func queuePlaygroupGameMember(request *Request, group party.Snapshot, userID int64, networkRegistry *playgroupNetworkRegistry) error {
+	var member party.Member
+	for _, candidate := range group.Members {
+		if candidate.ID == userID {
+			member = candidate
+			break
+		}
+	}
+	if member.ID == 0 {
+		return errors.New("playgroup game member missing")
+	}
+	memberPayload := playgroupMemberValue(member)
+	network, isFound := networkRegistry.member(group.ID, member.ID)
+	if isFound && network.Type == tdf.Union && network.ActiveMember != 0x7f {
+		replaceField(memberPayload.Fields, "PNET", network)
+	}
+	for _, existing := range group.Members {
+		if existing.ID == member.ID {
+			continue
+		}
+		err := request.QueueUserNotification(existing.ID, PlaygroupsComponentID, 0x34, []tdf.Field{
+			tdf.FieldNamed("MEMB", memberPayload),
+			tdf.FieldNamed("PGID", tdf.IntegerValue(uint64(group.ID))),
+		})
+		if err != nil {
+			return fmt.Errorf("gameMemberNotify[%d]: %w", existing.JoinOrdinal, err)
+		}
+	}
+	return nil
+}
+
 func playgroupCreateInfo(fields []tdf.Field) tdf.Value {
 	playgroup, isFound := tdf.Find(fields, "PGRP")
 	if !isFound || playgroup.Type != tdf.Struct {
@@ -1713,17 +1808,14 @@ func playgroupCreateAttributes(playgroup tdf.Value, userManager socialUserManage
 	}
 	entries := append([]tdf.MapEntry(nil), attributes.Entries...)
 	userKey := fieldString(playgroup.Fields, "UKEY")
-	if len(entries) == 0 && userKey != "" {
-		entries = append(entries, tdf.MapEntry{
-			Key: tdf.StringValue("PlaygroupKey"), Value: tdf.StringValue(userKey),
-		})
-	}
+	isKeyFound := false
 	for index := range entries {
 		entry := &entries[index]
 		if entry.Key.Type != tdf.String || entry.Value.Type != tdf.String ||
 			!strings.EqualFold(entry.Key.String, "PlaygroupKey") {
 			continue
 		}
+		isKeyFound = true
 		target := userManager.UserByDisplayName(entry.Value.String)
 		if target == nil {
 			target = userManager.UserByLoginName(entry.Value.String)
@@ -1731,6 +1823,11 @@ func playgroupCreateAttributes(playgroup tdf.Value, userManager socialUserManage
 		if target != nil {
 			entry.Value = tdf.StringValue(target.DisplayName)
 		}
+	}
+	if !isKeyFound && userKey != "" {
+		entries = append(entries, tdf.MapEntry{
+			Key: tdf.StringValue("PlaygroupKey"), Value: tdf.StringValue(userKey),
+		})
 	}
 	return tdf.MapValue(tdf.String, tdf.String, entries...)
 }
@@ -1786,10 +1883,14 @@ func playgroupJoinHandler(
 		if user == nil {
 			return &Response{ErrorCode: authInvalidUser}, nil
 		}
-		partyID := uint32(fieldInteger(request.Fields, "PGID"))
+		requestedID := fieldInteger(request.Fields, "PGID")
+		if requestedID == 0 || requestedID > math.MaxUint32 {
+			return &Response{ErrorCode: playgroupJoinInvalidEntity}, nil
+		}
+		partyID := uint32(requestedID)
 		before, isBeforeFound := partyService.Lookup(partyID)
 		if !isBeforeFound {
-			return &Response{ErrorCode: 0x0006}, nil
+			return &Response{ErrorCode: playgroupJoinNotFound}, nil
 		}
 		partySnapshot, err := partyService.Join(ctx, party.JoinRequest{
 			PartyID: partyID,
@@ -1797,11 +1898,17 @@ func playgroupJoinHandler(
 				ID: user.Account.ID, Name: user.DisplayName, AvatarID: user.Account.AvatarID,
 			},
 		})
-		if errors.Is(err, party.ErrPartyMissing) || errors.Is(err, party.ErrInviteMissing) {
-			return &Response{ErrorCode: 0x0006}, nil
-		}
-		if errors.Is(err, party.ErrFull) || errors.Is(err, party.ErrClosed) || errors.Is(err, party.ErrAlreadyMember) {
-			return &Response{ErrorCode: 0x0006}, nil
+		switch {
+		case errors.Is(err, party.ErrPartyMissing):
+			return &Response{ErrorCode: playgroupJoinNotFound}, nil
+		case errors.Is(err, party.ErrInviteMissing):
+			return &Response{ErrorCode: playgroupJoinNotAuthorized}, nil
+		case errors.Is(err, party.ErrFull):
+			return &Response{ErrorCode: playgroupJoinFull}, nil
+		case errors.Is(err, party.ErrClosed), errors.Is(err, party.ErrCampaignRejoin):
+			return &Response{ErrorCode: playgroupJoinClosed}, nil
+		case errors.Is(err, party.ErrAlreadyMember):
+			return &Response{ErrorCode: playgroupJoinAlreadyInGroup}, nil
 		}
 		if err != nil {
 			return nil, fmt.Errorf("playgroupJoin: %w", err)
@@ -1944,14 +2051,14 @@ func playgroupLeaveHandler(
 			return &Response{}, nil
 		}
 		return completePlaygroupLeave(
-			ctx, request, partyService, networkRegistry, before, user.Account.ID,
+			ctx, request, partyService, networkRegistry, before, user.Account.ID, playgroupLeft,
 		)
 	}
 }
 
 func completePlaygroupLeave(
 	ctx context.Context, request *Request, partyService *party.Service,
-	networkRegistry *playgroupNetworkRegistry, before party.Snapshot, userID int64,
+	networkRegistry *playgroupNetworkRegistry, before party.Snapshot, userID int64, reason uint64,
 ) (*Response, error) {
 	partyID := before.ID
 	partySnapshot, err := partyService.Leave(ctx, party.MemberRequest{PartyID: partyID, ActorID: userID})
@@ -1961,45 +2068,41 @@ func completePlaygroupLeave(
 	if err != nil {
 		return nil, fmt.Errorf("playgroupLeave: %w", err)
 	}
-	removedSlotID := playgroupMemberSlotIDForUser(before, userID)
-	networkRegistry.removeMember(partyID, userID)
-	if len(partySnapshot.Members) == 0 {
-		networkRegistry.removeParty(partyID)
+	err = queuePlaygroupDeparture(request, networkRegistry, before, partySnapshot, userID, reason)
+	if err != nil {
+		return nil, fmt.Errorf("leaveNotify: %w", err)
 	}
-	removedFields := []tdf.Field{
-		// Build 103 E3C060 visits MLST as a scalar 64-bit user identity,
-		// matching the member identity consumed by C2E2C0, not a slot list.
-		tdf.FieldNamed("MLST", tdf.IntegerValue(uint64(userID))),
-		tdf.FieldNamed("PGID", tdf.IntegerValue(uint64(partyID))),
-		tdf.FieldNamed("REAS", tdf.IntegerValue(0)),
-	}
+	return &Response{}, nil
+}
+
+func queuePlaygroupDeparture(request *Request, networkRegistry *playgroupNetworkRegistry, before, after party.Snapshot, userID int64, reason uint64) error {
+	departure := projectPlaygroupDeparture(networkRegistry, before, after, userID, reason)
 	if request.Session != nil && request.Session.server != nil &&
 		request.Session.server.logger != nil {
 		request.Session.server.logger.Printf(
 			"playgroup_leave_projection party_id=%d member_id=%d slot_id=%d recipients=%d",
-			partyID, userID, removedSlotID, len(before.Members),
+			before.ID, userID, playgroupMemberSlotIDForUser(before, userID), len(before.Members),
 		)
 	}
 	for _, member := range before.Members {
-		err = request.QueueUserNotification(member.ID, PlaygroupsComponentID, 0x35, removedFields)
+		err := request.QueueUserNotification(member.ID, PlaygroupsComponentID, 0x35, departure.removedFields)
 		if err != nil {
-			return nil, fmt.Errorf("playgroupLeaveNotify[%d]: %w", member.JoinOrdinal, err)
+			return fmt.Errorf("leaveMember[%d]: %w", member.JoinOrdinal, err)
 		}
 	}
-	if partySnapshot.LeaderID != 0 && partySnapshot.LeaderID != before.LeaderID {
-		leaderFields := []tdf.Field{
-			tdf.FieldNamed("HSID", tdf.IntegerValue(playgroupLeaderSlotID(partySnapshot))),
-			tdf.FieldNamed("LID", tdf.IntegerValue(uint64(partySnapshot.LeaderID))),
-			tdf.FieldNamed("PGID", tdf.IntegerValue(uint64(partyID))),
-		}
-		for _, member := range partySnapshot.Members {
-			err = request.QueueUserNotification(member.ID, PlaygroupsComponentID, 0x4f, leaderFields)
+	if len(departure.leaderFields) != 0 {
+		for _, member := range after.Members {
+			err := request.QueueUserNotification(member.ID, PlaygroupsComponentID, 0x4f, departure.leaderFields)
 			if err != nil {
-				return nil, fmt.Errorf("playgroupLeaderNotify[%d]: %w", member.JoinOrdinal, err)
+				return fmt.Errorf("leaveLeader[%d]: %w", member.JoinOrdinal, err)
+			}
+			err = request.QueueUserNotification(member.ID, PlaygroupsComponentID, 0x50, departure.permissionFields)
+			if err != nil {
+				return fmt.Errorf("leavePermission[%d]: %w", member.JoinOrdinal, err)
 			}
 		}
 	}
-	return &Response{}, nil
+	return nil
 }
 
 func isPlaygroupMatchmaking(
@@ -2081,6 +2184,9 @@ func playgroupJoinFields(
 	members := make([]tdf.Value, 0, len(partySnapshot.Members))
 	for _, member := range partySnapshot.Members {
 		memberValue := playgroupMemberValue(member)
+		if member.ID == partySnapshot.LeaderID {
+			replaceField(memberValue.Fields, "PERM", tdf.IntegerValue(playgroupManageAttributesPermission))
+		}
 		if network, isFound := networkRegistry.memberForRecipient(
 			partySnapshot.ID, member.ID, userID,
 		); isFound {
@@ -2111,16 +2217,16 @@ func playgroupInfoValueWithNetwork(
 }
 
 func playgroupInfoValue(partySnapshot party.Snapshot, attributes ...tdf.Value) tdf.Value {
-	attribute := tdf.MapValue(tdf.String, tdf.String)
+	attribute := stringMapValue(partySnapshot.Attributes)
 	userKey := ""
 	if len(attributes) != 0 && attributes[0].Type == tdf.Map {
 		attribute = attributes[0]
-		for _, entry := range attribute.Entries {
-			if entry.Key.Type == tdf.String && entry.Value.Type == tdf.String &&
-				strings.EqualFold(entry.Key.String, "PlaygroupKey") {
-				userKey = entry.Value.String
-				break
-			}
+	}
+	for _, entry := range attribute.Entries {
+		if entry.Key.Type == tdf.String && entry.Value.Type == tdf.String &&
+			strings.EqualFold(entry.Key.String, "PlaygroupKey") {
+			userKey = entry.Value.String
+			break
 		}
 	}
 	return tdf.StructValue(
@@ -2128,7 +2234,7 @@ func playgroupInfoValue(partySnapshot party.Snapshot, attributes ...tdf.Value) t
 		tdf.FieldNamed("ENBV", tdf.IntegerValue(0)),
 		tdf.FieldNamed("HNET", tdf.UnionValue(0x7f)),
 		tdf.FieldNamed("HSID", tdf.IntegerValue(playgroupLeaderSlotID(partySnapshot))),
-		tdf.FieldNamed("JOIN", tdf.IntegerValue(uint64(partySnapshot.JoinControl))),
+		tdf.FieldNamed("JOIN", tdf.IntegerValue(boolInteger(partySnapshot.JoinControl == 0))),
 		tdf.FieldNamed("MLIM", tdf.IntegerValue(party.MaximumMembers)),
 		tdf.FieldNamed("NAME", tdf.StringValue(partySnapshot.Name)),
 		tdf.FieldNamed("NTOP", tdf.IntegerValue(playgroupNetworkTopology)),
@@ -2146,7 +2252,7 @@ func playgroupInfoValue(partySnapshot party.Snapshot, attributes ...tdf.Value) t
 
 func playgroupMemberValue(member party.Member) tdf.Value {
 	return tdf.StructValue(
-		tdf.FieldNamed("ATTR", tdf.MapValue(tdf.String, tdf.String)),
+		tdf.FieldNamed("ATTR", stringMapValue(member.Attributes)),
 		tdf.FieldNamed("JTIM", tdf.IntegerValue(uint64(member.JoinedAt.Unix()))),
 		tdf.FieldNamed("PERM", tdf.IntegerValue(0)),
 		tdf.FieldNamed("PNET", tdf.UnionValue(0x7f)),
@@ -2289,35 +2395,18 @@ func roomsJoinHandler(roomManager *sporenet.RoomManager, presenceRegistry *Prese
 		roomID := uint32(fieldInteger(request.Fields, "RMID"))
 		categoryID := uint32(fieldInteger(request.Fields, "CTID"))
 		isRoomDiscovery := roomID == 0
-		if categoryID == 0 {
-			categoryID = 1
-		}
-		room := roomManager.Room(roomID)
-		if isRoomDiscovery {
-			// Build 103 uses a zero room ID for its automatic lobby admission,
-			// not as a request for a private user-created room. Each static
-			// category owns the matching shared room.
-			room = roomManager.Room(categoryID)
-			if room != nil {
-				roomID = room.ID
-			}
-		}
-		if room == nil {
+		joined, err := roomManager.JoinRoom(sporenet.RoomJoinRequest{User: user, RoomID: roomID, CategoryID: categoryID})
+		switch {
+		case errors.Is(err, sporenet.ErrLobbyRoomMissing):
 			return &Response{ErrorCode: roomsErrorNotFound}, nil
-		}
-		category := roomManager.Category(categoryID)
-		if category == nil {
+		case errors.Is(err, sporenet.ErrLobbyCategoryMissing):
 			return &Response{ErrorCode: roomsErrorUnknownCategory}, nil
-		}
-		if category.ViewID == 0 {
-			view := roomManager.CreateView()
-			category.ViewID = view.ID
-		}
-		view := roomManager.View(category.ViewID)
-		room.SetCategory(category)
-		if !room.AddUser(user) {
+		case errors.Is(err, sporenet.ErrLobbyFull):
 			return &Response{ErrorCode: roomsErrorFull}, nil
+		case err != nil:
+			return nil, fmt.Errorf("lobbyJoin: %w", err)
 		}
+		room, category, view := joined.Room, joined.Category, joined.View
 		if isRoomDiscovery {
 			// Build 103's join callback immediately resolves the returned room ID
 			// from the Rooms SDK cache. Populate that cache before the reply, in

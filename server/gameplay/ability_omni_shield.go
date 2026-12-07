@@ -151,30 +151,11 @@ func (e *omniShieldRun) payLocked(member *gameplayPeerSession) ([][]byte, error)
 	if e.isPaid {
 		return nil, errors.New("Omni Shield already paid")
 	}
-	if member.deployedManaPoint() < e.manaCost {
-		return nil, errors.New("Omni Shield mana unavailable")
-	}
-	at := e.runtime.now()
-	timestamp := advanceHeroArrivalTimestamp(e.timestamp, e.startedAt, at)
-	packets := make([][]byte, 0, 2)
-	for _, message := range []raknet.ApplicationMessage{
-		raknet.CooldownUpdateMessage{ObjectID: e.objectID, AbilityKey: uint64(e.abilityID), DurationMilliseconds: e.definition.Cooldown.Milliseconds(), SourceStartMilliseconds: int64(timestamp)},
-		raknet.CombatantDataDeltaMessage{ObjectID: e.objectID, ManaPoints: member.deployedManaPoint() - e.manaCost, IsManaPointChanged: true},
-	} {
-		packet, err := raknet.MarshalApplication(message)
-		if err != nil {
-			return nil, fmt.Errorf("omniPaymentMarshal: %w", err)
-		}
-		packets = append(packets, packet)
-	}
-	reservation, isReserved := member.abilityCooldownSession().Reserve(e.cooldownKey, at, e.definition.Cooldown)
-	if !isReserved {
-		return nil, errors.New("Omni Shield cooldown unavailable")
-	}
-	err := member.setDeployedManaPoints(member.deployedManaPoint() - e.manaCost)
+	payment := manualAbilityPayment{abilityID: e.abilityID, key: e.cooldownKey, manaCost: e.manaCost,
+		duration: e.definition.Cooldown, activation: e.startedAt, sourceStart: e.timestamp}
+	packets, err := payment.pay(member, e.runtime.now())
 	if err != nil {
-		member.abilityCooldownSession().Rollback(reservation)
-		return nil, fmt.Errorf("omniPaymentCommit: %w", err)
+		return nil, fmt.Errorf("omniPayment: %w", err)
 	}
 	e.isPaid = true
 	return packets, nil

@@ -301,6 +301,18 @@ func (r campaignNPCPursuitRuntime) produceStep(
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
+	isSpacetimeBlink := profile.AbilityName == "NomadSpacetimeAgent_Blink"
+	if isSpacetimeBlink {
+		blink := peerSession.agentBlinkStates[objectID]
+		if blink == nil || blink.plan.ActionGeneration != actionGeneration || blink.isArrived {
+			r.registry.mutex.Unlock()
+			return nil, nil
+		}
+		if !advancedAt.Before(blink.movementEnd) {
+			r.registry.mutex.Unlock()
+			return finishSpacetimeBlinkMovement(enemy, timestamp+uint64(elapsed/time.Millisecond), onArrival)
+		}
+	}
 	if profile.AbilityName != "Flee" &&
 		npcSession.FearRemaining(objectID, r.now()) > 0 {
 		r.registry.mutex.Unlock()
@@ -321,8 +333,11 @@ func (r campaignNPCPursuitRuntime) produceStep(
 	}
 	nounProfile, isProfileFound := zonenpc.ActionProfileForPlan(enemy.Plan)
 	isSecondaryFamily := isCampaignNPCSecondaryPursuit(profile.AbilityName) || profile.AbilityName == "Repair"
+	isMerakMelee := profile.AbilityName == "CryosBossMelee"
+	isMerakBolt := profile.AbilityName == "ChainLightningBolt" && zonenpc.IsMerakNoun(enemy.Plan.NounName)
+	isPickyGambit := isPickyGambitAbility(profile.AbilityName)
 	if !isProfileFound ||
-		(nounProfile.Family != profile.Family && !isSecondaryFamily) {
+		(nounProfile.Family != profile.Family && !isSecondaryFamily && !isMerakMelee) {
 		npcSession.ReleaseActionGeneration(objectID, owner, actionGeneration)
 		r.registry.mutex.Unlock()
 		return nil, nil
@@ -340,7 +355,10 @@ func (r campaignNPCPursuitRuntime) produceStep(
 	resolvedTargetObjectID := enemy.TargetObjectID
 	targetPosition := game.Vec3{}
 	isTargetFound := false
-	if targetObjectID != 0 {
+	if isSpacetimeBlink {
+		targetPosition = publishedGoal
+		isTargetFound = true
+	} else if targetObjectID != 0 && profile.AbilityName != "ZelemBossPush" && !isMerakMelee && !isMerakBolt && !isPickyGambit {
 		targetNPC, isNPCFound := npcSession.NPC(targetObjectID)
 		isTargetFound = isNPCFound && !targetNPC.IsDefeated &&
 			targetNPC.IsPublished && targetNPC.HitPoint > 0
@@ -352,9 +370,12 @@ func (r campaignNPCPursuitRuntime) produceStep(
 			targetPosition = targetNPC.Plan.Position
 		}
 	} else {
+		if targetObjectID != 0 {
+			resolvedTargetObjectID = targetObjectID
+		}
 		var poseErr error
 		peerSession, poseErr = r.advanceTargetPoseLocked(
-			peerSession, enemy.TargetObjectID,
+			peerSession, resolvedTargetObjectID,
 		)
 		if poseErr != nil {
 			npcSession.ReleaseActionGeneration(objectID, owner, actionGeneration)
@@ -362,9 +383,12 @@ func (r campaignNPCPursuitRuntime) produceStep(
 			return nil, fmt.Errorf("enemyPursuitTargetPose: %w", poseErr)
 		}
 		target, isCampaignTargetFound := peerSession.campaignNPCTarget(
-			generation, enemy.TargetObjectID,
+			generation, resolvedTargetObjectID,
 		)
 		isTargetFound = isCampaignTargetFound && target.HitPoint > 0
+		if isPickyGambit && !enemy.IsGambitTargetAllowed(resolvedTargetObjectID, advancedAt) {
+			isTargetFound = false
+		}
 		if isTargetFound {
 			targetPosition = target.Position
 		}
@@ -376,8 +400,7 @@ func (r campaignNPCPursuitRuntime) produceStep(
 		if restoreErr != nil {
 			return nil, fmt.Errorf("enemyPursuitCancelSpeed: %w", restoreErr)
 		}
-		if profile.AbilityName == "NomadSpecialOneCharge" ||
-			profile.AbilityName == "VerdanthBasicPicky" {
+		if profile.AbilityName == "NomadSpecialOneCharge" || isPickyGambit {
 			stopPackets, stopErr := npcraknet.StopAtPose(
 				objectID, enemy.Plan.Position, enemy.Facing,
 			)
@@ -483,6 +506,10 @@ func (r campaignNPCPursuitRuntime) produceStep(
 		return nil, fmt.Errorf("enemyPursuitAdvance: %w", err)
 	}
 	if step.IsBlocked {
+		if isSpacetimeBlink {
+			r.registry.mutex.Unlock()
+			return finishSpacetimeBlinkMovement(enemy, timestamp+uint64(elapsed/time.Millisecond), onArrival)
+		}
 		restorePackets, restoreErr := chargeCancelSpeed(objectID, enemy, profile)
 		isRetry := !isSecondaryFamily && profile.Family != zonenpc.ActionCharge
 		isReleased := false
@@ -592,6 +619,8 @@ func (r campaignNPCPursuitRuntime) produceStep(
 		if profile.AbilityName == "SupportFleeFacing" {
 			resumePackets, resumeErr = npcraknet.BoundedStrafe(objectID, step.Position, targetPosition,
 				resolvedTargetObjectID, facingTargetPosition, profile.Range)
+		} else if isSpacetimeBlink {
+			resumePackets, resumeErr = npcraknet.PursuitWaypoint(objectID, targetPosition)
 		} else {
 			resumePackets, resumeErr = npcraknet.Pursuit(zonenpc.FirstActionPlan{
 				ObjectID: objectID, TargetObjectID: resolvedTargetObjectID,

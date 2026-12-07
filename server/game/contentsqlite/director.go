@@ -20,6 +20,8 @@ type DirectorSource struct {
 type levelDirectorStore interface {
 	LevelDirector(context.Context, string) (contentsqlite.LevelDirector, error)
 	NonPlayerNounProfiles(context.Context) ([]contentsqlite.NonPlayerNounProfile, error)
+	NPCAggroAnimations(context.Context) (map[string]contentsqlite.NPCAggroAnimation, error)
+	NPCIdleAnimations(context.Context) (map[string]contentsqlite.NPCIdleAnimation, error)
 	NPCAffixes(context.Context) ([]contentsqlite.NPCAffix, error)
 	EliteStageTunings(context.Context) ([]contentsqlite.EliteStageTuning, error)
 	ElitePromotionTuning(context.Context) (contentsqlite.ElitePromotionTuning, error)
@@ -77,63 +79,63 @@ var build103CampaignNPCProfile = map[string]contentsqlite.NonPlayerNounProfile{
 	},
 	"zelembasicranged.noun": {
 		NounName: "ZelemBasicRanged.Noun", HitPoint: 20, PowerPoint: 75,
-		Strength: 10, Dexterity: 10, Mind: 10, DodgeRating: 60,
-		ResistRating: 60, CriticalRating: 45, GraphicsScale: 1.30, FootprintRadius: 0.650,
+		Strength: 10, Dexterity: 10, Mind: 10,
+		CriticalRating: 5, GraphicsScale: 1.30, FootprintRadius: 0.650,
 	},
 	"zelembasichybrid.noun": {
 		NounName: "ZelemBasicHybrid.Noun", HitPoint: 22, PowerPoint: 75,
-		Strength: 10, Dexterity: 10, Mind: 10, DodgeRating: 60,
-		ResistRating: 60, CriticalRating: 45, GraphicsScale: 1.25, FootprintRadius: 0.625,
+		Strength: 10, Dexterity: 10, Mind: 10,
+		CriticalRating: 5, GraphicsScale: 1.25, FootprintRadius: 0.625,
 	},
 	"zelembasicrepair.noun": {
 		NounName: "ZelemBasicRepair.Noun", HitPoint: 18, PowerPoint: 75,
-		Strength: 10, Dexterity: 10, Mind: 10, DodgeRating: 60,
-		ResistRating: 60, CriticalRating: 45, GraphicsScale: 1.10, FootprintRadius: 0.550,
+		Strength: 10, Dexterity: 10, Mind: 10,
+		CriticalRating: 5, GraphicsScale: 1.10, FootprintRadius: 0.550,
 	},
 	"zelemspecialhaster.noun": {
 		NounName: "ZelemSpecialHaster.Noun", HitPoint: 100, PowerPoint: 75,
-		Strength: 10, Dexterity: 10, Mind: 10, DodgeRating: 60,
-		ResistRating: 60, CriticalRating: 45, GraphicsScale: 1.85, FootprintRadius: 0.925,
+		Strength: 10, Dexterity: 10, Mind: 10,
+		CriticalRating: 5, GraphicsScale: 1.85, FootprintRadius: 0.925,
 	},
 	"nomadsnipe.noun": {
 		NounName: "NomadSnipe.Noun", HitPoint: 60, PowerPoint: 100,
-		Strength: 10, Dexterity: 10, Mind: 10, DodgeRating: 60,
-		ResistRating: 60, CriticalRating: 45, GraphicsScale: 1.85, FootprintRadius: 0.925,
+		Strength: 10, Dexterity: 10, Mind: 10,
+		CriticalRating: 5, GraphicsScale: 1.85, FootprintRadius: 0.925,
 	},
 	"nomadwithdrone.noun": {
 		NounName: "NomadWithDrone.Noun", HitPoint: 110, PowerPoint: 100,
-		Strength: 10, Dexterity: 10, Mind: 10, DodgeRating: 60,
-		ResistRating: 60, CriticalRating: 45, GraphicsScale: 1.90, FootprintRadius: 0.950,
+		Strength: 10, Dexterity: 10, Mind: 10,
+		CriticalRating: 5, GraphicsScale: 1.90, FootprintRadius: 0.950,
 	},
 	"zelembasicmelee.noun": {
 		NounName: "ZelemBasicMelee.Noun", HitPoint: 22, PowerPoint: 75,
-		Strength: 10, Dexterity: 10, Mind: 10, DodgeRating: 60,
-		ResistRating: 60, CriticalRating: 45, GraphicsScale: 1, FootprintRadius: 0.50,
+		Strength: 10, Dexterity: 10, Mind: 10,
+		CriticalRating: 5, GraphicsScale: 1, FootprintRadius: 0.50,
 	},
 	"zelembasicrangedhoming.noun": {
 		NounName: "ZelemBasicRangedHoming.Noun", HitPoint: 22, PowerPoint: 75,
-		Strength: 10, Dexterity: 10, Mind: 10, DodgeRating: 60,
-		ResistRating: 60, CriticalRating: 45, GraphicsScale: 1.4, FootprintRadius: 0.70,
+		Strength: 10, Dexterity: 10, Mind: 10,
+		CriticalRating: 5, GraphicsScale: 1.4, FootprintRadius: 0.70,
 	},
 	"verdanthbasicplunge.noun": {
 		NounName: "VerdanthBasicPlunge.Noun", HitPoint: 20, PowerPoint: 75,
-		Strength: 10, Dexterity: 10, Mind: 10, DodgeRating: 60,
-		ResistRating: 60, CriticalRating: 45, GraphicsScale: 1.05, FootprintRadius: 0.525,
+		Strength: 10, Dexterity: 10, Mind: 10,
+		CriticalRating: 5, GraphicsScale: 1.05, FootprintRadius: 0.525,
 	},
 	"zelemspecialone.noun": {
 		NounName: "ZelemSpecialOne.Noun", HitPoint: 110, PowerPoint: 75,
-		Strength: 10, Dexterity: 10, Mind: 10, DodgeRating: 60,
-		ResistRating: 60, CriticalRating: 45, GraphicsScale: 2.6, FootprintRadius: 1.30,
+		Strength: 10, Dexterity: 10, Mind: 10,
+		CriticalRating: 5, GraphicsScale: 2.6, FootprintRadius: 1.30,
 	},
 	"zelemspecialtwo.noun": {
 		NounName: "ZelemSpecialTwo.Noun", HitPoint: 90, PowerPoint: 75,
-		Strength: 10, Dexterity: 10, Mind: 10, DodgeRating: 60,
-		ResistRating: 60, CriticalRating: 45, GraphicsScale: 2.4, FootprintRadius: 1.20,
+		Strength: 10, Dexterity: 10, Mind: 10,
+		CriticalRating: 5, GraphicsScale: 2.4, FootprintRadius: 1.20,
 	},
 	"nomadspecialthree.noun": {
 		NounName: "NomadSpecialThree.Noun", HitPoint: 100, PowerPoint: 100,
-		Strength: 10, Dexterity: 10, Mind: 10, DodgeRating: 60,
-		ResistRating: 60, CriticalRating: 45, GraphicsScale: 2.7, FootprintRadius: 1.35,
+		Strength: 10, Dexterity: 10, Mind: 10,
+		CriticalRating: 5, GraphicsScale: 2.7, FootprintRadius: 1.35,
 	},
 }
 
@@ -201,6 +203,14 @@ func (s *DirectorSource) LoadCampaignDirector(
 	if err != nil {
 		return game.CampaignDirector{}, fmt.Errorf("directorGraphs: %w", err)
 	}
+	aggroAnimations, err := s.store.NPCAggroAnimations(ctx)
+	if err != nil {
+		return game.CampaignDirector{}, fmt.Errorf("directorAggro: %w", err)
+	}
+	idleAnimations, err := s.store.NPCIdleAnimations(ctx)
+	if err != nil {
+		return game.CampaignDirector{}, fmt.Errorf("directorIdle: %w", err)
+	}
 	affixes, err := s.store.NPCAffixes(ctx)
 	if err != nil {
 		return game.CampaignDirector{}, fmt.Errorf("directorAffixes: %w", err)
@@ -236,7 +246,9 @@ func (s *DirectorSource) LoadCampaignDirector(
 	}
 	nounProjectilesByInstance := make(map[uint32]bool, len(nouns))
 	staticBlockersByInstance := make(map[uint32]bool)
+	destructibleBlockersByInstance := make(map[uint32]bool)
 	nounTypesByInstance := make(map[uint32]game.NounType, len(nouns))
+	nounAIGraphsByInstance := make(map[uint32]*game.CampaignAIGraph)
 	nativeNavigationModesByInstance := make(map[uint32]game.NativeNavigationMode, len(nouns))
 	nounInteractablesByID := make(map[uint32]*game.CampaignInteractableDefinition, len(nouns))
 	for _, noun := range nouns {
@@ -244,6 +256,7 @@ func (s *DirectorSource) LoadCampaignDirector(
 			return game.CampaignDirector{}, fmt.Errorf("nounTypeID[%d]: out of range", noun.ResourceID)
 		}
 		nounID := uint32(noun.InstanceID)
+		nounType := game.NounType(noun.NounType)
 		nativeNavigationModesByInstance[nounID] = game.NativeNavigationNone
 		// Build 103 ctor9D1DF0 creates actor+664 only for noun byte219;
 		// 9E7620 creates its ground mover only when byte220 is also zero.
@@ -254,17 +267,24 @@ func (s *DirectorSource) LoadCampaignDirector(
 		// collision enabled. isDynamicWall changes its blockage mask; it does
 		// not exclude the object. Authored PHYS design boxes use this flag.
 		// Doors, switches and combatants require their own collision lifecycle.
-		if noun.IsFixed && noun.PhysicsType != 0 && !noun.IsDoor && !noun.IsSwitch &&
+		isServerPlacement := !noun.IsClientOnly && !nounType.IsClientOnlyPlacement()
+		if isServerPlacement && noun.IsFixed && noun.PhysicsType != 0 && !noun.IsDoor && !noun.IsSwitch &&
 			!noun.IsPressureSwitch && noun.LocomotionTuning == nil &&
 			!noun.IsCombatantComponentPresent {
 			staticBlockersByInstance[nounID] = true
 		}
-		nounType := game.NounType(noun.NounType)
+		if isServerPlacement && noun.IsFixed && noun.PhysicsType != 0 && noun.IsCombatantComponentPresent &&
+			(!noun.IsLocomotionComponentPresent || noun.MovementType != 0) {
+			destructibleBlockersByInstance[nounID] = true
+		}
 		previousType, isFound := nounTypesByInstance[nounID]
 		if isFound && previousType != nounType {
 			return game.CampaignDirector{}, fmt.Errorf("nounTypeDuplicate[%#x]: conflicting category", nounID)
 		}
 		nounTypesByInstance[nounID] = nounType
+		if isServerPlacement && noun.AIDefinitionInstanceID != 0 {
+			nounAIGraphsByInstance[nounID] = campaignAIGraph(noun.AIDefinitionInstanceID, graphsByID)
+		}
 		if noun.IsProjectilePresent != nil {
 			nounProjectilesByInstance[nounID] = *noun.IsProjectilePresent
 		}
@@ -298,15 +318,17 @@ func (s *DirectorSource) LoadCampaignDirector(
 			CriticalPerDexterity:        mirrorTuning.CriticalPerDexterity, IsKnown: true,
 		},
 		EliteMinionMinimumStage: elitePromotion.MinionMinimumStage, EliteSpecialMinimumStage: elitePromotion.SpecialMinimumStage,
-		EliteAffixesByNoun:        make(map[string][]game.CampaignEliteAffix),
-		IsEquipmentDropEnabled:    isEquipmentDropEnabled,
-		NounFootprintsByNoun:      nounFootprintsByNoun,
-		NounFootprintsByInstance:  nounFootprintsByInstance,
-		NounTypesByInstance:       nounTypesByInstance,
-		NounProjectilesByInstance: nounProjectilesByInstance,
-		StaticBlockersByInstance:  staticBlockersByInstance,
-		OrbDifficultyScales:       orbDifficultyScales,
-		DNADropTuning:             dnaTuning,
+		EliteAffixesByNoun:             make(map[string][]game.CampaignEliteAffix),
+		IsEquipmentDropEnabled:         isEquipmentDropEnabled,
+		NounFootprintsByNoun:           nounFootprintsByNoun,
+		NounFootprintsByInstance:       nounFootprintsByInstance,
+		NounTypesByInstance:            nounTypesByInstance,
+		NounAIGraphsByInstance:         nounAIGraphsByInstance,
+		NounProjectilesByInstance:      nounProjectilesByInstance,
+		StaticBlockersByInstance:       staticBlockersByInstance,
+		DestructibleBlockersByInstance: destructibleBlockersByInstance,
+		OrbDifficultyScales:            orbDifficultyScales,
+		DNADropTuning:                  dnaTuning,
 		CompositionTuning: game.CampaignCompositionTuning{
 			GroupChallengeMultiplier: compositionTuning.GroupChallengeMultiplier,
 		},
@@ -321,8 +343,6 @@ func (s *DirectorSource) LoadCampaignDirector(
 		PlanetConfigName:  director.PlanetConfigName,
 		PrimaryType:       director.PrimaryType,
 		SecondaryType:     director.SecondaryType,
-		TertiaryType:      director.TertiaryType,
-		QuaternaryType:    director.QuaternaryType,
 		EntryPositions:    make([]game.Vec3, 0, len(director.EntryPositions)),
 		Pools:             make([]game.CampaignDirectorPool, 0, len(director.Pools)),
 		MarkerSets:        make([]game.CampaignDirectorMarkerSet, 0, len(director.MarkerSets)),
@@ -377,8 +397,11 @@ func (s *DirectorSource) LoadCampaignDirector(
 			result.AmbientEliteAffixes = append(result.AmbientEliteAffixes, candidate)
 		}
 		result.NPCProfilesByNoun[nounName] = game.CampaignNPCProfile{
-			NativeNavigationMode: campaignNativeNavigationMode(nounName, nativeNavigationModesByInstance),
-			NPCClassInstanceID:   profile.NPCClassInstanceID, ClassAttributeBases: profile.ClassAttributeBases, AreClassAttributeBasesKnown: profile.IsClassKnown,
+			FirstAggroAnimation:   game.CampaignAggroAnimation(aggroAnimations[strings.ToLower(nounName)]),
+			PreAggroIdleState:     idleAnimations[strings.ToLower(nounName)].PreAggroState,
+			PassiveIdleEntryState: idleAnimations[strings.ToLower(nounName)].PassiveEntryState,
+			NativeNavigationMode:  campaignNativeNavigationMode(nounName, nativeNavigationModesByInstance),
+			NPCClassInstanceID:    profile.NPCClassInstanceID, ClassAttributeBases: profile.ClassAttributeBases, AreClassAttributeBasesKnown: profile.IsClassKnown,
 			ActorFootprint: result.ActorFootprintForAsset(nounName),
 			AIGraph:        campaignAIGraph(profile.AIDefinitionInstanceID, graphsByID),
 			NounType:       result.NounTypeForAsset(nounName),
@@ -458,8 +481,11 @@ func (s *DirectorSource) LoadCampaignDirector(
 				NounName: entry.NounName, MinimumDifficulty: entry.MinimumDifficulty,
 				MaximumDifficulty: entry.MaximumDifficulty, IsHordeLegal: entry.IsHordeLegal,
 				NPCProfile: game.CampaignNPCProfile{
-					NativeNavigationMode: campaignNativeNavigationMode(entry.NounName, nativeNavigationModesByInstance),
-					NPCClassInstanceID:   profile.NPCClassInstanceID, ClassAttributeBases: profile.ClassAttributeBases, AreClassAttributeBasesKnown: profile.IsClassKnown,
+					FirstAggroAnimation:   game.CampaignAggroAnimation(aggroAnimations[nounKey]),
+					PreAggroIdleState:     idleAnimations[nounKey].PreAggroState,
+					PassiveIdleEntryState: idleAnimations[nounKey].PassiveEntryState,
+					NativeNavigationMode:  campaignNativeNavigationMode(entry.NounName, nativeNavigationModesByInstance),
+					NPCClassInstanceID:    profile.NPCClassInstanceID, ClassAttributeBases: profile.ClassAttributeBases, AreClassAttributeBasesKnown: profile.IsClassKnown,
 					ActorFootprint: result.ActorFootprintForAsset(entry.NounName),
 					AIGraph:        campaignAIGraph(profile.AIDefinitionInstanceID, graphsByID),
 					NounType:       result.NounTypeForAsset(entry.NounName),
@@ -500,12 +526,14 @@ func (s *DirectorSource) LoadCampaignDirector(
 			Triggers:   make([]game.CampaignDirectorTrigger, 0, len(markerSet.Triggers)),
 		}
 		for _, definition := range markerSet.Definitions {
+			nounStem := strings.TrimSuffix(strings.ToLower(definition.NounName), ".noun")
 			mapped.Definitions = append(mapped.Definitions, game.CampaignMarkerDefinition{
 				Ordinal: definition.Ordinal, MarkerID: definition.MarkerID, NounName: definition.NounName,
 				Position: game.Vec3{X: definition.PositionX, Y: definition.PositionY, Z: definition.PositionZ},
 				Rotation: game.Vec3{X: definition.RotationX, Y: definition.RotationY, Z: definition.RotationZ},
 				Scale:    definition.Scale, IsVisible: definition.IsVisible,
 				IsCollisionEnabled:      definition.IsCollisionEnabled,
+				IsInteractable:          definition.IsInteractable || nounInteractablesByID[util.HashID(nounStem)] != nil,
 				TeleporterTriggerRadius: definition.TeleporterTriggerRadius,
 				Teleporter:              campaignTeleporter(definition.Teleporter),
 			})
@@ -531,6 +559,7 @@ func (s *DirectorSource) LoadCampaignDirector(
 				Scale:               marker.Scale, IsVisible: marker.IsVisible,
 				IsCollisionEnabled:      marker.IsCollisionEnabled,
 				TargetMarkerID:          marker.TargetMarkerID,
+				DefaultGraphicsState:    marker.DefaultGraphicsState,
 				TeleporterTriggerRadius: marker.TeleporterTriggerRadius,
 				SpatialRadius:           marker.SpatialRadius, ExclusionRadius: marker.ExclusionRadius,
 				IsExclusionVolume: marker.IsExclusionVolume,
@@ -551,12 +580,15 @@ func (s *DirectorSource) LoadCampaignDirector(
 				}
 			}
 			mappedMarker.NPCProfile = game.CampaignNPCProfile{
-				NativeNavigationMode: campaignNativeNavigationMode(marker.NounName, nativeNavigationModesByInstance),
-				ActorFootprint:       result.ActorFootprintForAsset(marker.NounName),
-				AIGraph:              campaignAIGraph(profile.AIDefinitionInstanceID, graphsByID),
-				NounType:             mappedMarker.NounType,
-				AggroType:            profile.AggroType,
-				ChallengeValue:       profile.ChallengeValue, NPCRank: profile.NPCRank,
+				FirstAggroAnimation:   game.CampaignAggroAnimation(aggroAnimations[nounKey]),
+				PreAggroIdleState:     idleAnimations[nounKey].PreAggroState,
+				PassiveIdleEntryState: idleAnimations[nounKey].PassiveEntryState,
+				NativeNavigationMode:  campaignNativeNavigationMode(marker.NounName, nativeNavigationModesByInstance),
+				ActorFootprint:        result.ActorFootprintForAsset(marker.NounName),
+				AIGraph:               campaignAIGraph(profile.AIDefinitionInstanceID, graphsByID),
+				NounType:              mappedMarker.NounType,
+				AggroType:             profile.AggroType,
+				ChallengeValue:        profile.ChallengeValue, NPCRank: profile.NPCRank,
 				NPCType: profile.NPCType, CreatureType: profile.CreatureType,
 				DropTypes:    profile.DropTypes,
 				IsTargetable: profile.IsTargetable, IsPlayerPet: profile.IsPlayerPet, IsClassKnown: profile.IsClassKnown,
@@ -587,6 +619,7 @@ func (s *DirectorSource) LoadCampaignDirector(
 			mappedTrigger := game.CampaignDirectorTrigger{
 				Rotation:        game.Vec3{X: trigger.RotationX, Y: trigger.RotationY, Z: trigger.RotationZ},
 				SpawnTrigger:    campaignSpawnTrigger(trigger.SpawnTrigger),
+				SharedTrigger:   campaignTriggerVolume(trigger.SharedTrigger),
 				EventListener:   campaignEventListener(trigger.EventListener),
 				Interactable:    campaignInteractable(trigger.Interactable),
 				Combatant:       campaignCombatant(trigger.Combatant),
@@ -633,8 +666,8 @@ func (s *DirectorSource) LoadCampaignDirector(
 	return result, nil
 }
 
-// campaignMarkerProfileKey preserves the placed noun identity while resolving
-// authored variants whose packaged class references the base attributes.
+// campaignMarkerProfileKey shares profiles for scenery aliases while leaving
+// the placed noun identity available to the director.
 func campaignMarkerProfileKey(nounKey string) string {
 	switch nounKey {
 	case "dest_prefab_islands_instrument_scitech_11_noshadow.noun":
@@ -644,10 +677,6 @@ func campaignMarkerProfileKey(nounKey string) string {
 	case "dest_prefab_tota_heroplant_p3_b.noun":
 		// Its own NonPlayerClass references DEST_tota_HeroPlant_P3_b.ClassAttributes.
 		return "dest_tota_heroplant_p3_b.noun"
-	case "tutorialbasicpoisonnoorbs.noun":
-		return "tutorialbasicpoison.noun"
-	case "tutorialspecialone_intro.noun":
-		return "tutorialspecialone.noun"
 	default:
 		return nounKey
 	}
@@ -659,8 +688,8 @@ func fallbackCampaignNPCProfile(
 	profile := contentsqlite.NonPlayerNounProfile{
 		NounName: nounName, HitPoint: 24, PowerPoint: 75,
 		Strength: 10, Dexterity: 10, Mind: 10,
-		DodgeRating: 60, ResistRating: 60, CriticalRating: 45,
-		GraphicsScale: 1, FootprintRadius: 0.5,
+		CriticalRating: 5,
+		GraphicsScale:  1, FootprintRadius: 0.5,
 	}
 	profile.ChallengeValue = game.CampaignFallbackChallenge(levelName)
 	switch strings.ToLower(configKind) {

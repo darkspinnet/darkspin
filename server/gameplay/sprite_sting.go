@@ -28,7 +28,7 @@ func (e *heroSummonRun) followOrSting(isSting bool) ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	if !e.isCurrent(peerSession, isFound) || peerSession.zone == nil ||
-		peerSession.squad == nil || peerSession.deployedObjectID != e.ownerID {
+		peerSession.squad == nil || peerSession.deployedObjectID != e.ownerID || peerSession.deployedHitPoint() <= 0 {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -50,6 +50,7 @@ func (e *heroSummonRun) followOrSting(isSting bool) ([][]byte, error) {
 	}
 	isStingReleased := !isSting && !e.healUntil.IsZero()
 	e.healUntil = time.Time{}
+	e.healTargetID = 0
 	companion, isFound := peerSession.zone.Companion().Snapshot(e.objectID)
 	if !isFound || companion.HitPoint <= 0 {
 		e.runtime.registry.mutex.Unlock()
@@ -59,11 +60,16 @@ func (e *heroSummonRun) followOrSting(isSting bool) ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, errors.New("sprite follow timer unavailable")
 	}
-	character, isCharacterFound := peerSession.squad.Character(peerSession.squad.DeployedIndex())
-	isHealing := isSting && companion.PositionAt(at).Sub(game.Vec3(ownerPosition)).Length() <= 20 &&
-		isCharacterFound && character.IsAvailable &&
-		character.HitPoints > 0 && character.HitPoints <
-		peerSession.characterHitPointMaximum(peerSession.squad.DeployedIndex())
+	var target spriteHealTarget
+	if isSting {
+		var err error
+		target, err = e.runtime.registry.spriteHealTargetLocked(peerSession, peerSession.zone.Companion(), companion, at, 0)
+		if err != nil {
+			e.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("spriteStingTarget: %w", err)
+		}
+	}
+	isHealing := target.objectID != 0
 	var plans []zonecompanion.Follow
 	var err error
 	if !isHealing {
@@ -82,6 +88,7 @@ func (e *heroSummonRun) followOrSting(isSting bool) ([][]byte, error) {
 			return nil, fmt.Errorf("spriteStingHold: %w", err)
 		}
 		e.healUntil = healUntil
+		e.healTargetID = target.objectID
 	}
 	e.runtime.registry.mutex.Unlock()
 	packets, err := companionraknet.Follow(plans)
@@ -119,14 +126,14 @@ func (e *heroSummonRun) followOrSting(isSting bool) ([][]byte, error) {
 		)
 		return packets, nil
 	}
-	facing := game.Vec3(ownerPosition).Sub(companion.Position)
+	facing := target.position.Sub(companion.Position)
 	if facing.Length() > 0 {
 		facing = facing.Scale(1 / facing.Length())
 	} else {
 		facing = game.Vec3{X: 1}
 	}
 	posePackets, err := marshalZonePlayerAttackPose(e.objectID,
-		raknet.Vector3(companion.Position), raknet.Vector3(facing), ownerPosition)
+		raknet.Vector3(companion.Position), raknet.Vector3(facing), raknet.Vector3(target.position))
 	if err != nil {
 		return nil, fmt.Errorf("spriteStingPose: %w", err)
 	}

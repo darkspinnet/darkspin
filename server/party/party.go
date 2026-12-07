@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 )
@@ -17,6 +18,7 @@ const (
 
 var (
 	ErrAlreadyMember    = errors.New("party member already joined")
+	ErrCampaignRejoin   = errors.New("party member removed from the active campaign")
 	ErrClosed           = errors.New("party is closed")
 	ErrFull             = errors.New("party is full")
 	ErrInviteMissing    = errors.New("party invitation missing")
@@ -33,6 +35,7 @@ type Member struct {
 	AvatarID    uint32
 	JoinOrdinal uint32
 	JoinedAt    time.Time
+	Attributes  map[string]string
 }
 
 // Snapshot is an immutable view of one party revision.
@@ -43,6 +46,7 @@ type Snapshot struct {
 	Revision    uint64
 	JoinControl uint8
 	Members     []Member
+	Attributes  map[string]string
 }
 
 // Membership projects committed party ownership onto active user sessions.
@@ -56,6 +60,9 @@ type CreateRequest struct {
 	Actor       Member
 	Name        string
 	JoinControl uint8
+	Attributes  map[string]string
+	GameID      uint32
+	IsClosed    bool
 }
 
 // InviteRequest records one direct native invitation.
@@ -84,14 +91,17 @@ type invitation struct {
 }
 
 type aggregate struct {
-	id          uint32
-	name        string
-	leaderID    int64
-	revision    uint64
-	joinControl uint8
-	nextOrdinal uint32
-	members     map[int64]Member
-	invites     map[int64]invitation
+	id                 uint32
+	gameID             uint32
+	name               string
+	leaderID           int64
+	revision           uint64
+	joinControl        uint8
+	nextOrdinal        uint32
+	members            map[int64]Member
+	attributes         map[string]string
+	invites            map[int64]invitation
+	campaignKickBlocks map[int64]campaignKickBlock
 }
 
 // Service serializes all in-memory party mutations and their user projection.
@@ -99,31 +109,47 @@ type Service struct {
 	membership Membership
 	now        func() time.Time
 
-	mu            sync.RWMutex
-	nextID        uint32
-	parties       map[uint32]*aggregate
-	partyIDByUser map[int64]uint32
+	mu             sync.RWMutex
+	nextID         uint32
+	parties        map[uint32]*aggregate
+	partyIDByUser  map[int64]uint32
+	partyIDsByGame map[uint32]uint32
 }
 
 // NewService creates an empty process-lifetime party service.
 func NewService(membership Membership) *Service {
 	return &Service{
-		membership:    membership,
-		now:           time.Now,
-		nextID:        1,
-		parties:       make(map[uint32]*aggregate),
-		partyIDByUser: make(map[int64]uint32),
+		membership:     membership,
+		now:            time.Now,
+		nextID:         1,
+		parties:        make(map[uint32]*aggregate),
+		partyIDByUser:  make(map[int64]uint32),
+		partyIDsByGame: make(map[uint32]uint32),
 	}
 }
 
 // Create creates a party for an ungrouped actor or returns its current party.
 func (e *Service) Create(ctx context.Context, req CreateRequest) (Snapshot, error) {
+	result, err := e.CreateOrJoin(ctx, req)
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("createParty: %w", err)
+	}
+	return result.Snapshot, nil
+}
+
+type CreateResult struct {
+	Snapshot Snapshot
+	IsAdded  bool
+}
+
+// CreateOrJoin reports whether this call added a member, including the creator.
+func (e *Service) CreateOrJoin(ctx context.Context, req CreateRequest) (CreateResult, error) {
 	err := ctx.Err()
 	if err != nil {
-		return Snapshot{}, fmt.Errorf("createContext: %w", err)
+		return CreateResult{}, fmt.Errorf("createContext: %w", err)
 	}
 	if req.Actor.ID <= 0 {
-		return Snapshot{}, fmt.Errorf("createActor: %w", ErrMemberMissing)
+		return CreateResult{}, fmt.Errorf("createActor: %w", ErrMemberMissing)
 	}
 
 	e.mu.Lock()
@@ -133,8 +159,24 @@ func (e *Service) Create(ctx context.Context, req CreateRequest) (Snapshot, erro
 		if party == nil {
 			delete(e.partyIDByUser, req.Actor.ID)
 		} else {
-			return snapshot(party), nil
+			return CreateResult{Snapshot: snapshot(party)}, nil
 		}
+	}
+	if group := e.parties[e.partyIDsByGame[req.GameID]]; req.GameID != 0 && group != nil {
+		if group.isCampaignRejoinBlocked(req.Actor.ID) {
+			return CreateResult{}, fmt.Errorf("createCampaign: %w", ErrCampaignRejoin)
+		}
+		if len(group.members) >= MaximumMembers {
+			return CreateResult{}, fmt.Errorf("createCapacity: %w", ErrFull)
+		}
+		if group.joinControl == 0 {
+			return CreateResult{}, fmt.Errorf("createJoinControl: %w", ErrClosed)
+		}
+		partySnapshot, joinErr := e.addMember(group, req.Actor)
+		if joinErr != nil {
+			return CreateResult{}, fmt.Errorf("createGameMember: %w", joinErr)
+		}
+		return CreateResult{Snapshot: partySnapshot, IsAdded: true}, nil
 	}
 
 	partyID := e.nextID
@@ -146,26 +188,33 @@ func (e *Service) Create(ctx context.Context, req CreateRequest) (Snapshot, erro
 	if req.Name == "" {
 		req.Name = req.Actor.Name + "'s Playgroup"
 	}
-	if req.JoinControl == 0 {
+	if req.IsClosed {
+		req.JoinControl = 0
+	} else if req.JoinControl == 0 {
 		req.JoinControl = 1
 	}
 	joinedAt := e.now()
 	member := req.Actor
+	member.Attributes = maps.Clone(member.Attributes)
 	member.JoinOrdinal = 1
 	member.JoinedAt = joinedAt
 	party := &aggregate{
-		id: partyID, name: req.Name, leaderID: member.ID, revision: 1,
+		id: partyID, gameID: req.GameID, name: req.Name, leaderID: member.ID, revision: 1,
 		joinControl: req.JoinControl, nextOrdinal: 2,
 		members: map[int64]Member{member.ID: member}, invites: make(map[int64]invitation),
+		attributes: maps.Clone(req.Attributes),
 	}
 	if e.membership != nil {
 		if !e.membership.ClaimParty(member.ID, partyID) {
-			return Snapshot{}, fmt.Errorf("createClaim: %w", ErrProjectionFailed)
+			return CreateResult{}, fmt.Errorf("createClaim: %w", ErrProjectionFailed)
 		}
 	}
 	e.parties[partyID] = party
 	e.partyIDByUser[member.ID] = partyID
-	return snapshot(party), nil
+	if req.GameID != 0 {
+		e.partyIDsByGame[req.GameID] = partyID
+	}
+	return CreateResult{Snapshot: snapshot(party), IsAdded: true}, nil
 }
 
 // Invite records the authoritative deadline for a native direct invitation.
@@ -187,15 +236,17 @@ func (e *Service) Invite(ctx context.Context, req InviteRequest) (Snapshot, erro
 	if _, isMember := party.members[req.Inviter.ID]; !isMember {
 		return Snapshot{}, fmt.Errorf("inviteAuthority: %w", ErrNotAuthorized)
 	}
+	if party.isCampaignRejoinBlocked(req.Invitee.ID) {
+		return Snapshot{}, fmt.Errorf("inviteCampaign: %w", ErrCampaignRejoin)
+	}
 	if _, isMember := party.members[req.Invitee.ID]; isMember {
 		// A returning native client may need an ordinary invitation and Join
 		// callback to reconstruct its local party. Delivery does not renew or
 		// mutate membership, invitations, or the party revision.
 		return snapshot(party), nil
 	}
-	if e.partyIDByUser[req.Invitee.ID] != 0 {
-		return Snapshot{}, fmt.Errorf("inviteJoined: %w", ErrAlreadyMember)
-	}
+	// The native client can accept while in a solo party. Join checks
+	// membership again after the client leaves its current party.
 	if len(party.members) >= MaximumMembers {
 		return Snapshot{}, fmt.Errorf("inviteCapacity: %w", ErrFull)
 	}
@@ -226,6 +277,9 @@ func (e *Service) Join(ctx context.Context, req JoinRequest) (Snapshot, error) {
 	if party == nil {
 		return Snapshot{}, fmt.Errorf("joinParty: %w", ErrPartyMissing)
 	}
+	if party.isCampaignRejoinBlocked(req.Actor.ID) {
+		return Snapshot{}, fmt.Errorf("joinCampaign: %w", ErrCampaignRejoin)
+	}
 	if _, isMember := party.members[req.Actor.ID]; isMember {
 		return snapshot(party), nil
 	}
@@ -243,12 +297,20 @@ func (e *Service) Join(ctx context.Context, req JoinRequest) (Snapshot, error) {
 	if len(party.members) >= MaximumMembers {
 		return Snapshot{}, fmt.Errorf("joinCapacity: %w", ErrFull)
 	}
-	member := req.Actor
+	partySnapshot, err := e.addMember(party, req.Actor)
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("joinMember: %w", err)
+	}
+	return partySnapshot, nil
+}
+
+func (e *Service) addMember(party *aggregate, member Member) (Snapshot, error) {
+	member.Attributes = maps.Clone(member.Attributes)
 	member.JoinOrdinal = party.nextOrdinal
 	member.JoinedAt = e.now()
 	if e.membership != nil {
 		if !e.membership.ClaimParty(member.ID, party.id) {
-			return Snapshot{}, fmt.Errorf("joinClaim: %w", ErrProjectionFailed)
+			return Snapshot{}, fmt.Errorf("memberClaim: %w", ErrProjectionFailed)
 		}
 	}
 	party.nextOrdinal++
@@ -274,20 +336,39 @@ func (e *Service) Leave(ctx context.Context, req MemberRequest) (Snapshot, error
 	if _, isMember := party.members[req.ActorID]; !isMember {
 		return Snapshot{}, fmt.Errorf("leaveMember: %w", ErrMemberMissing)
 	}
+	return e.removeMember(party, req.ActorID), nil
+}
+
+// The caller holds the party service mutex and has verified membership.
+func (e *Service) removeMember(party *aggregate, memberID int64) Snapshot {
 	if e.membership != nil {
-		e.membership.ReleaseParty(req.ActorID, party.id)
+		e.membership.ReleaseParty(memberID, party.id)
 	}
-	delete(party.members, req.ActorID)
-	delete(e.partyIDByUser, req.ActorID)
+	delete(party.members, memberID)
+	delete(e.partyIDByUser, memberID)
 	party.revision++
 	if len(party.members) == 0 {
 		delete(e.parties, party.id)
-		return Snapshot{ID: req.PartyID, Revision: party.revision}, nil
+		delete(e.partyIDsByGame, party.gameID)
+		return Snapshot{ID: party.id, Revision: party.revision}
 	}
-	if party.leaderID == req.ActorID {
+	if party.leaderID == memberID {
 		party.leaderID = earliestMemberID(party.members)
 	}
-	return snapshot(party), nil
+	return snapshot(party)
+}
+
+// KickShipMember removes another member at the ship party leader's request.
+func (e *Service) KickShipMember(partyID uint32, actorID, memberID int64) (Snapshot, Snapshot, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	group := e.parties[partyID]
+	if group == nil || group.leaderID != actorID || memberID == actorID || e.partyIDByUser[memberID] != partyID {
+		return Snapshot{}, Snapshot{}, false
+	}
+	before := snapshot(group)
+	delete(group.invites, memberID)
+	return before, e.removeMember(group, memberID), true
 }
 
 // Destroy removes a leader-owned party and releases every member projection.
@@ -315,6 +396,7 @@ func (e *Service) Destroy(ctx context.Context, req MemberRequest) (Snapshot, err
 	}
 	party.revision++
 	delete(e.parties, party.id)
+	delete(e.partyIDsByGame, party.gameID)
 	return Snapshot{ID: req.PartyID, Revision: party.revision}, nil
 }
 
@@ -377,6 +459,7 @@ func snapshot(party *aggregate) Snapshot {
 	for ordinal := uint32(1); ordinal < party.nextOrdinal; ordinal++ {
 		for _, member := range party.members {
 			if member.JoinOrdinal == ordinal {
+				member.Attributes = maps.Clone(member.Attributes)
 				members = append(members, member)
 				break
 			}
@@ -384,7 +467,7 @@ func snapshot(party *aggregate) Snapshot {
 	}
 	return Snapshot{
 		ID: party.id, Name: party.name, LeaderID: party.leaderID, Revision: party.revision,
-		JoinControl: party.joinControl, Members: members,
+		JoinControl: party.joinControl, Members: members, Attributes: maps.Clone(party.attributes),
 	}
 }
 

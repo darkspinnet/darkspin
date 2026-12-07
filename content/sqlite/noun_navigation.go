@@ -21,6 +21,8 @@ type NounNavigation struct {
 	ResourceID                   int64
 	InstanceID                   uint64
 	NounType                     uint32
+	AIDefinitionInstanceID       uint32
+	IsClientOnly                 bool
 	MovementType                 uint8
 	IsLocomotionComponentPresent bool
 	LifetimeSeconds              float32
@@ -38,6 +40,7 @@ type NounNavigation struct {
 	IsSwitch                     bool
 	IsPressureSwitch             bool
 	IsProjectilePresent          *bool
+	Projectile                   *NounProjectile
 	IsClickToOpen                *bool
 	IsClickToClose               *bool
 	DoorInitialState             *uint32
@@ -56,7 +59,7 @@ func decodeNounNavigation(payload []byte) (NounNavigation, error) {
 		return NounNavigation{}, fmt.Errorf("nounHeaderSize: %d", len(payload))
 	}
 	noun := NounNavigation{
-		NounType: binary.LittleEndian.Uint32(payload), IsFixed: payload[5] != 0,
+		NounType: binary.LittleEndian.Uint32(payload), IsClientOnly: payload[4] != 0, IsFixed: payload[5] != 0,
 		LifetimeSeconds: readFloat32(payload, 12),
 		MinimumX:        readFloat32(payload, 56), MinimumY: readFloat32(payload, 60),
 		MinimumZ: readFloat32(payload, 64), MaximumX: readFloat32(payload, 68),
@@ -128,24 +131,25 @@ func writeNounNavigations(ctx context.Context, transaction *sql.Tx, pkg *dbpf.Re
 			return fmt.Errorf("nounAudioEncode[%d]: %w", ordinal, err)
 		}
 		result, err := transaction.ExecContext(ctx, `
-			INSERT INTO noun_navigation (content_source_resource_id, noun_type, is_fixed,
+			INSERT INTO noun_navigation (content_source_resource_id, noun_type, is_client_only, is_fixed,
 			 minimum_x, minimum_y, minimum_z, maximum_x, maximum_y, maximum_z,
 			 preset_extents, physics_type, is_dynamic_wall, is_door, is_switch, is_pressure_switch,
 			 is_click_to_open, is_click_to_close, door_initial_state, acceleration, deceleration, turn_rate,
 			 is_projectile_present, lifetime_seconds, trigger_definition, event_listener_definition,
 			 interactable_definition, combatant_definition, is_combatant_component_present, audio_definition,
-			 movement_type, is_locomotion_component_present)
-			SELECT resource.id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+			 movement_type, is_locomotion_component_present, ai_definition_instance_id)
+			SELECT resource.id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 			FROM content_source_resource AS resource
 			JOIN content_source_package AS package ON package.id=resource.content_source_package_id
 			WHERE package.package_name=? AND resource.ordinal=?`,
-			int64(noun.NounType), noun.IsFixed,
+			int64(noun.NounType), noun.IsClientOnly, noun.IsFixed,
 			noun.MinimumX, noun.MinimumY, noun.MinimumZ, noun.MaximumX, noun.MaximumY, noun.MaximumZ,
 			int64(noun.PresetExtents), int64(noun.PhysicsType), noun.IsDynamicWall,
 			noun.IsDoor, noun.IsSwitch, noun.IsPressureSwitch, noun.IsClickToOpen, noun.IsClickToClose,
 			noun.DoorInitialState, acceleration, deceleration, turnRate, noun.IsProjectilePresent, noun.LifetimeSeconds,
 			triggerDefinition, listenerDefinition, interactableDefinition, combatantDefinition,
 			noun.IsCombatantComponentPresent, audioDefinition, noun.MovementType, noun.IsLocomotionComponentPresent,
+			int64(noun.AIDefinitionInstanceID),
 			lootAssetPackage, ordinal)
 		if err != nil {
 			return fmt.Errorf("nounNavigationInsert[%d]: %w", ordinal, err)
@@ -156,6 +160,12 @@ func writeNounNavigations(ctx context.Context, transaction *sql.Tx, pkg *dbpf.Re
 		}
 		if count != 1 {
 			return fmt.Errorf("nounNavigationCount[%d]: got %d", ordinal, count)
+		}
+		if noun.Projectile != nil {
+			err = writeNounProjectile(ctx, transaction, ordinal, noun.Projectile)
+			if err != nil {
+				return fmt.Errorf("nounProjectile[%d]: %w", ordinal, err)
+			}
 		}
 		if noun.Orbit != nil {
 			result, err = transaction.ExecContext(ctx, `
@@ -218,6 +228,15 @@ func verifyNounNavigations(ctx context.Context, database *sql.DB) error {
 	if sourceCount != coveredCount || sourceCount != projectionCount {
 		return fmt.Errorf("nounCoverageCount: source %d covered %d projected %d",
 			sourceCount, coveredCount, projectionCount)
+	}
+	var projectileCount, expectedProjectileCount int
+	err = database.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM noun_projectile),
+		(SELECT COUNT(*) FROM noun_navigation WHERE is_projectile_present=1)`).Scan(&projectileCount, &expectedProjectileCount)
+	if err != nil {
+		return fmt.Errorf("projectileCoverageQuery: %w", err)
+	}
+	if projectileCount != expectedProjectileCount {
+		return fmt.Errorf("projectileCoverageCount: got %d, want %d", projectileCount, expectedProjectileCount)
 	}
 	// CrystalTuning lists ordinary drop candidates, not every noun carrying a
 	// CrystalDef. Extra authored definitions must remain imported; verify the
@@ -293,7 +312,7 @@ func (e *Store) NounNavigationEntries(ctx context.Context) ([]NounNavigation, er
 		return nil, errors.New("noun navigation store or context unavailable")
 	}
 	rows, err := e.database.QueryContext(ctx, `
-		SELECT noun.content_source_resource_id, resource.instance_id, noun.noun_type, noun.is_fixed,
+		SELECT noun.content_source_resource_id, resource.instance_id, noun.noun_type, noun.is_client_only, noun.is_fixed,
 		       noun.minimum_x, noun.minimum_y, noun.minimum_z, noun.maximum_x, noun.maximum_y,
 		       noun.maximum_z, noun.preset_extents, noun.physics_type, noun.is_dynamic_wall,
 		       noun.is_door, noun.is_switch, noun.is_pressure_switch, noun.is_click_to_open,
@@ -301,7 +320,7 @@ func (e *Store) NounNavigationEntries(ctx context.Context) ([]NounNavigation, er
 		       noun.is_projectile_present, noun.lifetime_seconds, noun.trigger_definition, noun.event_listener_definition,
 		       noun.interactable_definition, noun.combatant_definition, noun.is_combatant_component_present,
 		       crystal.modifier_hash, crystal.modifier_name, crystal.color, crystal.rarity,
-		       noun.movement_type, noun.is_locomotion_component_present
+		       noun.movement_type, noun.is_locomotion_component_present, noun.ai_definition_instance_id
 		FROM noun_navigation AS noun
 		JOIN content_source_resource AS resource ON resource.id=noun.content_source_resource_id
 		LEFT JOIN noun_crystal_definition AS crystal ON crystal.content_source_resource_id=noun.content_source_resource_id
@@ -320,14 +339,14 @@ func (e *Store) NounNavigationEntries(ctx context.Context) ([]NounNavigation, er
 		var interactableDefinition, combatantDefinition sql.NullString
 		var modifierHash, crystalColor, crystalRarity sql.NullInt64
 		var modifierName sql.NullString
-		err = rows.Scan(&noun.ResourceID, &noun.InstanceID, &noun.NounType, &noun.IsFixed,
+		err = rows.Scan(&noun.ResourceID, &noun.InstanceID, &noun.NounType, &noun.IsClientOnly, &noun.IsFixed,
 			&noun.MinimumX, &noun.MinimumY, &noun.MinimumZ, &noun.MaximumX, &noun.MaximumY,
 			&noun.MaximumZ, &noun.PresetExtents, &noun.PhysicsType, &noun.IsDynamicWall,
 			&noun.IsDoor, &noun.IsSwitch, &noun.IsPressureSwitch, &isClickToOpen, &isClickToClose,
 			&doorInitialState, &acceleration, &deceleration, &turnRate, &noun.IsProjectilePresent, &noun.LifetimeSeconds,
 			&triggerDefinition, &listenerDefinition, &interactableDefinition, &combatantDefinition,
 			&noun.IsCombatantComponentPresent, &modifierHash, &modifierName, &crystalColor, &crystalRarity,
-			&noun.MovementType, &noun.IsLocomotionComponentPresent)
+			&noun.MovementType, &noun.IsLocomotionComponentPresent, &noun.AIDefinitionInstanceID)
 		if err != nil {
 			closeErr := rows.Close()
 			return nil, fmt.Errorf("nounNavigationScan: %w", errors.Join(err, closeErr))

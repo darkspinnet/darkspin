@@ -19,6 +19,8 @@ type TossPlan struct {
 	AbilityID      uint32
 	Definition     sim.AbilityDefinition
 	Cast           sim.TossCast
+	SourceCenter   game.Vec3
+	TargetPosition game.Vec3
 	LaunchPosition sim.Position
 	Destination    sim.Position
 	Lob            sim.CrystalLob
@@ -123,7 +125,7 @@ func PlanTossWithAdmission(
 	if err != nil {
 		return TossPlan{}, fmt.Errorf("tossCast: %w", err)
 	}
-	damage, err := projectTossDamage(creature, projected, false)
+	damage, err := projectTossDamage(creature, projected, 1, false)
 	if err != nil {
 		return TossPlan{}, fmt.Errorf("tossDamage: %w", err)
 	}
@@ -135,7 +137,7 @@ func PlanTossWithAdmission(
 	}
 	// Template 630 refreshes from GetPosition when the target object is valid.
 	// Ground casts retain GetTargetPosition through the windup.
-	destination := sim.Position(targetPosition)
+	destination := tossDestination(sourceCenter, targetPosition, targetPosition, projected, cast.IsClose)
 	// The projectile thread selects its flight shape from the muzzle-to-goal
 	// distance independently of the casting animation's actor-to-target range.
 	flightCast, err := sim.ResolveTossCast(projected, Distance(
@@ -160,6 +162,8 @@ func PlanTossWithAdmission(
 		AbilityID:      util.HashID(projected.Name),
 		Definition:     projected,
 		Cast:           cast,
+		SourceCenter:   sourceCenter,
+		TargetPosition: targetPosition,
 		LaunchPosition: launchPosition,
 		Destination:    destination,
 		Lob:            lob,
@@ -183,16 +187,16 @@ func ResolveTossImpact(
 	isStrongImpact :=
 		plan.Definition.Toss.Behavior == sim.TossAbilityBehaviorVoodoo &&
 			enemies.HasCurseOrFear(plan.TargetObjectID, at)
-	if !isStrongImpact {
+	if !isStrongImpact && (len(landing.Target) == 0 || plan.Definition.Toss.Behavior != sim.TossAbilityBehaviorTrapper) {
 		return landing, false, nil
 	}
 	landing.Damage, err = projectTossDamage(
-		creature, plan.Definition, true,
+		creature, plan.Definition, len(landing.Target), isStrongImpact,
 	)
 	if err != nil {
-		return AreaPlan{}, false, fmt.Errorf("tossStrongDamage: %w", err)
+		return AreaPlan{}, false, fmt.Errorf("tossImpactDamage: %w", err)
 	}
-	return landing, true, nil
+	return landing, isStrongImpact, nil
 }
 
 // RefreshTossLaunch samples the destination after windup without changing the
@@ -202,6 +206,8 @@ func RefreshTossLaunch(plan TossPlan, destination sim.Position, at time.Duration
 	if !isFinitePosition(game.Vec3(destination)) || at < 0 {
 		return TossPlan{}, errors.New("invalid toss launch")
 	}
+	destination = tossDestination(plan.SourceCenter, plan.TargetPosition, game.Vec3(destination),
+		plan.Definition, plan.Cast.IsClose)
 	flightCast, err := sim.ResolveTossCast(plan.Definition, Distance(
 		game.Vec3(plan.LaunchPosition), game.Vec3(destination),
 	))
@@ -221,6 +227,37 @@ func RefreshTossLaunch(plan TossPlan, destination sim.Position, at time.Duration
 	plan.Destination = destination
 	plan.Lob = lob
 	return plan, nil
+}
+
+// Template 630 retains the casting distance and close branch through windup.
+// Destination correction follows the refreshed target direction in the plane.
+func tossDestination(source, original, target game.Vec3, definition sim.AbilityDefinition, isClose bool) sim.Position {
+	distance := Distance(source, original)
+	var travelDistance float32
+	switch {
+	case distance < 3:
+		travelDistance = 3
+	case isClose && definition.Toss.IsAlwaysTargetFarRange:
+		travelDistance = definition.Toss.CloseRange
+	case !isClose && definition.Toss.BounceRange > 0 && distance > definition.Toss.BounceRange:
+		travelDistance = definition.Toss.BounceRange
+	default:
+		return sim.Position(target)
+	}
+	delta := target.Sub(source)
+	length := float32(math.Hypot(float64(delta.X), float64(delta.Y)))
+	if length <= 0 {
+		delta = original.Sub(source)
+		length = float32(math.Hypot(float64(delta.X), float64(delta.Y)))
+	}
+	if length <= 0 {
+		return sim.Position(target)
+	}
+	return sim.Position{
+		X: source.X + delta.X/length*travelDistance,
+		Y: source.Y + delta.Y/length*travelDistance,
+		Z: target.Z,
+	}
 }
 
 func resolveTossLanding(
@@ -310,7 +347,7 @@ func ShouldDetonate(
 
 func projectTossDamage(
 	creature game.GameplayCreature, definition sim.AbilityDefinition,
-	isCurseOrFear bool,
+	targetCount int, isCurseOrFear bool,
 ) (game.DamageRange, error) {
 	if definition.Kind != sim.AbilityKindToss {
 		return game.DamageRange{}, errors.New("invalid toss damage definition")
@@ -323,8 +360,17 @@ func projectTossDamage(
 	}
 	switch definition.Toss.Behavior {
 	case sim.TossAbilityBehaviorTrapper:
-		minimumDamage *= definition.Toss.DamageMultiplier
-		maximumDamage *= definition.Toss.DamageMultiplier
+		if targetCount < 1 {
+			return game.DamageRange{}, errors.New("grenade target count invalid")
+		}
+		// Trapper's grenade gives each target the bonus and divides one
+		// weapon hit among everyone caught in this detonation.
+		count := float32(targetCount)
+		multiplier := definition.Toss.DamageMultiplier + 1/count
+		minimumDamage = creature.MinimumWeaponDamage * multiplier
+		maximumDamage = creature.MaximumWeaponDamage * multiplier
+		definition.DamageCoefficient /= count
+		definition.IsWeaponDamageRange = false
 	case sim.TossAbilityBehaviorVoodoo:
 		if isCurseOrFear {
 			minimumDamage *= definition.Toss.CurseFearDamageMultiplier

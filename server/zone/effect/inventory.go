@@ -112,3 +112,18 @@ func (e *Inventory) Snapshot() []Modifier {
 	})
 	return modifier
 }
+
+func (e *Inventory) HasActiveOnTarget(guid, objectID uint32, at time.Time) bool {
+	if e == nil || guid == 0 || objectID == 0 {
+		return false
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	for _, modifier := range e.modifiers {
+		if modifier.GUID == guid && modifier.TargetObjectID == objectID &&
+			(modifier.ExpiresAt.IsZero() || at.Before(modifier.ExpiresAt)) {
+			return true
+		}
+	}
+	return false
+}

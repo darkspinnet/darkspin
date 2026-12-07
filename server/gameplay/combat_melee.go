@@ -276,6 +276,15 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 		return nil, nil
 	}
 	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(objectID)
+	if isEnemyFound && isMerakPrioritySource(enemy) {
+		r.registry.mutex.RUnlock()
+		packets, merakErr := r.produceMerakPriority(packet, sessionKey, generation, enemy, timestamp)
+		if merakErr != nil {
+			r.releaseActionGeneration(sessionKey, generation, objectID, enemy.ActionGeneration)
+			return nil, fmt.Errorf("enemyMeleeMerak: %w", merakErr)
+		}
+		return packets, nil
+	}
 	target, isTargetFound := peerSession.campaignNPCTarget(
 		generation, enemy.TargetObjectID,
 	)
@@ -303,19 +312,6 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 	if profile.AbilityName == "StealthAttack" && !enemy.IsStealthReady(r.now()) {
 		profile, isProfileFound = zonenpc.ActionProfileForPlan(enemy.Plan)
 	}
-	if profile.AbilityName == "CitadelDischarge" {
-		// CitadelDischarge adds a charge-counter bonus to its ranked base
-		// damage. With no counter, the client uses a bonus of zero.
-		chargeCount := min(peerSession.campaignNPCVoltroidCharges[objectID], uint32(5))
-		chargeDamage := [...]float32{0, 4, 9, 16, 25, 36}
-		profile.MinimumDamage += chargeDamage[chargeCount]
-		profile.MaximumDamage += chargeDamage[chargeCount]
-		// GetChannelEffect clamps the retained charge counter to four authored
-		// visual strengths, starting at one when no counter is present.
-		stackCount := min(max(uint32(1), chargeCount), uint32(4))
-		profile.TrailEffectName = fmt.Sprintf("citadel_zap_discharge_%d.ServerEventDef", stackCount)
-		profile.ImpactEffectName = fmt.Sprintf("citadel_zap_hit_%d.ServerEventDef", stackCount)
-	}
 	drainerMeleeProfile, isDrainerMeleeFound :=
 		zonenpc.NoctMinionDrainerMeleeProfile(zonenpc.ActionNounName(enemy.Plan))
 	if isDrainerMeleeFound {
@@ -329,18 +325,20 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 		profile = zonenpc.ApplyAffixTiming(grapplingSwipeProfile, enemy.Plan)
 		isProfileFound = true
 	}
-	_, isHomerFamily := zonenpc.NocturnaSpecialHomerMeleeProfile(enemy.Plan.NounName)
+	homerMelee, isHomerFamily := zonenpc.NocturnaSpecialHomerMeleeProfile(enemy.Plan.NounName)
 	if isHomerFamily {
+		if enemy.IsScenarioAIEnabled() && !enemy.IsNocturnaHomerReady(r.now()) {
+			profile, isProfileFound = campaignAffixActionProfile(enemy.Plan, homerMelee, true)
+		}
 		profile = scaleNocturnaSpecialHomerCooldown(
 			profile, uint32(len(peerSession.zone.Snapshot().Members)),
 		)
 	}
 	_, slowAttackScale := peerSession.zone.NPCs().SlowProfile(objectID, r.now())
 	profile = applyNPCSlowTiming(profile, slowAttackScale)
-	if profile.AbilityName == "ShadowBossSwipe" {
-		profile.AnimationName = zonenpc.NashiraSwipeAnimation(
-			timestamp / uint64(time.Second/time.Millisecond),
-		)
+	if profile.AbilityName == "ShadowBossSwipe" &&
+		campaignNPCWithinStopDistance(enemy.Plan, target.Position, target.ActorFootprintRadius, profile) {
+		profile = zonenpc.NashiraSwipeVariant(profile, peerSession.zone.NPCRandom().Float64())
 	}
 	chargeupState := peerSession.campaignNPCChargeups[objectID]
 	r.registry.mutex.RUnlock()
@@ -433,14 +431,21 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 	if isHealHandled {
 		return healPackets, nil
 	}
-	fleePackets, isFleeHandled, err := r.produceMendingTanglidFlee(
-		packet, sessionKey, generation, enemy, target, profile, timestamp,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("enemyMeleeMendingFlee: %w", err)
-	}
-	if isFleeHandled {
-		return fleePackets, nil
+	castAt := r.now()
+	isMendingEntangle := profile.AbilityName == "Entangle"
+	if isMendingEntangle && (isSilenced || !enemy.IsMendingEntangleReady(castAt)) {
+		fleePackets, isFleeHandled, fleeErr := r.produceMendingTanglidFlee(
+			packet, sessionKey, generation, enemy, target, profile, timestamp,
+		)
+		if fleeErr != nil {
+			return nil, fmt.Errorf("enemyMeleeMendingFlee: %w", fleeErr)
+		}
+		if isFleeHandled {
+			return fleePackets, nil
+		}
+		peerSession.zone.NPCs().ReleaseBlockedPursuit(objectID, enemy.ActionOwner, enemy.ActionGeneration,
+			castAt.Add(250*time.Millisecond))
+		return nil, nil
 	}
 	var attackPlan zonenpc.AttackPlan
 	if profile.AbilityName == "ChannelLightningCage" {
@@ -539,10 +544,22 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 		}
 		return startPackets, nil
 	}
-	_, scheduleErr := scheduleNPCProducers(r.registry, packet, []raknet.ScheduledPacketProducer{
-		{Delay: timeline.HitDelay, Produce: schedule.hit},
-		{Delay: timeline.NextDelay, Produce: schedule.next},
+	hitSchedule := schedule
+	if profile.AbilityName == "ChainLightning" {
+		hitSchedule.request.timestamp += uint64(timeline.HitDelay.Milliseconds())
+	}
+	producers := []raknet.ScheduledPacketProducer{
+		{Delay: timeline.HitDelay, Produce: hitSchedule.hit},
+	}
+	if profile.AbilityName == "CitadelDischarge" && len(startPackets) > 0 {
+		producers = append(producers, raknet.ScheduledPacketProducer{
+			Delay: profile.ReleaseDelay, Produce: schedule.releaseVoltroidDischarge,
+		})
+	}
+	producers = append(producers, raknet.ScheduledPacketProducer{
+		Delay: timeline.NextDelay, Produce: schedule.next,
 	})
+	_, scheduleErr := scheduleNPCProducers(r.registry, packet, producers)
 	if scheduleErr != nil {
 		if isChargeupDischarge {
 			r.registry.mutex.Lock()
@@ -556,6 +573,9 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 			r.registry.mutex.Unlock()
 		}
 		return nil, fmt.Errorf("enemyMeleeSchedule: %w", scheduleErr)
+	}
+	if isMendingEntangle {
+		peerSession.zone.NPCs().PayMendingCooldown(objectID, attackPlan.ActionGeneration, profile, castAt)
 	}
 	if profile.AbilityName == "ZelemChargeupStandardAttack" {
 		// Pursuit alone must not unlock another charge: commit the basic

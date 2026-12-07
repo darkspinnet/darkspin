@@ -18,6 +18,7 @@ type nomadDragShield struct {
 	objectID   uint32
 	position   game.Vec3
 	radius     float32
+	rank       int32
 	effectName string
 	expiresAt  time.Time
 }
@@ -46,12 +47,13 @@ func (e nomadDragShield) packets() ([][]byte, error) {
 }
 
 type nomadDragShieldStep struct {
-	runtime        campaignNPCActionRuntime
-	sessionKey     string
-	generation     uint64
-	zone           *zone.Zone
-	sourceObjectID uint32
-	shield         nomadDragShield
+	runtime          campaignNPCActionRuntime
+	sessionKey       string
+	generation       uint64
+	zone             *zone.Zone
+	sourceObjectID   uint32
+	actionGeneration uint64
+	shield           nomadDragShield
 }
 
 func (e nomadDragShieldStep) spawn() ([][]byte, error) {
@@ -59,7 +61,7 @@ func (e nomadDragShieldStep) spawn() ([][]byte, error) {
 	defer e.runtime.registry.mutex.Unlock()
 	member, isFound := e.runtime.registry.sessions[e.sessionKey]
 	if !isFound || member.generation != e.generation || member.zone != e.zone ||
-		!member.isCampaignNPCSourceActive(e.generation, e.sourceObjectID) {
+		!member.isCampaignNPCSourceGenerationActive(e.generation, e.sourceObjectID, e.actionGeneration) {
 		return nil, nil
 	}
 	enemy, isEnemyFound := member.zone.NPCs().NPC(e.sourceObjectID)
@@ -77,6 +79,7 @@ func (e nomadDragShieldStep) spawn() ([][]byte, error) {
 		member.campaignNPCDragShields = make(map[uint32]nomadDragShield)
 	}
 	member.campaignNPCDragShields[shield.objectID] = shield
+	member.zone.NPCs().PayNomadDragCooldown(e.sourceObjectID, e.actionGeneration, "NomadDrag_SlowShield", shield.expiresAt)
 	e.runtime.registry.sessions[e.sessionKey] = member
 	return packets, nil
 }
@@ -143,7 +146,7 @@ func (e *gameplaySessionRegistry) nomadDragShieldPackets(campaignZone *zone.Zone
 
 func (e campaignNPCActionRuntime) scheduleNomadDragShield(
 	packet raknet.Packet, sessionKey string, generation uint64,
-	objectID uint32, radius float32, effectName string, timestamp uint64,
+	objectID uint32, actionGeneration uint64, radius float32, effectName string, rank int32, timestamp uint64,
 ) error {
 	e.registry.mutex.Lock()
 	member, isFound := e.registry.sessions[sessionKey]
@@ -158,12 +161,12 @@ func (e campaignNPCActionRuntime) scheduleNomadDragShield(
 	}
 	step := nomadDragShieldStep{
 		runtime: e, sessionKey: sessionKey, generation: generation,
-		zone: member.zone, sourceObjectID: objectID,
-		shield: nomadDragShield{objectID: shieldObjectID, radius: radius, effectName: effectName},
+		zone: member.zone, sourceObjectID: objectID, actionGeneration: actionGeneration,
+		shield: nomadDragShield{objectID: shieldObjectID, radius: radius, effectName: effectName, rank: rank},
 	}
 	phase := campaignNomadDragPhaseStep{
 		runtime: e, packet: packet, sessionKey: sessionKey,
-		generation: generation, objectID: objectID,
+		generation: generation, objectID: objectID, actionGeneration: actionGeneration,
 		timestamp: timestamp + uint64(nomadDragSlowShieldRelease/time.Millisecond),
 	}
 	producers := []raknet.ScheduledPacketProducer{

@@ -95,7 +95,8 @@ func (e *ProjectileRun) appendAfflictionSegmentLocked(
 	}
 	e.motionSegments = append(e.motionSegments, sim.ProjectileMotionSegment{
 		Position: position, Direction: direction, Distance: distance,
-		Speed:        (state.speed + e.acceleration*seconds) * scale,
-		Acceleration: e.acceleration * scale,
+		Speed:                    (state.speed + e.acceleration*seconds) * scale,
+		Acceleration:             e.acceleration * scale,
+		IsGroundCollisionIgnored: true,
 	})
 }

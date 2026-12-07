@@ -40,7 +40,7 @@ func (e *Session) RefreshSwift() []SwiftChange {
 	sources := make([]Snapshot, 0)
 	for _, objectID := range e.objectIDs {
 		source := e.npcs[objectID]
-		if isSwiftActorActive(source) && source.Plan.BossIdentity.HasModifier(swiftAuraModifierName) {
+		if isAffixAuraSourceAvailable(source) && source.Plan.BossIdentity.HasModifier(swiftAuraModifierName) {
 			sources = append(sources, source)
 		}
 	}

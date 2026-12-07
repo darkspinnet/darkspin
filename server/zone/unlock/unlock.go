@@ -14,7 +14,7 @@ const (
 	CatalystChainLevelIndex   = 3
 	OverdriveChainLevelIndex  = 5
 	TutorialInitialBoundary   = 2
-	TutorialAbilityBoundary   = 3
+	TutorialAbilityBoundary   = 4
 	InitialAbilityBoundary    = 3
 	RandomAbilityBoundary     = 4
 	FullAbilityBoundary       = 5

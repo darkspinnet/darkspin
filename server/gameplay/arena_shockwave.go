@@ -28,7 +28,7 @@ func (e areaSpecialHitStep) produceArenaShockwave() ([][]byte, error) {
 		schedule.packet.SourceTime+uint64(schedule.plan.Definition.HitDelay/time.Millisecond)).(*arenaAbilityTargets)
 	livePlan, err := zoneability.PlanShockwave(targets, schedule.sourceObjectID,
 		schedule.targetObjectID, game.Vec3(member.playerPosition), schedule.targetPosition,
-		schedule.creature, schedule.definition)
+		member.deployedCampaignActorFootprintRadius(), schedule.creature, schedule.definition)
 	if err != nil {
 		runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("arenaShockwavePlan: %w", err)
@@ -56,7 +56,9 @@ func (e areaSpecialHitStep) produceArenaShockwave() ([][]byte, error) {
 	}
 	stun := livePlan
 	stun.Definition.StatusKind = sim.AbilityStatusKindStun
-	stun.Definition.StatusDuration = campaignShockwaveStunDuration
+	if stun.Definition.StatusDuration <= 0 {
+		stun.Definition.StatusDuration = campaignShockwaveStunDuration
+	}
 	stun.Definition.RootModifierID = util.HashID("EnergySentinelStun")
 	_, statusErr := runtime.applyArenaTargetStatusLocked(schedule.sessionKey, schedule.generation,
 		schedule.sourceObjectID, schedule.packet.SourceTime+uint64(schedule.plan.Definition.HitDelay/time.Millisecond),

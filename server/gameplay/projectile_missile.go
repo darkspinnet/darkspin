@@ -7,8 +7,10 @@ import (
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
+	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
+	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
@@ -70,44 +72,64 @@ func (e campaignProjectileSchedule) trackMissileTarget(
 	return packets, nil
 }
 
-// Entered with the registry locked. The explosion replaces direct-hit damage,
-// so the struck enemy receives one damage application, just like its neighbors.
-func (e campaignProjectileStep) produceMissileExplosion(
-	member gameplayPeerSession, position sim.Position, struckObjectID uint32,
+func (e campaignProjectileSchedule) isAreaImpact() bool {
+	return e.projectile.Radius > 0 && (e.definition.Name == "MissileTempestBasic" || e.definition.Name == "FireRavagerActive")
+}
+
+func projectileAreaTargets(enemies zoneability.TargetReader, center game.Vec3, radius float32) []zonenpc.Snapshot {
+	targets := make([]zonenpc.Snapshot, 0)
+	for _, target := range enemies.LiveSnapshots() {
+		if !zoneability.IsHostileTarget(target) {
+			continue
+		}
+		// Build 103's GetObjectsInRadius tests the query sphere against
+		// each object's spatial bound, including the noun's vertical extent.
+		if !zonegeometry.ContainsSphereStrict(target.Plan.Position, center, radius+target.Plan.SpatialRadius()) {
+			continue
+		}
+		targets = append(targets, target)
+	}
+	return targets
+}
+
+// Entered with the registry locked. The impact query owns all the damage for
+// this shot. Creature contact only supplies the blast origin.
+func (e campaignProjectileStep) produceProjectileAreaImpact(
+	member gameplayPeerSession, position sim.Position, damage game.DamageRange,
 ) ([][]byte, error) {
 	schedule := e.schedule
 	radius, err := zoneability.ProjectAreaRadius(schedule.creature, schedule.projectile.Radius)
 	if err != nil {
 		schedule.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("missileRadius: %w", err)
+		return nil, fmt.Errorf("areaImpactRadius: %w", err)
 	}
+	isMissile := schedule.definition.Name == "MissileTempestBasic"
 	enemies := schedule.runtime.registry.abilityTargetsLocked(schedule.runtime, member, schedule.definition,
 		schedule.packet.SourceTime+uint64(e.deadline/time.Millisecond))
-	targets := make([]zonenpc.Snapshot, 0)
-	for _, target := range enemies.LiveSnapshots() {
-		if !target.IsPublished || target.IsDefeated || target.HitPoint <= 0 ||
-			!isSupportHealerBasicImpactTarget(target) {
-			continue
+	targets := projectileAreaTargets(enemies, game.Vec3(position), radius)
+	if isMissile && len(targets) != 0 {
+		// Build-103 chunk441 divides the raw weapon endpoints and primary
+		// attribute coefficient before TakeDamage projects the snapshot.
+		count := float32(len(targets))
+		split := schedule.projectile
+		split.IsWeaponDamageRange = false
+		split.DamageCoefficient /= count
+		damage, err = zoneability.ProjectDamage(schedule.creature, split,
+			schedule.creature.MinimumWeaponDamage/count, schedule.creature.MaximumWeaponDamage/count)
+		if err != nil {
+			schedule.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("missileSplitDamage: %w", err)
 		}
-		// MissileTempestBasic's hitAreaCallback queries overlapping spatial
-		// bounds (127 A0AED0 -> 9D9300 -> A162F0), not just object centers.
-		// Preserve the actual collision target: a destructor's surface can be
-		// farther than the three-unit blast radius from its object origin.
-		if target.Plan.ObjectID != struckObjectID &&
-			target.Plan.Position.Sub(game.Vec3(position)).Length() > radius {
-			continue
-		}
-		targets = append(targets, target)
 	}
 	plan := zoneability.AreaPlan{
 		SourceObjectID: schedule.sourceObjectID, AbilityID: schedule.plan.AbilityID,
-		Definition: schedule.projectile, Damage: schedule.plan.Damage,
+		Definition: schedule.projectile, Damage: damage,
 		Center: game.Vec3(position), Target: targets,
 	}
 	random, err := schedule.runtime.registry.abilityRandomLocked(member)
 	if err != nil {
 		schedule.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("missileRandom: %w", err)
+		return nil, fmt.Errorf("areaImpactRandom: %w", err)
 	}
 	if member.binding.Mode == game.ModeArena {
 		schedule.runtime.registry.sessions[schedule.sessionKey] = member
@@ -117,7 +139,7 @@ func (e campaignProjectileStep) produceMissileExplosion(
 		schedule.runtime.program.Critical)
 	if err != nil {
 		schedule.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("missileDamage: %w", err)
+		return nil, fmt.Errorf("areaImpactDamage: %w", err)
 	}
 	if arenaTargets, isArena := enemies.(*arenaAbilityTargets); isArena {
 		member = schedule.runtime.registry.sessions[schedule.sessionKey]
@@ -160,4 +182,130 @@ func (e campaignProjectileStep) produceMissileExplosion(
 		return nil, fmt.Errorf("missilePublish: %w", err)
 	}
 	return append(filterProjectileCombatPackets(packets), resultPackets...), nil
+}
+
+// The burst reserves each shell independently. Retire its presentation before
+// committing the area, so a repeated producer cannot apply the blast twice.
+func (e heroBurstStep) produceBurstAreaImpact(member gameplayPeerSession) ([][]byte, error) {
+	schedule := e.schedule
+	position := sim.Position(schedule.shotTargetPositions[e.index])
+	timestamp := schedule.packet.SourceTime + uint64(e.deadline/time.Millisecond)
+	radius, err := zoneability.ProjectAreaRadius(schedule.creature, schedule.definition.Radius)
+	if err != nil {
+		schedule.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("barrageRadius: %w", err)
+	}
+	random, err := schedule.runtime.registry.abilityRandomLocked(member)
+	if err != nil {
+		schedule.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("barrageRandom: %w", err)
+	}
+	enemies := schedule.runtime.registry.abilityTargetsLocked(schedule.runtime, member, schedule.definition, timestamp)
+	facing := sim.Position{X: missileTempestDescentSlope, Z: -1}
+	isPhantomBurst := schedule.definition.Name == "SoulRavagerActive"
+	if isPhantomBurst {
+		origin := schedule.shotSourcePositions[e.index]
+		facing = sim.Position(zoneability.ProjectileDirection(raknet.Vector3(origin), raknet.Vector3(position)))
+		position, err = e.phantomBurstContact(member, enemies, origin, position)
+		if err != nil {
+			schedule.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("phantomContact: %w", err)
+		}
+	}
+	targets := projectileAreaTargets(enemies, game.Vec3(position), radius)
+	if isPhantomBurst {
+		eligible := targets[:0]
+		for _, target := range targets {
+			if schedule.hitCounts[target.Plan.ObjectID] < 4 && !target.IsIntangibleAt(schedule.runtime.now()) {
+				eligible = append(eligible, target)
+			}
+		}
+		targets = eligible
+	}
+	packets, err := schedule.run.ResolveCollision(context.Background(), e.index, e.deadline,
+		true, false, 0, schedule.plan.Damage.Maximum, false, position, facing)
+	if err != nil {
+		schedule.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("barrageImpact: %w", err)
+	}
+	if isPhantomBurst {
+		for _, target := range targets {
+			schedule.hitCounts[target.Plan.ObjectID]++
+		}
+	}
+	plan := zoneability.AreaPlan{
+		SourceObjectID: schedule.sourceObjectID, AbilityID: schedule.plan.AbilityID,
+		Definition: schedule.definition, Damage: schedule.plan.Damage, Center: game.Vec3(position), Target: targets,
+	}
+	results, err := zoneability.CommitArea(random, enemies, plan, schedule.creature,
+		member.binding.Difficulty, schedule.runtime.program.Critical)
+	if arenaTargets, isArena := enemies.(*arenaAbilityTargets); isArena {
+		schedule.runtime.registry.mutex.Unlock()
+		arenaTargets.finish()
+		if err != nil {
+			return nil, fmt.Errorf("arenaBarrageDamage: %w", err)
+		}
+		hitPackets, hitErr := arenaTargets.packets(results)
+		if hitErr != nil {
+			return nil, fmt.Errorf("arenaBarragePublish: %w", hitErr)
+		}
+		return append(filterProjectileCombatPackets(packets), hitPackets...), nil
+	}
+	if err != nil {
+		schedule.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("barrageDamage: %w", err)
+	}
+	transitions := make([]campaignDamageTransition, 0, len(results))
+	for _, result := range results {
+		transition, transitionErr := member.applyCampaignDamageTransition(result.Damage)
+		if transitionErr != nil {
+			schedule.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("barrageTransition: %w", transitionErr)
+		}
+		transitions = append(transitions, transition)
+	}
+	schedule.runtime.registry.sessions[schedule.sessionKey] = member
+	schedule.runtime.registry.mutex.Unlock()
+	hitPackets, err := schedule.runtime.damage.publishAreaResults(
+		schedule.packet, schedule.sessionKey, schedule.generation, schedule.sourceObjectID,
+		timestamp, schedule.binding, results, transitions, nil, false)
+	if err != nil {
+		return nil, fmt.Errorf("barragePublish: %w", err)
+	}
+	return append(filterProjectileCombatPackets(packets), hitPackets...), nil
+}
+
+// Contact determines the center even when that creature already received its
+// four hits. The callback applies the per-target cap only after the area query.
+func (e heroBurstStep) phantomBurstContact(member gameplayPeerSession, enemies zoneability.TargetReader,
+	origin game.Vec3, endpoint sim.Position) (sim.Position, error) {
+	schedule := e.schedule
+	travel := schedule.shotTravelDistances[e.index]
+	nearest := travel
+	position := endpoint
+	projectile := schedule.runtime.program.ProjectileDefinition(schedule.definition.ProjectileNoun, 0)
+	arenaTargets, isArena := enemies.(*arenaAbilityTargets)
+	at := schedule.runtime.now()
+	for _, target := range enemies.LiveSnapshots() {
+		if !zoneability.IsHostileTarget(target) || target.IsIntangibleAt(at) ||
+			(isArena && arenaTargets.isGhostFormTarget(target.Plan.ObjectID)) {
+			continue
+		}
+		geometry, isFallback, err := abilityTargetProjectileGeometryLocked(schedule.runtime, member, target)
+		if err != nil {
+			return sim.Position{}, fmt.Errorf("burstGeometry: %w", err)
+		}
+		if isFallback && geometry.TargetMinimum == geometry.TargetMaximum {
+			continue
+		}
+		geometry.ProjectileVolume = projectile.CreatureVolumeFor(false)
+		contact, err := zonenpc.ResolveProjectileCollision(origin, game.Vec3(endpoint), target.Plan.Position, travel, geometry)
+		if err != nil {
+			return sim.Position{}, fmt.Errorf("burstSweep: %w", err)
+		}
+		if contact.IsDirectHit && contact.TravelDistance < nearest {
+			nearest, position = contact.TravelDistance, contact.Position
+		}
+	}
+	return position, nil
 }

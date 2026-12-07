@@ -64,6 +64,12 @@ func (e campaignNPCActionRuntime) produceAdditionalKitAction(packet raknet.Packe
 		e.registry.mutex.RUnlock()
 		return nil, true, nil
 	}
+	at := e.now()
+	target, sampleErr := e.registry.sampleNPCTargetLocked(member.zone, target, at)
+	if sampleErr != nil {
+		e.registry.mutex.RUnlock()
+		return nil, true, fmt.Errorf("additionalTarget: %w", sampleErr)
+	}
 	distance := target.Position.Sub(actor.Plan.Position).Length() - actor.Plan.ActorFootprintRadius() - target.ActorFootprintRadius
 	npcSession := member.zone.NPCs()
 	e.registry.mutex.RUnlock()
@@ -86,7 +92,7 @@ func (e campaignNPCActionRuntime) produceAdditionalKitAction(packet raknet.Packe
 		}
 		return nil, true, nil
 	}
-	profile, isAdditional, err = npcSession.SelectAdditionalKitAction(objectID, timestamp, e.now(), distance)
+	profile, isAdditional, err = npcSession.SelectAdditionalKitAction(objectID, timestamp, at, distance)
 	if err != nil {
 		return nil, true, fmt.Errorf("additionalSelect: %w", err)
 	}
@@ -195,7 +201,12 @@ func (e additionalKitStep) heal() ([][]byte, error) {
 		e.runtime.registry.mutex.RUnlock()
 		return e.resume(e.timestamp)
 	}
-	healed, amount, err := member.zone.NPCs().Heal(e.objectID, 1000)
+	projected, err := e.runtime.projectNPCHealing(member, zonenpc.AdditionalSelfHealProfile())
+	if err != nil {
+		e.runtime.registry.mutex.RUnlock()
+		return nil, fmt.Errorf("selfHealProject: %w", err)
+	}
+	healed, amount, err := member.zone.NPCs().Heal(e.objectID, projected)
 	e.runtime.registry.mutex.RUnlock()
 	if err != nil {
 		return nil, fmt.Errorf("selfHealApply: %w", err)

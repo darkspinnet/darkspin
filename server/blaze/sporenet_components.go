@@ -29,6 +29,7 @@ const (
 	userSessionUpdateClient  uint16 = 0x19
 	userSessionExtendedData  uint16 = 0x01
 	userSessionUserAdded     uint16 = 0x02
+	userSessionUserRemoved   uint16 = 0x03
 	userSessionUserUpdated   uint16 = 0x05
 	authInvalidUser          uint16 = 0x000b
 )
@@ -217,11 +218,28 @@ func authenticationComponent(
 				if user == nil {
 					return &Response{}, nil
 				}
-				err := userManager.Logout(ctx, user)
+				var departures []sporenet.RoomLeaveResult
+				var err error
+				if logout, isSupported := userManager.(roomDepartureLogout); isSupported {
+					departures, err = logout.LogoutWithRoomDepartures(ctx, user)
+				} else {
+					err = userManager.Logout(ctx, user)
+				}
 				if err != nil {
 					return nil, fmt.Errorf("blazeLogout: %w", err)
 				}
 				request.Session.Delete(sessionUserKey)
+				err = queueLogoutRoomDepartures(request, departures)
+				if err != nil {
+					return nil, fmt.Errorf("blazeLogoutRooms: %w", err)
+				}
+				if request.Session.server != nil {
+					notifications, notifyErr := request.Session.server.presenceDepartureNotifications(user.Account.ID)
+					if notifyErr != nil {
+						return nil, fmt.Errorf("blazeLogoutPresence: %w", notifyErr)
+					}
+					request.targetedNotifications = append(request.targetedNotifications, notifications...)
+				}
 				return &Response{}, nil
 			},
 			authLoginPersona: loginPersonaHandler(userManager),
@@ -526,17 +544,17 @@ func queuePeerLoginVisibility(request *Request, user *sporenet.User, peers []*sp
 		if err != nil {
 			return fmt.Errorf("peerUpdatedLocal[%d]: %w", index, err)
 		}
-		err = request.QueueUserNotification(
-			peer.Account.ID, UserSessionComponentID, userSessionUserAdded, userAddedNotificationFields(user),
-		)
-		if err != nil {
-			return fmt.Errorf("peerAddedRemote[%d]: %w", index, err)
-		}
-		err = request.QueueUserNotification(
-			peer.Account.ID, UserSessionComponentID, userSessionUserUpdated, userUpdatedNotificationFields(user),
-		)
-		if err != nil {
-			return fmt.Errorf("peerUpdatedRemote[%d]: %w", index, err)
+		for _, server := range request.Session.server.presenceServers() {
+			for _, session := range server.sessionsForUser(peer.Account.ID) {
+				err = request.QueueSessionNotification(session, UserSessionComponentID, userSessionUserAdded, userAddedNotificationFields(user))
+				if err != nil {
+					return fmt.Errorf("peerAddedRemote[%d]: %w", index, err)
+				}
+				err = request.QueueSessionNotification(session, UserSessionComponentID, userSessionUserUpdated, userUpdatedNotificationFields(user))
+				if err != nil {
+					return fmt.Errorf("peerUpdatedRemote[%d]: %w", index, err)
+				}
+			}
 		}
 	}
 	return nil
@@ -705,7 +723,7 @@ func updateUserSessionClientDataHandler(
 				continue
 			}
 			subject := usersByID[subjectID]
-			if subject == nil {
+			if subject == nil || !isSocialUserOnline(request, subjectID) {
 				continue
 			}
 			err := request.QueueNotification(

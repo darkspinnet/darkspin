@@ -24,6 +24,7 @@ type heroHealingTicksRun struct {
 	isStopped      bool
 	isCommitted    bool
 	isChanneled    bool
+	isPaid         bool
 	sourceObjectID uint32
 	sourceTime     uint64
 	startedAt      time.Time
@@ -62,6 +63,7 @@ type heroHealingTicksSchedule struct {
 	sourceObjectID      uint32
 	creatureIndex       uint32
 	previousManaPoint   float32
+	payment             manualAbilityPayment
 	position            raknet.Vector3
 	creature            game.GameplayCreature
 	definition          sim.AbilityDefinition
@@ -197,6 +199,7 @@ func (e heroHealingTicksSchedule) tick(
 	hitPointBefore := float32(0)
 	maximumHitPoint := float32(0)
 	healingTargetProfile := game.HealingTargetProfile{}
+	var overflowPackets [][]byte
 	if e.target.isCompanion {
 		companion, isCompanionFound :=
 			targetSession.zone.Companion().Snapshot(e.target.objectID)
@@ -226,39 +229,64 @@ func (e heroHealingTicksSchedule) tick(
 			targetSession.characterResourceMaximum(e.target.creatureIndex)
 		healingTargetProfile = targetSession.healingTargetProfile(e.target.creatureIndex)
 	}
-	healing, err := zoneability.ProjectHealing(
-		e.creature, e.definition, e.definition.MinimumHealingPerTick,
-	)
-	if err == nil {
-		healing, err = game.ApplyTargetHealingReduction(
-			healing, healingTargetProfile,
-		)
+	var paymentPackets [][]byte
+	if isFirst && e.run.isChanneled && !e.run.isPaid {
+		var payErr error
+		paymentPackets, payErr = e.payment.pay(&peerSession, e.runtime.now())
+		if payErr != nil {
+			cancel := e.stopLocked(peerSession)
+			e.runtime.registry.mutex.Unlock()
+			e.runtime.logger.Printf("Field Medic Support payment stopped: %v", payErr)
+			return e.stopPackets(cancel, deadline), nil
+		}
+		e.run.isPaid = true
+		e.runtime.registry.sessions[e.sessionKey] = peerSession
+		if e.target.sessionKey == e.sessionKey {
+			targetSession = peerSession
+		}
 	}
+	random, err := e.runtime.registry.abilityRandomLocked(peerSession)
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("healingTicksRandom: %w", err)
+	}
+	roll := heroHealingRoll{random: random, creature: e.creature, definition: e.definition,
+		tuning: e.runtime.program.Critical, difficulty: e.binding.Difficulty,
+		minimum: e.definition.MinimumHealingPerTick, maximum: e.definition.MaximumHealingPerTick}
+	critical, err := roll.resolve()
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("healingTicksProjection: %w", err)
 	}
+	healing, err := game.ApplyTargetHealingReduction(critical.Damage, healingTargetProfile)
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("healingTicksReduction: %w", err)
+	}
 	hitPoint := min(maximumHitPoint, hitPointBefore+healing)
 	healedAmount := hitPoint - hitPointBefore
-	packets, err := e.healingPacketsLocked(targetSession, hitPoint, healedAmount, isFirst, isFinal)
+	packets, err := e.healingPacketsLocked(targetSession, abilityraknet.Healing{
+		SourceObjectID: e.sourceObjectID, ObjectID: e.target.objectID, HitPoint: hitPoint,
+		Amount: healedAmount, RequestedAmount: healing, IsCritical: critical.IsCritical,
+	}, isFirst, isFinal)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("healingTicksFeedback: %w", err)
 	}
-	if healedAmount > 0 {
-		if e.target.isCompanion {
+	packets = append(paymentPackets, packets...)
+	if e.target.isCompanion {
+		if healedAmount > 0 {
 			_, _, err = targetSession.zone.Companion().SetHitPoint(
 				e.target.objectID, hitPoint,
 			)
-		} else {
-			_, err = targetSession.setCampaignCharacterHitPoints(
-				e.target.creatureIndex, hitPoint,
-			)
 		}
-		if err != nil {
-			e.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("healingTicksCommit: %w", err)
-		}
+	} else {
+		overflowPackets, err = targetSession.commitHeroHealing(e.target.creatureIndex, hitPointBefore, hitPoint, healing)
+		packets = append(packets, overflowPackets...)
+	}
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("healingTicksCommit: %w", err)
 	}
 	isRemoteTarget := e.target.sessionKey != e.sessionKey
 	if e.target.isCompanion && isRemoteTarget {
@@ -271,6 +299,9 @@ func (e heroHealingTicksSchedule) tick(
 			targetSession.zone.PublishHeroResourceTo(
 				e.target.userID, e.target.generation,
 			)
+		}
+		if peerSession.binding.Mode != game.ModeArena {
+			targetSession.queueCampaignPackets(overflowPackets)
 		}
 		e.runtime.registry.sessions[e.target.sessionKey] = targetSession
 	} else {
@@ -335,7 +366,7 @@ func (e heroHealingTicksSchedule) tick(
 
 // Prepare feedback from the same target snapshot before committing its heal.
 func (e heroHealingTicksSchedule) healingPacketsLocked(
-	targetSession gameplayPeerSession, hitPoint float32, healedAmount float32,
+	targetSession gameplayPeerSession, healing abilityraknet.Healing,
 	isFirst bool, isFinal bool,
 ) ([][]byte, error) {
 	packets := make([][]byte, 0, 5)
@@ -354,7 +385,7 @@ func (e heroHealingTicksSchedule) healingPacketsLocked(
 		}
 		packets = append(packets, effectPacket)
 	}
-	if healedAmount <= 0 {
+	if healing.RequestedAmount <= 0 || (e.target.isCompanion && healing.Amount <= 0) {
 		return packets, nil
 	}
 	healingDefinition := e.definition
@@ -365,16 +396,12 @@ func (e heroHealingTicksSchedule) healingPacketsLocked(
 		healingDefinition.HealEffectName = ""
 	}
 	healingPackets, err := abilityraknet.MarshalTreeOfLifeHealing(
-		healingDefinition, e.position,
-		[]abilityraknet.Healing{{
-			SourceObjectID: e.sourceObjectID, ObjectID: e.target.objectID,
-			HitPoint: hitPoint, Amount: healedAmount,
-		}}, isFinal,
+		healingDefinition, e.position, []abilityraknet.Healing{healing}, isFinal,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("healingTicksMarshal: %w", err)
 	}
-	resourcePacket, err := e.resourcePacketLocked(targetSession, hitPoint)
+	resourcePacket, err := e.resourcePacketLocked(targetSession, healing.HitPoint)
 	if err != nil {
 		return nil, fmt.Errorf("healingTicksResource: %w", err)
 	}
@@ -440,7 +467,7 @@ func (e heroHealingTicksSchedule) fail(scheduleErr error) {
 		e.run.mutex.Lock()
 		isCommitted := e.run.isCommitted
 		e.run.mutex.Unlock()
-		if !isCommitted {
+		if !isCommitted && !e.run.isChanneled {
 			manaErr := peerSession.setCampaignCharacterManaPoints(
 				e.creatureIndex, e.previousManaPoint,
 			)
@@ -448,6 +475,8 @@ func (e heroHealingTicksSchedule) fail(scheduleErr error) {
 				e.runtime.logger.Printf("RakNet healing ticks mana rollback failed: %v", manaErr)
 			}
 			peerSession.abilityCooldownSession().Rollback(e.cooldownReservation)
+		}
+		if !isCommitted {
 			peerSession.abilityReleaseSession().Rollback(e.releaseReservation)
 		}
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
@@ -504,10 +533,13 @@ func (r campaignAbilityCommandRuntime) handleHeroHealingTicks(
 		position: game.Vec3(peerSession.playerPosition),
 	}
 	if definition.Name == "FieldMedicSupport" {
-		admissionRange := heroAbilityAdmissionRange(creature, definition)
+		targetPosition := req.command.Ability.TargetPosition
+		if !isReportedZonePosition(targetPosition) {
+			targetPosition = req.command.Ability.CursorPosition
+		}
 		target = fieldMedicSupportTargetLocked(
 			r.registry, sessionKey, peerSession, targetObjectID,
-			game.Vec3(req.command.Ability.CursorPosition), admissionRange,
+			game.Vec3(targetPosition), abilityStartTime,
 		)
 		targetObjectID = target.objectID
 	}
@@ -548,34 +580,33 @@ func (r campaignAbilityCommandRuntime) handleHeroHealingTicks(
 	}
 	remainingManaPoint := peerSession.deployedManaPoint() - manaCost
 	previousManaPoint := peerSession.deployedManaPoint()
-	channelDuration := time.Duration(0)
-	if isFieldMedicSupport {
-		channelDuration = projected.Duration
-	}
 	start, err := abilityraknet.StartAreaBasic(abilityraknet.AreaBasicStartRequest{
 		SyncStamp: req.command.Common.Unknown[0], SourceID: req.command.Common.ObjectID,
 		AbilityID: activeAbilityID, AbilityIndex: req.command.Ability.Index,
 		SourceTime: req.packet.SourceTime, AnimationName: projected.AnimationName,
 		MuzzleEffectName: projected.MuzzleEffectName,
 		HitDelay:         projected.HitDelay, ReleaseDelay: projected.ReleaseDelay,
-		Cooldown: projected.Cooldown, ChannelDuration: channelDuration,
+		Cooldown:          projected.Cooldown,
+		IsPaymentDeferred: isFieldMedicSupport,
 	})
 	if err != nil {
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("healingTicksStart: %w", err)
 	}
-	manaPacket, err := abilityraknet.Mana(
-		req.command.Common.ObjectID, remainingManaPoint,
-	)
-	if err != nil {
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("healingTicksManaPacket: %w", err)
+	var manaPacket []byte
+	if !isFieldMedicSupport {
+		manaPacket, err = abilityraknet.Mana(req.command.Common.ObjectID, remainingManaPoint)
+		if err != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("healingTicksManaPacket: %w", err)
+		}
 	}
-	cooldownReservation, isCooldownReserved :=
-		peerSession.abilityCooldownSession().Reserve(
-			zoneability.HeroAbilityCooldown(activeAbilityID),
-			abilityStartTime, projected.Cooldown,
-		)
+	key := zoneability.HeroAbilityCooldown(activeAbilityID)
+	var cooldownReservation zoneability.CooldownReservation
+	isCooldownReserved := peerSession.abilityCooldownSession().IsReady(key, abilityStartTime)
+	if !isFieldMedicSupport {
+		cooldownReservation, isCooldownReserved = peerSession.abilityCooldownSession().Reserve(key, abilityStartTime, projected.Cooldown)
+	}
 	if !isCooldownReserved {
 		r.registry.mutex.Unlock()
 		return req.reject("healing ticks cooldown unavailable")
@@ -590,7 +621,7 @@ func (r campaignAbilityCommandRuntime) handleHeroHealingTicks(
 		return req.reject("healing ticks release unavailable")
 	}
 	err = peerSession.stopPlayerMovement(abilityStartTime)
-	if err == nil {
+	if err == nil && !isFieldMedicSupport {
 		err = peerSession.setDeployedManaPoints(remainingManaPoint)
 	}
 	if err != nil {
@@ -612,14 +643,7 @@ func (r campaignAbilityCommandRuntime) handleHeroHealingTicks(
 		}
 		run.effects, err = r.registry.allocateAbilityChannelEffectsLocked(peerSession, r.effectPool, objectIDs)
 		if err != nil {
-			peerSession.abilityCooldownSession().Rollback(cooldownReservation)
 			peerSession.abilityReleaseSession().Rollback(releaseReservation)
-			manaErr := peerSession.setCampaignCharacterManaPoints(
-				peerSession.deployedCreatureIndex, previousManaPoint,
-			)
-			if manaErr != nil {
-				r.logger.Printf("RakNet healing attachment admission mana rollback failed: %v", manaErr)
-			}
 			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("healingEffectsAllocate: %w", err)
 		}
@@ -632,14 +656,7 @@ func (r campaignAbilityCommandRuntime) handleHeroHealingTicks(
 		if marshalErr != nil {
 			run.retireEffects()
 			r.registry.commitChannelRemovalsLocked()
-			peerSession.abilityCooldownSession().Rollback(cooldownReservation)
 			peerSession.abilityReleaseSession().Rollback(releaseReservation)
-			manaErr := peerSession.setCampaignCharacterManaPoints(
-				peerSession.deployedCreatureIndex, previousManaPoint,
-			)
-			if manaErr != nil {
-				r.logger.Printf("RakNet healing target effect mana rollback failed: %v", manaErr)
-			}
 			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("fieldMedicTargetEffect: %w", marshalErr)
 		}
@@ -653,14 +670,7 @@ func (r campaignAbilityCommandRuntime) handleHeroHealingTicks(
 			if marshalErr != nil {
 				run.retireEffects()
 				r.registry.commitChannelRemovalsLocked()
-				peerSession.abilityCooldownSession().Rollback(cooldownReservation)
 				peerSession.abilityReleaseSession().Rollback(releaseReservation)
-				manaErr := peerSession.setCampaignCharacterManaPoints(
-					peerSession.deployedCreatureIndex, previousManaPoint,
-				)
-				if manaErr != nil {
-					r.logger.Printf("RakNet healing beam effect mana rollback failed: %v", manaErr)
-				}
 				r.registry.mutex.Unlock()
 				return nil, fmt.Errorf("fieldMedicBeamEffect: %w", marshalErr)
 			}
@@ -687,6 +697,8 @@ func (r campaignAbilityCommandRuntime) handleHeroHealingTicks(
 		cooldownReservation: cooldownReservation,
 		releaseReservation:  releaseReservation, releasePacket: start.Release,
 		presentationPackets: startPresentation,
+		payment: manualAbilityPayment{abilityID: activeAbilityID, key: key, manaCost: manaCost,
+			duration: projected.Cooldown, activation: abilityStartTime, sourceStart: req.packet.SourceTime},
 	}
 	err = req.packet.AfterResponseCommit(schedule.commitAdmission)
 	if err != nil {
@@ -740,7 +752,11 @@ func (r campaignAbilityCommandRuntime) handleHeroHealingTicks(
 		"RakNet hero healing ticks accepted ability=%s source=%d target=%d",
 		projected.Name, req.command.Common.ObjectID, targetObjectID,
 	)
-	packets := append([][]byte{start.Acknowledge, manaPacket}, start.Presentation...)
+	packets := [][]byte{start.Acknowledge}
+	if !isFieldMedicSupport {
+		packets = append(packets, manaPacket)
+	}
+	packets = append(packets, start.Presentation...)
 	healthBuffPackets, healthBuffErr := r.applyFieldMedicSupportHealthBuff(
 		req.packet, sessionKey, req.command.Common.ObjectID, target, projected,
 	)

@@ -187,10 +187,8 @@ func encodeValue(buffer *databuffer.Buffer, value Value) error {
 		}
 		buffer.WriteBytes([]byte{0})
 	case List:
-		if len(value.Items) > 255 {
-			return errors.New("list contains more than 255 items")
-		}
-		buffer.WriteBytes([]byte{byte(value.ListType), byte(len(value.Items))})
+		buffer.WriteBytes([]byte{byte(value.ListType)})
+		buffer.EncodeTDFInteger(uint64(len(value.Items)))
 		if value.IsStub {
 			buffer.WriteBytes([]byte{0x02})
 		}
@@ -204,10 +202,8 @@ func encodeValue(buffer *databuffer.Buffer, value Value) error {
 			}
 		}
 	case Map:
-		if len(value.Entries) > 255 {
-			return errors.New("map contains more than 255 entries")
-		}
-		buffer.WriteBytes([]byte{byte(value.KeyType), byte(value.ValueType), byte(len(value.Entries))})
+		buffer.WriteBytes([]byte{byte(value.KeyType), byte(value.ValueType)})
+		buffer.EncodeTDFInteger(uint64(len(value.Entries)))
 		for _, entry := range value.Entries {
 			if entry.Key.Type != value.KeyType || entry.Value.Type != value.ValueType {
 				return errors.New("map entry type does not match map declaration")
@@ -303,6 +299,9 @@ func readString(buffer *databuffer.Buffer) (string, error) {
 	if length == 0 {
 		return "", errors.New("TDF string has zero encoded length")
 	}
+	if length > uint64(buffer.Size()-buffer.Position()) {
+		return "", errors.New("TDF string length exceeds packet")
+	}
 	contents, err := buffer.ReadBytes(int(length))
 	if err != nil {
 		return "", fmt.Errorf("stringPayload: %w", err)
@@ -351,12 +350,15 @@ func readStruct(buffer *databuffer.Buffer) ([]Field, error) {
 }
 
 func readList(buffer *databuffer.Buffer, value *Value) error {
-	header, err := buffer.ReadBytes(2)
+	header, err := buffer.ReadBytes(1)
 	if err != nil {
 		return fmt.Errorf("listHeader: %w", err)
 	}
 	value.ListType = Type(header[0])
-	count := int(header[1])
+	count, err := readCollectionCount(buffer, 1)
+	if err != nil {
+		return fmt.Errorf("listCount: %w", err)
+	}
 	if value.ListType == Struct {
 		next, peekErr := buffer.PeekBytes(1)
 		if peekErr == nil && next[0] == 0x02 {
@@ -367,7 +369,7 @@ func readList(buffer *databuffer.Buffer, value *Value) error {
 			}
 		}
 	}
-	value.Items = make([]Value, 0, count)
+	value.Items = make([]Value, 0, min(count, 64))
 	for index := 0; index < count; index++ {
 		item, decodeErr := decodeValue(buffer, value.ListType)
 		if decodeErr != nil {
@@ -379,14 +381,17 @@ func readList(buffer *databuffer.Buffer, value *Value) error {
 }
 
 func readMap(buffer *databuffer.Buffer, value *Value) error {
-	header, err := buffer.ReadBytes(3)
+	header, err := buffer.ReadBytes(2)
 	if err != nil {
 		return fmt.Errorf("mapHeader: %w", err)
 	}
 	value.KeyType = Type(header[0])
 	value.ValueType = Type(header[1])
-	count := int(header[2])
-	value.Entries = make([]MapEntry, 0, count)
+	count, err := readCollectionCount(buffer, 2)
+	if err != nil {
+		return fmt.Errorf("mapCount: %w", err)
+	}
+	value.Entries = make([]MapEntry, 0, min(count, 64))
 	for index := 0; index < count; index++ {
 		key, decodeErr := decodeValue(buffer, value.KeyType)
 		if decodeErr != nil {
@@ -399,6 +404,24 @@ func readMap(buffer *databuffer.Buffer, value *Value) error {
 		value.Entries = append(value.Entries, MapEntry{Key: key, Value: entryValue})
 	}
 	return nil
+}
+
+func readCollectionCount(buffer *databuffer.Buffer, minimumEntryBytes int) (int, error) {
+	first, err := buffer.PeekBytes(1)
+	if err != nil {
+		return 0, fmt.Errorf("countSign: %w", err)
+	}
+	if first[0]&0x40 != 0 {
+		return 0, errors.New("negative collection count")
+	}
+	count, err := buffer.DecodeTDFInteger()
+	if err != nil {
+		return 0, fmt.Errorf("countDecode: %w", err)
+	}
+	if count > uint64((buffer.Size()-buffer.Position())/minimumEntryBytes) {
+		return 0, errors.New("collection count exceeds available bytes")
+	}
+	return int(count), nil
 }
 
 func readUnion(buffer *databuffer.Buffer, value *Value) error {

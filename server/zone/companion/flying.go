@@ -22,7 +22,7 @@ func (e *Session) FollowFlyingActor(userID uint64, generation uint64, ownerID ui
 	actor, isFound := e.actors[objectID]
 	if !isFound || actor.UserID != userID || actor.PeerGeneration != generation ||
 		actor.OwnerObjectID != ownerID || actor.HitPoint <= 0 || actor.IsAbilityControlled ||
-		actor.IsStationary || at.Before(actor.followHoldUntil) || actor.IsCinematicImmobilized(at) {
+		actor.IsStationary || at.Before(actor.followHoldUntil) || actor.IsCinematicImmobilized(at) || actor.isForcedJumpActive(at) {
 		e.mu.Unlock()
 		return nil, nil
 	}
@@ -59,7 +59,7 @@ func (e *Session) FollowFlyingActor(userID uint64, generation uint64, ownerID ui
 		Y: float32(float64(facing.X)*math.Sin(radian) + float64(facing.Y)*math.Cos(radian)),
 		Z: facing.Z,
 	}
-	speed := actor.MovementSpeed * movementScale(actor)
+	speed := actor.NonCombatSpeed(0) * movementScale(actor)
 	if speed <= 0 {
 		e.mu.Unlock()
 		return nil, errors.New("flying speed unavailable")

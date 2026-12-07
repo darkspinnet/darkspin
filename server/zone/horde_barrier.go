@@ -5,21 +5,20 @@ import (
 	zonehorde "github.com/darkspinnet/darkspin/server/zone/horde"
 )
 
-// OpenHordeBarrierPlans retains the authored open placements after completion.
-// Server movement gates are already disabled by the horde's terminal phase.
-func (e *Zone) OpenHordeBarrierPlans() [][]zonebarrier.Plan {
+// HordeBarrierState follows the shared horde event. The selected barrier
+// placements stay in the world through and between encounters.
+func (e *Zone) HordeBarrierState() zonebarrier.State {
 	if e == nil || e.info.Horde == nil {
-		return nil
+		return zonebarrier.StateInitial
 	}
-	planSets := make([][]zonebarrier.Plan, 0)
+	state := zonebarrier.StateInitial
 	for _, snapshot := range e.info.Horde.Snapshots() {
-		if snapshot.Phase != zonehorde.PhaseComplete || snapshot.IsGateActive {
-			continue
+		if snapshot.IsGateActive {
+			return zonebarrier.StateClosed
 		}
-		plans := e.HordeBarrierPlans(snapshot.MarkerSetName)
-		if len(plans) != 0 {
-			planSets = append(planSets, plans)
+		if snapshot.Phase == zonehorde.PhaseComplete {
+			state = zonebarrier.StateOpened
 		}
 	}
-	return planSets
+	return state
 }

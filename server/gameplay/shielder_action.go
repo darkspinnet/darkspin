@@ -3,6 +3,7 @@ package gameplay
 import (
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
@@ -32,6 +33,16 @@ func isNomadShielderAttackPosition(enemy zonenpc.Snapshot, target zone.NPCTarget
 		profile.Range+enemy.Plan.ActorFootprintRadius(), angle)
 }
 
+func isNomadShielderShieldFacingTarget(enemy zonenpc.Snapshot, target zone.NPCTarget) bool {
+	delta := target.Position.Sub(enemy.Plan.Position)
+	facing := enemy.Facing
+	dot := float64(delta.X)*float64(facing.X) + float64(delta.Y)*float64(facing.Y)
+	lengths := math.Hypot(float64(delta.X), float64(delta.Y)) * math.Hypot(float64(facing.X), float64(facing.Y))
+	// cos(60°) = 0.5. The authored condition considers the boundary
+	// outside the facing window.
+	return dot > 0.5*lengths
+}
+
 func (e campaignNPCActionRuntime) produceShieldedNomadAction(
 	packet raknet.Packet, sessionKey string, generation uint64,
 	enemy zonenpc.Snapshot, target zone.NPCTarget, isTargetFound bool,
@@ -43,10 +54,11 @@ func (e campaignNPCActionRuntime) produceShieldedNomadAction(
 	grenade, isGrenadeFound := zonenpc.NomadShielderGrenadeProfile(enemy.Plan.NounName)
 	shield, isShieldFound := zonenpc.NomadShielderDirectionalShieldProfile(enemy.Plan.NounName)
 	// The initial setup faces the target. Once the shield is up, retain that
-	// stance while the target is in grenade range and on the shielded side.
+	// stance within the build-103 NeedsFacingAndRange facing window.
 	grenade.Range = min(shield.Range, grenade.Range)
 	isPositioned := isTargetFound && isGrenadeFound && isShieldFound &&
-		isNomadShielderAttackPosition(enemy, target, grenade, 180)
+		isNomadShielderAttackPosition(enemy, target, grenade, 360) &&
+		isNomadShielderShieldFacingTarget(enemy, target)
 	if !isPositioned {
 		e.registry.mutex.Lock()
 		member, isFound := e.registry.sessions[sessionKey]

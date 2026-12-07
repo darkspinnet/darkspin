@@ -3,14 +3,35 @@ package gameplay
 import (
 	"errors"
 	"fmt"
-	zone "github.com/darkspinnet/darkspin/server/zone"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
+	zone "github.com/darkspinnet/darkspin/server/zone"
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
+	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
+
+const (
+	operativePlayerTrappedEvent = uint32(0x6f8812d2)
+	operativePlayerFreedEvent   = uint32(0x414b80b8)
+)
+
+func operativeCageAnimation(modifierName string) string {
+	switch modifierName {
+	case "LightningCage", "NomadSpecialFour_CageModifier":
+		return "status_trapped_el"
+	case "NomadCyberOne_CageModifier":
+		return "status_trapped_tc"
+	case "NocturnaSpecialHaunt_LockdownModifier":
+		return "status_trapped_su"
+	case "NomadSpacetimeAgent_CageModifier":
+		return "status_trapped_sp"
+	default:
+		return "react_pulled"
+	}
+}
 
 func (e gameplayPeerSession) isOperativeCaged(at time.Time) bool {
 	run := e.operativeCage
@@ -192,6 +213,28 @@ func (e *gameplaySessionRegistry) retireOperativeCageLocked(
 	if err != nil {
 		return nil, fmt.Errorf("cageRetireDelete: %w", err)
 	}
+	packets := [][]byte{deletedPacket}
+	if run.operativeCage != nil || run.frogCage != nil {
+		timestamp := run.cageStartTimestamp + uint64(max(0, e.now().Sub(run.cageStartedAt))/time.Millisecond)
+		resetPacket, resetErr := npcraknet.ResetAnimation(run.record.TargetObjectID, timestamp)
+		if resetErr != nil {
+			return nil, fmt.Errorf("cageRetireReset: %w", resetErr)
+		}
+		freedPacket, marshalErr := raknet.MarshalApplication(raknet.ClientEventMessage{
+			ClientEventID: operativePlayerFreedEvent, ObjectID: run.record.TargetObjectID,
+		})
+		if marshalErr != nil {
+			return nil, fmt.Errorf("cageRetireEvent: %w", marshalErr)
+		}
+		packets = append(packets, resetPacket, freedPacket)
+		if run.record.GUID == util.HashID("NomadSpacetimeAgent_CageModifier") {
+			dropPacket, dropErr := npcraknet.AnimationState(run.record.TargetObjectID, "gravitystorm_target_drop", timestamp)
+			if dropErr != nil {
+				return nil, fmt.Errorf("cageRetireDrop: %w", dropErr)
+			}
+			packets = append(packets, dropPacket)
+		}
+	}
 	isCreated, err := run.release(pool)
 	if err != nil {
 		return nil, fmt.Errorf("cageRetireRelease: %w", err)
@@ -212,7 +255,7 @@ func (e *gameplaySessionRegistry) retireOperativeCageLocked(
 		member.untrackCampaignNPCModifier(run)
 		e.sessions[sessionKey] = member
 	}
-	return [][]byte{deletedPacket}, nil
+	return packets, nil
 }
 
 // Retire before a transport reset or member removal discards its action maps.

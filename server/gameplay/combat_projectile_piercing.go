@@ -35,7 +35,11 @@ func (e campaignNPCProjectileStep) samplePiercingFlightLocked(
 	for _, segment := range segments {
 		remainingDistance += segment.Distance
 	}
-	segments = clipProjectileObstacles(member.zone.Navigation(), segments)
+	definition := schedule.runtime.program.ProjectileDefinition(schedule.plan.Profile.ProjectileNoun, 0)
+	segments, err := clipProjectileObstacles(member.zone.Navigation(), segments, definition.OtherVolume)
+	if err != nil {
+		return nil, sporenet.PlayerStatDelta{}, fmt.Errorf("piercingObstacles: %w", err)
+	}
 	travel, err := flight.collision.AdvanceMotion(e.deadline-flight.hitDelay, segments,
 		snapshot.IsActive && snapshot.RemainingDistance <= 0, nil)
 	statDelta := sporenet.PlayerStatDelta{}
@@ -51,6 +55,7 @@ func (e campaignNPCProjectileStep) samplePiercingFlightLocked(
 		}
 	}
 	packets := make([][]byte, 0)
+	volume := definition.CreatureVolumeFor(false)
 	for _, segment := range segments {
 		if segment.IsBlocked && segment.Distance == 0 {
 			break
@@ -60,12 +65,11 @@ func (e campaignNPCProjectileStep) samplePiercingFlightLocked(
 			if _, isPierced := flight.piercedTargets[target.ObjectID]; isPierced {
 				continue
 			}
-			collision, collisionErr := sim.ResolveProjectileBoxCollision(sim.ProjectileBoxCollisionInput{
+			collision, collisionErr := sim.ResolveProjectileVolumeCollision(sim.ProjectileBoxCollisionInput{
 				ProjectilePosition: segment.Position, ProjectileDirection: segment.Direction,
-				ProjectileHalfExtent: schedule.geometry.ProjectileHalfExtent,
-				MaximumDistance:      remainingDistance, TargetPosition: target.Position,
+				MaximumDistance: remainingDistance, TargetPosition: target.Position,
 				TargetMinimum: target.Minimum, TargetMaximum: target.Maximum,
-			})
+			}, volume)
 			if collisionErr != nil {
 				return nil, statDelta, fmt.Errorf("piercingTarget[%d]: %w", target.ObjectID, collisionErr)
 			}
@@ -244,6 +248,13 @@ func (e campaignNPCProjectileSchedule) producePiercingImpact(
 func (e campaignNPCProjectileSchedule) piercingContact(
 	member *gameplayPeerSession, contact campaignNPCPiercingContact, deadline time.Duration,
 ) ([][]byte, sporenet.PlayerStatDelta, error) {
+	if e.runtime.isGhostFormTarget(member, contact.target) {
+		packet, err := ghostFormPassthroughPacket(contact.target.ObjectID)
+		if err != nil {
+			return nil, sporenet.PlayerStatDelta{}, fmt.Errorf("piercingPassthrough: %w", err)
+		}
+		return [][]byte{packet}, sporenet.PlayerStatDelta{}, nil
+	}
 	plan := e.plan
 	plan.TargetObjectID = contact.target.ObjectID
 	plan.TargetPosition = contact.target.Position

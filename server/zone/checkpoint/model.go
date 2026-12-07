@@ -113,6 +113,7 @@ type Snapshot struct {
 	TriggerProgresses          []game.CampaignTriggerProgress
 	Crystals                   []Crystal
 	ExperienceAwards           []ExperienceAward
+	MissionDNAAwards           map[uint64]uint32
 	MissionEquipments          []zoneloot.EquipmentInventory
 	Security                   zonesecurity.Snapshot
 	Objectives                 []sim.ObjectiveSnapshot
@@ -122,6 +123,8 @@ type Snapshot struct {
 	ObjectiveNextDropID        uint64
 	QuestCrystals              []zonequest.State
 	ScriptUses                 []game.CampaignScriptUse
+	PlacedDoors                []game.CampaignPlacedDoorState
+	OccupiedPressureSwitchIDs  []uint32
 	ClearedSpawnGroupIDs       []uint32
 	DropRandom                 sim.RandomSnapshot
 	IsDropRandomSet            bool
@@ -352,6 +355,11 @@ func Validate(
 			experienceTotals[awardUserID] += experience
 		}
 		experienceObjectIDs[award.ObjectID] = struct{}{}
+	}
+	for userID, amount := range snapshot.MissionDNAAwards {
+		if _, isMember := memberIDs[userID]; !isMember || amount == 0 {
+			return fmt.Errorf("checkpointDNA[%d]: invalid member award", userID)
+		}
 	}
 	crystalUserIDs := make(map[uint64]struct{}, len(snapshot.Crystals))
 	for index, crystal := range snapshot.Crystals {

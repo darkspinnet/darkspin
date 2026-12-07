@@ -43,7 +43,7 @@ func completePendingPlaygroupLeave(ctx context.Context, req *Request, personaID 
 		session.pendingPlaygroupLeave = nil
 		return nil
 	}
-	response, err := completePlaygroupLeave(ctx, req, pending.partyService, pending.networkRegistry, before, personaID)
+	response, err := completePlaygroupLeave(ctx, req, pending.partyService, pending.networkRegistry, before, personaID, playgroupLeft)
 	if err != nil {
 		return fmt.Errorf("pendingLeave: %w", err)
 	}
@@ -101,8 +101,12 @@ func (e *Session) completeDisconnectedPlaygroupLeave(ctx context.Context) {
 		e.server.logger.Printf("Disconnected playgroup stage failed session=%d: %v", e.ID, err)
 		return
 	}
+	roomOwner, roomDepartures := e.server.registry.prepareDisconnectedRoomLeaves(e)
 	req, response, err := e.prepareDisconnectedPlaygroupLeave(cleanupContext, pending)
 	e.server.registry.partyLifecycle.Unlock()
+	if roomOwner != nil {
+		roomOwner.publish(roomDepartures)
+	}
 	if req == nil {
 		if err != nil {
 			e.server.logger.Printf("Disconnected playgroup preparation failed session=%d: %v", e.ID, err)
@@ -158,7 +162,11 @@ func (e *Session) prepareDisconnectedPlaygroupLeave(
 		}
 	}
 	req := &Request{Session: e}
-	response, err := completePlaygroupLeave(ctx, req, owner.partyService, owner.networkRegistry, before, user.Account.ID)
+	reason := playgroupDisconnected
+	if pending != nil {
+		reason = playgroupLeft
+	}
+	response, err := completePlaygroupLeave(ctx, req, owner.partyService, owner.networkRegistry, before, user.Account.ID, reason)
 	if err != nil {
 		return req, response, fmt.Errorf("disconnectLeave: %w", err)
 	}

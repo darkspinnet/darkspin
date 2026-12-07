@@ -224,7 +224,7 @@ func (e campaignNPCActionRuntime) retiredNPCMovementAttribute(member *gameplayPe
 	if targetObjectID == targetMember.deployedObjectID {
 		if targetMember.playerMotion != nil {
 			increase := max(float32(-.9), e.registry.passiveMovementIncrease(*targetMember)+targetMember.enemyMovementSpeedBuff())
-			err := targetMember.playerMotion.SetSpeed(at, zonePlayerMoveSpeed*(1+increase))
+			err := targetMember.playerMotion.SetSpeed(at, targetMember.heroMovementSpeed()*(1+increase))
 			if err != nil {
 				return nil, fmt.Errorf("retiredHeroMotion: %w", err)
 			}

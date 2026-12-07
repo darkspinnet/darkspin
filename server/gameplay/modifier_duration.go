@@ -12,7 +12,7 @@ import (
 // definition, which can differ from the ability that requests it. This covers
 // the recovered own-attribute stage; diminishing-return history is separate.
 func projectRecipientModifierDuration(duration time.Duration, descriptors uint32,
-	creature game.GameplayCreature,
+	creature game.GameplayCreature, initiatorDebuffDurationIncrease float32,
 ) (time.Duration, error) {
 	projected, err := game.ResolveModifierAttributeDuration(game.ModifierTiming{
 		Duration: duration, IsBuff: descriptors&16 != 0,
@@ -20,6 +20,7 @@ func projectRecipientModifierDuration(duration time.Duration, descriptors uint32
 	}, game.ModifierTimingProfile{
 		BuffDurationIncrease: creature.PartAttribute[50], DebuffDurationReduction: creature.PartAttribute[51],
 		DamageOverTimeReduction: creature.PartAttribute[94], CrowdControlTimeReduction: creature.PartAttribute[93],
+		DebuffDurationIncrease: initiatorDebuffDurationIncrease,
 	})
 	if err != nil {
 		return 0, fmt.Errorf("modifierDuration: %w", err)

@@ -20,7 +20,7 @@ import (
 const (
 	SourceVersion  = "5.3.0.103"
 	SourceBuild    = 103
-	RecipeVersion  = 100
+	RecipeVersion  = 103
 	ContentRelease = "build-103-content"
 	RuntimeRole    = "runtime-content"
 )
@@ -871,8 +871,8 @@ func Verify(ctx context.Context, path string) (*Verification, error) {
 	expectedLevelNavigationCount := 0
 	expectedMissingNavigationCount := 0
 	if levelCount > 0 {
-		expectedLevelNavigationCount = 59
-		expectedMissingNavigationCount = 2
+		expectedLevelNavigationCount = 60
+		expectedMissingNavigationCount = 1
 	}
 	var missingNavigationCount int
 	err = database.QueryRowContext(ctx, `
@@ -885,8 +885,12 @@ func Verify(ctx context.Context, path string) (*Verification, error) {
 	if err != nil {
 		return nil, fmt.Errorf("levelNavigationMissingCount: %w", err)
 	}
-	if levelNavigationCount != expectedLevelNavigationCount ||
-		totalLevelNavigationCount != expectedLevelNavigationCount {
+	// Recipe 103 caches built before the resource-key fix omit the shared
+	// Holodeck image. The read path can resolve that same key from the cache.
+	isLegacyNavigation := levelCount > 0 && levelNavigationCount == 59 &&
+		totalLevelNavigationCount == 59 && missingNavigationCount == 2
+	if !isLegacyNavigation && (levelNavigationCount != expectedLevelNavigationCount ||
+		totalLevelNavigationCount != expectedLevelNavigationCount) {
 		var missingLevelNames string
 		err = database.QueryRowContext(ctx, `
 			SELECT COALESCE(GROUP_CONCAT(level.name, ','), '')
@@ -903,7 +907,7 @@ func Verify(ctx context.Context, path string) (*Verification, error) {
 			expectedLevelNavigationCount, missingLevelNames,
 		)
 	}
-	if missingNavigationCount != expectedMissingNavigationCount {
+	if !isLegacyNavigation && missingNavigationCount != expectedMissingNavigationCount {
 		return nil, fmt.Errorf(
 			"levelNavigationMissingCount: got %d, want %d",
 			missingNavigationCount, expectedMissingNavigationCount,
@@ -1231,6 +1235,23 @@ func Verify(ctx context.Context, path string) (*Verification, error) {
 	if orphanLuaTokenBindingCount != 0 {
 		return nil, fmt.Errorf("luaTokenBindingOrphan: %d", orphanLuaTokenBindingCount)
 	}
+	var aggroAnimationCount int
+	err = database.QueryRowContext(ctx, "SELECT COUNT(*) FROM npc_aggro_animation").Scan(&aggroAnimationCount)
+	if err != nil {
+		return nil, fmt.Errorf("aggroAnimationRows: %w", err)
+	}
+	if aggroAnimationCount == 0 {
+		return nil, errors.New("aggroAnimationRows: empty")
+	}
+	var nounAIReferenceCount int
+	err = database.QueryRowContext(ctx, `SELECT COUNT(*) FROM noun_navigation
+		WHERE is_client_only IN (0, 1) AND ai_definition_instance_id > 0`).Scan(&nounAIReferenceCount)
+	if err != nil {
+		return nil, fmt.Errorf("nounAIReferences: %w", err)
+	}
+	if nounAIReferenceCount == 0 {
+		return nil, errors.New("nounAIReferences: empty")
+	}
 
 	return &Verification{
 		ContentRelease:            contentRelease,
@@ -1490,6 +1511,12 @@ func writeContentDatabase(
 			is_hand_present INTEGER NOT NULL CHECK (is_hand_present IN (0, 1)),
 			is_foot_present INTEGER NOT NULL CHECK (is_foot_present IN (0, 1))
 		);
+		CREATE TABLE creature_shared_ability_offset (
+			creature_template_id INTEGER PRIMARY KEY REFERENCES creature_template(id) ON DELETE CASCADE,
+			offset_x REAL NOT NULL,
+			offset_y REAL NOT NULL,
+			offset_z REAL NOT NULL
+		);
 		CREATE TABLE hero_stat_tuning (
 			id INTEGER PRIMARY KEY CHECK (id=1),
 			content_source_resource_id INTEGER NOT NULL REFERENCES content_source_resource(id),
@@ -1591,7 +1618,9 @@ func writeContentDatabase(
 			health_multiplier REAL NOT NULL CHECK (health_multiplier > 0),
 			damage_multiplier REAL NOT NULL CHECK (damage_multiplier > 0),
 			expected_avatar_level INTEGER NOT NULL CHECK (expected_avatar_level >= 0),
-			rating_conversion REAL NOT NULL CHECK (rating_conversion > 0)
+			rating_conversion REAL NOT NULL CHECK (rating_conversion > 0),
+			minimum_gear_score REAL NOT NULL CHECK (minimum_gear_score >= 0),
+			maximum_gear_score REAL NOT NULL CHECK (maximum_gear_score >= minimum_gear_score)
 		);
 		CREATE TABLE section_bucket (
 			ordinal INTEGER PRIMARY KEY CHECK (ordinal BETWEEN 0 AND 71),
@@ -1739,9 +1768,25 @@ func writeContentDatabase(
 			animation_name TEXT NOT NULL,
 			critical_animation_names TEXT NOT NULL DEFAULT '[]'
 		);
+		CREATE TABLE hero_critical_death_animation (
+			noun_id INTEGER PRIMARY KEY CHECK (noun_id BETWEEN 1 AND 4294967295),
+			animations TEXT NOT NULL
+		);
+		CREATE TABLE npc_aggro_animation (
+			noun_name TEXT PRIMARY KEY COLLATE NOCASE,
+			animation_name TEXT NOT NULL,
+			duration_ns INTEGER NOT NULL CHECK (duration_ns >= 0)
+		);
+		CREATE TABLE npc_idle_animation (
+			noun_name TEXT PRIMARY KEY COLLATE NOCASE,
+			pre_aggro_state INTEGER NOT NULL CHECK (pre_aggro_state BETWEEN 0 AND 4294967295),
+			passive_entry_state INTEGER NOT NULL CHECK (passive_entry_state BETWEEN 0 AND 4294967295)
+		);
 		CREATE TABLE noun_navigation (
 			content_source_resource_id INTEGER PRIMARY KEY REFERENCES content_source_resource(id) ON DELETE CASCADE,
 			noun_type INTEGER NOT NULL CHECK (noun_type BETWEEN 0 AND 4294967295),
+			ai_definition_instance_id INTEGER NOT NULL CHECK (ai_definition_instance_id BETWEEN 0 AND 4294967295),
+			is_client_only INTEGER NOT NULL CHECK (is_client_only IN (0, 1)),
 			is_fixed INTEGER NOT NULL CHECK (is_fixed IN (0, 1)),
 			movement_type INTEGER NOT NULL CHECK (movement_type BETWEEN 0 AND 255),
 			is_locomotion_component_present INTEGER NOT NULL CHECK (is_locomotion_component_present IN (0, 1)),
@@ -1775,6 +1820,10 @@ func writeContentDatabase(
 			    OR (is_door=1 AND is_click_to_open IS NOT NULL AND is_click_to_close IS NOT NULL AND door_initial_state IS NOT NULL)),
 			CHECK ((acceleration IS NULL AND deceleration IS NULL AND turn_rate IS NULL)
 			    OR (acceleration IS NOT NULL AND deceleration IS NOT NULL AND turn_rate IS NOT NULL))
+		);
+		CREATE TABLE noun_projectile (
+			content_source_resource_id INTEGER PRIMARY KEY REFERENCES noun_navigation(content_source_resource_id) ON DELETE CASCADE,
+			definition TEXT NOT NULL CHECK (json_valid(definition))
 		);
 		CREATE TABLE noun_orbit_definition (
 			content_source_resource_id INTEGER PRIMARY KEY REFERENCES noun_navigation(content_source_resource_id) ON DELETE CASCADE,
@@ -2297,9 +2346,9 @@ func writeContentDatabase(
 	if err != nil {
 		return fmt.Errorf("nounPhysicsInsert: %w", err)
 	}
-	err = writeNPCDeathAnimations(ctx, transaction, installPath)
+	err = writeNPCAnimationStates(ctx, transaction, installPath)
 	if err != nil {
-		return fmt.Errorf("npcDeathInsert: %w", err)
+		return fmt.Errorf("npcAnimationInsert: %w", err)
 	}
 	progress.next("Importing localized text", 17, 20)
 	err = writeLocalizationText(ctx, transaction, installPath)

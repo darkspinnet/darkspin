@@ -159,7 +159,8 @@ func (e tripMineLaunch) prepareLocked() (campaignNPCProjectileSchedule, [][]byte
 		ProjectileNoun: profile.ProjectileNoun, TrailEffectName: profile.TrailEffectName,
 		ImpactEffectName: profile.ImpactEffectName, MissEffectName: profile.MissEffectName,
 		Speed: 75, Distance: 50, ReleaseDelay: profile.ReleaseDelay - profile.HitDelay}
-	flight, err := newCampaignNPCProjectileFlight(profile, ability, position, sim.Position(direction), geometry.ProjectileHalfExtent, now)
+	volume := r.program.ProjectileDefinition(ability.ProjectileNoun, 0).CreatureVolumeFor(false)
+	flight, err := newCampaignNPCProjectileFlight(profile, ability, position, sim.Position(direction), volume, now)
 	if err != nil {
 		return campaignNPCProjectileSchedule{}, nil, false, fmt.Errorf("mineFlight: %w", err)
 	}

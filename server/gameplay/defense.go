@@ -22,6 +22,10 @@ func (e campaignNPCActionRuntime) reduceCompanionDamage(session gameplayPeerSess
 		return damage
 	}
 	profile := e.program.NonPlayerDefenses[companion.Noun]
+	if companion.MirroredAttributes.IsMirrored {
+		profile.DodgeRating = companion.MirroredAttributes.PhysicalDefense
+		profile.ResistRating = companion.MirroredAttributes.EnergyDefense
+	}
 	return session.zone.NPCs().ReduceCompanionDamage(damage, req.Damage, profile, uint32(req.DamageSource))
 }
 
@@ -105,7 +109,8 @@ func (e gameplayPeerSession) rollDefense(random *sim.SimulatorRandom,
 	if e.isHeroDamageImmune(time.Now()) {
 		return 0, nil
 	}
-	if e.ghostFormRun != nil && e.ghostFormRun.IsActive(e.deployedCreatureIndex, e.deployedHitPoint() > 0) {
+	if req.Damage > 0 && !req.IsPeriodic && e.isGhostFormActive() &&
+		(req.IsProjectileContact || (req.IsDirectAttack && !req.IsArea && req.IsSourceKnown && req.DamageSource == physicalDamageSource)) {
 		return 0x20, nil
 	}
 	isAvoided, err := combat.RollAvoidance(random, e.equipmentDefense(), req,

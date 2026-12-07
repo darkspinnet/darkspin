@@ -7,7 +7,6 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
-	"github.com/darkspinnet/darkspin/server/util"
 	"github.com/darkspinnet/darkspin/server/zone"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	zoneeffect "github.com/darkspinnet/darkspin/server/zone/effect"
@@ -19,7 +18,6 @@ import (
 const binarySentinelActiveName = "BinarySentinelActive"
 const binarySentinelPullSpeed = float32(25)
 const binarySentinelPullOutro = 250 * time.Millisecond
-const binarySentinelBossPullDuration = 1600 * time.Millisecond
 
 type heroPullExpiry struct {
 	runtime          campaignDamageRuntime
@@ -132,8 +130,22 @@ func (e campaignDamageRuntime) applyHeroPull(
 	hero, isHeroFound := peerSession.zone.Hero().Snapshot(peerSession.binding.UserID, generation)
 	target, isTargetFound := peerSession.zone.NPCs().NPC(result.Damage.ObjectID)
 	if !isHeroFound || hero.ObjectID != sourceObjectID || !isTargetFound ||
-		target.IsDefeated || target.IsTurtleActive ||
-		target.HasAffixModifier(surefootedNPCAffixModifierName) {
+		target.IsDefeated || target.IsTurtleActive {
+		e.registry.mutex.Unlock()
+		return nil, nil
+	}
+	if target.Plan.NPCProfile.NPCType == 2 {
+		var err error
+		if result.Damage.Damage > 0 {
+			err = e.applyBinaryBossDisplacementLocked(sessionKey, &peerSession, sourceObjectID, hero.Position, target, timestamp, true)
+		}
+		e.registry.mutex.Unlock()
+		if err != nil {
+			return nil, fmt.Errorf("binaryBossPull: %w", err)
+		}
+		return nil, nil
+	}
+	if target.HasAffixModifier(surefootedNPCAffixModifierName) {
 		e.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -144,12 +156,7 @@ func (e campaignDamageRuntime) applyHeroPull(
 	destination := game.Vec3{}
 	isMoving := false
 	isRooted := originalZone.NPCs().RootRemaining(target.Plan.ObjectID, e.npc.now()) > 0
-	// Build-103 BinarySentinelActive selects the stationary boss modifier by
-	// native NPC type. Encounter leaders include captains in IsBoss as well.
-	if target.Plan.NPCProfile.NPCType == 2 {
-		modifierID = util.HashID("PushPullBossModifier")
-		duration = binarySentinelBossPullDuration
-	} else if !isRooted {
+	if !isRooted {
 		delta := hero.Position.Sub(target.Plan.Position)
 		distance := delta.Length()
 		edgeDistance := distance - max(float32(0), hero.FootprintRadius) -

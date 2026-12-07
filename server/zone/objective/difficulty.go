@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/sim"
@@ -17,7 +18,7 @@ import (
 func NewDifficultySession(
 	ctx context.Context, inputs []sim.LuaObjectiveInput,
 	objects []game.CampaignScriptObject, playerIndex uint8,
-	difficulty, minorStageCount uint32, modes ...game.Mode,
+	difficulty, minorStageCount uint32, healthMultiplier float64, modes ...game.Mode,
 ) (*Session, error) {
 	if difficulty == 0 {
 		return nil, errors.New("objective difficulty: zero")
@@ -25,11 +26,15 @@ func NewDifficultySession(
 	if minorStageCount == 0 {
 		return nil, errors.New("objective minor stage count: zero")
 	}
+	if healthMultiplier <= 0 || math.IsNaN(healthMultiplier) || math.IsInf(healthMultiplier, 0) {
+		return nil, errors.New("objective difficulty health multiplier invalid")
+	}
 	majorDifficulty := float64((difficulty-1)/minorStageCount + 1)
 	zoneInputs := make([]sim.LuaObjectiveInput, len(inputs))
 	copy(zoneInputs, inputs)
 	for index := range zoneInputs {
 		zoneInputs[index].MajorDifficulty = majorDifficulty
+		zoneInputs[index].HealthMultiplier = healthMultiplier
 	}
 	session, err := NewSession(ctx, zoneInputs, objects, playerIndex, modes...)
 	if err != nil {

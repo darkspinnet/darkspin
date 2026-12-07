@@ -44,6 +44,9 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 		return request.reject("cooldown or release unavailable")
 	}
 	projectileDefinition := plan.Definition
+	isHomingTargetRevalidated := isHeroProjectileTargetRevalidated(projectileDefinition)
+	// The projectile template scales travel independently of cast range.
+	projectileDefinition.Distance *= 1 + creature.RangeIncrease
 	previousBasicSequence := peerSession.basicSequenceSession().Snapshot()
 	selection, selectionErr := zoneability.SelectActivation(projectileDefinition)
 	if !isActiveRequest {
@@ -143,6 +146,7 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("campaignProjectileGeometry: %w", err)
 		}
+		projectileGeometry.ProjectileVolume = r.program.ProjectileDefinition(projectileDefinition.ProjectileNoun, 0).CreatureVolumeFor(false)
 		// The command's target point is an observation. Aim from the same
 		// authoritative geometry that collision will query during flight.
 		targetPosition = raknet.Vector3(campaignProjectileAimPosition(
@@ -177,6 +181,7 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 	projectileRuns := make([]*abilityraknet.ProjectileRun, 0, len(projectileOffsets))
 	projectileSchedules := make([]campaignProjectileSchedule, 0, len(projectileOffsets))
 	immediatePackets := make([][]byte, 0, len(projectileOffsets)*2)
+	nounProjectile := r.program.ProjectileDefinition(projectileDefinition.ProjectileNoun, 0)
 	for projectileIndex, projectileOffset := range projectileOffsets {
 		projectileObjectID := firstProjectileObjectID + uint32(projectileIndex)
 		projectileSource := campaignHeroProjectileSource(
@@ -189,25 +194,36 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 			game.Vec3(projectileSource), game.Vec3(projectileTarget), actorFootprint,
 		)
 		travelDistance := projectileDefinition.Distance
-		var wave *campaignProjectileWave
-		projectileHalfExtent := r.program.ProjectileHalfExtent
-		if projectileDefinition.ProjectileWave != nil {
-			physics, isPhysicsFound := r.program.NounPhysics[projectileDefinition.ProjectileNoun]
-			if !isPhysicsFound || physics.ProjectileQueryHalfExtent.X <= 0 ||
-				physics.ProjectileQueryHalfExtent.Y <= 0 || physics.ProjectileQueryHalfExtent.Z <= 0 {
+		direction := sim.Position(geometryraknet.Direction(raknet.Vector3(launchPosition), projectileTarget))
+		var expectedGeometryCollision *sim.Position
+		if peerSession.zone != nil && !projectileDefinition.IsHoming {
+			expectedGeometryCollision, err = predictProjectileObstacle(peerSession.zone.Navigation(),
+				sim.Position(launchPosition), direction, travelDistance, nounProjectile.OtherVolume)
+			if err != nil {
 				stopProjectileRuns(projectileRuns)
 				r.registry.mutex.Unlock()
-				return nil, errors.New("wave projectile query unavailable")
+				return nil, fmt.Errorf("projectileGeometryPrediction[%d]: %w", projectileIndex, err)
 			}
-			projectileHalfExtent = physics.ProjectileQueryHalfExtent
-			wave = &campaignProjectileWave{halfExtent: projectileHalfExtent, attemptedTargets: make(map[uint32]struct{})}
+		}
+		var wave *campaignProjectileWave
+		volume := nounProjectile.CreatureVolumeFor(false)
+		if projectileDefinition.ProjectileWave != nil {
+			if volume.Kind == sim.ProjectileVolumeLegacyBox {
+				physics, isPhysicsFound := r.program.NounPhysics[projectileDefinition.ProjectileNoun]
+				if !isPhysicsFound || physics.ProjectileQueryHalfExtent.X <= 0 ||
+					physics.ProjectileQueryHalfExtent.Y <= 0 || physics.ProjectileQueryHalfExtent.Z <= 0 {
+					stopProjectileRuns(projectileRuns)
+					r.registry.mutex.Unlock()
+					return nil, errors.New("wave projectile query unavailable")
+				}
+				volume.Kind = sim.ProjectileVolumeBox
+			}
+			wave = &campaignProjectileWave{volume: volume, attemptedTargets: make(map[uint32]struct{})}
 		}
 		flight, err := sim.NewProjectileFlight(sim.ProjectileFlightInput{
-			Position: sim.Position(launchPosition),
-			Direction: sim.Position(geometryraknet.Direction(
-				raknet.Vector3(launchPosition), projectileTarget,
-			)),
-			HalfExtent:      projectileHalfExtent,
+			Position:        sim.Position(launchPosition),
+			Direction:       direction,
+			Volume:          volume,
 			Speed:           projectileDefinition.Speed,
 			Acceleration:    projectileDefinition.Acceleration,
 			MaximumDistance: travelDistance,
@@ -271,12 +287,15 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 				},
 				FootprintRadius: actorFootprint,
 				CollisionDelay:  collisionDelay, IsDirectHit: isEnemyFound,
-				IsHoming:                    isEnemyFound && projectileDefinition.IsHoming,
+				IsHoming:                    isHomingTargetRevalidated || isEnemyFound && projectileDefinition.IsHoming,
+				IsHomingTargetDeferred:      isHomingTargetRevalidated,
+				ExpectedGeometryCollision:   expectedGeometryCollision,
 				HomingDelay:                 projectileDefinition.HomingDelay,
 				IsCollisionExternallyDriven: true, Damage: projectilePlan.Damage.Maximum,
 				IsCollisionSampled: flight != nil,
 				IsPiercing:         projectileDefinition.IsPiercing,
 				TargetHitPoint:     targetHitPoint, ActorTeam: abilityActorTeam(peerSession), SourceTime: packet.SourceTime,
+				ActionSyncStamp:        command.Common.Unknown[0],
 				IsActivationSuppressed: projectileIndex > 0,
 				IsCooldownSuppressed:   projectileIndex > 0,
 				IsReleaseSuppressed:    projectileIndex > 0,
@@ -354,6 +373,7 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 				uint64(projectileDefinition.ReleaseDelay/time.Millisecond),
 			SourceEndMilliseconds: packet.SourceTime +
 				uint64(projectileDefinition.Cooldown/time.Millisecond),
+			NextAnimationIndex: selection.NextAnimationIndex,
 		},
 	)
 	if marshalErr != nil {

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
 	zone "github.com/darkspinnet/darkspin/server/zone"
@@ -35,13 +34,16 @@ type campaignStealtherSchedule struct {
 }
 
 type campaignNPCFearRun struct {
-	origin         game.Vec3
-	modifier       *campaignNPCModifierRun
-	sourceObjectID uint32
-	targetObjectID uint32
-	expiresAt      time.Time
-	revision       uint64
-	cancel         raknet.CancelSchedule
+	modifier         *campaignNPCModifierRun
+	sourceObjectID   uint32
+	targetObjectID   uint32
+	targetUserID     uint64
+	targetGeneration uint64
+	modifierName     string
+	isHeroTarget     bool
+	expiresAt        time.Time
+	revision         uint64
+	cancel           raknet.CancelSchedule
 }
 
 type campaignNPCFearExpiryStep struct {
@@ -610,6 +612,7 @@ func (r campaignNPCActionRuntime) applyCampaignNPCFear(
 ) ([][]byte, error) {
 	isFear := profile.ModifierName == "FearNova" ||
 		profile.ModifierName == "NocturnaSpecialHomerFear" ||
+		profile.ModifierName == "ShadowPanic" ||
 		profile.ModifierName == "Modifier_ScaldronBoss_ShadowPanic"
 	if !isFear || profile.ModifierDuration <= 0 || r.now == nil ||
 		source.Plan.ObjectID == 0 || target.ObjectID == 0 {
@@ -635,6 +638,12 @@ func (r campaignNPCActionRuntime) applyCampaignNPCFear(
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
+	// All supported variants inherit the build-103 Fear template's guard.
+	recipient, recipientKey := r.heroTargetSession(&peerSession, latestTarget)
+	if recipient.hasChainEquipmentImmunity(equipmentFearImmunity) {
+		r.registry.mutex.Unlock()
+		return nil, nil
+	}
 	if peerSession.campaignNPCFears == nil {
 		peerSession.campaignNPCFears = make(map[uint32]*campaignNPCFearRun)
 	}
@@ -649,21 +658,32 @@ func (r campaignNPCActionRuntime) applyCampaignNPCFear(
 		}
 		run = &campaignNPCFearRun{
 			modifier: modifier, sourceObjectID: source.Plan.ObjectID,
-			targetObjectID: target.ObjectID, origin: latestTarget.Position,
+			targetObjectID: target.ObjectID,
+			targetUserID:   latestTarget.UserID, targetGeneration: latestTarget.PeerGeneration, isHeroTarget: latestTarget.IsHero,
 		}
 	}
 	previousSourceObjectID := run.sourceObjectID
+	previousModifierName := run.modifierName
 	previousExpiresAt := run.expiresAt
 	previousRevision := run.revision
 	previousCancel := run.cancel
-	previousHeroExpiresAt := peerSession.enemyFearExpiresAt
-	previousHeroTargetObjectID := peerSession.enemyFearTargetObjectID
+	var previousHeroExpiresAt time.Time
+	var previousHeroTargetObjectID uint32
 	run.sourceObjectID = source.Plan.ObjectID
+	run.modifierName = profile.ModifierName
 	run.expiresAt = r.now().Add(profile.ModifierDuration)
 	run.revision++
 	revision := run.revision
 	peerSession.campaignNPCFears[target.ObjectID] = run
-	isHeroFeared := peerSession.extendEnemyFear(target.ObjectID, run.expiresAt)
+	isHeroFeared := false
+	if recipient != nil {
+		previousHeroExpiresAt = recipient.enemyFearExpiresAt
+		previousHeroTargetObjectID = recipient.enemyFearTargetObjectID
+		isHeroFeared = recipient.extendEnemyFear(target.ObjectID, run.expiresAt)
+		if recipientKey != "" {
+			r.registry.sessions[recipientKey] = *recipient
+		}
+	}
 	r.registry.sessions[sessionKey] = peerSession
 	r.registry.mutex.Unlock()
 
@@ -681,7 +701,7 @@ func (r campaignNPCActionRuntime) applyCampaignNPCFear(
 	if err != nil {
 		r.rollbackCampaignNPCFear(
 			sessionKey, generation, run, isNew,
-			previousSourceObjectID, previousExpiresAt,
+			previousSourceObjectID, previousModifierName, previousExpiresAt,
 			previousRevision, revision, previousCancel,
 			previousHeroExpiresAt, previousHeroTargetObjectID,
 		)
@@ -709,7 +729,7 @@ func (r campaignNPCActionRuntime) applyCampaignNPCFear(
 	if scheduleErr != nil {
 		r.rollbackCampaignNPCFear(
 			sessionKey, generation, run, isNew,
-			previousSourceObjectID, previousExpiresAt,
+			previousSourceObjectID, previousModifierName, previousExpiresAt,
 			previousRevision, revision, previousCancel,
 			previousHeroExpiresAt, previousHeroTargetObjectID,
 		)
@@ -721,7 +741,13 @@ func (r campaignNPCActionRuntime) applyCampaignNPCFear(
 		latest.campaignNPCFears[target.ObjectID] == run &&
 		run.revision == revision
 	if isLatest && isHeroFeared {
-		interruptedBasic = latest.resetInterruptibleActionAdmission()
+		recipient, recipientKey := r.campaignFearRecipientLocked(&latest, run)
+		if recipient != nil {
+			interruptedBasic = recipient.resetInterruptibleActionAdmission()
+			if recipientKey != "" {
+				r.registry.sessions[recipientKey] = *recipient
+			}
+		}
 	}
 	if isLatest {
 		run.cancel = cancel
@@ -748,7 +774,6 @@ func (r campaignNPCActionRuntime) applyCampaignNPCFear(
 			"RakNet campaign fear movement skipped target=%d: %v",
 			target.ObjectID, err,
 		)
-		return packets, nil
 	}
 	packets = append(packets, movementPackets...)
 	return packets, nil
@@ -758,6 +783,7 @@ func (r campaignNPCActionRuntime) rollbackCampaignNPCFear(
 	sessionKey string, generation uint64,
 	run *campaignNPCFearRun, isNew bool,
 	previousSourceObjectID uint32,
+	previousModifierName string,
 	previousExpiresAt time.Time, previousRevision uint64, revision uint64,
 	previousCancel raknet.CancelSchedule,
 	previousHeroExpiresAt time.Time, previousHeroTargetObjectID uint32,
@@ -768,16 +794,23 @@ func (r campaignNPCActionRuntime) rollbackCampaignNPCFear(
 		peerSession.campaignNPCFears[run.targetObjectID] == run &&
 		run.revision == revision
 	if isCurrent {
+		recipient, recipientKey := r.campaignFearRecipientLocked(&peerSession, run)
+		if recipient != nil && recipient.enemyFearTargetObjectID == run.targetObjectID && recipient.enemyFearExpiresAt == run.expiresAt {
+			recipient.enemyFearExpiresAt = previousHeroExpiresAt
+			recipient.enemyFearTargetObjectID = previousHeroTargetObjectID
+			if recipientKey != "" {
+				r.registry.sessions[recipientKey] = *recipient
+			}
+		}
 		if isNew {
 			delete(peerSession.campaignNPCFears, run.targetObjectID)
 		} else {
 			run.sourceObjectID = previousSourceObjectID
+			run.modifierName = previousModifierName
 			run.expiresAt = previousExpiresAt
 			run.revision = previousRevision
 			run.cancel = previousCancel
 		}
-		peerSession.enemyFearExpiresAt = previousHeroExpiresAt
-		peerSession.enemyFearTargetObjectID = previousHeroTargetObjectID
 		r.registry.sessions[sessionKey] = peerSession
 	}
 	r.registry.mutex.Unlock()
@@ -810,21 +843,7 @@ func (r campaignNPCActionRuntime) stopCampaignNPCFearSource(
 			run.cancel = nil
 		}
 		delete(peerSession.campaignNPCFears, targetObjectID)
-		if peerSession.enemyFearTargetObjectID == targetObjectID &&
-			peerSession.enemyFearExpiresAt == run.expiresAt {
-			peerSession.enemyFearExpiresAt = time.Time{}
-			peerSession.enemyFearTargetObjectID = 0
-		}
-		if peerSession.deployedObjectID == targetObjectID {
-			stopPackets, err := peerSession.stopHeroFearMovement(r.now())
-			if err != nil && r.logger != nil {
-				r.logger.Printf(
-					"RakNet fear source-death movement cleanup omitted target=%d: %v",
-					targetObjectID, err,
-				)
-			}
-			packets = append(packets, stopPackets...)
-		}
+		packets = append(packets, r.clearCampaignFearRecipientLocked(&peerSession, run)...)
 		runs = append(runs, run)
 	}
 	r.registry.sessions[sessionKey] = peerSession
@@ -849,6 +868,40 @@ func (r campaignNPCActionRuntime) stopCampaignNPCFearSource(
 	return packets, nil
 }
 
+func (r campaignNPCActionRuntime) campaignFearRecipientLocked(source *gameplayPeerSession, run *campaignNPCFearRun) (*gameplayPeerSession, string) {
+	return r.heroTargetSession(source, zone.NPCTarget{
+		ObjectID: run.targetObjectID, UserID: run.targetUserID,
+		PeerGeneration: run.targetGeneration, IsHero: run.isHeroTarget,
+	})
+}
+
+func (r campaignNPCActionRuntime) clearCampaignFearRecipientLocked(source *gameplayPeerSession, run *campaignNPCFearRun) [][]byte {
+	recipient, key := r.campaignFearRecipientLocked(source, run)
+	if recipient == nil || recipient.enemyFearTargetObjectID != run.targetObjectID || recipient.enemyFearExpiresAt != run.expiresAt {
+		return nil
+	}
+	recipient.enemyFearExpiresAt = time.Time{}
+	recipient.enemyFearTargetObjectID = 0
+	isSpeedBoosted := !recipient.enemyFearSpeedExpiresAt.IsZero()
+	recipient.enemyFearSpeedExpiresAt = time.Time{}
+	packets, err := recipient.stopHeroFearMovement(r.now())
+	if isSpeedBoosted {
+		packet, speedErr := marshalGraviticSpeed(*recipient)
+		if speedErr != nil {
+			err = errors.Join(err, speedErr)
+		} else {
+			packets = append(packets, packet)
+		}
+	}
+	if key != "" {
+		r.registry.sessions[key] = *recipient
+	}
+	if err != nil && r.logger != nil {
+		r.logger.Printf("RakNet fear movement cleanup omitted target=%d: %v", run.targetObjectID, err)
+	}
+	return packets
+}
+
 func (e campaignNPCFearExpiryStep) produce() ([][]byte, error) {
 	packets := make([][]byte, 0, 2)
 	e.runtime.registry.mutex.Lock()
@@ -858,18 +911,7 @@ func (e campaignNPCFearExpiryStep) produce() ([][]byte, error) {
 		e.run.revision == e.revision
 	if isCurrent {
 		delete(peerSession.campaignNPCFears, e.run.targetObjectID)
-		if peerSession.enemyFearTargetObjectID == e.run.targetObjectID &&
-			peerSession.enemyFearExpiresAt == e.run.expiresAt {
-			peerSession.enemyFearExpiresAt = time.Time{}
-			peerSession.enemyFearTargetObjectID = 0
-		}
-		if peerSession.deployedObjectID == e.run.targetObjectID {
-			stopPackets, err := peerSession.stopHeroFearMovement(e.runtime.now())
-			if err != nil && e.runtime.logger != nil {
-				e.runtime.logger.Printf("RakNet fear expiry movement cleanup failed target=%d: %v", e.run.targetObjectID, err)
-			}
-			packets = append(packets, stopPackets...)
-		}
+		packets = append(packets, e.runtime.clearCampaignFearRecipientLocked(&peerSession, e.run)...)
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 	}
 	e.runtime.registry.mutex.Unlock()

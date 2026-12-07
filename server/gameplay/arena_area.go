@@ -63,6 +63,13 @@ func (e campaignAreaHitStep) impactPresentation(
 		if plan.Definition.Name == binarySentinelSupportName {
 			// The wave belongs to the caster; only large-target impacts are separate.
 			impact.assetName = ""
+			wave, err := raknet.MarshalApplication(raknet.ObjectPresentationMessage{
+				ObjectID: e.command.Common.ObjectID, Asset: util.HashID(plan.Definition.MuzzleEffectName),
+			})
+			if err != nil {
+				return nil, nil, false, fmt.Errorf("binaryWave: %w", err)
+			}
+			prefix = append(prefix, wave)
 		}
 		effect = impact.marshal
 	}

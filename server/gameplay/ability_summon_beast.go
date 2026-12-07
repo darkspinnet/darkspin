@@ -17,7 +17,6 @@ import (
 	zonecontent "github.com/darkspinnet/darkspin/server/zone/content"
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
 	geometryraknet "github.com/darkspinnet/darkspin/server/zone/geometry/raknet103"
-	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
 const beastPetFallbackHitPoint = float32(50)
@@ -87,15 +86,20 @@ func (e beastPetSpawnReleaseStep) produce() ([][]byte, error) {
 		run := peerSession.beastPetResurrection
 		isCurrent := peerSession.generation == e.generation && peerSession.beastPetObjectID == e.objectID &&
 			run != nil && run.arenaWorld != nil && run.arenaWorld.combatPets[e.objectID] != nil
-		e.runtime.registry.mutex.RUnlock()
 		if !isCurrent {
+			e.runtime.registry.mutex.RUnlock()
 			return nil, nil
 		}
-		speedPacket, err := heroChargeSpeedPacket(e.objectID, zonecompanion.CompatibilityMovementSpeed)
+		pet := run.arenaWorld.combatPets[e.objectID]
+		actor, isActorFound := run.arenaWorld.companion.Snapshot(e.objectID)
+		e.runtime.registry.mutex.RUnlock()
+		if !isActorFound || actor.HitPoint <= 0 {
+			return nil, nil
+		}
+		speedPacket, err := companionraknet.MovementSpeed(actor)
 		if err != nil {
 			return nil, fmt.Errorf("arenaBeastSpawnSpeed: %w", err)
 		}
-		pet := run.arenaWorld.combatPets[e.objectID]
 		err = pet.scheduleMeleePoll(time.Millisecond)
 		if err != nil {
 			return nil, fmt.Errorf("arenaBeastSpawnAttack: %w", err)
@@ -105,17 +109,17 @@ func (e beastPetSpawnReleaseStep) produce() ([][]byte, error) {
 	isCurrent := isFound && peerSession.generation == e.generation &&
 		peerSession.beastPetObjectID == e.objectID && peerSession.zone != nil &&
 		peerSession.zone.Companion() != nil
+	var pet zonecompanion.Actor
 	if isCurrent {
-		pet, isPetFound := peerSession.zone.Companion().Snapshot(e.objectID)
+		var isPetFound bool
+		pet, isPetFound = peerSession.zone.Companion().Snapshot(e.objectID)
 		isCurrent = isPetFound && pet.HitPoint > 0
 	}
 	e.runtime.registry.mutex.RUnlock()
 	if !isCurrent {
 		return nil, nil
 	}
-	speedPacket, err := heroChargeSpeedPacket(
-		e.objectID, zonecompanion.CompatibilityMovementSpeed,
-	)
+	speedPacket, err := companionraknet.MovementSpeed(pet)
 	if err != nil {
 		return nil, fmt.Errorf("beastPetSpawnSpeed: %w", err)
 	}
@@ -154,6 +158,19 @@ func (e *beastPetEnrageRun) activate() ([][]byte, error) {
 	e.criticalRating = creature.CriticalRating
 	e.autoCrit = creature.AutoCrit
 	e.difficulty = peerSession.binding.Difficulty
+	var tauntTargets []uint32
+	if creature.PassiveAbility == util.HashID("BeastSentinelPassive") && peerSession.deployedHitPoint() > 0 {
+		pet, isPetFound := peerSession.zone.Companion().Snapshot(e.objectID)
+		if isPetFound && pet.HitPoint > 0 && pet.IsTargetable {
+			for _, candidate := range peerSession.zone.NPCs().LiveSnapshots() {
+				if zoneability.IsHostileTarget(candidate) && !candidate.Plan.IsFixture &&
+					!candidate.IsIntangibleAt(e.runtime.now()) &&
+					candidate.Plan.Position.Sub(pet.Position).Length() <= 5 {
+					tauntTargets = append(tauntTargets, candidate.Plan.ObjectID)
+				}
+			}
+		}
+	}
 	peerSession.beastPetDamageIncrease = beastPetEnrageDamageIncrease
 	healPackets, err := e.healLocked(&peerSession)
 	if err != nil {
@@ -176,12 +193,6 @@ func (e *beastPetEnrageRun) activate() ([][]byte, error) {
 		}
 	}
 	e.runtime.registry.mutex.Unlock()
-	acquired, err := peerSession.zone.TauntCompanion(
-		peerSession.binding.UserID, e.generation, e.objectID, 5,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("beastPetEnrageTaunt: %w", err)
-	}
 	modifierPacket, err := effectraknet.ModifierCreate(effectraknet.ModifierCreateRequest{
 		SourceObjectID: peerSession.deployedObjectID,
 		TargetObjectID: e.objectID,
@@ -207,16 +218,6 @@ func (e *beastPetEnrageRun) activate() ([][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("beastPetEnrageScale: %w", err)
 	}
-	plan := make([]zonenpc.SpawnPlan, 0, len(acquired))
-	for _, current := range acquired {
-		plan = append(plan, current.Plan)
-	}
-	actionPackets, err := e.runtime.npc.scheduleFirstActions(
-		e.packet, e.sessionKey, e.generation, plan, e.timestamp,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("beastPetEnrageTauntSchedule: %w", err)
-	}
 	e.runtime.registry.mutex.Lock()
 	latest, isFound := e.runtime.registry.sessions[e.sessionKey]
 	if !e.isCurrent(latest, isFound) || latest.zone != peerSession.zone {
@@ -229,7 +230,20 @@ func (e *beastPetEnrageRun) activate() ([][]byte, error) {
 		return nil, fmt.Errorf("beastPetEnrageScaleCommit: %w", err)
 	}
 	packets := [][]byte{modifierPacket, effectPacket, attributePacket}
-	return append(packets, actionPackets...), nil
+	taunt := sim.AbilityDefinition{
+		RootModifierID: util.HashID("BeastPetRoarTaunt"),
+		StatusKind:     sim.AbilityStatusKindTaunt, StatusDuration: 4 * time.Second,
+	}
+	for _, targetID := range tauntTargets {
+		tauntPackets, tauntErr := e.runtime.damage.applyHeroTaunt(
+			e.packet, e.sessionKey, e.generation, e.objectID, e.timestamp, taunt, targetID,
+		)
+		if tauntErr != nil {
+			return packets, fmt.Errorf("beastPetEnrageTaunt: %w", tauntErr)
+		}
+		packets = append(packets, tauntPackets...)
+	}
+	return packets, nil
 }
 
 func (e *beastPetEnrageRun) heal() ([][]byte, error) {
@@ -374,7 +388,8 @@ func (e *gameplayPeerSession) spawnBeastPet(
 	if hitPoint <= 0 {
 		hitPoint = beastPetFallbackHitPoint
 	}
-	hitPoint = e.petHitPoint(hitPoint)
+	mirror := e.mirroredCompanionAttributes(program, util.HashID("BeastSentinelPet.Noun"), hitPoint)
+	hitPoint = mirror.MaximumHitPoint
 	footprintRadius, err := program.FootprintRadius("BeastSentinelPet.Noun")
 	if err != nil || footprintRadius <= 0 {
 		footprintRadius = beastPetFallbackFootprint
@@ -386,7 +401,9 @@ func (e *gameplayPeerSession) spawnBeastPet(
 		Position: position, FootprintRadius: footprintRadius,
 		AggroRadius: program.NonPlayerAggroRanges[util.HashID("BeastSentinelPet.Noun")],
 		HitPoint:    hitPoint, MaximumHitPoint: hitPoint,
-		IsTargetable: true, IsCombatant: true,
+		MirroredAttributes: mirror,
+		MovementSpeedBuff:  mirror.MovementSpeedBuff,
+		IsTargetable:       true, IsCombatant: true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("beastPetPut: %w", err)
@@ -404,12 +421,13 @@ func (e *gameplayPeerSession) spawnBeastPet(
 	message := []raknet.ApplicationMessage{
 		raknet.AttributeDataUpdateMessage{
 			ObjectID: objectID,
-			Value: map[uint8]float32{
+			Value: companionraknet.AttributesWithMirror(map[uint8]float32{
 				11: 0,
 				12: 0,
 				48: 0,
-			},
+			}, mirror),
 		},
+		raknet.CombatantDataDeltaMessage{ObjectID: objectID, HitPoints: hitPoint, IsHitPointChanged: true},
 		raknet.ServerEventMessage{
 			Asset:    util.HashID("beastSentinel_summon_burrowIn.ServerEventDef"),
 			ObjectID: objectID,

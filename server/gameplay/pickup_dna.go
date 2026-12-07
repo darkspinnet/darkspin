@@ -170,6 +170,11 @@ func (e *campaignDNACollection) commitLocked(registry *gameplaySessionRegistry, 
 		// Accepted durable grants must never be released for another attempt.
 		registry.logger.Printf("RakNet committed DNA reservation missing object=%d", e.reservation.Pickup().ObjectID)
 	}
+	userIDs := make([]uint64, len(grants))
+	for index, grant := range grants {
+		userIDs[index] = grant.userID
+	}
+	e.world.RecordMissionDNAAwards(userIDs, e.reservation.Pickup().Amount)
 	worldPackets := gameplayPeerPresentationPackets(e.packets)
 	for sessionKey, member := range registry.sessions {
 		e.publishLocked(&member, grants, worldPackets)

@@ -82,6 +82,7 @@ func (r campaignDamageRuntime) startArenaFireTempestPetAttack(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("arenaFireGeometry: %w", err)
 	}
+	geometry.ProjectileVolume = r.npc.program.ProjectileDefinition(ability.ProjectileNoun, 0).CreatureVolumeFor(false)
 	projectileObjectID, err := r.registry.reserveAbilityObjectIDsLocked(&member, 1, 2000)
 	if err != nil {
 		run.arenaWorld.companion.ReleaseAttack(plan.ObjectID, plan.TargetObjectID)
@@ -248,6 +249,15 @@ func (e arenaFirePetAttackStep) impact() ([][]byte, error) {
 		}
 	}
 	isHit := isTargetValid && collision.IsDirectHit
+	var passthroughPacket []byte
+	if isHit && targets.isGhostFormTarget(target.Plan.ObjectID) {
+		passthroughPacket, err = ghostFormPassthroughPacket(target.Plan.ObjectID)
+		if err != nil {
+			e.run.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("arenaFirePassthrough: %w", err)
+		}
+		isHit = false
+	}
 	results := make([]zoneability.AreaResult, 0, 1)
 	if isHit {
 		result, hitErr := targets.Hit(zonenpc.HitRequest{
@@ -287,6 +297,9 @@ func (e arenaFirePetAttackStep) impact() ([][]byte, error) {
 		return nil, fmt.Errorf("arenaFireDamagePacket: %w", packetErr)
 	}
 	packets := append(filterProjectileCombatPackets(projectilePackets), damagePackets...)
+	if passthroughPacket != nil {
+		packets = append(packets, passthroughPacket)
+	}
 	repeat := arenaFirePetPollStep{runtime: e.run.runtime.damage, packet: e.run.packet,
 		sessionKey: e.run.sessionKey, generation: e.run.generation,
 		sourceTime: e.sourceTime + uint64(e.repeatDelay/time.Millisecond)}

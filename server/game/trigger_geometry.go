@@ -1,10 +1,13 @@
 package game
 
-import "math"
+import (
+	"math"
+	"slices"
+)
 
 // A1C3F0 adds the offset in world space and passes half box dimensions and
-// the marker orientation to physics. This evaluates hero centers; native
-// physics shape/footprint contact inflation remains a separate parity limit.
+// the marker orientation to physics. Spawn trigger occupancy uses centers;
+// route contact supplies the moving actor's footprint separately.
 func campaignTriggerContains(trigger CampaignDirectorTrigger, position Vec3) bool {
 	return campaignVolumeContains(trigger.SpawnTrigger.TriggerVolume, trigger.Position, trigger.Rotation, position)
 }
@@ -44,29 +47,31 @@ func campaignVolumeLocalPosition(volume *CampaignTriggerVolumeDefinition, center
 	return Vec3{X: float32(x), Y: float32(y), Z: float32(z)}
 }
 
-// Preserve zero-delay entry when an accepted movement crosses a thin volume.
-// Positive dwell requires sampled occupancy; a segment alone proves no dwell.
-func campaignTriggerCrossed(trigger CampaignDirectorTrigger, previous Vec3, current Vec3) bool {
-	return campaignVolumeCrossed(trigger.SpawnTrigger.TriggerVolume, trigger.Position, trigger.Rotation, previous, current)
-}
-
 // CrossesTrigger uses the authored box/sphere and offset from the teleporter
 // component, matching native A1C3F0 rather than its legacy scalar-radius import.
-func (e CampaignTeleportRoute) CrossesTrigger(previous Vec3, current Vec3) bool {
+func (e CampaignTeleportRoute) CrossesTrigger(previous Vec3, current Vec3, footprints ...float32) bool {
 	if e.TriggerVolume == nil || !isFiniteCampaignPosition(previous) || !isFiniteCampaignPosition(current) {
 		return false
 	}
-	return campaignVolumeCrossed(e.TriggerVolume, e.Source, e.Rotation, previous, current)
+	return campaignVolumeCrossed(e.TriggerVolume, e.Source, e.Rotation, previous, current, footprints...)
 }
 
-func campaignVolumeCrossed(volume *CampaignTriggerVolumeDefinition, center Vec3, rotation Vec3, previous Vec3, current Vec3) bool {
+func campaignVolumeCrossed(volume *CampaignTriggerVolumeDefinition, center Vec3, rotation Vec3, previous Vec3, current Vec3, footprints ...float32) bool {
 	start := campaignVolumeLocalPosition(volume, center, rotation, previous)
 	end := campaignVolumeLocalPosition(volume, center, rotation, current)
+	footprint := float32(0)
+	if len(footprints) != 0 && footprints[0] > 0 && !math.IsInf(float64(footprints[0]), 0) {
+		footprint = footprints[0]
+	}
 	if volume.Shape == uint32(TriggerSphere) {
-		return campaignSegmentDistanceSquared(start, end, Vec3{}) <= volume.SphereRadius*volume.SphereRadius
+		radius := volume.SphereRadius + footprint
+		return campaignSegmentDistanceSquared(start, end, Vec3{}) <= radius*radius
 	}
 	if volume.Shape != uint32(TriggerBox) {
 		return false
+	}
+	if footprint > 0 {
+		return sweptSphereOverlapsBox(start, end, volume.BoxDimensions.Scale(0.5), footprint)
 	}
 	minimum, maximum := float32(0), float32(1)
 	components := [][3]float32{
@@ -90,4 +95,56 @@ func campaignVolumeCrossed(volume *CampaignTriggerVolumeDefinition, center Vec3,
 		}
 	}
 	return true
+}
+
+// Distance to a box is quadratic between crossings of its face planes.
+// Minimize each piece so a spherical footprint does not fill the corners of
+// an axis-expanded box.
+func sweptSphereOverlapsBox(start, end, halfSize Vec3, radius float32) bool {
+	starts := [...]float64{float64(start.X), float64(start.Y), float64(start.Z)}
+	deltas := [...]float64{float64(end.X) - starts[0], float64(end.Y) - starts[1], float64(end.Z) - starts[2]}
+	sizes := [...]float64{float64(halfSize.X), float64(halfSize.Y), float64(halfSize.Z)}
+	var crossings [8]float64
+	breaks := append(crossings[:0], 0, 1)
+	for axis, delta := range deltas {
+		if delta == 0 {
+			continue
+		}
+		for _, face := range [...]float64{-sizes[axis], sizes[axis]} {
+			fraction := (face - starts[axis]) / delta
+			if fraction > 0 && fraction < 1 {
+				breaks = append(breaks, fraction)
+			}
+		}
+	}
+	slices.Sort(breaks)
+	for index := 1; index < len(breaks); index++ {
+		lower, upper := breaks[index-1], breaks[index]
+		midpoint := (lower + upper) * 0.5
+		var offsets, speeds [3]float64
+		var speedSquared, speedDotOffset float64
+		for axis, startCoordinate := range starts {
+			coordinate := startCoordinate + midpoint*deltas[axis]
+			face := max(-sizes[axis], min(sizes[axis], coordinate))
+			if coordinate == face {
+				continue
+			}
+			offsets[axis], speeds[axis] = startCoordinate-face, deltas[axis]
+			speedSquared += speeds[axis] * speeds[axis]
+			speedDotOffset += speeds[axis] * offsets[axis]
+		}
+		fraction := lower
+		if speedSquared > 0 {
+			fraction = max(lower, min(upper, -speedDotOffset/speedSquared))
+		}
+		distanceSquared := float64(0)
+		for axis, offset := range offsets {
+			distance := offset + fraction*speeds[axis]
+			distanceSquared += distance * distance
+		}
+		if distanceSquared <= float64(radius)*float64(radius) {
+			return true
+		}
+	}
+	return false
 }

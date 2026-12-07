@@ -50,7 +50,7 @@ type MeleeStart struct {
 
 func PassiveRequest(
 	req zonecompanion.PassiveRequest,
-	position raknet.Vector3,
+	position, ownerPosition raknet.Vector3,
 ) ([][]byte, *Activation, error) {
 	if req.ObjectID == 0 || req.OwnerObjectID == 0 {
 		return nil, nil, errors.New("invalid summon passive request")
@@ -76,6 +76,7 @@ func PassiveRequest(
 		OwnerObjectID: req.OwnerObjectID,
 		Intent:        *req.Spawn,
 		Position:      gamePosition(position),
+		OwnerPosition: gamePosition(ownerPosition),
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("spawnMarshal: %w", err)

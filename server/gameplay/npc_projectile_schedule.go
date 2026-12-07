@@ -33,7 +33,7 @@ type campaignNPCProjectileSchedule struct {
 	impactDeadline              time.Duration
 	lastDeadline                time.Duration
 	nextDelay                   time.Duration
-	hasteEndTimestamp           uint64
+	hasteReadyTimestamp         uint64
 	kind                        campaignNPCProjectileKind
 	source                      zonenpc.Snapshot
 	target                      zone.NPCTarget
@@ -267,7 +267,7 @@ func (e campaignNPCProjectileSchedule) resume(
 	case campaignNPCProjectileHaster:
 		return e.runtime.produceHasterProjectile(
 			e.packet, e.sessionKey, e.generation, e.sourceObjectID,
-			timestamp, e.hasteEndTimestamp,
+			timestamp, e.hasteReadyTimestamp,
 		)
 	case campaignNPCProjectileZelem:
 		return e.resumeZelem(timestamp)
@@ -336,14 +336,39 @@ func (e campaignNPCProjectileSchedule) next() ([][]byte, error) {
 	if !isCurrent {
 		return nil, nil
 	}
-	if !(e.volley.isActive && e.volley.shotIndex+1 < int(e.plan.Profile.ProjectileShotCount)) &&
+	isVolleyContinuing := e.volley.isActive && e.volley.shotIndex+1 < int(e.plan.Profile.ProjectileShotCount)
+	timestamp := e.timestamp + uint64(e.nextDelay/time.Millisecond)
+	if !isVolleyContinuing && e.plan.Profile.AbilityName == "BurstShot" {
+		exhaustionPackets, isApplied, err := e.runtime.applyNPCExhaustion(e.packet, e.sessionKey, e.generation, e.plan, timestamp)
+		if err != nil {
+			return e.fail("enemyBurstExhaustion", err)
+		}
+		if isApplied {
+			if e.runtime.finishScenarioNPCManualAction(e.sessionKey, e.generation, e.sourceObjectID, e.plan.ActionGeneration) {
+				return exhaustionPackets, nil
+			}
+			isDeferred, deferErr := e.runtime.pursuit.deferAction(e.packet, e.sessionKey, e.generation, e.sourceObjectID, timestamp, e.resume)
+			if deferErr != nil {
+				e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.sourceObjectID, e.plan.ActionGeneration)
+				return exhaustionPackets, fmt.Errorf("enemyBurstExhaustionResume: %w", deferErr)
+			}
+			if isDeferred {
+				return exhaustionPackets, nil
+			}
+			nextPackets, resumeErr := e.resume(timestamp)
+			if resumeErr != nil {
+				return exhaustionPackets, fmt.Errorf("enemyBurstResume: %w", resumeErr)
+			}
+			return append(exhaustionPackets, nextPackets...), nil
+		}
+	}
+	if !isVolleyContinuing &&
 		e.runtime.finishScenarioNPCManualAction(e.sessionKey, e.generation, e.sourceObjectID, e.plan.ActionGeneration) {
 		return nil, nil
 	}
-	timestamp := e.timestamp + uint64(e.nextDelay/time.Millisecond)
 	var packets [][]byte
 	var err error
-	if !(e.volley.isActive && e.volley.shotIndex+1 < int(e.plan.Profile.ProjectileShotCount)) {
+	if !isVolleyContinuing {
 		additionalPackets, isAdditionalHandled, additionalErr := e.runtime.produceAdditionalKitAction(e.packet, e.sessionKey, e.generation, e.sourceObjectID, timestamp)
 		if additionalErr != nil {
 			return nil, fmt.Errorf("additionalProjectileNext: %w", additionalErr)
@@ -352,8 +377,7 @@ func (e campaignNPCProjectileSchedule) next() ([][]byte, error) {
 			return additionalPackets, nil
 		}
 	}
-	if e.volley.isActive &&
-		e.volley.shotIndex+1 < int(e.plan.Profile.ProjectileShotCount) {
+	if isVolleyContinuing {
 		nextVolley := e.volley
 		nextVolley.shotIndex++
 		e.runtime.logger.Printf(
@@ -369,13 +393,19 @@ func (e campaignNPCProjectileSchedule) next() ([][]byte, error) {
 	} else if e.plan.Profile.AbilityName == "ZelemMarkSeeker" {
 		packets, err = e.runtime.producePolarisPhaseTransition(
 			e.packet, e.sessionKey, e.generation, e.sourceObjectID, e.plan.ActionGeneration, timestamp,
-			polarisNextGravityOrb,
 		)
 	} else if e.plan.Profile.AbilityName == "Puller" {
 		packets, err = e.runtime.produceEnemyMeleeWithPull(
 			e.packet, e.sessionKey, e.generation, e.sourceObjectID, timestamp,
 			false,
 		)
+	} else if e.plan.Profile.AbilityName == "ZelemBasicRanged" &&
+		campaignDifficultyNounFamily(e.source.Plan.NounName) == "zelembasicranged" {
+		packets, err = e.resumeZelem(timestamp)
+	} else if e.plan.Profile.AbilityName == "NocturnaSpecialHomer" && e.source.IsScenarioAIEnabled() {
+		packets, err = e.resumeZelem(timestamp)
+	} else if e.plan.Profile.AbilityName == "NomadDroneLaser" && isAutonomousNomadDrone(e.source) {
+		packets, err = e.resumeZelem(timestamp)
 	} else if e.volley.isActive {
 		var isRecovering bool
 		packets, isRecovering, err = e.recover(timestamp)

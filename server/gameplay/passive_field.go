@@ -44,8 +44,6 @@ func (e gameplayPendingRuntime) pollPassiveFieldsLocked(sessionKey string, membe
 			}
 			assetID := uint32(0)
 			switch creature.PassiveAbility {
-			case util.HashID("TimeRavagerPassiveModifier"):
-				assetID = util.HashID("spacetime_haste_target_effect.ServerEventDef")
 			case util.HashID("LightningTempest_Passive"):
 				assetID = critEffectID
 				if source.isOverdriveActiveAt(e.now()) {
@@ -56,6 +54,10 @@ func (e gameplayPendingRuntime) pollPassiveFieldsLocked(sessionKey string, membe
 				// allies do not receive this enemy-facing debuff presentation.
 				if objectID == source.deployedObjectID {
 					assetID = util.HashID("shadow_dread_aura_rings_effect.ServerEventDef")
+				}
+			case util.HashID("GraspingDead"):
+				if objectID == source.deployedObjectID {
+					assetID = util.HashID("snare_aura_effect.ServerEventDef")
 				}
 			}
 			if assetID != 0 {
@@ -123,6 +125,10 @@ func (e *gameplayPeerSession) retirePassiveFields() {
 	if e == nil {
 		return
 	}
+	e.retireTargetLockGlow()
+	e.retireFireRavagerGlow()
+	e.rampantGrowthAura.Retire()
+	e.rampantGrowthAura = nil
 	e.isPassiveFieldCapacityBlocked = false
 	for key, effects := range e.passiveFieldEffects {
 		effects.Retire()

@@ -60,7 +60,8 @@ func (r campaignAbilityCommandRuntime) spawnArenaBeastPet(
 	if hitPoint <= 0 {
 		hitPoint = beastPetFallbackHitPoint
 	}
-	hitPoint = member.petHitPoint(hitPoint)
+	mirror := member.mirroredCompanionAttributes(r.program, util.HashID("BeastSentinelPet.Noun"), hitPoint)
+	hitPoint = mirror.MaximumHitPoint
 	footprint, footprintErr := r.program.FootprintRadius("BeastSentinelPet.Noun")
 	if footprintErr != nil || footprint <= 0 {
 		footprint = beastPetFallbackFootprint
@@ -75,7 +76,8 @@ func (r campaignAbilityCommandRuntime) spawnArenaBeastPet(
 	}
 	messages := []raknet.ApplicationMessage{
 		raknet.AttributeDataUpdateMessage{ObjectID: objectID,
-			Value: map[uint8]float32{11: 0, 12: 0, 48: 0}},
+			Value: companionraknet.AttributesWithMirror(map[uint8]float32{11: 0, 12: 0, 48: 0}, mirror)},
+		raknet.CombatantDataDeltaMessage{ObjectID: objectID, HitPoints: hitPoint, IsHitPointChanged: true},
 		raknet.ServerEventMessage{Asset: util.HashID("beastSentinel_summon_burrowIn.ServerEventDef"),
 			ObjectID: objectID, Position: raknet.Vector3(position)},
 		raknet.SetAnimationStateMessage{ObjectID: objectID,
@@ -97,8 +99,10 @@ func (r campaignAbilityCommandRuntime) spawnArenaBeastPet(
 		ObjectID: objectID, OwnerObjectID: ownerObjectID,
 		Noun: util.HashID("BeastSentinelPet.Noun"), Position: position,
 		FootprintRadius: footprint, HitPoint: hitPoint, MaximumHitPoint: hitPoint,
-		AggroRadius:  r.program.NonPlayerAggroRanges[util.HashID("BeastSentinelPet.Noun")],
-		IsTargetable: true, IsCombatant: true})
+		MirroredAttributes: mirror,
+		MovementSpeedBuff:  mirror.MovementSpeedBuff,
+		AggroRadius:        r.program.NonPlayerAggroRanges[util.HashID("BeastSentinelPet.Noun")],
+		IsTargetable:       true, IsCombatant: true})
 	if err != nil {
 		return nil, fmt.Errorf("arenaBeastPut: %w", err)
 	}

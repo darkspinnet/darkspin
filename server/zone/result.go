@@ -32,7 +32,49 @@ func (e *Zone) ReserveResult(member Member) (uint32, bool) {
 	if !isReserved {
 		return 0, false
 	}
+	if e.missionCompletedAt.IsZero() {
+		e.missionCompletedAt = time.Now()
+	}
 	return boss.LeaderObjectID, true
+}
+
+func (e *Zone) MissionCompletionDuration() time.Duration {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return max(0, e.missionCompletedAt.Sub(e.startedAt))
+}
+
+// RecordMissionDNAAwards records the recipients whose accounts accepted this pickup.
+func (e *Zone) RecordMissionDNAAwards(userIDs []uint64, amount uint32) {
+	if amount == 0 {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, userID := range userIDs {
+		member, isFound := e.members[userID]
+		if !isFound || member.IsServerBot {
+			continue
+		}
+		e.missionDNAAwards[userID] += min(amount, ^uint32(0)-e.missionDNAAwards[userID])
+	}
+}
+
+// MissionRewardAmounts presents committed awards in the current player slots.
+func (e *Zone) MissionRewardAmounts() (dnaAwards, xpAwards [4]uint32) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	dnaAwards, xpAwards = e.completedDNAAwards, e.completedXPAwards
+	for userID, member := range e.members {
+		if member.IsServerBot || int(member.Slot) >= len(dnaAwards) {
+			continue
+		}
+		dnaAwards[member.Slot] = e.missionDNAAwards[userID]
+		if commit := e.experienceCommits[userID]; commit.IsCommitted {
+			xpAwards[member.Slot] = commit.Amount
+		}
+	}
+	return dnaAwards, xpAwards
 }
 
 func (e *Zone) ReservedResultBossObjectID(member Member) (uint32, bool) {
@@ -90,7 +132,7 @@ func (e *Zone) CommitResult(
 	snapshot.BossObjectID = bossObjectID
 	voteSnapshot := e.info.ResultVote.Snapshot()
 	if voteSnapshot.Epoch == 0 {
-		err := e.info.ResultVote.Begin(snapshot.ResultID)
+		err := e.info.ResultVote.Begin(snapshot.ResultID, snapshot.VoteLeaders[:]...)
 		if err != nil {
 			rollbackErr := e.info.Outcome.Rollback(outcomeMember(member))
 			return nil, fmt.Errorf(
@@ -109,6 +151,11 @@ func (e *Zone) CommitResult(
 		!e.info.Outcome.Commit(outcomeMember(member)) {
 		e.info.Result.Remove(resultVoter(member))
 		return nil, errors.New("zone result commit rejected")
+	}
+	slot := e.members[member.UserID].Slot
+	e.completedDNAAwards[slot] = e.missionDNAAwards[member.UserID]
+	if commit := e.experienceCommits[member.UserID]; commit.IsCommitted {
+		e.completedXPAwards[slot] = commit.Amount
 	}
 	isAllCommitted := e.info.Outcome.AreAllCommitted()
 	if isAllCommitted {

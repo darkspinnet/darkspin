@@ -28,6 +28,7 @@ type arenaSpriteRun struct {
 	releasePacket []byte
 	deletePacket  []byte
 	healUntil     time.Time
+	healTargetID  uint32
 	cancel        raknet.CancelSchedule
 	isPublished   bool
 }
@@ -142,13 +143,22 @@ func (e *arenaSpriteRun) followOrSting(isSting bool) ([][]byte, error) {
 	}
 	isStingReleased := !isSting && !e.healUntil.IsZero()
 	e.healUntil = time.Time{}
+	e.healTargetID = 0
 	actor, isFound := e.world.companion.Snapshot(e.objectID)
 	if !isFound || actor.HitPoint <= 0 {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	isHealing := isSting && actor.PositionAt(at).Sub(game.Vec3(source.playerPosition)).Length() <= 20 && source.deployedHitPoint() > 0 &&
-		source.deployedHitPoint() < source.characterHitPointMaximum(source.deployedCreatureIndex)
+	var target spriteHealTarget
+	if isSting {
+		var err error
+		target, err = e.runtime.registry.spriteHealTargetLocked(source, e.world.companion, actor, at, 0)
+		if err != nil {
+			e.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("arenaSpriteStingTarget: %w", err)
+		}
+	}
+	isHealing := target.objectID != 0
 	var plans []zonecompanion.Follow
 	var err error
 	if !isHealing {
@@ -166,6 +176,7 @@ func (e *arenaSpriteRun) followOrSting(isSting bool) ([][]byte, error) {
 			return nil, fmt.Errorf("arenaSpriteHold: %w", err)
 		}
 		e.healUntil = at.Add(time.Second)
+		e.healTargetID = target.objectID
 	}
 	e.runtime.registry.mutex.Unlock()
 	packets, err := companionraknet.Follow(plans)
@@ -194,15 +205,14 @@ func (e *arenaSpriteRun) followOrSting(isSting bool) ([][]byte, error) {
 	if !isHealing {
 		return packets, nil
 	}
-	ownerPosition := game.Vec3(source.playerPosition)
-	facing := ownerPosition.Sub(actor.Position)
+	facing := target.position.Sub(actor.Position)
 	if facing.Length() > 0 {
 		facing = facing.Scale(1 / facing.Length())
 	} else {
 		facing = game.Vec3{X: 1}
 	}
 	posePackets, err := marshalZonePlayerAttackPose(e.objectID, raknet.Vector3(actor.Position),
-		raknet.Vector3(facing), raknet.Vector3(ownerPosition))
+		raknet.Vector3(facing), raknet.Vector3(target.position))
 	if err != nil {
 		return nil, fmt.Errorf("arenaSpritePose: %w", err)
 	}
@@ -219,69 +229,35 @@ func (e *arenaSpriteRun) followOrSting(isSting bool) ([][]byte, error) {
 
 func (e *arenaSpriteRun) tick() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
+	defer e.runtime.registry.mutex.Unlock()
 	source, isCurrent := e.isCurrentLocked()
-	if !isCurrent || e.healUntil.IsZero() || !e.runtime.now().Before(e.healUntil) {
-		e.runtime.registry.mutex.Unlock()
+	at := e.runtime.now()
+	if !isCurrent || e.healTargetID == 0 || !at.Before(e.healUntil) {
 		return nil, nil
 	}
-	actor, isFound := e.world.companion.Snapshot(e.objectID)
-	if !isFound || actor.HitPoint <= 0 || actor.Position.Sub(game.Vec3(source.playerPosition)).Length() > 20 {
-		e.runtime.registry.mutex.Unlock()
+	sprite, isFound := e.world.companion.Snapshot(e.objectID)
+	if !isFound || sprite.HitPoint <= 0 {
 		return nil, nil
 	}
-	maximumHitPoint := source.characterHitPointMaximum(source.deployedCreatureIndex)
-	previousHitPoint := source.deployedHitPoint()
-	if previousHitPoint <= 0 || previousHitPoint >= maximumHitPoint {
-		e.runtime.registry.mutex.Unlock()
-		return nil, nil
-	}
-	healing := maximumHitPoint * spriteHealingFraction
-	healing, err := game.ApplyTargetHealingReduction(healing, source.healingTargetProfile(source.deployedCreatureIndex))
+	target, err := e.runtime.registry.spriteHealTargetLocked(source, e.world.companion, sprite, at, e.healTargetID)
+	e.healTargetID = 0
 	if err != nil {
-		e.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("arenaSpriteReduction: %w", err)
+		return nil, fmt.Errorf("arenaSpriteHealTarget: %w", err)
 	}
-	hitPoint := min(maximumHitPoint, previousHitPoint+healing)
-	healedAmount := hitPoint - previousHitPoint
-	if healedAmount <= 0 {
-		e.runtime.registry.mutex.Unlock()
+	if target.objectID == 0 {
 		return nil, nil
 	}
-	_, err = source.setDeployedHitPoints(hitPoint)
+	result, err := e.runtime.applySpriteHealingLocked(source, e.world.companion, sprite, target)
 	if err != nil {
-		e.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("arenaSpriteHealing: %w", err)
-	}
-	resourcePacket, err := source.marshalCampaignCharacterResource(source.deployedCreatureIndex)
-	if err != nil {
-		e.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("arenaSpriteResource: %w", err)
+		return nil, fmt.Errorf("arenaSpriteHealApply: %w", err)
 	}
 	match := e.runtime.registry.arenaMatches[e.gameID]
-	match.result.recordHealing(source.binding.UserID, source.binding.UserID, healedAmount)
-	e.runtime.registry.sessions[e.sessionKey] = source
-	e.runtime.registry.queueArenaAbilityResourcesLocked(source, [][]byte{resourcePacket})
-	e.runtime.registry.mutex.Unlock()
-	healingDefinition := e.definition
-	healingDefinition.HealEffectName = ""
-	healingPackets, err := abilityraknet.MarshalTreeOfLifeHealing(healingDefinition,
-		raknet.Vector3(actor.Position), []abilityraknet.Healing{{
-			SourceObjectID: e.objectID, ObjectID: e.ownerObjectID,
-			HitPoint: hitPoint, Amount: healedAmount,
-		}}, false)
-	if err != nil {
-		return nil, fmt.Errorf("arenaSpriteHealPackets: %w", err)
+	if result.recipient.UserID != 0 && result.amount > 0 {
+		match.result.recordHealing(source.binding.UserID, result.recipient.UserID, result.amount)
 	}
-	impactPacket, err := raknet.MarshalApplication(raknet.ServerEventMessage{
-		Asset: util.HashID("lf_pocketHealer_healHit.ServerEventDef"), ObjectID: e.ownerObjectID,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("arenaSpriteImpact: %w", err)
-	}
-	packets := append(healingPackets, impactPacket, resourcePacket)
-	return packets, nil
+	e.runtime.registry.queueArenaAbilityResourcesLocked(source, result.packets)
+	return result.packets, nil
 }
-
 func (e *arenaSpriteRun) expire() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	_, isCurrent := e.isCurrentLocked()

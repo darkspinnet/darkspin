@@ -34,7 +34,7 @@ func (e *Session) ConfigureDefense(difficulty uint32, conversions []float32) err
 }
 
 func (e *Session) reduceDamage(npc Snapshot, profile ActionProfile, damage float32,
-	sourcePosition *game.Vec3, isPhysical, isEnergy, isArea, isPeriodic bool, now time.Time,
+	sourcePosition *game.Vec3, isPhysical, isEnergy, isArea bool, now time.Time,
 ) float32 {
 	incoming := damage
 	rating := float32(0)
@@ -61,24 +61,10 @@ func (e *Session) reduceDamage(npc Snapshot, profile ActionProfile, damage float
 	if isPhysical {
 		damage *= npcDefenseRemaining(profile.PassivePhysicalDamageReduction, maximumPassiveReduction)
 	}
-	if isPeriodic {
-		damage *= npcDefenseRemaining(profile.PassiveDamageOverTimeReduction, maximumPassiveReduction)
-	}
-	if isArea && nounSpecies(npc.Plan.NounName) == "zelemspecialone" {
-		damage *= 1 - maximumPassiveReduction
-	}
-	if npc.status.carapaceDamageMaximum > 0 {
-		damage = min(damage, npc.status.carapaceDamageMaximum)
-	}
-	// One combined ordinary-defense budget, including carapace's per-hit limit.
+	// This budget applies before modifier absorption such as Carapace.
 	damage = max(damage, incoming*(1-maximumPassiveReduction))
 	if now.Before(npc.status.damageReductionEnd) {
 		damage *= npcDefenseRemaining(npc.status.damageReduction, maximumPhaseReduction)
-	}
-	isProtected := isArea && nounSpecies(npc.Plan.NounName) == "zelembasicflyingmelee" &&
-		now.Before(npc.status.areaShiftExpiresAt)
-	if isProtected {
-		damage *= 1 - maximumPhaseReduction
 	}
 	damage = max(damage, incoming*(1-maximumPhaseReduction))
 	if isArea {
@@ -111,6 +97,6 @@ func (e *Session) ReduceCompanionDamage(damage, incoming float32, profile game.C
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	remaining := e.reduceDamage(Snapshot{Plan: SpawnPlan{NPCProfile: profile}},
-		ActionProfile{}, damage, nil, source == 0, source == 1, false, false, time.Now())
+		ActionProfile{}, damage, nil, source == 0, source == 1, false, time.Now())
 	return max(remaining, incoming*(1-maximumPassiveReduction))
 }

@@ -9,18 +9,21 @@ import (
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
-	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
-	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
 const quantumStateLockout = 100 * time.Millisecond
 const quantumStateSlowDuration = 3 * time.Second
 const quantumStateStunDuration = time.Second
 const quantumStateBanishDuration = time.Second
-const quantumStateKnockbackDuration = 250 * time.Millisecond
-const quantumStateKnockbackDistance = float32(3)
+const (
+	quantumStateSlowModifier      = "QuantumSlowModifier"
+	quantumStateStunModifier      = "QuantumStunModifier"
+	quantumStateBanishModifier    = "QuantumBanishModifier"
+	quantumStateKnockbackModifier = "QuantumKnockbackModifier"
+)
+const quantumStateKnockbackDistance = float32(4)
 const quantumStateKnockbackSpeed = float32(12)
 
 type quantumStateReactionKind uint8
@@ -152,6 +155,14 @@ func (e quantumStateReactionStep) produce() ([][]byte, error) {
 	if e.kind == quantumStateReactionArea {
 		return e.produceAreaLocked(peerSession)
 	}
+	if e.kind == quantumStateReactionKnockback {
+		defer runtime.registry.mutex.Unlock()
+		packets, err := e.produceKnockbackLocked(&peerSession)
+		if err != nil {
+			return packets, fmt.Errorf("quantumStateKnockback: %w", err)
+		}
+		return packets, nil
+	}
 	packets, expiry, err := e.produceStatusLocked(peerSession)
 	if err != nil {
 		runtime.registry.mutex.Unlock()
@@ -189,7 +200,7 @@ func (e quantumStateReactionStep) produceStatusLocked(
 		return nil, quantumStateStatusExpiry{}, nil
 	}
 	duration := quantumStateSlowDuration
-	modifierName := "QuantumSlowDebuff"
+	modifierName := quantumStateSlowModifier
 	if e.run.quantum.rank%2 == 0 {
 		duration = time.Second
 	}
@@ -199,13 +210,10 @@ func (e quantumStateReactionStep) produceStatusLocked(
 		if e.run.quantum.rank%2 == 0 {
 			duration = 500 * time.Millisecond
 		}
-		modifierName = "QuantumStunDebuff"
-	case quantumStateReactionKnockback:
-		duration = quantumStateKnockbackDuration
-		modifierName = "QuantumKnockbackDebuff"
+		modifierName = quantumStateStunModifier
 	case quantumStateReactionBanish:
 		duration = quantumStateBanishDuration
-		modifierName = "QuantumBanishDebuff"
+		modifierName = quantumStateBanishModifier
 	}
 	duration = zonenpc.CrowdControlDuration(target.Plan, duration)
 	at := runtime.npc.now()
@@ -227,25 +235,6 @@ func (e quantumStateReactionStep) produceStatusLocked(
 	case quantumStateReactionBanish:
 		reaction, isAdmitted, err = runtime.registry.admitLaserControlModifierLocked(
 			&peerSession, e.targetObjectID, instanceID, sim.AbilityStatusKindBanish, at, expiresAt)
-	case quantumStateReactionKnockback:
-		var movementPackets [][]byte
-		movementPackets, err = e.applyKnockbackLocked(peerSession, target)
-		if err == nil {
-			packet, marshalErr := quantumStateModifierPacket(
-				e.run.quantum.ownerObjectID, e.targetObjectID, modifierName,
-				instanceID, duration, e.timestamp,
-			)
-			if marshalErr != nil {
-				_ = runtime.npc.modifierPool.Release(instanceID)
-				return nil, quantumStateStatusExpiry{}, marshalErr
-			}
-			movementPackets = append([][]byte{packet}, movementPackets...)
-			return movementPackets, quantumStateStatusExpiry{
-				npc: peerSession.zone.NPCs(), pool: runtime.npc.modifierPool,
-				targetID: e.targetObjectID, instanceID: instanceID,
-				expiresAt: expiresAt, kind: e.kind,
-			}, nil
-		}
 	}
 	if err != nil {
 		_ = runtime.npc.modifierPool.Release(instanceID)
@@ -295,62 +284,6 @@ func clearQuantumStateStatus(
 	}
 }
 
-func (e quantumStateReactionStep) applyKnockbackLocked(
-	peerSession gameplayPeerSession, target zonenpc.Snapshot,
-) ([][]byte, error) {
-	if target.IsMutationKnockbackImmune() || target.IsTurtleActive || target.HasAffixModifier(surefootedNPCAffixModifierName) {
-		return nil, nil
-	}
-	source := game.Vec3(peerSession.playerPosition)
-	delta := target.Plan.Position.Sub(source)
-	distance := delta.Length()
-	if distance <= 0 {
-		delta = game.Vec3{X: 1}
-		distance = 1
-	}
-	desired := target.Plan.Position.Add(
-		delta.Scale(quantumStateKnockbackDistance / distance),
-	)
-	destination, isFound, err := zoneaction.NPCDirectMovementDestination(
-		peerSession.zone.Navigation(), target.Plan.Position, desired,
-		max(target.NavigationRadius(), float32(0.25)), target.Navigation,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("quantumStateKnockbackDestination: %w", err)
-	}
-	if !isFound {
-		return nil, nil
-	}
-	interruptionPackets, err :=
-		e.run.quantum.runtime.registry.interruptCampaignNPCForForcedMovementLocked(
-			e.run.quantum.sessionKey, &peerSession, e.targetObjectID,
-		)
-	if err != nil {
-		return nil, fmt.Errorf("quantumStateKnockbackInterrupt: %w", err)
-	}
-	plan := zonenpc.AttackPlan{
-		SourceObjectID: e.run.quantum.ownerObjectID,
-		TargetObjectID: e.targetObjectID,
-		SourcePosition: source, TargetPosition: target.Plan.Position,
-		Profile: zonenpc.ActionProfile{
-			ForcedMovementSpeed:        quantumStateKnockbackSpeed,
-			ForcedMovementDistance:     quantumStateKnockbackDistance,
-			ForcedMovementReactionName: "react_knockback",
-			ForcedMovementEffectName:   "QuantumKnockback",
-		},
-	}
-	packets, err := npcraknet.ForcedMovement(plan, destination, e.timestamp)
-	if err != nil {
-		return nil, fmt.Errorf("quantumStateKnockbackMarshal: %w", err)
-	}
-	packets = append(interruptionPackets, packets...)
-	err = peerSession.zone.NPCs().SetPosition(e.targetObjectID, destination)
-	if err != nil {
-		return nil, fmt.Errorf("quantumStateKnockbackMove: %w", err)
-	}
-	return packets, nil
-}
-
 func (e quantumStateReactionStep) produceAreaLocked(
 	peerSession gameplayPeerSession,
 ) ([][]byte, error) {
@@ -366,7 +299,7 @@ func (e quantumStateReactionStep) produceAreaLocked(
 		Radius: 3, IsAreaRadiusScaled: true,
 		AnimationName: "sp_quantumRavager_support",
 		MinimumDamage: 4, MaximumDamage: 8, DamageCoefficient: 0.06,
-		DescriptorMask: 8, DamageType: 2, DamageSource: 1,
+		DescriptorMask: 136, DamageType: 1, DamageSource: 1,
 		IsDescriptorFound: true, IsDamageTypeFound: true, IsDamageSourceFound: true,
 		ActivationEffectName: "spacetime_quantum_explosion_hit_effect.ServerEventDef",
 		ImpactEffectName:     "spacetime_bite.ServerEventDef",
@@ -380,13 +313,6 @@ func (e quantumStateReactionStep) produceAreaLocked(
 		runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("quantumStateAreaPlan: %w", err)
 	}
-	targets := plan.Target[:0]
-	for _, target := range plan.Target {
-		if target.Plan.ObjectID != e.targetObjectID {
-			targets = append(targets, target)
-		}
-	}
-	plan.Target = targets
 	results, err := zoneability.CommitArea(
 		peerSession.zone.Population().Random(), peerSession.zone.NPCs(), plan,
 		creature, peerSession.binding.Difficulty, runtime.npc.program.Critical,
@@ -442,7 +368,7 @@ func quantumStateModifierPacket(
 		TargetID: targetObjectID, ModifierGUID: util.HashID(modifierName),
 		InstanceID: instanceID, DurationMilliseconds: uint32(duration.Milliseconds()),
 		StackCount: 1, StartMilliseconds: timestamp, NPCAffixAssetID: 0,
-		IsBound: modifierName == "QuantumStunDebuff",
+		IsBound: modifierName == quantumStateStunModifier,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("quantumStateModifierMarshal: %w", err)

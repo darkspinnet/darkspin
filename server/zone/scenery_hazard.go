@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/darkspinnet/darkspin/server/game"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
@@ -33,9 +32,9 @@ func (e *Zone) ApplySceneryHazardDamage(
 	director := e.info.DirectorDefinition
 	marker, isFound := director.SelectedMarkerDefinition(sourceObjectID)
 	npc, isNPCFound := e.info.NPCs.NPC(sourceObjectID)
-	isSelected := isFound && game.SceneryHazardAbility(marker.NounName) == abilityName
+	isSelected := isFound && director.SceneryHazardAbility(marker.NounName) == abilityName
 	isFixture := isNPCFound && npc.Plan.IsFixture &&
-		game.SceneryHazardAbility(npc.Plan.NounName) == abilityName
+		director.SceneryHazardAbility(npc.Plan.NounName) == abilityName
 	if !director.IsInitialLayoutSelected || abilityName == "" || (!isSelected && !isFixture) {
 		return NPCTargetDamage{}, false, nil
 	}

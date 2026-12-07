@@ -1,17 +1,19 @@
 package gameplay
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
+	"github.com/darkspinnet/darkspin/server/sporenet"
+	"github.com/darkspinnet/darkspin/server/util"
 	zonedifficulty "github.com/darkspinnet/darkspin/server/zone/difficulty"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
-	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
+	zoneloot "github.com/darkspinnet/darkspin/server/zone/loot"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 	zoneprojection "github.com/darkspinnet/darkspin/server/zone/projection"
@@ -25,10 +27,25 @@ type campaignNPCGravityOrb struct {
 
 type campaignNPCGravityOrbRun struct {
 	isSpawned      bool
+	sourceID       uint32
+	firstOrbID     uint32
 	spawnTimestamp uint64
+	expiresAt      time.Time
+	targetObjectID uint32
+	sourcePosition game.Vec3
 	profile        zonenpc.GravityOrbProfile
+	orbPlan        zonenpc.SpawnPlan
 	orbs           []campaignNPCGravityOrb
 	cancel         raknet.CancelSchedule
+}
+
+func (e gameplayPeerSession) hasGravityOrbRun(sourceID uint32) bool {
+	for _, run := range e.campaignNPCGravityOrbs {
+		if run.sourceID == sourceID {
+			return true
+		}
+	}
+	return false
 }
 
 type campaignNPCGravityOrbSchedule struct {
@@ -45,19 +62,18 @@ type campaignNPCGravityOrbSchedule struct {
 }
 
 type campaignNPCGravityOrbPullStep struct {
-	schedule  campaignNPCGravityOrbSchedule
-	timestamp uint64
+	schedule campaignNPCGravityOrbSchedule
 }
 
 func (e campaignNPCGravityOrbPullStep) produce() ([][]byte, error) {
-	return e.schedule.pull(e.timestamp)
+	return e.schedule.pullProjectiles()
 }
 
 func (e campaignNPCGravityOrbSchedule) isCurrent(
 	peerSession gameplayPeerSession, isFound bool,
 ) bool {
 	return isFound && peerSession.generation == e.generation &&
-		peerSession.campaignNPCGravityOrbs[e.sourceID] == e.run
+		peerSession.campaignNPCGravityOrbs[e.run.firstOrbID] == e.run
 }
 
 func (e campaignNPCGravityOrbSchedule) fail(
@@ -66,7 +82,7 @@ func (e campaignNPCGravityOrbSchedule) fail(
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	if e.isCurrent(peerSession, isFound) {
-		delete(peerSession.campaignNPCGravityOrbs, e.sourceID)
+		delete(peerSession.campaignNPCGravityOrbs, e.run.firstOrbID)
 		e.run.cancel = nil
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 	}
@@ -84,53 +100,77 @@ func (e campaignNPCGravityOrbSchedule) spawn() ([][]byte, error) {
 		peerSession.isCampaignNPCSourceGenerationActive(
 			e.generation, e.sourceID, e.actionGeneration,
 		)
-	if !isCurrent {
+	if !isCurrent || e.run.isSpawned {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
 	source, isSourceFound := peerSession.zone.NPCs().NPC(e.sourceID)
-	if !isSourceFound || source.IsDefeated || source.TargetObjectID == 0 {
+	if !isSourceFound || source.IsDefeated {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	plans := make([]zonenpc.SpawnPlan, 0, len(e.run.orbs))
-	for _, orb := range e.run.orbs {
-		plans = append(plans, orb.plan)
+	if !e.isCorruptor {
+		peerSession.payPolarisCooldown(e.sourceID, e.run.profile.Cast.AbilityName, e.run.spawnTimestamp, e.run.profile.Cast.Cooldown)
+		e.runtime.registry.sessions[e.sessionKey] = peerSession
 	}
-	plans, err := peerSession.zone.NPCs().Admit(plans, source.TargetObjectID)
+	plans, targetObjectID, err := e.planSummonedOrbsLocked(peerSession)
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return e.fail("enemyGravityOrbPlacement", err)
+	}
+	if len(plans) == 0 {
+		// No child exists to poll, but the original cast still owns recovery.
+		delete(peerSession.campaignNPCGravityOrbs, e.run.firstOrbID)
+		e.runtime.registry.sessions[e.sessionKey] = peerSession
+		e.runtime.registry.mutex.Unlock()
+		return nil, nil
+	}
+	plans, err = peerSession.zone.NPCs().Admit(plans, targetObjectID)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return e.fail("enemyGravityOrbAdd", err)
 	}
-	for index, plan := range plans {
-		e.run.orbs[index].plan = plan
-		e.run.orbs[index].position = plan.Position
+	packets, err := e.summonPackets(plans, targetObjectID)
+	if err != nil {
+		rollbackErr := peerSession.zone.NPCs().RollbackAdd(plans)
+		e.runtime.registry.mutex.Unlock()
+		return e.fail("enemyGravityOrbMarshal", errors.Join(err, rollbackErr))
 	}
 	err = peerSession.zone.PublishNPCSpawn(zoneprojection.NPCSpawn{
-		Plans: plans, TargetObjectID: source.TargetObjectID,
+		Plans: plans, TargetObjectID: targetObjectID,
 	}, peerSession.binding.UserID, e.generation)
 	if err != nil {
 		rollbackErr := peerSession.zone.NPCs().RollbackAdd(plans)
 		e.runtime.registry.mutex.Unlock()
 		return e.fail("enemyGravityOrbPublish", errors.Join(err, rollbackErr))
 	}
+	e.run.orbs = make([]campaignNPCGravityOrb, 0, len(plans))
+	for _, plan := range plans {
+		e.run.orbs = append(e.run.orbs, campaignNPCGravityOrb{
+			objectID: plan.ObjectID, position: plan.Position, plan: plan,
+		})
+	}
 	e.run.isSpawned = true
+	e.run.expiresAt = e.runtime.now().Add(e.run.profile.Lifetime)
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
+	return packets, nil
+}
 
-	packets := make([][]byte, 0, len(e.run.orbs)*7)
-	for _, orb := range e.run.orbs {
+func (e campaignNPCGravityOrbSchedule) summonPackets(plans []zonenpc.SpawnPlan, targetObjectID uint32) ([][]byte, error) {
+	packets := make([][]byte, 0, len(plans)*7)
+	for _, plan := range plans {
 		orbPackets, err := npcraknet.TargetedSpawn(
-			orb.plan, source.TargetObjectID,
+			plan, targetObjectID,
 		)
 		if err != nil {
-			return e.fail("enemyGravityOrbSpawn", err)
+			return nil, fmt.Errorf("orbCreate: %w", err)
 		}
 		effectPacket, err := npcraknet.GravityOrbAttachedEffect(
-			e.run.profile.StartupEffectName, orb.objectID,
+			e.run.profile.StartupEffectName, plan.ObjectID,
 		)
 		if err != nil {
-			return e.fail("enemyGravityOrbStartup", err)
+			return nil, fmt.Errorf("orbStartup: %w", err)
 		}
 		packets = append(packets, orbPackets...)
 		packets = append(packets, effectPacket)
@@ -138,20 +178,28 @@ func (e campaignNPCGravityOrbSchedule) spawn() ([][]byte, error) {
 	return packets, nil
 }
 
-func (e campaignNPCGravityOrbSchedule) effect(assetName string) ([][]byte, error) {
-	e.runtime.registry.mutex.RLock()
+func (e campaignNPCGravityOrbSchedule) effect(assetName string, isActivating bool) ([][]byte, error) {
+	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := e.isCurrent(peerSession, isFound) && e.run.isSpawned
+	field := zonenpc.GravityField{
+		ExpiresAt: e.run.expiresAt, Radius: e.run.profile.Radius,
+		Force: -e.run.profile.ProjectilePullDistance, ForceForMover: -e.run.profile.PlayerPullDistance,
+	}
 	orbs := make([]campaignNPCGravityOrb, 0, len(e.run.orbs))
 	if isCurrent {
 		for _, orb := range e.run.orbs {
 			_, isOrbLive := peerSession.zone.NPCs().LiveNPC(orb.objectID)
-			if isOrbLive {
-				orbs = append(orbs, orb)
+			if !isOrbLive {
+				continue
 			}
+			if isActivating {
+				peerSession.zone.NPCs().SetGravityField(orb.objectID, field)
+			}
+			orbs = append(orbs, orb)
 		}
 	}
-	e.runtime.registry.mutex.RUnlock()
+	e.runtime.registry.mutex.Unlock()
 	if !isCurrent {
 		return nil, nil
 	}
@@ -168,19 +216,26 @@ func (e campaignNPCGravityOrbSchedule) effect(assetName string) ([][]byte, error
 			return e.fail("enemyGravityOrbEffect", err)
 		}
 		packets = append(packets, removePacket, packet)
+		if isActivating {
+			fieldPacket, err := marshalGravityField(orb.objectID, field)
+			if err != nil {
+				return e.fail("enemyGravityOrbActivate", err)
+			}
+			packets = append(packets, fieldPacket)
+		}
 	}
 	return packets, nil
 }
 
 func (e campaignNPCGravityOrbSchedule) stable() ([][]byte, error) {
-	return e.effect(e.run.profile.StableEffectName)
+	return e.effect(e.run.profile.StableEffectName, true)
 }
 
 func (e campaignNPCGravityOrbSchedule) unstable() ([][]byte, error) {
-	return e.effect(e.run.profile.UnstableEffectName)
+	return e.effect(e.run.profile.UnstableEffectName, false)
 }
 
-func (e campaignNPCGravityOrbSchedule) pull(timestamp uint64) ([][]byte, error) {
+func (e campaignNPCGravityOrbSchedule) pullProjectiles() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	if !e.isCurrent(peerSession, isFound) || !e.run.isSpawned ||
@@ -188,10 +243,6 @@ func (e campaignNPCGravityOrbSchedule) pull(timestamp uint64) ([][]byte, error) 
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	target, isTargetFound := peerSession.zone.NPCTarget(peerSession.deployedObjectID)
-	isHeroTargetFound := isTargetFound && target.IsHero &&
-		target.UserID == peerSession.binding.UserID &&
-		target.PeerGeneration == e.generation
 	packets := make([][]byte, 0)
 	now := e.runtime.now()
 	for _, orb := range e.run.orbs {
@@ -227,93 +278,45 @@ func (e campaignNPCGravityOrbSchedule) pull(timestamp uint64) ([][]byte, error) 
 			}
 			packets = append(packets, gravityPackets...)
 		}
-		if !isHeroTargetFound {
-			continue
-		}
-		deltaX := orb.position.X - target.Position.X
-		deltaY := orb.position.Y - target.Position.Y
-		distance := float32(math.Hypot(float64(deltaX), float64(deltaY)))
-		if distance <= 0 || distance > e.run.profile.Radius {
-			continue
-		}
-		step := min(distance, e.run.profile.PlayerPullDistance)
-		desired := target.Position
-		desired.X += deltaX / distance * step
-		desired.Y += deltaY / distance * step
-		destination, isDestinationFound, err :=
-			zonenavigation.DirectMovementDestination(
-				peerSession.zone.Navigation(), target.Position, desired,
-				peerSession.deployedCampaignFootprintRadius(),
-			)
-		if err != nil {
-			e.runtime.registry.mutex.Unlock()
-			return e.fail("enemyGravityOrbDestination", err)
-		}
-		if !isDestinationFound {
-			continue
-		}
-		plan := zonenpc.AttackPlan{
-			SourceObjectID: orb.objectID, TargetObjectID: target.ObjectID,
-			SourcePosition: orb.position, TargetPosition: target.Position,
-			Profile: zonenpc.ActionProfile{
-				ForcedMovementSpeed: e.run.profile.PlayerPullDistance,
-			},
-		}
-		movementPackets, err := npcraknet.ForcedMovement(plan, destination, timestamp)
-		if err != nil {
-			e.runtime.registry.mutex.Unlock()
-			return e.fail("enemyGravityOrbMovement", err)
-		}
-		previousPosition := peerSession.playerPosition
-		motionSnapshot := peerSession.playerMotionSnapshot()
-		err = peerSession.teleportPlayer(
-			now,
-			raknet.Vector3{X: destination.X, Y: destination.Y, Z: destination.Z},
-		)
-		if err != nil {
-			e.runtime.registry.mutex.Unlock()
-			return e.fail("enemyGravityOrbTargetMove", err)
-		}
-		err = peerSession.syncZoneHeroPose()
-		if err != nil {
-			if peerSession.playerMotion == nil {
-				peerSession.playerPosition = previousPosition
-				peerSession.resetPickupContacts()
-			} else {
-				peerSession.restorePlayerMotion(
-					motionSnapshot, peerSession.playerMotionRevision(),
-				)
-			}
-			e.runtime.registry.mutex.Unlock()
-			return e.fail("enemyGravityOrbTargetSync", err)
-		}
-		target.Position = destination
-		packets = append(packets, movementPackets...)
 	}
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
 	return packets, nil
 }
 
-func (e campaignNPCGravityOrbSchedule) fizzle() ([][]byte, error) {
+func (e campaignNPCGravityOrbSchedule) expire() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	if !e.isCurrent(peerSession, isFound) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	delete(peerSession.campaignNPCGravityOrbs, e.sourceID)
+	delete(peerSession.campaignNPCGravityOrbs, e.run.firstOrbID)
 	e.run.cancel = nil
 	isSpawned := e.run.isSpawned
-	liveOrbs := make([]campaignNPCGravityOrb, 0, len(e.run.orbs))
+	packets := make([][]byte, 0, len(e.run.orbs)*4)
+	statDelta := sporenet.PlayerStatDelta{}
 	if isSpawned {
 		objectIDs := make([]uint32, 0, len(e.run.orbs))
 		for _, orb := range e.run.orbs {
 			objectIDs = append(objectIDs, orb.objectID)
-			_, isOrbLive := peerSession.zone.NPCs().LiveNPC(orb.objectID)
-			if isOrbLive {
-				liveOrbs = append(liveOrbs, orb)
+			peerSession.zone.NPCs().SetGravityField(orb.objectID, zonenpc.GravityField{})
+			source, isOrbLive := peerSession.zone.NPCs().LiveNPC(orb.objectID)
+			if !isOrbLive {
+				continue
 			}
+			orbPackets, orbStatDelta, err := e.explodeLocked(&peerSession, source)
+			packets = append(packets, orbPackets...)
+			statDelta.PVEDamageTaken += orbStatDelta.PVEDamageTaken
+			if err != nil && e.runtime.logger != nil {
+				e.runtime.logger.Printf("Gravity orb explosion object=%d: %v", orb.objectID, err)
+			}
+			deletePacket, err := npcraknet.GravityOrbDelete(orb.objectID)
+			if err != nil {
+				e.runtime.registry.mutex.Unlock()
+				return nil, fmt.Errorf("enemyGravityOrbDelete: %w", err)
+			}
+			packets = append(packets, deletePacket)
 		}
 		err := peerSession.zone.NPCs().Despawn(objectIDs)
 		if err != nil {
@@ -323,28 +326,70 @@ func (e campaignNPCGravityOrbSchedule) fizzle() ([][]byte, error) {
 	}
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
-	if !isSpawned {
-		return nil, nil
-	}
-	packets := make([][]byte, 0, len(liveOrbs)*3)
-	for _, orb := range liveOrbs {
-		removePacket, err := npcraknet.GravityOrbEffectRemoval(orb.objectID)
-		if err != nil {
-			return nil, fmt.Errorf("enemyGravityOrbEffectRemove: %w", err)
+	if statDelta.PVEDamageTaken > 0 {
+		err := e.runtime.stats.Record(context.Background(), peerSession.binding, statDelta)
+		if err != nil && e.runtime.logger != nil {
+			e.runtime.logger.Printf("Gravity orb damage stats user=%d: %v", peerSession.binding.UserID, err)
 		}
-		effectPacket, err := npcraknet.GravityOrbEffect(
-			e.run.profile.FizzleEffectName, orb.position,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("enemyGravityOrbFizzle: %w", err)
-		}
-		deletePacket, err := npcraknet.GravityOrbDelete(orb.objectID)
-		if err != nil {
-			return nil, fmt.Errorf("enemyGravityOrbDelete: %w", err)
-		}
-		packets = append(packets, removePacket, effectPacket, deletePacket)
 	}
 	return packets, nil
+}
+
+func (e campaignNPCGravityOrbSchedule) explodeLocked(
+	member *gameplayPeerSession, source zonenpc.Snapshot,
+) ([][]byte, sporenet.PlayerStatDelta, error) {
+	statDelta := sporenet.PlayerStatDelta{}
+	fieldPacket, err := marshalGravityField(source.Plan.ObjectID, zonenpc.GravityField{})
+	if err != nil {
+		return nil, statDelta, fmt.Errorf("enemyGravityOrbDeactivate: %w", err)
+	}
+	removePacket, err := npcraknet.GravityOrbEffectRemoval(source.Plan.ObjectID)
+	if err != nil {
+		return nil, statDelta, fmt.Errorf("enemyGravityOrbEffectRemove: %w", err)
+	}
+	effectPacket, err := raknet.MarshalApplication(raknet.ServerEventMessage{
+		ObjectID: source.Plan.ObjectID, Asset: util.HashID("gravity_orb_explode.ServerEventDef"),
+	})
+	if err != nil {
+		return nil, statDelta, fmt.Errorf("enemyGravityOrbExplosion: %w", err)
+	}
+	packets := [][]byte{fieldPacket, removePacket, effectPacket}
+	profile := zonenpc.GravityOrbExplosionProfile(e.run.profile)
+	timestamp := e.run.spawnTimestamp + uint64(e.run.profile.Lifetime/time.Millisecond)
+	for _, target := range member.zone.LiveNPCTargets() {
+		if target.HitPoint <= 0 || zonegeometry.Distance(source.Plan.Position, target.Position) > profile.Radius {
+			continue
+		}
+		plan, err := zonenpc.PlanAreaAttackWithProfile(source, target.ObjectID, target.Position, profile)
+		if err != nil {
+			return packets, statDelta, fmt.Errorf("enemyGravityOrbPlan: %w", err)
+		}
+		result, err := zonenpc.CommitAttack(member.zone.NPCRandom(), plan,
+			source.EffectiveCriticalRating(), e.runtime.program.Critical)
+		if err != nil {
+			return packets, statDelta, fmt.Errorf("enemyGravityOrbDamageRoll: %w", err)
+		}
+		hitPackets, hitStatDelta, isApplied, err := e.runtime.applyEnemyAreaAttackDamage(member,
+			e.generation, plan, result, timestamp)
+		packets = append(packets, hitPackets...)
+		statDelta.PVEDamageTaken += hitStatDelta.PVEDamageTaken
+		if err != nil {
+			return packets, statDelta, fmt.Errorf("enemyGravityOrbDamage: %w", err)
+		}
+		if !isApplied {
+			continue
+		}
+		liveTarget, isLive := member.zone.NPCTarget(target.ObjectID)
+		if !isLive || liveTarget.HitPoint <= 0 || liveTarget.HitPoint >= target.HitPoint {
+			continue
+		}
+		movementPackets, err := e.runtime.applyEnemyForcedMovement(member, plan, liveTarget, timestamp)
+		if err != nil {
+			return packets, statDelta, fmt.Errorf("enemyGravityOrbKnockback: %w", err)
+		}
+		packets = append(packets, movementPackets...)
+	}
+	return packets, statDelta, nil
 }
 
 func (e campaignNPCGravityOrbSchedule) next() ([][]byte, error) {
@@ -359,7 +404,6 @@ func (e campaignNPCGravityOrbSchedule) next() ([][]byte, error) {
 	}
 	packets, err := e.runtime.producePolarisPhaseTransition(
 		e.packet, e.sessionKey, e.generation, e.sourceID, e.actionGeneration, timestamp,
-		polarisNextPush,
 	)
 	if err != nil {
 		return e.fail("enemyGravityOrbNext", err)
@@ -371,6 +415,13 @@ func (r campaignNPCActionRuntime) producePolarisGravityOrb(
 	packet raknet.Packet, sessionKey string, generation uint64,
 	objectID uint32, timestamp uint64,
 ) ([][]byte, error) {
+	return r.producePolarisGravityOrbAt(packet, sessionKey, generation, objectID, timestamp, 0)
+}
+
+func (r campaignNPCActionRuntime) producePolarisGravityOrbAt(
+	packet raknet.Packet, sessionKey string, generation uint64,
+	objectID uint32, timestamp uint64, targetObjectID uint32,
+) ([][]byte, error) {
 	r.registry.mutex.Lock()
 	peerSession, isFound := r.registry.sessions[sessionKey]
 	isCurrent := isFound && peerSession.isCampaignNPCSourceActive(generation, objectID)
@@ -379,8 +430,11 @@ func (r campaignNPCActionRuntime) producePolarisGravityOrb(
 		return nil, nil
 	}
 	npc, isNPCFound := peerSession.zone.NPCs().NPC(objectID)
+	if targetObjectID == 0 {
+		targetObjectID = npc.TargetObjectID
+	}
 	target, isTargetFound := peerSession.campaignNPCTarget(
-		generation, npc.TargetObjectID,
+		generation, targetObjectID,
 	)
 	if !isNPCFound || npc.IsDefeated || !isTargetFound {
 		r.registry.mutex.Unlock()
@@ -400,32 +454,15 @@ func (r campaignNPCActionRuntime) producePolarisGravityOrb(
 		r.releaseAction(sessionKey, generation, objectID)
 		return nil, errors.New("enemy Polaris gravity orb profile unavailable")
 	}
-	if !isCorruptor && peerSession.campaignNPCGravityOrbs[objectID] != nil {
+	if !isCorruptor && peerSession.hasGravityOrbRun(objectID) {
 		r.registry.mutex.Unlock()
-		return r.producePolarisPhaseTransition(
-			packet, sessionKey, generation, objectID, npc.ActionGeneration, timestamp, polarisNextPush,
-		)
+		return r.producePolarisPose(packet, sessionKey, generation, objectID, timestamp)
 	}
-	player := make(map[uint64]struct{})
-	for _, liveTarget := range peerSession.zone.LiveNPCTargets() {
-		if liveTarget.IsHero {
-			player[liveTarget.UserID] = struct{}{}
-		}
-	}
-	orbCount := profile.BaseOrbCount + uint32(len(player))*profile.AddedOrbPerPlayer
-	positions, err := zonenpc.PlanGravityOrbPositions(
-		npc.Plan.Position, target.Position, orbCount, profile,
-	)
-	if err != nil {
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("enemyGravityOrbPlacement: %w", err)
-	}
-	firstObjectID, err := peerSession.zone.ReserveObjectIDs(orbCount)
+	firstObjectID, err := peerSession.zone.ReserveObjectIDs(1)
 	if err != nil {
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("enemyGravityOrbReserve: %w", err)
 	}
-	orbs := make([]campaignNPCGravityOrb, 0, orbCount)
 	orbProfile, profileErr := zonedifficulty.ProjectOwnedSummon(peerSession.zone.DirectorDefinition(), profile.NounName)
 	if profileErr != nil {
 		r.registry.mutex.Unlock()
@@ -435,27 +472,26 @@ func (r campaignNPCActionRuntime) producePolarisGravityOrb(
 	if footprintErr != nil || footprintRadius <= 0 {
 		footprintRadius = 0.5
 	}
-	for index, position := range positions {
-		npcProfile := orbProfile
-		npcProfile.FootprintRadius = footprintRadius
-		plan := zonenpc.SpawnPlan{
-			ObjectID: firstObjectID + uint32(index), OwnerObjectID: objectID,
-			NounName: profile.NounName, Position: position,
-			IsFixture: true, IsLootSuppressed: true, IsExperienceSuppressed: true, IsEncounterAuxiliary: true, NPCProfile: npcProfile,
-		}
-		orbs = append(orbs, campaignNPCGravityOrb{
-			objectID: plan.ObjectID, position: position, plan: plan,
-		})
+	orbProfile.FootprintRadius = footprintRadius
+	isOrbDropAuthored := orbProfile.IsClassKnown && len(orbProfile.DropTypes) != 0 &&
+		zoneloot.IsNPCDropAllowed(orbProfile.DropTypes, zoneloot.NPCDropOrb)
+	orbPlan := zonenpc.SpawnPlan{
+		OwnerObjectID: objectID, NounName: profile.NounName, NPCProfile: orbProfile,
+		// Combat defeat can use the authored class drop. Expiry still despawns
+		// directly and never enters the NPC death reward route.
+		IsFixture: true, IsLootSuppressed: !isOrbDropAuthored, IsExperienceSuppressed: true, IsEncounterAuxiliary: true,
 	}
+	profile = profile.WithPassiveRank(zonenpc.EffectivePassiveRank(orbPlan))
 	run := &campaignNPCGravityOrbRun{
+		sourceID: objectID, firstOrbID: firstObjectID,
 		spawnTimestamp: timestamp + uint64(profile.Cast.HitDelay/time.Millisecond),
-		profile:        profile, orbs: orbs,
+		targetObjectID: target.ObjectID, sourcePosition: npc.Plan.Position,
+		profile: profile, orbPlan: orbPlan,
 	}
 	if peerSession.campaignNPCGravityOrbs == nil {
 		peerSession.campaignNPCGravityOrbs = make(map[uint32]*campaignNPCGravityOrbRun)
 	}
-	previousRun := peerSession.campaignNPCGravityOrbs[objectID]
-	peerSession.campaignNPCGravityOrbs[objectID] = run
+	peerSession.campaignNPCGravityOrbs[firstObjectID] = run
 	r.registry.sessions[sessionKey] = peerSession
 	r.registry.mutex.Unlock()
 
@@ -467,16 +503,14 @@ func (r campaignNPCActionRuntime) producePolarisGravityOrb(
 	}
 	startPackets, err := r.startNPCAttack(sessionKey, generation, plan, timestamp)
 	if err != nil {
-		r.restorePolarisGravityOrbRun(
-			sessionKey, generation, objectID, run, previousRun,
-		)
+		r.discardGravityOrbRun(sessionKey, generation, run)
 		return nil, fmt.Errorf("enemyGravityOrbStart: %w", err)
 	}
 	schedule := campaignNPCGravityOrbSchedule{
 		runtime: r, packet: packet, sessionKey: sessionKey,
 		generation: generation, sourceID: objectID,
 		actionGeneration: npc.ActionGeneration, timestamp: timestamp,
-		nextDelay:   max(profile.Cast.HitDelay, profile.Cast.ReleaseDelay),
+		nextDelay:   profile.Cast.ReleaseDelay,
 		isCorruptor: isCorruptor, run: run,
 	}
 	spawnDelay := profile.Cast.HitDelay
@@ -484,20 +518,25 @@ func (r campaignNPCActionRuntime) producePolarisGravityOrb(
 		{Delay: spawnDelay, Produce: schedule.spawn},
 		{Delay: spawnDelay + profile.ActivationDelay, Produce: schedule.stable},
 		{Delay: spawnDelay + profile.InstabilityDelay, Produce: schedule.unstable},
-		{Delay: spawnDelay + profile.Lifetime, Produce: schedule.fizzle},
+		{Delay: spawnDelay + profile.Lifetime, Produce: schedule.expire},
 		{Delay: schedule.nextDelay, Produce: schedule.next},
 	}
 	firstPullDelay := spawnDelay + profile.ActivationDelay +
 		profile.CooldownModifyPeriod
 	orbEndDelay := spawnDelay + profile.Lifetime
 	for delay := firstPullDelay; delay < orbEndDelay; delay += profile.CooldownModifyPeriod {
-		step := campaignNPCGravityOrbPullStep{
-			schedule:  schedule,
-			timestamp: timestamp + uint64(delay/time.Millisecond),
-		}
+		step := campaignNPCGravityOrbPullStep{schedule: schedule}
 		producers = append(producers, raknet.ScheduledPacketProducer{
 			Delay: delay, Produce: step.produce,
 		})
+	}
+	if !isCorruptor {
+		firstTick := spawnDelay + profile.ActivationDelay + profile.LifecyclePollPeriod
+		lastTick := spawnDelay + profile.InstabilityDelay
+		for delay := firstTick; delay <= lastTick && delay < orbEndDelay; delay += profile.CooldownModifyPeriod {
+			step := polarisOrbCooldownStep{schedule: schedule, timestamp: timestamp + uint64(delay/time.Millisecond)}
+			producers = append(producers, raknet.ScheduledPacketProducer{Delay: delay, Produce: step.produce})
+		}
 	}
 	sortScheduledPacketProducersByDelay(producers)
 	cancel, err := scheduleNPCProducers(r.registry, packet, producers)
@@ -505,32 +544,21 @@ func (r campaignNPCActionRuntime) producePolarisGravityOrb(
 		err = errors.New("nil cancellation")
 	}
 	if err != nil {
-		r.restorePolarisGravityOrbRun(
-			sessionKey, generation, objectID, run, previousRun,
-		)
+		r.discardGravityOrbRun(sessionKey, generation, run)
 		r.releaseAction(sessionKey, generation, objectID)
 		return nil, fmt.Errorf("enemyGravityOrbSchedule: %w", err)
 	}
 	run.cancel = cancel
-	if previousRun != nil && previousRun.cancel != nil {
-		previousRun.cancel()
-	}
 	return startPackets, nil
 }
 
-func (r campaignNPCActionRuntime) restorePolarisGravityOrbRun(
-	sessionKey string, generation uint64, objectID uint32,
-	run *campaignNPCGravityOrbRun, previousRun *campaignNPCGravityOrbRun,
+func (r campaignNPCActionRuntime) discardGravityOrbRun(
+	sessionKey string, generation uint64, run *campaignNPCGravityOrbRun,
 ) {
 	r.registry.mutex.Lock()
 	peerSession, isFound := r.registry.sessions[sessionKey]
-	if isFound && peerSession.generation == generation &&
-		peerSession.campaignNPCGravityOrbs[objectID] == run {
-		if previousRun == nil {
-			delete(peerSession.campaignNPCGravityOrbs, objectID)
-		} else {
-			peerSession.campaignNPCGravityOrbs[objectID] = previousRun
-		}
+	if isFound && peerSession.generation == generation && peerSession.campaignNPCGravityOrbs[run.firstOrbID] == run {
+		delete(peerSession.campaignNPCGravityOrbs, run.firstOrbID)
 		r.registry.sessions[sessionKey] = peerSession
 	}
 	r.registry.mutex.Unlock()

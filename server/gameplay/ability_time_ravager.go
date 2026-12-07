@@ -99,12 +99,6 @@ func (e campaignDamageRuntime) applyTimeRavagerSlow(
 		peerSession.forgetHeroTimeRavagerSlow(run.modifier)
 		run = nil
 	}
-	if run != nil && e.npc.now().Before(run.expiresAt) && run.stackCount >= timeRavagerSlowMaximumStack {
-		// IncrementStackCount returns false at cap, so authored modifier893
-		// does not call ResetDuration for this hit.
-		e.registry.mutex.Unlock()
-		return nil, nil
-	}
 	isNew := run == nil
 	if isNew {
 		modifier, err := newCampaignNPCModifierRun(e.npc.modifierPool)

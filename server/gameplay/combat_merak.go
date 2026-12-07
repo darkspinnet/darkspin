@@ -6,6 +6,8 @@ import (
 	"math"
 	"strings"
 
+	"github.com/darkspinnet/darkspin/server/game"
+	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	zonedifficulty "github.com/darkspinnet/darkspin/server/zone/difficulty"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
@@ -15,12 +17,11 @@ import (
 const (
 	campaignMerakAddNounName      = "CryosPlasmaAdd.Noun"
 	campaignMerakMaximumAddCount  = 20
-	campaignMerakAddSpawnDistance = float32(2)
+	campaignMerakAddSpawnDistance = float32(5)
 )
 
 type campaignMerakPassiveState struct {
 	accruedDamage float32
-	spawnCount    uint32
 }
 
 func (s *gameplayPeerSession) planCampaignMerakAdds(
@@ -108,23 +109,36 @@ func (s *gameplayPeerSession) planCampaignMerakAdds(
 	if targetObjectID == 0 {
 		return nil, nil, errors.New("Merak add target unavailable")
 	}
+	random := s.zone.NPCRandom()
+	if random == nil {
+		return nil, nil, errors.New("Merak add placement random unavailable")
+	}
 	plans := make([]zonenpc.SpawnPlan, 0, requestedCount)
 	for addIndex := 0; addIndex < requestedCount; addIndex++ {
 		objectID, err := s.reserveCampaignObjectID()
 		if err != nil {
 			return nil, nil, fmt.Errorf("merakAddReserve[%d]: %w", addIndex, err)
 		}
-		angle := float64(state.spawnCount%8) * math.Pi / 4
-		position := merak.Plan.Position
-		position.X += float32(math.Cos(angle)) * campaignMerakAddSpawnDistance
-		position.Y += float32(math.Sin(angle)) * campaignMerakAddSpawnDistance
-		state.spawnCount++
 		plan := zonenpc.SpawnPlan{
 			ObjectID: objectID, OwnerObjectID: result.ObjectID,
-			NounName: campaignMerakAddNounName, Position: position,
+			NounName: campaignMerakAddNounName, Position: merak.Plan.Position,
 			LocusID: merak.Plan.LocusID, MarkerSetName: merak.Plan.MarkerSetName,
 			IsEncounterAuxiliary: true, NPCProfile: npcProfile,
 			ActionProfile: actionProfile, IsActionKnown: true,
+		}
+		angle := random.Float64() * 2 * math.Pi
+		desired := plan.Position.Add(game.Vec3{
+			X: float32(math.Cos(angle)) * campaignMerakAddSpawnDistance,
+			Y: float32(math.Sin(angle)) * campaignMerakAddSpawnDistance,
+		})
+		position, isPlaced, err := zoneaction.NPCDirectMovementDestination(
+			s.zone.Navigation(), plan.Position, desired, plan.ActorFootprintRadius(),
+		)
+		if err != nil {
+			return nil, nil, fmt.Errorf("merakAddPlacement[%d]: %w", addIndex, err)
+		}
+		if isPlaced {
+			plan.Position = position
 		}
 		plans = append(plans, plan)
 	}

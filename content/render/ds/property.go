@@ -99,7 +99,7 @@ func formatPropertyItem(propertyType uint16, isArray bool, item []byte, names ma
 		}
 		parts := make([]string, 0, len(coordinateBytes)/4)
 		for offset := 0; offset < len(coordinateBytes); offset += 4 {
-			coordinate := math.Float32frombits(binary.BigEndian.Uint32(coordinateBytes[offset:]))
+			coordinate := math.Float32frombits(binary.LittleEndian.Uint32(coordinateBytes[offset:]))
 			parts = append(parts, strconv.FormatFloat(float64(coordinate), 'g', -1, 32))
 		}
 		return strconv.Quote(strings.Join(parts, " ")), nil
@@ -148,7 +148,7 @@ func parsePropertyItem(propertyType uint16, isArray bool, token string) ([]byte,
 		item := make([]byte, 4+len(characters)*2)
 		binary.BigEndian.PutUint32(item, uint32(len(characters)))
 		for characterIndex, character := range characters {
-			binary.LittleEndian.PutUint16(item[4+characterIndex*2:], character)
+			binary.BigEndian.PutUint16(item[4+characterIndex*2:], character)
 		}
 		return item, nil
 	case prop.TypeKey:
@@ -314,7 +314,7 @@ func parsePropertyFloats(token string) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("coordinate[%d]: %w", partIndex, err)
 		}
-		binary.BigEndian.PutUint32(item[partIndex*4:], math.Float32bits(float32(coordinate)))
+		binary.LittleEndian.PutUint32(item[partIndex*4:], math.Float32bits(float32(coordinate)))
 	}
 	return item, nil
 }
@@ -322,7 +322,7 @@ func parsePropertyFloats(token string) ([]byte, error) {
 func decodeUTF16(payload []byte) string {
 	characters := make([]uint16, len(payload)/2)
 	for characterIndex := range characters {
-		characters[characterIndex] = binary.LittleEndian.Uint16(payload[characterIndex*2:])
+		characters[characterIndex] = binary.BigEndian.Uint16(payload[characterIndex*2:])
 	}
 	return string(utf16.Decode(characters))
 }

@@ -19,11 +19,16 @@ func NativePassiveAura(plan SpawnPlan) string {
 		return "NocturnaSpecialLeech_HealAura"
 	case "citadelspecialtwo":
 		return "CitadelSpecialTwo_SilenceAura"
+	case "nomadruption":
+		return "RuptionPassive"
 	}
 	return ""
 }
 
 func PassiveAuraEffectName(plan SpawnPlan) string {
+	if HasCryosBasicFieryPassive(plan) {
+		return "cry_minn_el_x3_onFire_effect.ServerEventDef"
+	}
 	switch NativePassiveAura(plan) {
 	case "ResurrectAlliesAuraMod":
 		return "self_rez_aura_effect.ServerEventDef"
@@ -31,6 +36,8 @@ func PassiveAuraEffectName(plan SpawnPlan) string {
 		return "life_healing_aura_effect.ServerEventDef"
 	case "CitadelSpecialTwo_SilenceAura":
 		return "cyber_silence_aura.ServerEventDef"
+	case "RuptionPassive":
+		return "nomad_lieu_el_4_magma_passive_smoke_effect.ServerEventDef"
 	}
 	return ""
 }

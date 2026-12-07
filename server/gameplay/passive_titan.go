@@ -40,12 +40,7 @@ func (e *gameplayPeerSession) generateTCShield(
 		e.binding.Creatures[creatureIndex].PassiveAbility != util.HashID("TCShieldedSentinelPassive") {
 		return nil, nil
 	}
-	baseStrength := tcShieldBaseStrength
-	if e.isOverdriveActiveAt(now) {
-		baseStrength = 30
-	}
-	shieldStrength := baseStrength +
-		(e.binding.Creatures[creatureIndex].EnergyDefense-tcShieldDefenseOffset)*tcShieldDefenseScale
+	shieldStrength := e.tcShieldStrength(creatureIndex, now)
 	generationPacket, err := raknet.MarshalApplication(raknet.ObjectEffectMessage{
 		Asset: util.HashID("cyber_shield_generate_shield.ServerEventDef"), ObjectID: e.deployedObjectID,
 	})
@@ -63,6 +58,17 @@ func (e *gameplayPeerSession) generateTCShield(
 		packets = append(packets, shieldPacket)
 	}
 	return packets, nil
+}
+
+func (e gameplayPeerSession) tcShieldStrength(creatureIndex uint32, at time.Time) float32 {
+	// Build-103 chunk 747 reads the agent's effective EnergyDefense each
+	// time GenerateShield runs, then stores the resulting shield balance.
+	baseStrength := tcShieldBaseStrength
+	if e.isOverdriveActiveAt(at) {
+		baseStrength = 30
+	}
+	defense := e.projectPassiveCreature(creatureIndex, at).EnergyDefense
+	return baseStrength + (defense-tcShieldDefenseOffset)*tcShieldDefenseScale
 }
 
 type tcShieldPassiveRun struct {

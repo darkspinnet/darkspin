@@ -10,6 +10,8 @@ import (
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 )
 
+const fireRavagerChargedEffect = "el_fireravager_passive_blinking_light.ServerEventDef"
+
 type fireRavagerStunCast struct {
 	startedAt time.Time
 	isArmed   bool
@@ -22,10 +24,39 @@ type fireRavagerUse struct {
 }
 
 type fireRavagerPassiveState struct {
-	useCount uint32
-	isReady  bool
-	uses     map[uint64]fireRavagerUse
-	casts    map[uint64]*fireRavagerStunCast
+	useCount          uint32
+	isReady           bool
+	isOverdrive       bool
+	counterStackCount uint32
+	counterRank       uint32
+	isChargeLit       bool
+	uses              map[uint64]fireRavagerUse
+	casts             map[uint64]*fireRavagerStunCast
+}
+
+func (e *fireRavagerPassiveState) addCounterStack(rank, threshold uint32) {
+	if e.counterStackCount == 0 {
+		e.counterRank = rank
+	}
+	e.counterStackCount++
+	e.isChargeLit = e.counterStackCount >= threshold
+}
+
+func (e *gameplayPeerSession) clearFireRavagerCounter() {
+	e.fireRavagerPassive.counterStackCount = 0
+	e.fireRavagerPassive.counterRank = 0
+	e.fireRavagerPassive.isChargeLit = false
+	e.retireFireRavagerGlow()
+}
+
+func (e gameplayPeerSession) hasFireRavagerCounterPresentation() bool {
+	return e.zone != nil && e.deployedCreatureIndex < uint32(len(e.binding.Creatures)) &&
+		e.binding.Creatures[e.deployedCreatureIndex].PassiveAbility == util.HashID("FireRavagerPassive")
+}
+
+func (e *gameplayPeerSession) retireFireRavagerGlow() {
+	e.fireRavagerGlow.Retire()
+	e.fireRavagerGlow = nil
 }
 
 type fireRavagerUseCommit struct {
@@ -80,13 +111,32 @@ func (e fireRavagerUseCommit) commit() {
 		e.registry.sessions[e.sessionKey] = peerSession
 		return
 	}
-	if peerSession.isOverdriveActiveAt(e.startedAt) {
-		state.isReady = true
-	} else if !state.isReady {
-		// Four nonbasic uses charge the passive. The following use sets the
-		// ready flag (UsedAbility PCs35–69); readiness is consumed by damage.
-		if state.useCount < 4 {
+	isOverdrive := peerSession.isOverdriveActiveAt(e.startedAt)
+	if isOverdrive && !state.isOverdrive {
+		// The Overdrive passive starts with the counter already full.
+		state.useCount = 2
+		peerSession.clearFireRavagerCounter()
+	}
+	state.isOverdrive = isOverdrive
+	if !state.isReady {
+		if isOverdrive {
+			// After a proc, the native branches step 0 -> 1 -> 2.
+			// The next nonbasic use marks the passive ready.
+			if state.useCount < 2 {
+				// Chunk 555 requests its visible stack only on the charge
+				// from zero to the authored Overdrive threshold of one.
+				if state.useCount == 0 {
+					state.addCounterStack(peerSession.deployedPassiveModifierRank(e.startedAt), 1)
+				}
+				state.useCount++
+			} else {
+				state.isReady = true
+			}
+			// Four nonbasic uses charge the passive. The following use sets the
+			// ready flag (UsedAbility PCs35–69); readiness is consumed by damage.
+		} else if state.useCount < 4 {
 			state.useCount++
+			state.addCounterStack(peerSession.deployedPassiveModifierRank(e.startedAt), 4)
 		} else {
 			state.isReady = true
 		}
@@ -211,6 +261,7 @@ func (e campaignDamageRuntime) commitFireRavagerStun(
 		cast.isArmed = true
 		state.isReady = false
 		state.useCount = 0
+		peerSession.clearFireRavagerCounter()
 	}
 	if !cast.isArmed || cast.targets[result.Damage.ObjectID] {
 		e.registry.mutex.Unlock()
@@ -220,7 +271,7 @@ func (e campaignDamageRuntime) commitFireRavagerStun(
 	e.registry.sessions[sessionKey] = peerSession
 	e.registry.mutex.Unlock()
 	packets, err := e.publishNPCStuns(packet, sessionKey, generation, sourceObjectID, timestamp,
-		[]zoneability.AreaResult{result}, util.HashID("FireRavagerStunModifier"), time.Second)
+		[]zoneability.AreaResult{result}, util.HashID("FireRavagerStunModifier"), 3*time.Second)
 	if err != nil {
 		return nil, fmt.Errorf("fireRavagerStun: %w", err)
 	}

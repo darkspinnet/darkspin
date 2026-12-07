@@ -44,14 +44,14 @@ type voteMember struct {
 }
 
 // VoteSession owns the shared Continue or Cash Out decision for one campaign
-// result epoch. Any Cash Out vote resolves conservatively to Cash Out, while
-// Continue requires every current member.
+// result epoch. A majority wins, with the group leader breaking a tie.
 type VoteSession struct {
 	mu       sync.RWMutex
 	epoch    uint64
 	decision VoteDecision
 	deadline time.Time
 	voters   map[uint64]voteMember
+	leaders  []uint64
 }
 
 func NewVoteSession() *VoteSession {
@@ -121,7 +121,7 @@ func (s *VoteSession) Leave(voter Voter) bool {
 	return true
 }
 
-func (s *VoteSession) Begin(epoch uint64) error {
+func (s *VoteSession) Begin(epoch uint64, leaders ...uint64) error {
 	if s == nil {
 		return errors.New("nil campaign result vote")
 	}
@@ -137,6 +137,7 @@ func (s *VoteSession) Begin(epoch uint64) error {
 		return errors.New("campaign result vote already begun")
 	}
 	s.epoch = epoch
+	s.leaders = append([]uint64(nil), leaders...)
 	s.decision = VoteDecisionPending
 	for userID, current := range s.voters {
 		current.choice = VoteChoicePending
@@ -159,7 +160,11 @@ func (s *VoteSession) Cast(
 		s.epoch != epoch {
 		return s.snapshot(), false
 	}
-	s.expire(time.Now())
+	now := time.Now()
+	if s.deadline.IsZero() && s.decision == VoteDecisionPending {
+		s.deadline = now.Add(VoteDuration)
+	}
+	s.expire(now)
 	if s.decision != VoteDecisionPending {
 		return s.snapshot(), false
 	}
@@ -205,30 +210,38 @@ func (s *VoteSession) Decision(
 }
 
 func (s *VoteSession) resolve() {
-	s.expire(time.Now())
-	if s.decision != VoteDecisionPending {
+	s.resolveAt(time.Now())
+}
+
+func (s *VoteSession) resolveAt(now time.Time) {
+	if s.decision != VoteDecisionPending || s.epoch == 0 || len(s.voters) == 0 {
 		return
 	}
-	if s.epoch == 0 || len(s.voters) == 0 {
+	tally := s.snapshot()
+	isExpired := !s.deadline.IsZero() && !now.Before(s.deadline)
+	isComplete := tally.ContinueCount+tally.CashOutCount == tally.MemberCount
+	if !isExpired && !isComplete && max(tally.ContinueCount, tally.CashOutCount)*2 <= tally.MemberCount {
 		return
 	}
-	isAllContinue := true
-	for _, current := range s.voters {
-		switch current.choice {
-		case VoteChoiceCashOut:
-			s.decision = VoteDecisionCashOut
-			return
-		case VoteChoiceContinue:
-		default:
-			isAllContinue = false
-		}
-	}
-	if isAllContinue {
+	switch {
+	case tally.ContinueCount > tally.CashOutCount:
 		s.decision = VoteDecisionContinue
+	case tally.CashOutCount > tally.ContinueCount:
+		s.decision = VoteDecisionCashOut
+	default:
+		s.decision = VoteDecisionCashOut
+		for _, id := range s.leaders {
+			if member, isPresent := s.voters[id]; isPresent {
+				if member.choice == VoteChoiceContinue {
+					s.decision = VoteDecisionContinue
+				}
+				break
+			}
+		}
 	}
 }
 
-// Countdown starts when voting data is first requested. All members and
+// Countdown starts with the first vote or voting-data request. All members and
 // repeated requests share the same deadline rather than restarting the clock.
 func (e *VoteSession) Countdown(voter Voter, epoch uint64) (time.Duration, bool) {
 	if e == nil || epoch == 0 {
@@ -255,7 +268,7 @@ func (e *VoteSession) Countdown(voter Voter, epoch uint64) (time.Duration, bool)
 func (e *VoteSession) expire(now time.Time) {
 	if e.decision == VoteDecisionPending && !e.deadline.IsZero() &&
 		!now.Before(e.deadline) {
-		e.decision = VoteDecisionCashOut
+		e.resolveAt(now)
 	}
 }
 

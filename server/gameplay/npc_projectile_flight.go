@@ -27,7 +27,7 @@ type campaignNPCProjectileFlight struct {
 
 func newCampaignNPCProjectileFlight(
 	profile zonenpc.ActionProfile, ability sim.AbilityDefinition,
-	position game.Vec3, direction sim.Position, halfExtent sim.Position, startedAt time.Time,
+	position game.Vec3, direction sim.Position, volume sim.ProjectileVolume, startedAt time.Time,
 ) (*campaignNPCProjectileFlight, error) {
 	// Only profiles whose contact operation supports retained launch authority
 	// enter this path; homing projectiles also sample actual travelled segments.
@@ -35,7 +35,7 @@ func newCampaignNPCProjectileFlight(
 		return nil, nil
 	}
 	collision, err := sim.NewProjectileFlight(sim.ProjectileFlightInput{
-		Position: sim.Position(position), Direction: direction, HalfExtent: halfExtent,
+		Position: sim.Position(position), Direction: direction, Volume: volume,
 		Speed: ability.Speed, Acceleration: ability.Acceleration, MaximumDistance: ability.Distance,
 	})
 	if err != nil {
@@ -57,14 +57,11 @@ func isCampaignNPCProjectileSampled(profile zonenpc.ActionProfile) bool {
 		// Sweeping the entire ray at expiry uses the target's later position.
 		return true
 	}
-	if (profile.IsHomingProjectile() && profile.AbilityName != "CitadelSpecificFour_Bolt" &&
-		profile.AbilityName != "CitadelSpecialTwo_HomingStun" &&
-		profile.AbilityName != "NocturnaSpecialHomer") || profile.IsProjectilePiercing || profile.AbilityName == "Puller" {
+	if (profile.IsHomingProjectile() && !isNPCProjectileTargetRevalidated(profile.AbilityName)) ||
+		profile.IsProjectilePiercing || profile.AbilityName == "Puller" {
 		return false
 	}
-	// Suppression missiles use the existing StalkerShock contact operation;
-	// their homing motion must still stop at obstacles and actual range expiry.
-	return profile.ModifierName == "" || profile.ModifierName == "StalkerShock" ||
+	return profile.ModifierName == "" || isTimedProjectileControl(profile.ModifierName) ||
 		profile.ModifierName == "NocturnaSpecialHomerFear" ||
 		(profile.ModifierName == "NocturnaBasicRanged_SilenceModifier" && profile.ModifierDuration == 2*time.Second) ||
 		isCampaignNPCDamageOverTimeProfile(profile)
@@ -103,6 +100,11 @@ func (e campaignNPCProjectileStep) produceFlight() ([][]byte, error) {
 		if !isAccepted {
 			schedule.runtime.registry.mutex.Unlock()
 			return schedule.deleteAfterSourceLoss("enemyFlightCancelled")
+		}
+		if schedule.plan.Profile.AbilityName == "NocturnaSpecialHomer" && source.IsScenarioAIEnabled() &&
+			!current.zone.NPCs().PayNocturnaHomerCooldown(schedule.plan, now) {
+			schedule.runtime.registry.mutex.Unlock()
+			return schedule.deleteAfterSourceLoss("enemyHomerCooldown")
 		}
 		schedule.flight.attack = attack
 	}
@@ -170,7 +172,15 @@ func (e campaignNPCProjectileStep) sampleFlightLocked(current *gameplayPeerSessi
 		}
 		*current = updated
 	}
-	if schedule.plan.Profile.IsHomingProjectile() {
+	if isNPCProjectileTargetRevalidated(schedule.plan.Profile.AbilityName) {
+		packet, homingErr := e.revalidateHomingTargetLocked(current, now)
+		if homingErr != nil {
+			return nil, sporenet.PlayerStatDelta{}, nil, fmt.Errorf("npcHomingValidation: %w", homingErr)
+		}
+		if len(packet) != 0 {
+			packets = append(packets, packet)
+		}
+	} else if schedule.plan.Profile.IsHomingProjectile() {
 		target, isTargetFound := current.campaignNPCTarget(schedule.generation, schedule.target.ObjectID)
 		if isTargetFound {
 			aim := schedule.projectileTargetPosition.Add(target.Position.Sub(schedule.target.Position))
@@ -181,6 +191,7 @@ func (e campaignNPCProjectileStep) sampleFlightLocked(current *gameplayPeerSessi
 		}
 	}
 	targets := make([]sim.ProjectileCollisionTarget, 0)
+	var ghostIDs []uint32
 	fallbackCount := 0
 	for _, target := range current.zone.LiveNPCTargets() {
 		geometry, isFallback := schedule.runtime.projectileTargetGeometryLocked(current, target, schedule.geometry)
@@ -191,6 +202,9 @@ func (e campaignNPCProjectileStep) sampleFlightLocked(current *gameplayPeerSessi
 			ObjectID: target.ObjectID, Position: sim.Position(target.Position),
 			Minimum: geometry.TargetMinimum, Maximum: geometry.TargetMaximum,
 		})
+		if schedule.runtime.isGhostFormTarget(current, target) {
+			ghostIDs = append(ghostIDs, target.ObjectID)
+		}
 	}
 	snapshot, segments := schedule.run.SampleCollisionMotion(now)
 	if schedule.flight.piercedTargets != nil {
@@ -200,12 +214,18 @@ func (e campaignNPCProjectileStep) sampleFlightLocked(current *gameplayPeerSessi
 		}
 		return append(packets, impactPackets...), statDelta, nil, nil
 	}
-	segments = clipProjectileObstacles(current.zone.Navigation(), segments)
-	result, err := schedule.flight.collision.AdvanceMotion(e.deadline-schedule.flight.hitDelay,
-		segments, snapshot.IsActive && snapshot.RemainingDistance <= 0, targets)
+	volume := schedule.runtime.program.ProjectileDefinition(schedule.plan.Profile.ProjectileNoun, 0).OtherVolume
+	segments, err = clipProjectileObstacles(current.zone.Navigation(), segments, volume)
+	if err != nil {
+		return nil, sporenet.PlayerStatDelta{}, nil, fmt.Errorf("enemyFlightObstacles: %w", err)
+	}
+	result, ghostPackets, err := schedule.retirement.ghostContacts.advance(schedule.flight.collision,
+		e.deadline-schedule.flight.hitDelay, segments, snapshot.IsActive && snapshot.RemainingDistance <= 0,
+		targets, ghostIDs)
 	if err != nil {
 		return nil, sporenet.PlayerStatDelta{}, nil, fmt.Errorf("enemyFlightCollision: %w", err)
 	}
+	packets = append(packets, ghostPackets...)
 	if !result.IsResolved {
 		return packets, sporenet.PlayerStatDelta{}, nil, nil
 	}

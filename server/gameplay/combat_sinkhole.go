@@ -18,6 +18,7 @@ const (
 	// chunk 17 waits 1s after its creation at the 1s hit point before stabilizing.
 	scaldronSinkholeActiveDuration = 6 * time.Second
 	scaldronSinkholePulseDuration  = 50 * time.Millisecond
+	scaldronSinkholeChance         = float32(0.02)
 )
 
 type campaignScaldronSinkholePulse struct {
@@ -51,12 +52,16 @@ func (e campaignScaldronSinkholePulse) produce() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
+	field := zonenpc.GravityField{
+		ExpiresAt: e.reductionExpiresAt, Radius: e.profile.Radius,
+		Force: -e.profile.ProjectileGravity, ForceForMover: -e.profile.ForcedMovementSpeed,
+	}
 	if e.isFirst {
 		if peerSession.campaignNPCSinkholeFields == nil {
 			peerSession.campaignNPCSinkholeFields = make(map[uint32]sinkholeField)
 		}
 		peerSession.campaignNPCSinkholeFields[e.objectID] = sinkholeField{
-			expiresAt: e.reductionExpiresAt, radius: e.profile.Radius, strength: e.profile.ForcedMovementSpeed,
+			expiresAt: e.reductionExpiresAt, radius: e.profile.Radius,
 		}
 		err := peerSession.zone.NPCs().ApplyDamageReduction(
 			e.objectID, e.profile.SelfDamageReduction, e.reductionExpiresAt,
@@ -65,8 +70,17 @@ func (e campaignScaldronSinkholePulse) produce() ([][]byte, error) {
 			e.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("sinkholeReductionApply: %w", err)
 		}
+		peerSession.zone.NPCs().SetGravityField(e.objectID, field)
 	}
 	packets := make([][]byte, 0)
+	if e.isFirst {
+		fieldPacket, err := marshalGravityField(e.objectID, field)
+		if err != nil {
+			e.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("sinkholeActivate: %w", err)
+		}
+		packets = append(packets, fieldPacket)
+	}
 	if e.isFirst && e.isEffectAllocated {
 		removePacket, err := npcraknet.ForcedMovementEffect(e.objectID, e.effectSlot, "", true)
 		if err != nil {
@@ -264,11 +278,23 @@ func (r campaignNPCActionRuntime) produceScaldronBasicSinkhole(
 		source.Plan.NounName,
 	)
 	readyTimestamp := peerSession.campaignNPCSinkholeReadiness[objectID]
+	now := r.now()
 	isInRange := isTargetFound && zonegeometry.Distance(
 		source.Plan.Position, target.Position,
 	) <= profile.Range+target.FootprintRadius
 	if !isSourceFound || !isProfileFound || !isInRange ||
-		readyTimestamp > timestamp {
+		readyTimestamp > timestamp ||
+		!peerSession.isCampaignNPCActionActiveAt(generation, objectID, now) ||
+		peerSession.zone.NPCs().SilenceRemaining(objectID, now) > 0 {
+		r.registry.mutex.Unlock()
+		return nil, false, nil
+	}
+	roll, err := sim.ScriptRandom(peerSession.zone.NPCRandom())
+	if err != nil {
+		r.registry.mutex.Unlock()
+		return nil, false, fmt.Errorf("sinkholeChance: %w", err)
+	}
+	if roll >= float64(scaldronSinkholeChance) {
 		r.registry.mutex.Unlock()
 		return nil, false, nil
 	}

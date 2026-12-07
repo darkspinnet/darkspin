@@ -13,3 +13,15 @@ func heroAbilityAdmissionRange(
 		definition.IsDescriptorFound,
 	)
 }
+
+// Three bursts inherit build-103 projectile tracking. LightningTempest_Active
+// repeats its range projection, and MissileTempestActive calls it on descent.
+func isRangeScaledHeroBurst(abilityName string) bool {
+	switch abilityName {
+	case "FireRavagerSupport", "SoulRavagerActive", "SoulRavagerSupport",
+		"LightningTempest_Active", "MissileTempestActive":
+		return true
+	default:
+		return false
+	}
+}

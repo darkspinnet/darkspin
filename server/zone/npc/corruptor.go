@@ -1,9 +1,6 @@
 package npc
 
-import (
-	"math"
-	"time"
-)
+import "time"
 
 type CorruptorPhase uint8
 
@@ -65,7 +62,7 @@ func ScaldronBossMeleeProfile(
 	switch special.AbilityName {
 	case "SummonGravityOrb":
 		phase = CorruptorPhaseQuantum
-	case "ShadowPanic", "ScaldronBoss_ShadowCharge":
+	case "ScaldronBoss_ShadowPanic", "ScaldronBoss_ShadowCharge":
 		phase = CorruptorPhaseNecro
 	case "ChainLightningBolt":
 		phase = CorruptorPhasePlasma
@@ -86,12 +83,11 @@ func scaldronBossMeleeProfile(
 	if rank == 0 {
 		return ActionProfile{}, false
 	}
-	damages := [...]float32{6, 9, 12}
 	profile := ActionProfile{
 		Family: ActionMelee, HitDelay: 830 * time.Millisecond,
-		ReleaseDelay: 1800 * time.Millisecond, Cooldown: 3 * time.Second,
+		ReleaseDelay: 1800 * time.Millisecond, Cooldown: time.Duration(4-rank) * time.Second,
 		Range: 5, Radius: 7, MovementSpeed: 5, NonCombatMovementSpeed: 3,
-		MinimumDamage: damages[rank-1], MaximumDamage: damages[rank-1],
+		MinimumDamage: 6, MaximumDamage: 12, DamageCoefficient: 0.05,
 		DescriptorMask: 67, DamageSource: 0,
 		IsDamageProfileKnown: true, IsFirstAggroDurationKnown: true,
 	}
@@ -136,31 +132,14 @@ func ScaldronBossGravityOrbProfile(
 		return GravityOrbProfile{}, false
 	}
 	cooldowns := [...]time.Duration{20 * time.Second, 16 * time.Second, 12 * time.Second}
-	pulls := [...]float32{2, 2.5, 3}
-	lifetimes := [...]time.Duration{14 * time.Second, 12 * time.Second, 10 * time.Second}
-	return GravityOrbProfile{
-		Cast: ActionProfile{
-			Family: ActionRetainedArea, AbilityName: "SummonGravityOrb",
-			AnimationName: "sca_boss_attack_sp",
-			HitDelay:      2700 * time.Millisecond, ReleaseDelay: 1500 * time.Millisecond,
-			Cooldown: cooldowns[rank-1], Range: 50,
-			MovementSpeed: 5, NonCombatMovementSpeed: 3,
-			IsDamageProfileKnown: true, IsFirstAggroDurationKnown: true,
-		},
-		NounName:     "ZelemGravityOrb.Noun",
-		BaseOrbCount: 1, AddedOrbPerPlayer: 1,
-		MinimumSummonDistance: 6, MaximumSummonDistance: 12,
-		MinimumSeparation: 1.5, SummoningArc: math.Pi * 0.5,
-		Radius: 8, PlayerPullDistance: pulls[rank-1],
-		ProjectilePullDistance: pulls[rank-1] * 100,
-		ActivationDelay:        time.Second, InstabilityDelay: 10 * time.Second,
-		Lifetime: lifetimes[rank-1], CooldownModifyPeriod: time.Second,
-		CooldownModifyAmount: -time.Second, LifecyclePollPeriod: 500 * time.Millisecond,
-		StartupEffectName:  "gravity_orb_startup.ServerEventDef",
-		StableEffectName:   "gravity_orb_stable.ServerEventDef",
-		UnstableEffectName: "gravity_orb_unstable.ServerEventDef",
-		FizzleEffectName:   "gravity_orb_fizzle.ServerEventDef",
-	}, true
+	return gravityOrbProfile(ActionProfile{
+		Family: ActionRetainedArea, AbilityName: "SummonGravityOrb",
+		AnimationName: "sca_boss_attack_sp",
+		HitDelay:      2700 * time.Millisecond, ReleaseDelay: 4200 * time.Millisecond,
+		Cooldown: cooldowns[rank-1], Range: 50,
+		MovementSpeed: 5, NonCombatMovementSpeed: 3,
+		IsDamageProfileKnown: true, IsFirstAggroDurationKnown: true,
+	}), true
 }
 
 func scaldronBossShadowPanicProfile(nounName string) (ActionProfile, bool) {
@@ -172,10 +151,10 @@ func scaldronBossShadowPanicProfile(nounName string) (ActionProfile, bool) {
 	ranges := [...]float32{20, 25, 30}
 	durations := [...]time.Duration{2 * time.Second, 2500 * time.Millisecond, 3 * time.Second}
 	return ActionProfile{
-		Family: ActionRetainedArea, AbilityName: "ShadowPanic",
+		Family: ActionRetainedArea, AbilityName: "ScaldronBoss_ShadowPanic",
 		AnimationName: "sca_boss_attack_su",
 		HitDelay:      700 * time.Millisecond, ReleaseDelay: 1633333 * time.Microsecond,
-		Cooldown: cooldowns[rank-1], Range: ranges[rank-1], Radius: ranges[rank-1],
+		Cooldown: cooldowns[rank-1], Range: ranges[rank-1],
 		MovementSpeed: 5, NonCombatMovementSpeed: 3,
 		ModifierName:         "Modifier_ScaldronBoss_ShadowPanic",
 		ModifierDuration:     durations[rank-1],
@@ -193,10 +172,10 @@ func scaldronBossShadowChargeProfile(nounName string) (ActionProfile, bool) {
 		Cooldown:      12 * time.Second, Range: 35,
 		MovementSpeed: 5, NonCombatMovementSpeed: 3,
 		MovementSpeedBuff: 30,
-		MinimumDamage:     20, MaximumDamage: 20,
-		DescriptorMask: 1 | 1<<1, DamageType: 4, DamageSource: 0,
+		MinimumDamage:     12, MaximumDamage: 20,
+		DescriptorMask: 1 | 1<<6, DamageType: 4, DamageSource: 0,
 		ModifierName: "ShadowBoss_Knockback", ModifierChance: 100,
-		ForcedMovementSpeed: 20, ForcedMovementDistance: 6,
+		ForcedMovementSpeed: 25, ForcedMovementDistance: 15,
 		ForcedMovementReactionName: "react_knockback",
 		ForcedMovementEffectName:   "charging_trail_effect.ServerEventDef",
 		IsDamageProfileKnown:       true, IsFirstAggroDurationKnown: true,

@@ -20,6 +20,9 @@ func (e *SharedServer) RetireGameplayTransport(address string, generation uint64
 	if remote.IP == nil || remote.Port <= 0 || e.raknet == nil {
 		return false, errors.New("invalid gameplay transport endpoint")
 	}
-	isRetired := e.raknet.RetirePeerGeneration(remote, generation)
+	isRetired, err := e.raknet.ClosePeerGeneration(remote, generation)
+	if err != nil {
+		return isRetired, fmt.Errorf("transportClose: %w", err)
+	}
 	return isRetired, nil
 }

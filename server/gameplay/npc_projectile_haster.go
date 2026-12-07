@@ -16,12 +16,12 @@ import (
 
 func (r campaignNPCActionRuntime) produceHasterProjectile(
 	packet raknet.Packet, sessionKey string, generation uint64,
-	objectID uint32, timestamp uint64, hasteEndTimestamp uint64,
+	objectID uint32, timestamp uint64, hasteReadyTimestamp uint64,
 ) ([][]byte, error) {
 	resume := campaignNPCProjectileSchedule{
 		runtime: r, packet: packet, sessionKey: sessionKey,
 		generation: generation, sourceObjectID: objectID, timestamp: timestamp,
-		hasteEndTimestamp: hasteEndTimestamp, kind: campaignNPCProjectileHaster,
+		hasteReadyTimestamp: hasteReadyTimestamp, kind: campaignNPCProjectileHaster,
 	}
 	isDeferred, err := r.pursuit.deferAction(
 		packet, sessionKey, generation, objectID, timestamp,
@@ -33,7 +33,7 @@ func (r campaignNPCActionRuntime) produceHasterProjectile(
 	if isDeferred {
 		return nil, nil
 	}
-	if hasteEndTimestamp != 0 && timestamp >= hasteEndTimestamp {
+	if hasteReadyTimestamp != 0 && timestamp >= hasteReadyTimestamp {
 		return r.produceHasterBuff(packet, sessionKey, generation, objectID, timestamp)
 	}
 	r.registry.mutex.Lock()
@@ -168,8 +168,10 @@ func (r campaignNPCActionRuntime) produceHasterProjectile(
 		},
 	)
 	startedAt := r.now()
+	definition := r.program.ProjectileDefinition(ability.ProjectileNoun, 0)
+	volume := definition.CreatureVolumeFor(false)
 	flight, flightErr := newCampaignNPCProjectileFlight(plan.Profile, ability, launchPosition,
-		sim.Position(facing), geometry.ProjectileHalfExtent, startedAt)
+		sim.Position(facing), volume, startedAt)
 	if flightErr != nil {
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("enemyHasterFlight: %w", flightErr)
@@ -179,9 +181,21 @@ func (r campaignNPCActionRuntime) produceHasterProjectile(
 		collisionDelay = max(flight.collision.Duration(), abilityraknet.ProjectileCollisionTick)
 		impactDeadline = ability.HitDelay + collisionDelay
 	}
+	var expectedGeometryCollision *sim.Position
+	if flight != nil {
+		direction := geometryraknet.Direction(raknet.Vector3(launchPosition), raknet.Vector3(targetPosition))
+		expected, predictionErr := predictProjectileObstacle(peerSession.zone.Navigation(), sim.Position(launchPosition),
+			sim.Position(direction), ability.Distance, definition.OtherVolume)
+		if predictionErr != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("enemyHasterPrediction: %w", predictionErr)
+		}
+		expectedGeometryCollision = expected
+	}
 	projectileRun, immediatePackets, runErr := abilityraknet.NewProjectileRun(abilityraknet.ProjectileInput{
 		StartedAt: startedAt, IsCollisionSampled: flight != nil,
-		Ability: ability, ActorObjectID: objectID, TargetObjectID: target.ObjectID,
+		ExpectedGeometryCollision: expectedGeometryCollision,
+		Ability:                   ability, ActorObjectID: objectID, TargetObjectID: target.ObjectID,
 		ProjectileObjectID: projectileObjectID,
 		ActorPosition: sim.Position{
 			X: sourcePosition.X, Y: sourcePosition.Y, Z: sourcePosition.Z,
@@ -235,7 +249,7 @@ func (r campaignNPCActionRuntime) produceHasterProjectile(
 		generation: generation, sourceObjectID: objectID,
 		projectileObjectID: projectileObjectID, timestamp: timestamp,
 		impactDeadline: impactDeadline, lastDeadline: lastProjectileDeadline,
-		nextDelay: ability.Cooldown, hasteEndTimestamp: hasteEndTimestamp,
+		nextDelay: ability.Cooldown, hasteReadyTimestamp: hasteReadyTimestamp,
 		kind: campaignNPCProjectileHaster, source: enemy, target: target,
 		plan: plan, result: result, geometry: geometry, facing: facing,
 		binding: binding, run: projectileRun, flight: flight,

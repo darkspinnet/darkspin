@@ -115,6 +115,13 @@ func (e gameplayPendingRuntime) playerAIParticipantCountLocked(member gameplayPe
 }
 
 func (e gameplayPendingRuntime) pollPlayerAI(ctx context.Context, packet raknet.Packet) ([][]byte, error) {
+	tauntPackets, isTaunted, tauntErr := e.pollFistTaunt(ctx, packet)
+	if tauntErr != nil {
+		return nil, fmt.Errorf("fistTauntPoll: %w", tauntErr)
+	}
+	if isTaunted {
+		return tauntPackets, nil
+	}
 	e.registry.mutex.Lock()
 	member, isFound := e.registry.sessions[packet.Address.String()]
 	now := e.now()

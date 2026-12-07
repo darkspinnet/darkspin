@@ -2,7 +2,6 @@ package gameplay
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
@@ -20,6 +19,13 @@ type campaignPackCowerSchedule struct {
 }
 
 func (e campaignPackCowerSchedule) next() ([][]byte, error) {
+	e.runtime.registry.mutex.RLock()
+	member, isFound := e.runtime.registry.sessions[e.sessionKey]
+	isCurrent := isFound && member.isCampaignNPCSourceGenerationActive(e.generation, e.objectID, e.actionGeneration)
+	e.runtime.registry.mutex.RUnlock()
+	if !isCurrent {
+		return nil, nil
+	}
 	if e.runtime.finishScenarioNPCManualAction(e.sessionKey, e.generation,
 		e.objectID, e.actionGeneration) {
 		return nil, nil
@@ -28,7 +34,7 @@ func (e campaignPackCowerSchedule) next() ([][]byte, error) {
 		e.packet, e.sessionKey, e.generation, e.objectID, e.timestamp,
 	)
 	if err != nil {
-		e.runtime.releaseAction(e.sessionKey, e.generation, e.objectID)
+		e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.objectID, e.actionGeneration)
 		return nil, fmt.Errorf("packCowerNext: %w", err)
 	}
 	return packets, nil
@@ -47,25 +53,25 @@ func (r campaignNPCActionRuntime) producePackMeleeCower(
 		r.registry.mutex.RUnlock()
 		return nil, false, nil
 	}
-	source, isSourceFound := peerSession.zone.NPCs().NPC(objectID)
+	npcSession := peerSession.zone.NPCs()
+	source, isSourceFound := npcSession.NPC(objectID)
 	isPackMelee := isSourceFound && campaignDifficultyNounFamily(
 		source.Plan.NounName,
 	) == "zelembasicpackmelee"
-	if !isPackMelee || peerSession.zone.NPCs().HasLivingAlly(objectID, 20) {
+	if !isPackMelee || npcSession.HasLivingAlly(objectID, 20) {
 		r.registry.mutex.RUnlock()
 		return nil, false, nil
 	}
-	cowerDuration := 3 * time.Second
-	if strings.Contains(strings.ToLower(source.Plan.NounName), "_2.noun") {
-		cowerDuration = 2 * time.Second
-	} else if strings.Contains(strings.ToLower(source.Plan.NounName), "_3.noun") {
-		cowerDuration = time.Second
+	acceptedAt := r.now()
+	if !npcSession.TryBeginPackCower(objectID, source.ActionGeneration, acceptedAt) {
+		r.registry.mutex.RUnlock()
+		return nil, false, nil
 	}
+	cowerDuration := time.Duration(4-zonenpc.EffectiveNPCRank(source.Plan)) * time.Second
 	r.registry.mutex.RUnlock()
 	profile := zonenpc.ActionProfile{
 		Family: zonenpc.ActionMelee, AbilityName: "ZelemBasicPackMeleeCower",
 		AnimationName: "zlm_minn_sp_01_cower", ReleaseDelay: cowerDuration,
-		Cooldown: 24 * time.Second,
 	}
 	plan := zonenpc.AttackPlan{
 		ActionGeneration: source.ActionGeneration,
@@ -75,23 +81,23 @@ func (r campaignNPCActionRuntime) producePackMeleeCower(
 	}
 	packets, err := r.startNPCAttack(sessionKey, generation, plan, timestamp)
 	if err != nil {
+		npcSession.RollbackPackCower(objectID, acceptedAt)
 		return nil, true, fmt.Errorf("packCowerStart: %w", err)
+	}
+	if len(packets) == 0 {
+		npcSession.RollbackPackCower(objectID, acceptedAt)
+		return nil, true, nil
 	}
 	schedule := campaignPackCowerSchedule{
 		runtime: r, packet: packet, sessionKey: sessionKey,
 		generation: generation, objectID: objectID,
 		actionGeneration: source.ActionGeneration,
-		timestamp:        timestamp + uint64(profile.Cooldown/time.Millisecond),
+		timestamp:        timestamp + uint64(cowerDuration/time.Millisecond),
 	}
-	resumeDelay := profile.Cooldown
-	if source.IsScenarioControlled() && !source.IsScenarioAIEnabled() {
-		resumeDelay = profile.ReleaseDelay
-	}
-	_, err = scheduleNPCProducers(r.registry, packet, []raknet.ScheduledPacketProducer{{
-		Delay: resumeDelay, Produce: schedule.next,
-	}})
+	err = scheduleNPCProducer(r.registry, packet, cowerDuration, schedule.next)
 	if err != nil {
-		r.releaseAction(sessionKey, generation, objectID)
+		npcSession.RollbackPackCower(objectID, acceptedAt)
+		r.releaseActionGeneration(sessionKey, generation, objectID, source.ActionGeneration)
 		return nil, true, fmt.Errorf("packCowerSchedule: %w", err)
 	}
 	return packets, true, nil

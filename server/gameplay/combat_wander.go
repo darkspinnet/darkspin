@@ -3,12 +3,12 @@ package gameplay
 import (
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
-	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
@@ -19,6 +19,7 @@ type campaignScaldronNestleWanderStep struct {
 	sessionKey       string
 	generation       uint64
 	objectID         uint32
+	targetObjectID   uint32
 	timestamp        uint64
 	actionGeneration uint64
 	startedAt        time.Time
@@ -45,11 +46,11 @@ func (e campaignScaldronNestleWanderStep) produce() ([][]byte, error) {
 		return nil, nil
 	}
 	enemy, isEnemyFound := member.zone.NPCs().NPC(e.objectID)
-	target, isTargetFound := member.campaignNPCTarget(e.generation, enemy.TargetObjectID)
-	if !isEnemyFound || !isTargetFound || enemy.ActionGeneration != e.actionGeneration {
+	if !isEnemyFound || enemy.ActionGeneration != e.actionGeneration {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
+	target, isTargetFound := member.campaignNPCTarget(e.generation, e.targetObjectID)
 	now := e.runtime.now()
 	elapsed := now.Sub(e.advancedAt)
 	e.advancedAt = now
@@ -62,7 +63,7 @@ func (e campaignScaldronNestleWanderStep) produce() ([][]byte, error) {
 		speed *= max(float32(0), 1+zonenpc.EffectiveMovementSpeedBuff(enemy.Plan))
 		speed *= member.zone.NPCs().SlowMovementScale(e.objectID, now)
 		step, err := member.zone.NPCs().AdvancePursuit(member.zone.Navigation(), e.objectID,
-			e.destination, 0.1, speed, enemy.NavigationRadius(), elapsed)
+			e.destination, max(0.001, enemy.Plan.ActorFootprintRadius()), speed, enemy.NavigationRadius(), elapsed)
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
 			return e.fail("nestleWanderAdvance", err)
@@ -70,13 +71,24 @@ func (e campaignScaldronNestleWanderStep) produce() ([][]byte, error) {
 		enemy.Plan.Position = step.Position
 		if step.IsBlocked || step.IsInRange {
 			e.isMoving = false
+			latest, isLatestFound := member.zone.NPCs().LiveNPC(e.objectID)
+			if !isLatestFound {
+				e.runtime.registry.mutex.Unlock()
+				return nil, nil
+			}
+			stops, stopErr := npcraknet.StopAtPose(e.objectID, step.Position, latest.Facing)
+			if stopErr != nil {
+				e.runtime.registry.mutex.Unlock()
+				return e.fail("nestleWanderStop", stopErr)
+			}
+			packets = append(packets, stops...)
 		} else {
 			waypoint := e.destination
 			if step.IsWaypointKnown {
 				waypoint = step.Waypoint
 			}
 			if waypoint != e.waypoint {
-				moves, err := npcraknet.CircleTargetMovement(e.objectID, waypoint, target.ObjectID)
+				moves, err := npcraknet.PursuitWaypoint(e.objectID, waypoint)
 				if err != nil {
 					e.runtime.registry.mutex.Unlock()
 					return e.fail("nestleWanderWaypoint", err)
@@ -86,47 +98,76 @@ func (e campaignScaldronNestleWanderStep) produce() ([][]byte, error) {
 			}
 		}
 	}
-	isComplete := !now.Before(e.startedAt.Add(e.profile.ModifierDuration))
+	// The build-103 script checks the threshold between completed legs.
+	isComplete := !e.isMoving && now.Sub(e.startedAt) > e.profile.ModifierDuration
+	if !e.isMoving && !isTargetFound {
+		e.runtime.registry.mutex.Unlock()
+		return e.resumeWith(packets)
+	}
 	if !e.isMoving && !isComplete {
-		distance := e.profile.MinimumRange + float32(member.zone.NPCRandom().Float64())*(e.profile.Range-e.profile.MinimumRange)
-		destination, isDestinationFound, err := zonenavigation.RandomTeleportDestination(
-			member.zone.Navigation(), member.zone.NPCRandom(), zonenavigation.RandomTeleportRequest{
-				SourcePosition: enemy.Plan.Position, FootprintRadius: enemy.NavigationRadius(),
-				MinimumDistance: e.profile.MinimumRange, NormalDistance: distance, MaximumDistance: e.profile.Range,
-			})
+		direction := enemy.Plan.Position.Sub(target.Position)
+		direction.Z = 0
+		length := direction.Length()
+		if length <= 0.001 {
+			e.runtime.registry.mutex.Unlock()
+			return e.resumeWith(packets)
+		}
+		random := member.zone.NPCRandom()
+		sin, cos := math.Sincos((random.Float64() - 0.5) * math.Pi)
+		distance := e.profile.MinimumRange + float32(random.Float64())*(e.profile.Range-e.profile.MinimumRange)
+		desired := enemy.Plan.Position.Add(game.Vec3{
+			X: direction.X*float32(cos) - direction.Y*float32(sin),
+			Y: direction.X*float32(sin) + direction.Y*float32(cos),
+		}.Scale(distance / length))
+		mesh := member.zone.Navigation()
+		destination, isDestinationFound, err := zoneaction.NPCProjectPosition(
+			mesh, desired, enemy.NavigationRadius(), enemy.Navigation,
+		)
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
 			return e.fail("nestleWanderDestination", err)
 		}
-		if isDestinationFound {
-			waypoint := destination
-			if member.zone.Navigation() != nil {
-				// Query the first corridor point without advancing the live actor.
-				projection, err := zoneaction.AdvancePursuitPathStep(member.zone.Navigation(), enemy.Plan.Position,
-					destination, enemy.NavigationRadius(), 0.0001, enemy.Navigation)
-				if err != nil {
-					e.runtime.registry.mutex.Unlock()
-					return e.fail("nestleWanderRoute", err)
-				}
-				waypoint = projection.Waypoint
-			}
-			moves, err := npcraknet.CircleTargetMovement(e.objectID, waypoint, target.ObjectID)
+		if mesh != nil && !isDestinationFound {
+			e.runtime.registry.mutex.Unlock()
+			return e.resumeWith(packets)
+		}
+		waypoint := destination
+		if mesh != nil {
+			// Query the first corridor point without advancing the live actor.
+			projection, err := zoneaction.AdvancePursuitPathStep(mesh, enemy.Plan.Position,
+				destination, enemy.NavigationRadius(), 0.0001, enemy.Navigation)
 			if err != nil {
 				e.runtime.registry.mutex.Unlock()
-				return e.fail("nestleWanderStart", err)
+				return e.resumeWith(packets) // End the wander when the goal cannot be reached.
 			}
-			e.destination, e.waypoint, e.isMoving = destination, waypoint, true
-			packets = append(packets, moves...)
+			waypoint = projection.Waypoint
+		}
+		moves, err := npcraknet.PursuitWaypoint(e.objectID, waypoint)
+		if err != nil {
+			e.runtime.registry.mutex.Unlock()
+			return e.fail("nestleWanderStart", err)
+		}
+		e.destination, e.waypoint, e.isMoving = destination, waypoint, true
+		packets = append(packets, moves...)
+	}
+	if isComplete {
+		turn := zonenpc.AttackPlan{
+			SourceObjectID: e.objectID, TargetObjectID: target.ObjectID,
+			ActionGeneration: e.actionGeneration, SourcePosition: enemy.Plan.Position,
+			TargetPosition: target.Position,
+		}
+		if member.zone.NPCs().CommitFacing(turn) {
+			turns, err := npcraknet.FaceTarget(turn, true)
+			if err != nil {
+				e.runtime.registry.mutex.Unlock()
+				return e.fail("nestleWanderFace", err)
+			}
+			packets = append(packets, turns...)
 		}
 	}
 	e.runtime.registry.sessions[e.sessionKey] = member
 	e.runtime.registry.mutex.Unlock()
 	if isComplete {
-		stops, err := npcraknet.StopAtPose(e.objectID, enemy.Plan.Position, enemy.Facing)
-		if err != nil {
-			return e.fail("nestleWanderStop", err)
-		}
-		packets = append(packets, stops...)
 		e.timestamp += uint64(e.profile.ReleaseDelay / time.Millisecond)
 		cancel, scheduleErr := scheduleNPCProducers(e.runtime.registry, e.packet, []raknet.ScheduledPacketProducer{{
 			Delay: e.profile.ReleaseDelay, Produce: e.resume,
@@ -150,6 +191,14 @@ func (e campaignScaldronNestleWanderStep) produce() ([][]byte, error) {
 		return e.fail("nestleWanderSchedule", scheduleErr)
 	}
 	return packets, nil
+}
+
+func (e campaignScaldronNestleWanderStep) resumeWith(packets [][]byte) ([][]byte, error) {
+	movePackets, err := e.resume()
+	if err != nil {
+		return nil, fmt.Errorf("nestleWanderEnd: %w", err)
+	}
+	return append(packets, movePackets...), nil
 }
 
 func (e campaignScaldronNestleWanderStep) resume() ([][]byte, error) {
@@ -203,7 +252,7 @@ func (r campaignNPCActionRuntime) produceScaldronBasicNestleWander(
 	r.registry.mutex.Unlock()
 	step := campaignScaldronNestleWanderStep{
 		runtime: r, packet: packet, sessionKey: sessionKey,
-		generation: generation, objectID: objectID, timestamp: timestamp,
+		generation: generation, objectID: objectID, targetObjectID: enemy.TargetObjectID, timestamp: timestamp,
 		profile: profile, actionGeneration: enemy.ActionGeneration, startedAt: r.now(), advancedAt: r.now(),
 	}
 	packets, err := step.produce()

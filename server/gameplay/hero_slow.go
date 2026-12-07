@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	zonehero "github.com/darkspinnet/darkspin/server/zone/hero"
 )
 
@@ -21,10 +22,13 @@ func (e gameplayPeerSession) marshalHeroSlowAttributes(
 		movementSpeed += creature.PartAttribute[48]
 		passiveAttack, passiveMovement := e.lightspeedPassiveBonuses(uint32(index), time.Now())
 		attackSpeed += passiveAttack
-		movementSpeed += passiveMovement
+		if e.deployedObjectID == objectID {
+			attackSpeed += e.equipmentAttackSpeed(time.Now())
+		}
+		movementSpeed += passiveMovement + e.chargeMovement.bonus(objectID)
 		break
 	}
-	packet, err := marshalCampaignNPCSlowAttributes(objectID, attackSpeed, movementSpeed)
+	packet, err := marshalCampaignNPCSlowAttributes(objectID, min(attackSpeed, game.MaximumAttackSpeed), movementSpeed)
 	if err != nil {
 		return nil, fmt.Errorf("heroSlowMarshal: %w", err)
 	}

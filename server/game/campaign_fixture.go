@@ -21,10 +21,14 @@ func (e CampaignDirector) CampaignTreeObjects(
 	selectionID uint32,
 ) ([]CampaignScriptObject, error) {
 	const callbackName = "nLevelObject.OnTreeDeath"
+	eventHashesByMarkerID := e.treeDeathEventHashesByMarkerID()
 	if e.IsInitialLayoutSelected || !e.isNocturnaLevel() {
 		objects, err := e.CampaignCallbackObjects(selectionID, callbackName)
 		if err != nil {
 			return nil, fmt.Errorf("treeObjects: %w", err)
+		}
+		for index := range objects {
+			objects[index].TreeDeathEventHashes = eventHashesByMarkerID[objects[index].MarkerID]
 		}
 		return objects, nil
 	}
@@ -46,6 +50,9 @@ func (e CampaignDirector) CampaignTreeObjects(
 		if callbackErr != nil {
 			return nil, fmt.Errorf("treeObjects: %w", callbackErr)
 		}
+		for index := range objects {
+			objects[index].TreeDeathEventHashes = eventHashesByMarkerID[objects[index].MarkerID]
+		}
 		return objects, nil
 	}
 	objects, err := e.ScriptObjects()
@@ -66,10 +73,11 @@ func (e CampaignDirector) CampaignTreeObjects(
 		if !slices.Contains(object.CallbackNames, callbackName) {
 			continue
 		}
+		object.TreeDeathEventHashes = eventHashesByMarkerID[object.MarkerID]
 		isVineRoot := false
 		for _, vineMarker := range vineMarkers {
-			if strings.EqualFold(object.MarkerSetName, vineMarker.MarkerSetName) &&
-				areCampaignPositionsNear(object.Position, vineMarker.Position, 10) {
+			if vineMarker.Combatant != nil && strings.EqualFold(object.MarkerSetName, vineMarker.MarkerSetName) &&
+				slices.Contains(object.TreeDeathEventHashes, vineMarker.Combatant.DeathEventHash) {
 				isVineRoot = true
 				break
 			}
@@ -94,6 +102,23 @@ func (e CampaignDirector) CampaignTreeObjects(
 		return nil, errors.New("treeRoots: empty")
 	}
 	return selectedObjects, nil
+}
+
+func (e CampaignDirector) treeDeathEventHashesByMarkerID() map[uint32][]uint32 {
+	eventHashesByMarkerID := make(map[uint32][]uint32)
+	for _, markerSet := range e.MarkerSets {
+		for _, marker := range markerSet.Markers {
+			if marker.EventListener == nil || !isNocturnaRootNoun(marker.NounName) {
+				continue
+			}
+			for _, entry := range marker.EventListener.Entries {
+				if entry.EventHash != 0 && entry.LuaCallbackName != nil && *entry.LuaCallbackName == "nLevelObject.OnTreeDeath" {
+					eventHashesByMarkerID[marker.MarkerID] = append(eventHashesByMarkerID[marker.MarkerID], entry.EventHash)
+				}
+			}
+		}
+	}
+	return eventHashesByMarkerID
 }
 
 // NocturnaFixtures returns every authored combat destructible in the composed

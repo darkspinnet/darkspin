@@ -3,10 +3,9 @@ package raknet103
 import (
 	"errors"
 	"fmt"
+	"math"
 
-	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
-	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
 )
 
 func Ping(timestamp uint64) ([]byte, error) {
@@ -24,12 +23,14 @@ func Ping(timestamp uint64) ([]byte, error) {
 
 type DamageRequest struct {
 	ObjectID uint32
-	Position game.Vec3
 	Damage   float32
 	HitPoint float32
 }
 
 func Damage(req DamageRequest) ([][]byte, error) {
+	if req.ObjectID == 0 || !(req.Damage > 0) || math.IsInf(float64(req.Damage), 0) {
+		return nil, errors.New("invalid damage request")
+	}
 	flags := uint16(0x0001)
 	if req.HitPoint == 0 {
 		flags |= 0x0004
@@ -47,14 +48,7 @@ func Damage(req DamageRequest) ([][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("damageMessages: %w", err)
 	}
-	textPacket, err := effectraknet.CombatText(effectraknet.CombatTextRequest{
-		ObjectID: req.ObjectID, Position: req.Position, Amount: req.Damage,
-		IsEnemyStyle: true,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("damageText: %w", err)
-	}
-	return [][]byte{packets[0], textPacket, packets[1]}, nil
+	return packets, nil
 }
 
 func Teleport(objectID uint32, destination raknet.Vector3) ([][]byte, error) {

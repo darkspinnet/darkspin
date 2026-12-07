@@ -120,6 +120,7 @@ func (r campaignDamageRuntime) startFieldMedicDroneAttackFor(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("fieldMedicDroneGeometry: %w", geometryErr)
 	}
+	geometry.ProjectileVolume = r.npc.program.ProjectileDefinition(ability.ProjectileNoun, 0).CreatureVolumeFor(false)
 	projectileObjectID, objectIDErr := peerSession.reserveCampaignProjectileIDs(1, 2000)
 	if objectIDErr != nil {
 		peerSession.zone.Companion().ReleaseAttack(plan.ObjectID, plan.TargetObjectID)
@@ -148,6 +149,9 @@ func (r campaignDamageRuntime) startFieldMedicDroneAttackFor(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("fieldMedicDroneDamageRange: %w", damageErr)
 	}
+	flatDamage := companionDirectAttackBonus(ability, plan.DirectAttackDamage)
+	damageRange.Minimum += flatDamage
+	damageRange.Maximum += flatDamage
 	damage, damageErr := sim.SelectRankDamage(
 		peerSession.zone.NPCRandom(),
 		sim.DamageRange{Minimum: damageRange.Minimum, Maximum: damageRange.Maximum},
@@ -268,7 +272,8 @@ func (e fieldMedicDroneAttackStep) impact() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	remaining := e.run.RemainingFlightDelay(e.runtime.npc.now())
+	now := e.runtime.npc.now()
+	remaining := e.run.RemainingFlightDelay(now)
 	if remaining > abilityraknet.ProjectileCollisionTick {
 		e.runtime.registry.mutex.Unlock()
 		err := scheduleNPCProducer(e.runtime.registry, e.packet,
@@ -279,7 +284,7 @@ func (e fieldMedicDroneAttackStep) impact() ([][]byte, error) {
 		return nil, nil
 	}
 	target, isTargetFound := peerSession.zone.NPCs().NPC(e.plan.TargetObjectID)
-	isTargetValid := isTargetFound && !target.IsDefeated && target.HitPoint > 0
+	isTargetValid := isTargetFound && zoneability.IsHostileTarget(target) && !target.IsIntangibleAt(now)
 	var err error
 	collision := sim.ProjectileBoxCollision{
 		Position: sim.Position(e.targetPosition),

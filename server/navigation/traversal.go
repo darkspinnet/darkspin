@@ -10,20 +10,24 @@ import (
 // TraversalLink is an ordered authored trigger-to-destination transition.
 // It is separate from fence collision geometry and never supplies a walk edge.
 type TraversalLink struct {
-	MarkerID      uint32
-	Source        Vec3
-	Destination   Vec3
-	Rotation      Vec3
-	Offset        Vec3
-	BoxDimensions Vec3
-	SphereRadius  float32
-	IsSphere      bool
-	isEnabled     *atomic.Bool
+	MarkerID           uint32
+	Source             Vec3
+	Destination        Vec3
+	Rotation           Vec3
+	Offset             Vec3
+	BoxDimensions      Vec3
+	SphereRadius       float32
+	IsSphere           bool
+	IsPlayerOnly       bool
+	IsHordeGate        bool
+	IsInitiallyEnabled bool
+	isEnabled          *atomic.Bool
 }
 
 // Traversal marks the zero-distance jump after Points[PointIndex].
 type Traversal struct {
 	IsEnabled   bool
+	IsHordeGate bool
 	MarkerID    uint32
 	PointIndex  int
 	Source      Vec3
@@ -48,8 +52,18 @@ func (e *Mesh) WithTraversalLinks(links []TraversalLink) (*Mesh, error) {
 			return nil, fmt.Errorf("traversalBounds[%d]: invalid", index)
 		}
 		link.isEnabled = new(atomic.Bool)
+		link.isEnabled.Store(link.IsInitiallyEnabled)
 	}
 	return &result, nil
+}
+
+func (e *Mesh) WithAdditionalTraversalLinks(links []TraversalLink) (*Mesh, error) {
+	result, err := e.WithTraversalLinks(links)
+	if err != nil {
+		return nil, fmt.Errorf("additionalLinks: %w", err)
+	}
+	result.links = append(append([]TraversalLink(nil), e.links...), result.links...)
+	return result, nil
 }
 
 func (e *Mesh) SetTraversalLinkEnabled(markerID uint32, isEnabled bool) {
@@ -93,7 +107,7 @@ func (e *Mesh) CreatePath(start Vec3, goal Vec3, options PathOptions) (Path, err
 		if remainingObstacleEdges != nil && *remainingObstacleEdges == 0 {
 			break
 		}
-		if !link.isEnabled.Load() {
+		if !link.isEnabled.Load() || link.IsPlayerOnly && !options.IsPlayerTraversalAllowed {
 			continue
 		}
 		// A route through this gate must walk to its trigger and from its
@@ -139,7 +153,7 @@ func (e *Mesh) CreatePath(start Vec3, goal Vec3, options PathOptions) (Path, err
 			Start: approach.Start, Goal: departure.Goal,
 			Corridor: append(append([]uint32(nil), approach.Corridor...), departure.Corridor...),
 			Points:   points, Traversals: []Traversal{{MarkerID: link.MarkerID, PointIndex: entryIndex,
-				Source: approach.Goal.Position, Destination: link.Destination, IsEnabled: true}},
+				Source: approach.Goal.Position, Destination: link.Destination, IsEnabled: true, IsHordeGate: link.IsHordeGate}},
 		}
 		bestDistance = travelDistance
 	}
@@ -175,8 +189,9 @@ func (e *Mesh) TraversalSegment(start Vec3, end Vec3) Traversal {
 		return Traversal{}
 	}
 	for _, link := range e.links {
-		if end == link.Destination && link.contains(start) {
-			return Traversal{MarkerID: link.MarkerID, Source: start, Destination: end, IsEnabled: link.isEnabled.Load()}
+		if !link.IsPlayerOnly && end == link.Destination && link.contains(start) {
+			return Traversal{MarkerID: link.MarkerID, Source: start, Destination: end,
+				IsEnabled: link.isEnabled.Load(), IsHordeGate: link.IsHordeGate}
 		}
 	}
 	return Traversal{}
@@ -191,16 +206,29 @@ func (e *Mesh) TraverseSegment(start Vec3, end Vec3) Traversal {
 	bestFraction := float32(math.Inf(1))
 	best := Traversal{}
 	for _, link := range e.links {
-		if !link.isEnabled.Load() || link.contains(start) {
+		if link.IsPlayerOnly || !link.isEnabled.Load() || link.contains(start) {
 			continue
 		}
 		fraction, isCrossed := link.contactFraction(start, end)
 		if isCrossed && fraction < bestFraction {
 			bestFraction = fraction
-			best = Traversal{MarkerID: link.MarkerID, Source: add(start, scale(subtract(end, start), fraction)), Destination: link.Destination, IsEnabled: true}
+			best = Traversal{MarkerID: link.MarkerID, Source: add(start, scale(subtract(end, start), fraction)),
+				Destination: link.Destination, IsEnabled: true, IsHordeGate: link.IsHordeGate}
 		}
 	}
 	return best
+}
+
+func (e *Mesh) IsInsideTraversal(markerID uint32, position Vec3) bool {
+	if e == nil || markerID == 0 {
+		return false
+	}
+	for _, link := range e.links {
+		if link.MarkerID == markerID {
+			return link.isEnabled.Load() && link.contains(position)
+		}
+	}
+	return false
 }
 
 func (e TraversalLink) local(point Vec3) Vec3 {

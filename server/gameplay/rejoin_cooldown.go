@@ -41,6 +41,7 @@ func marshalGameplayRejoinCooldowns(
 		abilityIDs[ability.ID] = struct{}{}
 	}
 	snapshots := peerSession.abilityCooldown.Snapshots()
+	global := peerSession.globalCooldown(now)
 	packets := make([][]byte, 0, len(snapshots))
 	for _, snapshot := range snapshots {
 		if !snapshot.IsHeroAbility || !snapshot.End.After(now) {
@@ -56,7 +57,7 @@ func marshalGameplayRejoinCooldowns(
 		}
 		packet, err := abilityraknet.Cooldown(abilityraknet.CooldownRequest{
 			ObjectID: peerSession.deployedObjectID, AbilityID: snapshot.AbilityID,
-			Duration: remaining, StartTime: sourceTime,
+			Duration: remaining, StartTime: sourceTime, GlobalEnd: global.sourceEnd,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("rejoinCooldown[%d]: %w", snapshot.AbilityID, err)

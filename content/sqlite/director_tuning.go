@@ -27,6 +27,7 @@ var directorCompositionPropertyIDs = [...]uint32{
 	campaignMajorStageCountProperty,
 	campaignMinorStageCountProperty,
 	sidekickProgressionGapProperty,
+	sidekickGearScoreBonusProperty,
 	forceSidekickingProperty,
 	resurrectionHealthFractionProperty,
 	0xee91716a, // packaged locomotion acceleration
@@ -420,7 +421,7 @@ func decodeDirectorCompositionProperties(payload []byte) ([]prop.Property, error
 		// Reward progression properties retain absence separately from the
 		// initializer's compiled defaults (10, 4, 4, false).
 		if propertyID == campaignMajorStageCountProperty || propertyID == campaignMinorStageCountProperty || propertyID == sidekickProgressionGapProperty ||
-			propertyID == forceSidekickingProperty || propertyID == resurrectionHealthFractionProperty {
+			propertyID == sidekickGearScoreBonusProperty || propertyID == forceSidekickingProperty || propertyID == resurrectionHealthFractionProperty {
 			continue
 		}
 		// The initializer requests these three properties, but build 103
@@ -442,7 +443,7 @@ func validateDirectorCompositionProperty(property prop.Property) error {
 		return errors.New("resurrection fraction must be a float")
 	}
 	if property.ID == campaignMajorStageCountProperty || property.ID == campaignMinorStageCountProperty || property.ID == sidekickProgressionGapProperty ||
-		property.ID == forceSidekickingProperty {
+		property.ID == sidekickGearScoreBonusProperty || property.ID == forceSidekickingProperty {
 		err := validateRewardProgressionProperty(property.ID, property.Type, property.Items[0])
 		if err != nil {
 			return fmt.Errorf("rewardProgression: %w", err)

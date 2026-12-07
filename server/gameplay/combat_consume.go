@@ -3,6 +3,7 @@ package gameplay
 import (
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
@@ -15,6 +16,8 @@ import (
 
 const campaignConsumeApproachTimeout = 5 * time.Second
 const campaignConsumeNearRange = 0.95
+const campaignConsumeSearchRadius = 20
+const campaignConsumeChance = 0.5
 const campaignMunchBodyScaleAttribute = uint8(113)
 const campaignMunchBodyScalePerStack = float32(0.06)
 const campaignConsumeCombatInterval = 15 * time.Second
@@ -176,8 +179,14 @@ func (e campaignConsumeSchedule) hit() ([][]byte, error) {
 		e.releaseClaim()
 		return nil, nil
 	}
+	projected, err := e.runtime.projectNPCHealing(peerSession, e.profile)
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		e.releaseClaim()
+		return e.fail("consumeHealProject", err)
+	}
 	result, err := peerSession.zone.NPCs().ConsumeCorpse(
-		e.sourceObjectID, e.corpseObjectID, e.profile.MinimumHealing,
+		e.sourceObjectID, e.corpseObjectID, projected,
 		e.profile.ModifierDamageBuff, e.profile.ModifierMaximumStack,
 		e.profile.ModifierDuration, at,
 	)
@@ -264,8 +273,7 @@ func (e campaignConsumeSchedule) hit() ([][]byte, error) {
 		raknet.AttributeDataUpdateMessage{
 			ObjectID: e.sourceObjectID,
 			Value: map[uint8]float32{
-				campaignMunchBodyScaleAttribute: result.Source.Plan.PermanentBodyScale() +
-					campaignMunchBodyScalePerStack*float32(result.ModifierStack),
+				campaignMunchBodyScaleAttribute: result.Source.Plan.BodyScaleAttribute(campaignMunchBodyScalePerStack * float32(result.ModifierStack)),
 			},
 		},
 	)
@@ -342,7 +350,7 @@ func (r campaignNPCActionRuntime) stopCarrionMunch(
 		peerSession.zone.NPCs().ClearMunch(objectID, run.expiresAt)
 		source, isSourceFound := peerSession.zone.NPCs().NPC(objectID)
 		if isSourceFound {
-			bodyScale = source.Plan.PermanentBodyScale()
+			bodyScale = source.Plan.BodyScaleAttribute(0)
 		}
 		peerSession.zone.Effect().Remove(run.modifier.instanceID)
 		delete(peerSession.campaignNPCMunches, objectID)
@@ -415,7 +423,7 @@ func (e campaignMunchExpiryStep) produce() ([][]byte, error) {
 		peerSession.zone.NPCs().ClearMunch(e.objectID, e.expiresAt)
 		source, isSourceFound := peerSession.zone.NPCs().NPC(e.objectID)
 		if isSourceFound {
-			bodyScale = source.Plan.PermanentBodyScale()
+			bodyScale = source.Plan.BodyScaleAttribute(0)
 		}
 		peerSession.zone.Effect().Remove(e.run.modifier.instanceID)
 		delete(peerSession.campaignNPCMunches, e.objectID)
@@ -476,18 +484,24 @@ func (r campaignNPCActionRuntime) produceCarrionConsume(
 		return nil, false, nil
 	}
 	profile = zonenpc.ApplyAffixTiming(profile, source.Plan)
-	if timestamp < peerSession.campaignNPCMunchReadiness[objectID] {
+	if timestamp < peerSession.campaignNPCMunchReadiness[objectID] || rand.Float64() >= campaignConsumeChance {
 		r.registry.mutex.RUnlock()
 		return nil, false, nil
 	}
-	candidate := peerSession.zone.NPCs().ConsumableCorpseCandidates(
-		objectID, profile.Range,
+	candidates := peerSession.zone.NPCs().ConsumableCorpseCandidates(
+		objectID, campaignConsumeSearchRadius,
 	)
+	var corpse zonenpc.Snapshot
+	for _, candidate := range candidates {
+		if hasRetainedNoncriticalCorpse(peerSession, candidate.Plan.ObjectID) {
+			corpse = candidate
+			break
+		}
+	}
 	r.registry.mutex.RUnlock()
-	if len(candidate) == 0 {
+	if corpse.Plan.ObjectID == 0 {
 		return nil, false, nil
 	}
-	corpse := candidate[0]
 	err := peerSession.zone.NPCs().ClaimCorpse(objectID, corpse.Plan.ObjectID)
 	if err != nil {
 		return nil, false, nil

@@ -285,7 +285,7 @@ func (e campaignNPCManaDrainSchedule) produce() ([][]byte, error) {
 		)
 		sourceManaPacket = nil
 	}
-	isOverloaded := updatedSource.ManaPoint >= 5
+	isOverloaded := updatedSource.ManaPoint >= zonenpc.DrainerOverloadMana
 	damageResult := zonenpc.DamageResult{}
 	transition := campaignDamageTransition{}
 	if isOverloaded {
@@ -310,6 +310,15 @@ func (e campaignNPCManaDrainSchedule) produce() ([][]byte, error) {
 		runtime.registry.sessions[targetSessionKey] = *targetSession
 	}
 	runtime.registry.sessions[e.request.sessionKey] = current
+	if isOverloaded || source.DrainerWarningStage() != updatedSource.DrainerWarningStage() {
+		runtime.registry.commitChannelRemovalsLocked()
+		if !isOverloaded {
+			warningErr := runtime.registry.syncDrainerWarningLocked(current.zone, runtime.effectPool, updatedSource)
+			if warningErr != nil && runtime.logger != nil {
+				runtime.logger.Printf("Drainer overload warning deferred object=%d: %v", e.request.objectID, warningErr)
+			}
+		}
+	}
 	runtime.registry.mutex.Unlock()
 	packets := [][]byte{manaPacket}
 	if sourceManaPacket != nil {

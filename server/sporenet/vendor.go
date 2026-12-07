@@ -49,7 +49,7 @@ type VendorPartPolicy interface {
 
 // ApplyVendorTransactions atomically persists an ordered purchase, sell,
 // buyback, or flair-conversion batch. Build 103 prices sell and buyback at
-// half the authored cost; converting an owned item to flair does not spend DNA.
+// half the native level valuation; converting an owned item to flair does not spend DNA.
 func (m *UserManager) ApplyVendorTransactions(
 	ctx context.Context,
 	user *User,
@@ -122,6 +122,10 @@ func (m *UserManager) ApplyVendorTransactions(
 			part.EquippedToCreatureID = 0
 			part.MarketStatus = PartMarketOwned
 			part.CreationDate = uint64(time.Now().Unix())
+			part.Cost = FallbackPartCost(part.Level)
+			if partPolicy != nil {
+				part.Cost = partPolicy.PartCost(part.Level)
+			}
 			part.Normalize()
 			user.Account.DNA -= offer.Price
 			user.Parts = append(user.Parts, part)
@@ -143,7 +147,7 @@ func (m *UserManager) ApplyVendorTransactions(
 			return VendorTransactionResult{}, ErrPartNotFound
 		}
 		part := &user.Parts[partIndex]
-		price := vendorPartPrice(part)
+		price := vendorPartPrice(part, partPolicy)
 		switch transaction.Operation {
 		case VendorSell:
 			if part.MarketStatus != PartMarketOwned {
@@ -280,13 +284,18 @@ func nextVendorPartID(parts []Part) uint64 {
 	return nextID
 }
 
-func vendorPartPrice(part *Part) uint32 {
+func vendorPartPrice(part *Part, partPolicy VendorPartPolicy) uint32 {
 	if part.MarketStatus == PartMarketOffer {
 		return part.Cost
 	}
 	if part.IsFlair {
 		return 5
 	}
-	halfCost := float32(part.Cost) * 0.5
+	cost := part.Cost
+	if partPolicy != nil {
+		// Older WeaponTuning purchases may still carry the storefront price.
+		cost = partPolicy.PartCost(part.Level)
+	}
+	halfCost := float32(cost) * 0.5
 	return uint32(math.RoundToEven(float64(halfCost)))
 }

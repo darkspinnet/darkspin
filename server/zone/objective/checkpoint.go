@@ -73,6 +73,13 @@ func (e *Session) RestoreCheckpoint(
 func (e *Session) restoreCheckpoint(
 	objectives []sim.ObjectiveSnapshot, snapshots []sim.LuaObjectiveSnapshot,
 ) error {
+	if len(objectives) > build103ObjectiveLimit && len(e.runtimes) == build103ObjectiveLimit {
+		var err error
+		objectives, snapshots, err = e.selectLegacyCheckpointObjectives(objectives, snapshots)
+		if err != nil {
+			return fmt.Errorf("objectiveLegacySelection: %w", err)
+		}
+	}
 	if len(objectives) != len(e.runtimes) || len(snapshots) != len(e.runtimes) {
 		return errors.New("objective checkpoint count mismatch")
 	}
@@ -134,6 +141,38 @@ func (e *Session) restoreCheckpoint(
 	}
 	e.runtimes = runtimes
 	return nil
+}
+
+// Older checkpoints stored the complete compatibility list. Recognize that
+// exact sequence, including optional obelisk objectives, before discarding
+// surplus entries. Crystal runtime and outbox identities stay intact.
+func (e *Session) selectLegacyCheckpointObjectives(
+	objectives []sim.ObjectiveSnapshot, snapshots []sim.LuaObjectiveSnapshot,
+) ([]sim.ObjectiveSnapshot, []sim.LuaObjectiveSnapshot, error) {
+	if len(objectives) != len(snapshots) || len(objectives) > len(build103CompatibilityObjectiveIDs) || e.runtimes[LootCrystalsID] == nil {
+		return nil, nil, errors.New("legacy objective count mismatch")
+	}
+	retainedObjectives := make([]sim.ObjectiveSnapshot, 0, build103ObjectiveLimit)
+	retainedRuntimes := make([]sim.LuaObjectiveSnapshot, 0, build103ObjectiveLimit)
+	index := 0
+	for _, objectiveID := range build103CompatibilityObjectiveIDs {
+		isMatched := index < len(objectives) && objectives[index].ObjectiveID == objectiveID
+		if !isMatched && (objectiveID == ObeliskID || objectiveID == healthObeliskID) {
+			continue
+		}
+		if !isMatched || snapshots[index].ObjectiveID != objectiveID {
+			return nil, nil, fmt.Errorf("legacy objective identity: %#x", objectiveID)
+		}
+		if e.runtimes[objectiveID] != nil {
+			retainedObjectives = append(retainedObjectives, objectives[index])
+			retainedRuntimes = append(retainedRuntimes, snapshots[index])
+		}
+		index++
+	}
+	if index != len(objectives) || len(retainedObjectives) != len(e.runtimes) {
+		return nil, nil, errors.New("legacy objective selection mismatch")
+	}
+	return retainedObjectives, retainedRuntimes, nil
 }
 
 // ValidateCheckpointRuntime admits only the reviewed private-state schemas.

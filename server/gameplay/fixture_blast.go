@@ -16,7 +16,11 @@ func isFactoryPipe(nounName string) bool {
 	return zonenpc.IsFactoryPipe(nounName)
 }
 
-func fixtureBlastProfile(nounName string) (zonenpc.ActionProfile, bool) {
+func fixtureBlastProfile(plan zonenpc.SpawnPlan) (zonenpc.ActionProfile, bool) {
+	nounName := plan.NounName
+	if isToxicactus(nounName) {
+		return toxicactusPoisonProfile(plan), true
+	}
 	if zonenpc.IsPlasmaticSeed(nounName) {
 		return zonenpc.PlasmaticSeedDeathProfile(), true
 	}
@@ -25,6 +29,12 @@ func fixtureBlastProfile(nounName string) (zonenpc.ActionProfile, bool) {
 	}
 	if isExplodingTree(nounName) {
 		return explodingTreeDeathProfile(), true
+	}
+	if isNocturnaTerrorFixture(nounName) {
+		return zonenpc.ActionProfile{
+			Family: zonenpc.ActionRetainedArea, AbilityName: "NocturnaSuperNatEggDeath", Radius: 4,
+			ModifierName: "Fear", ModifierDuration: 3 * time.Second,
+		}, true
 	}
 	if zonenpc.IsMutationEgg(nounName) {
 		return zonenpc.MutationEggDeathProfile(), true
@@ -81,7 +91,7 @@ func (e campaignFixtureBlastStep) produce() ([][]byte, error) {
 	if zonenpc.IsPoisonEgg(e.source.Plan.NounName) {
 		return e.producePoisonEgg()
 	}
-	profile, isKnown := fixtureBlastProfile(e.source.Plan.NounName)
+	profile, isKnown := fixtureBlastProfile(e.source.Plan)
 	if !isKnown {
 		return nil, nil
 	}
@@ -107,24 +117,24 @@ func (e campaignFixtureBlastStep) produce() ([][]byte, error) {
 		if zonenpc.IsMutationEgg(e.source.Plan.NounName) && target.Plan.IsFixture {
 			continue
 		}
-		if isExplodingTree(e.source.Plan.NounName) {
-			fearPackets, fearErr := e.treeFear(target)
+		if profile.ModifierName == "Fear" {
+			fearPackets, fearErr := e.applyFixtureFear(target, profile)
 			packets = append(packets, fearPackets...)
 			e.publication.recordPreparedPackets(fearPackets)
 			if fearErr != nil {
-				return packets, fmt.Errorf("treeFear: %w", fearErr)
+				return packets, fmt.Errorf("fixtureFear: %w", fearErr)
 			}
 			continue
 		}
-		if profile.ModifierName == "LifePlagueSpread" {
-			// The authored kType_Creature query excludes other scenery. The
-			// pustule requests disease without an initial explosion damage hit.
-			if target.Plan.IsFixture {
+		if profile.ModifierName == "LifePlagueSpread" || profile.AbilityName == toxicactusDeathAbility {
+			// These callbacks request the modifier without an initial damage hit.
+			if target.Plan.IsFixture ||
+				(profile.AbilityName == toxicactusDeathAbility && target.Plan.NPCProfile.NounType != game.NounTypeCreature) {
 				continue
 			}
 			poisonPackets, poisonErr := e.startBurn(target.Plan.ObjectID, profile)
 			if poisonErr != nil {
-				return packets, fmt.Errorf("pustulePoison: %w", poisonErr)
+				return packets, fmt.Errorf("fixturePoison: %w", poisonErr)
 			}
 			packets = append(packets, poisonPackets...)
 			e.publication.recordPreparedPackets(poisonPackets)
@@ -377,7 +387,7 @@ func (e campaignDamageRuntime) scheduleFixtureBlast(packet raknet.Packet, sessio
 		return nil
 	}
 	source, isSourceFound := member.zone.NPCs().NPC(objectID)
-	profile, isKnown := fixtureBlastProfile(source.Plan.NounName)
+	profile, isKnown := fixtureBlastProfile(source.Plan)
 	if !isSourceFound || !source.IsDefeated || !isKnown || profile.Radius <= 0 {
 		e.registry.mutex.Unlock()
 		return nil
@@ -395,6 +405,14 @@ func (e campaignDamageRuntime) scheduleFixtureBlast(packet raknet.Packet, sessio
 	if isExplodingTree(source.Plan.NounName) {
 		step.notBefore = e.npc.now().Add(explodingTreeDelay)
 		step.timestamp += uint64(explodingTreeDelay / time.Millisecond)
+	}
+	if isNocturnaTerrorFixture(source.Plan.NounName) {
+		step.notBefore = e.npc.now().Add(nocturnaPlantDeleteDelay)
+		step.timestamp += uint64(nocturnaPlantDeleteDelay / time.Millisecond)
+	}
+	if profile.AbilityName == toxicactusDeathAbility {
+		step.notBefore = e.npc.now().Add(toxicactusDeleteDelay)
+		step.timestamp += uint64(toxicactusDeleteDelay / time.Millisecond)
 	}
 	publication := &campaignFixturePublication{blast: &step}
 	for current := range e.registry.fixturePublications {

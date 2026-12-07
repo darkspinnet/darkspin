@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"slices"
 	"strconv"
@@ -20,7 +21,7 @@ import (
 const returnToShipReason = uint64(6)
 const matchmakingResultCreatedGame = uint64(0)
 const matchmakingResultJoinedNewGame = uint64(1)
-const matchmakingResultFailed = uint64(3)
+const matchmakingResultTimedOut = uint64(3)
 const matchmakingResultCancelled = uint64(4)
 const gameSlotTypePublicParticipant = uint64(0)
 const gamePlayerStateConnecting = uint64(2)
@@ -79,7 +80,7 @@ func RegisterGameManagerComponent(
 		0x04: empty,
 		0x05: empty,
 		0x07: empty,
-		0x08: empty,
+		0x08: gamePlayerAttributeHandler(gameManager),
 		0x09: joinGameHandler(gameManager),
 		0x0b: removePlayerHandler(gameManager, userDirectory, resumeSource),
 		0x0d: startMatchmakingHandler(
@@ -890,14 +891,16 @@ func cancelMatchmakingHandler(matchmaking *pvp.Matchmaking) Handler {
 			return &Response{Fields: []tdf.Field{tdf.FieldNamed("MSID", tdf.IntegerValue(sessionID))}}, nil
 		}
 		isCancelled := matchmaking.Cancel(user.Account.ID, sessionID)
-		err := request.QueueNotification(GameManagerComponentID, 0x0a, []tdf.Field{
-			tdf.FieldNamed("MAXF", tdf.IntegerValue(0)),
-			tdf.FieldNamed("MSID", tdf.IntegerValue(sessionID)),
-			tdf.FieldNamed("RSLT", tdf.IntegerValue(matchmakingResultCancelled)),
-			tdf.FieldNamed("USID", tdf.IntegerValue(uint64(user.Account.ID))),
-		})
-		if err != nil {
-			return nil, fmt.Errorf("matchNotify: %w", err)
+		if isCancelled {
+			err := request.QueueNotification(GameManagerComponentID, 0x0a, []tdf.Field{
+				tdf.FieldNamed("MAXF", tdf.IntegerValue(0)),
+				tdf.FieldNamed("MSID", tdf.IntegerValue(sessionID)),
+				tdf.FieldNamed("RSLT", tdf.IntegerValue(matchmakingResultCancelled)),
+				tdf.FieldNamed("USID", tdf.IntegerValue(uint64(user.Account.ID))),
+			})
+			if err != nil {
+				return nil, fmt.Errorf("matchNotify: %w", err)
+			}
 		}
 		logGameRequest(request,
 			"matchmaking_cancel remote_ip=%q account=%q session_id=%d result=%q removed=%t",
@@ -914,10 +917,15 @@ func startMatchmakingHandler(
 	return func(ctx context.Context, request *Request) (*Response, error) {
 		user := requestUser(request)
 		if user == nil {
-			return &Response{ErrorCode: authInvalidUser}, nil
+			return &Response{ErrorCode: matchmakingAuthenticationRequired}, nil
 		}
 		if user.CurrentGameID() != 0 {
 			return &Response{ErrorCode: 0x0004}, nil
+		}
+		timeout, err := matchmakingTimeout(request.Fields)
+		if err != nil {
+			logGameRequest(request, "matchmaking_start account=%q result=%q error=%q", user.LoginName, "invalid_duration", err)
+			return &Response{ErrorCode: matchmakingInvalidCriteria}, nil
 		}
 		criteria, err := matchmakingCriteria(request.Fields)
 		if err != nil {
@@ -926,10 +934,16 @@ func startMatchmakingHandler(
 				sessionRemoteIP(request.Session), user.LoginName, "invalid_criteria",
 				err, traceFieldShapes(request.Fields),
 			)
-			return &Response{ErrorCode: ErrorSystem}, nil
+			return &Response{ErrorCode: matchmakingInvalidCriteria}, nil
+		}
+		if criteria.GameType == pvp.CampaignGameType {
+			err = pruneCampaignMatchmakingParties(request, matchmaking, userDirectory, partyDirectory)
+			if err != nil {
+				return nil, fmt.Errorf("matchmakingPrune: %w", err)
+			}
 		}
 		userIDs, partyID, err := matchmakingUsers(
-			user, criteria, userDirectory, partyDirectory, matchmaking,
+			request, user, criteria, userDirectory, partyDirectory, matchmaking,
 		)
 		if err != nil {
 			logGameRequest(request,
@@ -938,20 +952,24 @@ func startMatchmakingHandler(
 				criteria.GameType, criteria.ExpectedPlayerCount, criteria.TeamSize,
 				criteria.IsRanked, err,
 			)
-			return &Response{ErrorCode: ErrorSystem}, nil
+			return &Response{ErrorCode: matchmakingRejectionCode(err)}, nil
 		}
 		admission, err := matchmaking.Enter(pvp.MatchmakingRequest{
 			UserID: user.Account.ID, UserIDs: userIDs, PartyID: partyID,
-			Criteria: criteria,
+			Criteria: criteria, Timeout: &timeout,
+			Presentation: pvp.MatchmakingPresentation{
+				GameName: fieldString(request.Fields, "GNAM"),
+				Settings: fieldInteger(request.Fields, "GSET"),
+			},
 		})
 		if err != nil {
 			logGameRequest(request,
-				"matchmaking_start remote_ip=%q account=%q result=%q game_type=%d expected_players=%d team_size=%d ranked=%t field_shape=%v",
+				"matchmaking_start remote_ip=%q account=%q result=%q game_type=%d expected_players=%d team_size=%d ranked=%t error=%q field_shape=%v",
 				sessionRemoteIP(request.Session), user.LoginName, "rejected",
 				criteria.GameType, criteria.ExpectedPlayerCount, criteria.TeamSize,
-				criteria.IsRanked, traceFieldShapes(request.Fields),
+				criteria.IsRanked, err, traceFieldShapes(request.Fields),
 			)
-			return &Response{ErrorCode: ErrorSystem}, nil
+			return &Response{ErrorCode: matchmakingRejectionCode(err)}, nil
 		}
 		logGameRequest(request,
 			"matchmaking_start remote_ip=%q account=%q session_id=%d result=%q game_type=%d expected_players=%d team_size=%d ranked=%t field_shape=%v",
@@ -960,20 +978,20 @@ func startMatchmakingHandler(
 			criteria.IsRanked, traceFieldShapes(request.Fields),
 		)
 		isBotFill := false
-		if len(admission.Sessions) == 0 && admission.IsNewSession &&
-			isBotFillCriteria(criteria) && request.Session != nil && request.Session.server != nil {
-			if authenticatedHumanCount(request.Session.server) == 1 {
+		if len(admission.Sessions) == 0 && admission.IsNewSession && request.Session != nil && request.Session.server != nil {
+			if isBotFillCriteria(criteria) && authenticatedHumanCount(request.Session.server) == 1 {
 				admission.Sessions = matchmaking.ClaimPartial(admission.Session.ID, 0)
-				isBotFill = true
-			} else {
-				fill := matchmakingBotFill{
+				isBotFill = len(admission.Sessions) != 0
+			}
+			if len(admission.Sessions) == 0 {
+				wait := matchmakingWait{
 					matchmaking: matchmaking, gameManager: gameManager,
-					userDirectory: userDirectory, server: request.Session.server,
+					userDirectory: userDirectory, partyDirectory: partyDirectory, server: request.Session.server,
 					session: admission.Session,
 				}
 				// Network dispatch passes the server serve context through to
 				// handlers; it remains live after this request returns.
-				go fill.wait(ctx)
+				go wait.wait(ctx)
 			}
 		}
 		if len(admission.Sessions) != 0 {
@@ -990,7 +1008,7 @@ func startMatchmakingHandler(
 }
 
 func matchmakingUsers(
-	user *sporenet.User, criteria pvp.MatchmakingCriteria,
+	request *Request, user *sporenet.User, criteria pvp.MatchmakingCriteria,
 	userDirectory activeUserDirectory, partyDirectory partyDirectory,
 	matchmaking *pvp.Matchmaking,
 ) ([]int64, uint32, error) {
@@ -998,10 +1016,31 @@ func matchmakingUsers(
 		return nil, 0, errors.New("matchmaking user unavailable")
 	}
 	userIDs := []int64{user.Account.ID}
-	if criteria.GameType != pvp.ArenaGameType || partyDirectory == nil {
+	isCampaign := criteria.GameType == pvp.CampaignGameType
+	requestedPartyID := uint64(0)
+	if isCampaign {
+		// The build-103 Campaign Map Room supplies the active playgroup in BTPL.
+		// Resolve its members from server-owned membership after checking the ID.
+		playgroup, isPresent := tdf.Find(request.Fields, "BTPL")
+		if !isPresent || (playgroup.Type == tdf.ObjectID && playgroup.ObjectID[2] == 0) {
+			return userIDs, 0, nil
+		}
+		if playgroup.Type != tdf.ObjectID {
+			return nil, 0, matchmakingRejection{matchmakingInvalidGroup, errors.New("campaign playgroup invalid")}
+		}
+		if partyDirectory == nil {
+			return nil, 0, errors.New("campaign playgroup unavailable")
+		}
+		requestedPartyID = playgroup.ObjectID[2]
+	} else if criteria.GameType != pvp.ArenaGameType || partyDirectory == nil {
 		return userIDs, 0, nil
 	}
 	partySnapshot, isFound := partyDirectory.PartyForMember(user.Account.ID)
+	if isCampaign && (!isFound || requestedPartyID != uint64(partySnapshot.ID)) {
+		return nil, 0, matchmakingRejection{
+			code: matchmakingPlayerNotInGroup, err: errors.New("campaign playgroup does not match membership"),
+		}
+	}
 	if !isFound || len(partySnapshot.Members) <= 1 {
 		return userIDs, 0, nil
 	}
@@ -1009,16 +1048,47 @@ func matchmakingUsers(
 		if matchmaking != nil && matchmaking.IsQueued(user.Account.ID) {
 			return userIDs, partySnapshot.ID, nil
 		}
-		return nil, 0, errors.New("arena party leader required")
+		return nil, 0, matchmakingRejection{gameManagerErrorPermissionDenied, errors.New("matchmaking party leader required")}
 	}
-	if !pvp.IsArenaPartySizeAllowed(criteria, partySnapshot.ID, len(partySnapshot.Members)) {
-		return nil, 0, errors.New("arena party exceeds team size")
+	if !isCampaign && !pvp.IsArenaPartySizeAllowed(criteria, partySnapshot.ID, len(partySnapshot.Members)) {
+		return nil, 0, matchmakingRejection{matchmakingInvalidGroupAction, errors.New("arena party exceeds team size")}
+	}
+	selection := uint64(0)
+	if isCampaign {
+		if request.Session == nil || request.Session.server == nil {
+			return nil, 0, errors.New("campaign party session unavailable")
+		}
+		difficulty, err := strconv.ParseUint(criteria.SelectedDifficulty, 10, 32)
+		if err != nil {
+			return nil, 0, matchmakingRejection{matchmakingInvalidCriteria, fmt.Errorf("campaignDifficulty: %w", err)}
+		}
+		if difficulty == 0 {
+			return nil, 0, matchmakingRejection{matchmakingInvalidCriteria, errors.New("campaign difficulty invalid")}
+		}
+		selection = difficulty
 	}
 	userIDs = make([]int64, 0, len(partySnapshot.Members))
 	for _, member := range partySnapshot.Members {
 		memberUser := userDirectory.UserByID(member.ID)
-		if memberUser == nil || memberUser.CurrentGameID() != 0 {
-			return nil, 0, fmt.Errorf("arena party member %d unavailable", member.JoinOrdinal)
+		if memberUser == nil {
+			return nil, 0, matchmakingRejection{
+				code: matchmakingUserSessionMissing, err: fmt.Errorf("matchmaking party member %d unavailable", member.JoinOrdinal),
+			}
+		}
+		if memberUser.CurrentGameID() != 0 {
+			return nil, 0, matchmakingRejection{
+				code: matchmakingInvalidGroupAction, err: fmt.Errorf("matchmaking party member %d already playing", member.JoinOrdinal),
+			}
+		}
+		if isCampaign && selection > uint64(memberUser.View().Account.ChainProgression)+1 {
+			return nil, 0, matchmakingRejection{
+				code: matchmakingEntryCriteriaFailed, err: fmt.Errorf("campaign party member %d cannot enter the selected level", member.JoinOrdinal),
+			}
+		}
+		if isCampaign && len(request.Session.server.sessionsForUser(member.ID)) != 1 {
+			return nil, 0, matchmakingRejection{
+				code: matchmakingInvalidGroupAction, err: fmt.Errorf("campaign party member %d has no unique session", member.JoinOrdinal),
+			}
 		}
 		userIDs = append(userIDs, member.ID)
 	}
@@ -1085,7 +1155,7 @@ func formCampaignGame(
 	instance.Info.Attributes["TeamSize"] = "0"
 	instance.Info.MaxPlayers = pvp.CampaignExpectedPlayerCount
 	instance.Info.ExpectedPlayerCount = pvp.CampaignExpectedPlayerCount
-	instance.Info.Capacity = []uint32{uint32(pvp.CampaignExpectedPlayerCount)}
+	applyMatchmakingSetup(&instance.Info, sessions[0], pvp.CampaignExpectedPlayerCount)
 	warpLevel := ""
 	for _, player := range players {
 		queuedLevel, isWarpFound := gameManager.CampaignWarp(player.Account.ID)
@@ -1163,7 +1233,7 @@ func formArenaGame(
 	instance.Info.MaxPlayers = criteria.ExpectedPlayerCount
 	instance.Info.ExpectedPlayerCount = criteria.ExpectedPlayerCount
 	instance.Info.TeamCapacity = pvp.ArenaTeamCount
-	instance.Info.Capacity = []uint32{uint32(criteria.ExpectedPlayerCount)}
+	applyMatchmakingSetup(&instance.Info, sessions[0], criteria.ExpectedPlayerCount)
 	instance.ReserveAdmission()
 	for playerIndex, player := range players {
 		err := instance.AddPlayerAtSlot(player, uint16(playerIndex))
@@ -1188,7 +1258,7 @@ func queueMatchmakingFailures(request *Request, sessions []pvp.MatchmakingSessio
 		fields := []tdf.Field{
 			tdf.FieldNamed("MAXF", tdf.IntegerValue(0)),
 			tdf.FieldNamed("MSID", tdf.IntegerValue(session.ID)),
-			tdf.FieldNamed("RSLT", tdf.IntegerValue(matchmakingResultFailed)),
+			tdf.FieldNamed("RSLT", tdf.IntegerValue(matchmakingResultTimedOut)),
 			tdf.FieldNamed("USID", tdf.IntegerValue(uint64(session.UserID))),
 		}
 		err := request.QueueUserNotification(
@@ -1201,62 +1271,16 @@ func queueMatchmakingFailures(request *Request, sessions []pvp.MatchmakingSessio
 	return nil
 }
 
-func matchmakingCriteria(fields []tdf.Field) (pvp.MatchmakingCriteria, error) {
-	attributes := make(map[string]string)
-	collectMatchmakingStrings(fields, attributes)
-	gameType := uint64(0)
-	if attributes["GameType"] != "" {
-		parsedGameType, err := strconv.ParseUint(attributes["GameType"], 10, 32)
-		if err != nil {
-			return pvp.MatchmakingCriteria{}, fmt.Errorf("criteriaGameType: %w", err)
-		}
-		gameType = parsedGameType
+func matchmakingTimeout(fields []tdf.Field) (time.Duration, error) {
+	duration, isPresent := tdf.Find(fields, "DUR")
+	if !isPresent {
+		return defaultMatchmakingTimeout, nil
 	}
-	expectedPlayerCount := uint64(0)
-	if attributes["ExpectedPlayerCount"] != "" {
-		parsedPlayerCount, err := strconv.ParseUint(attributes["ExpectedPlayerCount"], 10, 16)
-		if err != nil {
-			return pvp.MatchmakingCriteria{}, fmt.Errorf("criteriaPlayerCount: %w", err)
-		}
-		expectedPlayerCount = parsedPlayerCount
+	// Build 103 copies the unsigned, 32-bit millisecond duration into DUR.
+	if duration.Type != tdf.Integer || duration.Integer > math.MaxUint32 {
+		return 0, errors.New("matchmaking duration invalid")
 	}
-	teamSize := uint64(0)
-	if attributes["TeamSize"] != "" {
-		parsedTeamSize, err := strconv.ParseUint(attributes["TeamSize"], 10, 16)
-		if err != nil {
-			return pvp.MatchmakingCriteria{}, fmt.Errorf("criteriaTeamSize: %w", err)
-		}
-		teamSize = parsedTeamSize
-	}
-	return pvp.MatchmakingCriteria{
-		GameType: uint32(gameType), ExpectedPlayerCount: uint16(expectedPlayerCount),
-		TeamSize: uint16(teamSize), SelectedDifficulty: attributes["SelectedDifficulty"],
-		IsRanked: attributes["Ranked"] == "1",
-	}, nil
-}
-
-func collectMatchmakingStrings(fields []tdf.Field, attributes map[string]string) {
-	for _, field := range fields {
-		collectMatchmakingValue(field.Value, attributes)
-	}
-}
-
-func collectMatchmakingValue(matchValue tdf.Value, attributes map[string]string) {
-	switch matchValue.Type {
-	case tdf.Struct, tdf.Union:
-		collectMatchmakingStrings(matchValue.Fields, attributes)
-	case tdf.List:
-		for _, item := range matchValue.Items {
-			collectMatchmakingValue(item, attributes)
-		}
-	case tdf.Map:
-		for _, entry := range matchValue.Entries {
-			if entry.Key.Type == tdf.String && entry.Value.Type == tdf.String {
-				attributes[entry.Key.String] = entry.Value.String
-			}
-			collectMatchmakingValue(entry.Value, attributes)
-		}
-	}
+	return time.Duration(duration.Integer) * time.Millisecond, nil
 }
 
 func updateMeshHandler(gameManager *game.Manager) Handler {
@@ -1270,11 +1294,15 @@ func updateMeshHandler(gameManager *game.Manager) Handler {
 		if instance == nil || !instance.HasPlayer(user.Account.ID) {
 			return &Response{ErrorCode: 0x0002}, nil
 		}
+		targets := fieldValue(request.Fields, "TARG")
 		logGameRequest(request,
 			"game_mesh remote_ip=%q account=%q game_id=%d targets=%s",
 			sessionRemoteIP(request.Session), user.LoginName, gameID,
-			gameMeshValueSummary(fieldValue(request.Fields, "TARG")),
+			gameMeshValueSummary(targets),
 		)
+		if !reportsConnectedMesh(targets) {
+			return &Response{}, nil
+		}
 		_, isPublicationPending := instance.MarkPlayerReady(user.Account.ID)
 		if !isPublicationPending {
 			return &Response{}, nil
@@ -1285,6 +1313,20 @@ func updateMeshHandler(gameManager *game.Manager) Handler {
 		}
 		return &Response{}, nil
 	}
+}
+
+func reportsConnectedMesh(targets tdf.Value) bool {
+	if targets.Type != tdf.List {
+		return false
+	}
+	const meshConnected = 2
+	for _, target := range targets.Items {
+		if target.Type == tdf.Struct && fieldInteger(target.Fields, "PID") != 0 &&
+			fieldInteger(target.Fields, "STAT") == meshConnected {
+			return true
+		}
+	}
+	return false
 }
 
 func gameMeshValueSummary(meshValue tdf.Value) string {
@@ -1372,13 +1414,17 @@ func gameRosterPlayerFields(
 	playerNetwork := game.NetworkPair{
 		Internal: game.NetworkEndpoint{Port: gameplayPort(instance.Info.HostNetwork)},
 	}
+	attributes := tdf.MapValue(tdf.String, tdf.String)
+	if key, isFound := instance.PlayerPlaygroupKey(int64(userID)); isFound {
+		attributes = stringMapValue(map[string]string{"PlaygroupKey": key})
+	}
 	return []tdf.Field{
 		tdf.FieldNamed("BLOB", tdf.BinaryValue(nil)),
 		tdf.FieldNamed("EXID", tdf.IntegerValue(0)),
 		tdf.FieldNamed("GID", tdf.IntegerValue(uint64(instance.ID))),
 		tdf.FieldNamed("LOC", tdf.IntegerValue(0x656e5553)),
 		tdf.FieldNamed("NAME", tdf.StringValue(displayName)),
-		tdf.FieldNamed("PATT", tdf.MapValue(tdf.String, tdf.String)),
+		tdf.FieldNamed("PATT", attributes),
 		tdf.FieldNamed("PID", tdf.IntegerValue(userID)),
 		tdf.FieldNamed("PNET", tdf.UnionValue(2,
 			tdf.FieldNamed("VALU", tdf.StructValue(networkPairFields(playerNetwork)...)),

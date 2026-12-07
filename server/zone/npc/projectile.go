@@ -10,6 +10,7 @@ import (
 
 type ProjectileGeometry struct {
 	ProjectileHalfExtent sim.Position
+	ProjectileVolume     sim.ProjectileVolume
 	TargetMinimum        sim.Position
 	TargetMaximum        sim.Position
 }
@@ -27,12 +28,15 @@ func ResolveProjectileCollision(
 		)
 	}
 	facing := projectileDirection(launchPosition, targetPosition)
-	collision, err := sim.ResolveProjectileBoxCollision(sim.ProjectileBoxCollisionInput{
+	volume := geometry.ProjectileVolume
+	if volume == (sim.ProjectileVolume{}) {
+		volume.HalfExtent = geometry.ProjectileHalfExtent
+	}
+	collision, err := sim.ResolveProjectileVolumeCollision(sim.ProjectileBoxCollisionInput{
 		ProjectilePosition: sim.Position{
 			X: launchPosition.X, Y: launchPosition.Y, Z: launchPosition.Z,
 		},
-		ProjectileDirection:  facing,
-		ProjectileHalfExtent: geometry.ProjectileHalfExtent,
+		ProjectileDirection: facing,
 		TargetPosition: sim.Position{
 			X: currentTargetPosition.X,
 			Y: currentTargetPosition.Y,
@@ -41,7 +45,7 @@ func ResolveProjectileCollision(
 		TargetMinimum:   geometry.TargetMinimum,
 		TargetMaximum:   geometry.TargetMaximum,
 		MaximumDistance: travelDistance,
-	})
+	}, volume)
 	if err != nil {
 		return sim.ProjectileBoxCollision{}, fmt.Errorf("collisionResolve: %w", err)
 	}

@@ -25,10 +25,7 @@ func roomsLeaveHandler(roomManager *sporenet.RoomManager) Handler {
 			return nil, fmt.Errorf("roomLeave: %w", err)
 		}
 		if result.IsMemberRemoved {
-			fields := []tdf.Field{
-				tdf.FieldNamed("MBID", tdf.IntegerValue(uint64(result.MemberID))),
-				tdf.FieldNamed("RMID", tdf.IntegerValue(uint64(result.RoomID))),
-			}
+			fields := roomMemberLeftFields(result)
 			for index, recipientID := range result.RecipientIDs {
 				err = req.QueueUserNotification(recipientID, RoomsComponentID, 0x33, fields)
 				if err != nil {
@@ -41,5 +38,12 @@ func roomsLeaveHandler(roomManager *sporenet.RoomManager) Handler {
 			tdf.FieldNamed("CTID", tdf.IntegerValue(uint64(result.CategoryID))),
 			tdf.FieldNamed("RMID", tdf.IntegerValue(uint64(result.RoomID))),
 		}}, nil
+	}
+}
+
+func roomMemberLeftFields(departure sporenet.RoomLeaveResult) []tdf.Field {
+	return []tdf.Field{
+		tdf.FieldNamed("MBID", tdf.IntegerValue(uint64(departure.MemberID))),
+		tdf.FieldNamed("RMID", tdf.IntegerValue(uint64(departure.RoomID))),
 	}
 }

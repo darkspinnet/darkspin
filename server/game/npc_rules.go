@@ -28,15 +28,15 @@ type CampaignEliteAffix struct {
 func ApplyPopulationRules(director CampaignDirector) (CampaignDirector, error) {
 	rules := director.EnemyPopulationRules.Resolved()
 	director.EnemyPopulationRules = rules
-	secondary, err := campaignScienceConfig(director.SecondaryType, director.Difficulty >= 25)
+	secondary, err := campaignScienceConfig(director.SecondaryType)
 	if err != nil {
 		return CampaignDirector{}, fmt.Errorf("policySecondary: %w", err)
 	}
-	tertiary, err := campaignScienceConfig(director.TertiaryType, director.Difficulty >= 49)
+	tertiary, err := campaignScienceConfig(director.TertiaryType)
 	if err != nil {
 		return CampaignDirector{}, fmt.Errorf("policyTertiary: %w", err)
 	}
-	quaternary, err := campaignScienceConfig(director.QuaternaryType, false)
+	quaternary, err := campaignScienceConfig(director.QuaternaryType)
 	if err != nil {
 		return CampaignDirector{}, fmt.Errorf("policyQuaternary: %w", err)
 	}
@@ -80,6 +80,17 @@ func ApplyPopulationRules(director CampaignDirector) (CampaignDirector, error) {
 	}
 	director.Pools = pools
 	return director, nil
+}
+
+// PlanetAgentEntries is the authored agent roster used by mixed groups. The
+// Level points to one planet configuration, independently of roster blending.
+func (e CampaignDirector) PlanetAgentEntries() []CampaignDirectorEntry {
+	for _, pool := range e.ExternalPools {
+		if strings.EqualFold(pool.ConfigurationName, e.PlanetConfigName) && strings.EqualFold(pool.ConfigKind, "agent") {
+			return eligiblePolicyEntries([]CampaignDirectorPool{pool}, "agent", e.Difficulty, true)
+		}
+	}
+	return nil
 }
 
 func eligiblePolicyEntries(pools []CampaignDirectorPool, kind string, stage uint32, isExternal bool) []CampaignDirectorEntry {

@@ -5,10 +5,10 @@ import (
 	"math"
 )
 
-// obeliskObjects discovers component-owned abilities independently of level
+// campaignInteractableObjects discovers component-owned abilities independently of level
 // event listeners. Native 9DDA50 chooses the marker definition before the noun
 // definition; only a zero challenge inherits from the noun afterward.
-func (e CampaignDirector) obeliskObjects() ([]CampaignScriptObject, error) {
+func (e CampaignDirector) campaignInteractableObjects() ([]CampaignScriptObject, error) {
 	objects := make([]CampaignScriptObject, 0)
 	markersByID := make(map[uint32]struct{})
 	for _, set := range e.MarkerSets {
@@ -21,7 +21,8 @@ func (e CampaignDirector) obeliskObjects() ([]CampaignScriptObject, error) {
 				continue
 			}
 			markersByID[marker.MarkerID] = struct{}{}
-			if definition.AbilityName == nil || !isObeliskAbility(*definition.AbilityName) {
+			if definition.AbilityName == nil || !(isObeliskAbility(*definition.AbilityName) ||
+				*definition.AbilityName == SecuritySwitchAbility && e.isPlacedSecuritySwitch(marker.NounName)) {
 				continue
 			}
 			interactable, err := resolveCampaignInteractable(marker.Interactable, marker.NounInteractable)

@@ -7,7 +7,6 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
-	zonesecurity "github.com/darkspinnet/darkspin/server/zone/security"
 )
 
 // followPlayerAITeleporterLocked moves every AI-controlled co-op ally through
@@ -19,9 +18,6 @@ func (e *gameplaySessionRegistry) followPlayerAITeleporterLocked(
 	if e == nil || source.playerAI.isEnabled || source.binding.Mode != game.ModeChain ||
 		source.zone == nil {
 		return nil, 0, nil
-	}
-	teleport := zonesecurity.Teleport{
-		Source: route.Source, Destination: route.Destination, IsBoss: route.IsBoss,
 	}
 	destination := raknet.Vector3{
 		X: route.Destination.X, Y: route.Destination.Y, Z: route.Destination.Z,
@@ -35,9 +31,7 @@ func (e *gameplaySessionRegistry) followPlayerAITeleporterLocked(
 			!isPlayerAISession(member) || member.isZoneTerminal() {
 			continue
 		}
-		memberPackets, err := campaignTeleportPackets(
-			member.deployedObjectID, route, teleport, orientation, timestamp,
-		)
+		memberPackets, err := campaignTeleportPackets(member.deployedObjectID, route, orientation, timestamp)
 		if err != nil {
 			followErrors = append(followErrors, fmt.Errorf("aiTeleportMarshal[%d]: %w", member.binding.UserID, err))
 			continue
@@ -62,7 +56,7 @@ func (e *gameplaySessionRegistry) followPlayerAITeleporterLocked(
 		member.followTargetUserID = 0
 		exitSource, exitRadius, isExitFound := campaignTunnelExitTrigger(
 			member.zone.DirectorDefinition().TeleportRoutes(), route,
-			member.deployedCampaignFootprintRadius(),
+			member.deployedCampaignActorFootprintRadius(),
 		)
 		if isExitFound {
 			member.campaignTunnelExitSource = exitSource

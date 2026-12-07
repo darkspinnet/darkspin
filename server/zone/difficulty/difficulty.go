@@ -25,6 +25,12 @@ func ProjectDirector(
 			"campaign participant count: %d", participantCount,
 		)
 	}
+	healthMultiplier, err := sim.ProjectNonPlayerHealth(1, difficulty, 0, tuning)
+	if err != nil {
+		return game.CampaignDirector{}, fmt.Errorf("difficultyHealthScale: %w", err)
+	}
+	director.DifficultyHealthMultiplier = healthMultiplier
+	director.DifficultyParticipantCount = participantCount
 	partyCoefficient := float32(participantCount - 1)
 	rawProfilesByNoun := director.NPCProfilesByNoun
 	director.OwnedSummonProfilesByNoun = make(map[string]game.CampaignNPCProfile, len(rawProfilesByNoun))

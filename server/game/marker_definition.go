@@ -13,6 +13,7 @@ type CampaignMarkerDefinition struct {
 	Scale                   float32
 	IsVisible               bool
 	IsCollisionEnabled      bool
+	IsInteractable          bool
 	TeleporterTriggerRadius float32
 	Teleporter              *CampaignTeleporterDefinition
 }

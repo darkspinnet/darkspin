@@ -20,6 +20,9 @@ func (e *Session) ApplyAuraSilence(objectID, instanceID uint32, at, expiresAt ti
 	if !isFound || actor.IsDefeated {
 		return false, fmt.Errorf("auraSilenceMissing: %d", objectID)
 	}
+	if actor.HitPoint <= 0 || actor.IsIntangibleAt(at) {
+		return false, nil
+	}
 	if _, isTracked := actor.status.auraSilences[instanceID]; isTracked {
 		return false, errors.New("duplicate aura silence")
 	}

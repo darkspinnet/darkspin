@@ -18,7 +18,7 @@ import (
 // The schedule copies share this projectile-owned attempted-target set. The
 // registry lock serializes it with collision, damage and projectile retirement.
 type campaignProjectileWave struct {
-	halfExtent       sim.Position
+	volume           sim.ProjectileVolume
 	attemptedTargets map[uint32]struct{}
 }
 
@@ -36,7 +36,12 @@ func (e campaignProjectileStep) produceWaveFlight(
 ) ([][]byte, error) {
 	schedule := e.schedule
 	snapshot, segments := schedule.run.SampleCollisionMotion(now)
-	segments = clipProjectileObstacles(peerSession.zone.Navigation(), segments)
+	volume := schedule.runtime.program.ProjectileDefinition(schedule.projectile.ProjectileNoun, 0).OtherVolume
+	segments, err := clipProjectileObstacles(peerSession.zone.Navigation(), segments, volume)
+	if err != nil {
+		schedule.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("waveObstacles: %w", err)
+	}
 	flight, err := schedule.flight.AdvanceMotion(
 		e.deadline-schedule.projectile.HitDelay, segments,
 		snapshot.IsActive && snapshot.RemainingDistance <= 0, nil,
@@ -64,7 +69,7 @@ func (e campaignProjectileStep) produceWaveFlight(
 		}
 		snapshot.Position = flight.Position
 	}
-	contacts, err := schedule.wave.contacts(schedule, &peerSession, snapshot, segments)
+	contacts, err := schedule.wave.contacts(schedule, &peerSession, snapshot, segments, now)
 	if err != nil {
 		schedule.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("waveContacts: %w", err)
@@ -86,6 +91,15 @@ func (e campaignProjectileStep) produceWaveFlight(
 		// Template chunk38 records this BEFORE the child hit callback, including
 		// a callback returning false because the wave is still too narrow.
 		schedule.wave.attemptedTargets[contact.target.Plan.ObjectID] = struct{}{}
+		if arenaTargets, isArena := enemies.(*arenaAbilityTargets); isArena && arenaTargets.isGhostFormTarget(contact.target.Plan.ObjectID) {
+			packet, err := ghostFormPassthroughPacket(contact.target.Plan.ObjectID)
+			if err != nil {
+				schedule.runtime.registry.mutex.Unlock()
+				return nil, fmt.Errorf("wavePassthrough: %w", err)
+			}
+			packets = append(packets, packet)
+			continue
+		}
 		contactPackets, effectErr := schedule.wave.contactPackets(schedule, snapshot, contact)
 		if effectErr != nil {
 			schedule.runtime.registry.mutex.Unlock()
@@ -167,6 +181,7 @@ func (e campaignProjectileStep) produceWaveFlight(
 func (e *campaignProjectileWave) contacts(
 	schedule campaignProjectileSchedule, peerSession *gameplayPeerSession,
 	snapshot abilityraknet.ProjectileSnapshot, segments []sim.ProjectileMotionSegment,
+	now time.Time,
 ) ([]campaignWaveContact, error) {
 	if len(segments) == 0 {
 		segments = []sim.ProjectileMotionSegment{{Position: snapshot.Position, Direction: snapshot.Direction}}
@@ -175,6 +190,9 @@ func (e *campaignProjectileWave) contacts(
 	enemies := schedule.runtime.registry.abilityTargetsLocked(schedule.runtime, *peerSession, schedule.definition,
 		schedule.packet.SourceTime)
 	for _, target := range enemies.LiveSnapshots() {
+		if target.IsIntangibleAt(now) {
+			continue
+		}
 		if _, isAttempted := e.attemptedTargets[target.Plan.ObjectID]; isAttempted {
 			continue
 		}
@@ -194,11 +212,11 @@ func (e *campaignProjectileWave) contacts(
 			if segment.IsBlocked && segment.Distance == 0 {
 				break
 			}
-			collision, collisionErr := sim.ResolveProjectileOrientedBoxCollision(sim.ProjectileBoxCollisionInput{
+			collision, collisionErr := sim.ResolveProjectileVolumeCollision(sim.ProjectileBoxCollisionInput{
 				ProjectilePosition: segment.Position, ProjectileDirection: segment.Direction,
-				ProjectileHalfExtent: e.halfExtent, MaximumDistance: segment.Distance,
-				TargetPosition: sim.Position(target.Plan.Position), TargetMinimum: geometry.TargetMinimum, TargetMaximum: geometry.TargetMaximum,
-			})
+				MaximumDistance: segment.Distance,
+				TargetPosition:  sim.Position(target.Plan.Position), TargetMinimum: geometry.TargetMinimum, TargetMaximum: geometry.TargetMaximum,
+			}, e.volume)
 			if collisionErr != nil {
 				return nil, fmt.Errorf("targetCollision: %w", collisionErr)
 			}

@@ -12,14 +12,15 @@ import (
 )
 
 type campaignNPCHealSchedule struct {
-	runtime        campaignNPCActionRuntime
-	packet         raknet.Packet
-	sessionKey     string
-	generation     uint64
-	sourceObjectID uint32
-	targetObjectID uint32
-	timestamp      uint64
-	profile        zonenpc.ActionProfile
+	runtime          campaignNPCActionRuntime
+	packet           raknet.Packet
+	sessionKey       string
+	generation       uint64
+	sourceObjectID   uint32
+	targetObjectID   uint32
+	timestamp        uint64
+	profile          zonenpc.ActionProfile
+	actionGeneration uint64
 }
 
 type campaignNPCRootedHealSchedule struct {
@@ -99,7 +100,7 @@ func (e campaignNPCRootedHealSchedule) tick() ([][]byte, error) {
 	targets := peerSession.zone.NPCs().WoundedOtherSpeciesAllies(
 		e.sourceObjectID, e.profile.Radius,
 	)
-	if len(targets) == 0 {
+	if len(targets) == 0 && !peerSession.zone.NPCs().HasOtherSpeciesAlly(e.sourceObjectID, e.profile.Radius) {
 		e.runtime.registry.mutex.Unlock()
 		packets, stopErr := npcraknet.RootedHealStop(e.sourceObjectID)
 		if stopErr != nil {
@@ -117,8 +118,14 @@ func (e campaignNPCRootedHealSchedule) tick() ([][]byte, error) {
 	}
 	healed := make([]healing, 0, len(targets))
 	for _, candidate := range targets {
+		projected, err := e.runtime.projectNPCHealing(peerSession, e.profile)
+		if err != nil {
+			e.runtime.registry.mutex.Unlock()
+			e.runtime.releaseAction(e.sessionKey, e.generation, e.sourceObjectID)
+			return nil, fmt.Errorf("rootedHealProject: %w", err)
+		}
 		updated, amount, err := peerSession.zone.NPCs().Heal(
-			candidate.Plan.ObjectID, e.profile.MinimumHealing,
+			candidate.Plan.ObjectID, projected,
 		)
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
@@ -220,7 +227,7 @@ func (e campaignNPCHealSchedule) hit() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := isFound && peerSession.generation == e.generation &&
-		peerSession.isCampaignNPCSourceActive(e.generation, e.sourceObjectID)
+		peerSession.isCampaignNPCSourceGenerationActive(e.generation, e.sourceObjectID, e.actionGeneration)
 	if !isCurrent {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
@@ -230,8 +237,14 @@ func (e campaignNPCHealSchedule) hit() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
+	projected, err := e.runtime.projectNPCHealing(peerSession, e.profile)
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		e.runtime.releaseAction(e.sessionKey, e.generation, e.sourceObjectID)
+		return nil, fmt.Errorf("enemyHealProject: %w", err)
+	}
 	healed, healedAmount, err := peerSession.zone.NPCs().Heal(
-		e.targetObjectID, e.profile.MinimumHealing,
+		e.targetObjectID, projected,
 	)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
@@ -267,7 +280,14 @@ func (e campaignNPCHealSchedule) hit() ([][]byte, error) {
 }
 
 func (e campaignNPCHealSchedule) next() ([][]byte, error) {
-	timestamp := e.timestamp + uint64(e.profile.Cooldown/time.Millisecond)
+	e.runtime.registry.mutex.RLock()
+	member, isFound := e.runtime.registry.sessions[e.sessionKey]
+	isCurrent := isFound && member.isCampaignNPCSourceGenerationActive(e.generation, e.sourceObjectID, e.actionGeneration)
+	e.runtime.registry.mutex.RUnlock()
+	if !isCurrent {
+		return nil, nil
+	}
+	timestamp := e.timestamp + uint64(e.profile.ReleaseDelay/time.Millisecond)
 	packets, err := e.runtime.produceEnemyMelee(
 		e.packet, e.sessionKey, e.generation, e.sourceObjectID, timestamp,
 	)
@@ -285,27 +305,30 @@ func (r campaignNPCActionRuntime) produceVerdanthSpecialTwoHeal(
 	profile, isProfileFound := zonenpc.VerdanthSpecialTwoDirectHealProfile(
 		source.Plan.NounName,
 	)
-	if !isProfileFound {
+	castAt := r.now()
+	if !isProfileFound || !source.IsMendingHealReady(castAt) {
 		return nil, false, nil
 	}
 	profile = zonenpc.ApplyAffixTiming(profile, source.Plan)
 	r.registry.mutex.RLock()
 	peerSession, isFound := r.registry.sessions[sessionKey]
-	isCurrent := isFound && peerSession.generation == generation &&
-		peerSession.isCampaignNPCSourceActive(generation, source.Plan.ObjectID)
+	isCurrent := isFound && peerSession.isCampaignNPCSourceGenerationActive(generation, source.Plan.ObjectID, source.ActionGeneration)
 	if !isCurrent {
 		r.registry.mutex.RUnlock()
 		return nil, true, nil
 	}
-	if peerSession.zone.NPCs().SilenceRemaining(source.Plan.ObjectID, r.now()) > 0 {
+	if !peerSession.isCampaignNPCActionActiveAt(generation, source.Plan.ObjectID, castAt) ||
+		peerSession.zone.NPCs().SilenceRemaining(source.Plan.ObjectID, castAt) > 0 {
 		r.registry.mutex.RUnlock()
 		return nil, false, nil
 	}
+	radius, healthFraction := source.MendingHealCondition()
 	target, isTargetFound := peerSession.zone.NPCs().FirstLowHealthAlly(
-		source.Plan.Position, profile.Range, 0.5,
+		source, radius, healthFraction, castAt,
 	)
 	r.registry.mutex.RUnlock()
-	if !isTargetFound {
+	if !isTargetFound || target.Plan.Position.Sub(source.Plan.Position).Length() >
+		profile.Range+source.Plan.ActorFootprintRadius()+target.Plan.ActorFootprintRadius() {
 		return nil, false, nil
 	}
 	castPackets, err := npcraknet.HealCast(
@@ -318,11 +341,11 @@ func (r campaignNPCActionRuntime) produceVerdanthSpecialTwoHeal(
 		runtime: r, packet: packet, sessionKey: sessionKey,
 		generation: generation, sourceObjectID: source.Plan.ObjectID,
 		targetObjectID: target.Plan.ObjectID, timestamp: timestamp,
-		profile: profile,
+		profile: profile, actionGeneration: source.ActionGeneration,
 	}
 	cancel, scheduleErr := scheduleNPCProducers(r.registry, packet, []raknet.ScheduledPacketProducer{
 		{Delay: profile.HitDelay, Produce: schedule.hit},
-		{Delay: profile.Cooldown, Produce: schedule.next},
+		{Delay: profile.ReleaseDelay, Produce: schedule.next},
 	})
 	if scheduleErr == nil && cancel == nil {
 		scheduleErr = errors.New("nil cancellation")
@@ -331,5 +354,6 @@ func (r campaignNPCActionRuntime) produceVerdanthSpecialTwoHeal(
 		r.releaseAction(sessionKey, generation, source.Plan.ObjectID)
 		return nil, true, fmt.Errorf("enemyHealSchedule: %w", scheduleErr)
 	}
+	peerSession.zone.NPCs().PayMendingCooldown(source.Plan.ObjectID, source.ActionGeneration, profile, castAt)
 	return castPackets, true, nil
 }

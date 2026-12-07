@@ -8,7 +8,6 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
-	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
@@ -21,7 +20,7 @@ func (e heroDrainSchedule) tickArenaNecroLocked(source gameplayPeerSession, dead
 	target, isFound := targets.NPC(e.targetObjectID)
 	_, _, isPlayerTarget := targets.member(e.targetObjectID)
 	if !isFound || !isPlayerTarget || target.HitPoint <= 0 ||
-		!isInsideZoneTrigger(source.playerPosition, raknet.Vector3(target.Plan.Position), e.definition.Range) {
+		!isInsideZoneTrigger(source.playerPosition, raknet.Vector3(target.Plan.Position), e.definition.MaximumDrainDistance) {
 		source.heroDrain = nil
 		e.run.cast.release.Rollback(e.run.cast.releaseReservation)
 		e.run.clearCancel()
@@ -64,11 +63,7 @@ func (e heroDrainSchedule) tickArenaNecroLocked(source gameplayPeerSession, dead
 		targets.finish()
 		return nil, nil
 	}
-	healing, err := zoneability.ProjectHealing(e.creature, e.definition, e.definition.MinimumHealingPerTick)
-	if err == nil {
-		healing, err = game.ApplyTargetHealingReduction(healing,
-			source.healingTargetProfile(source.deployedCreatureIndex))
-	}
+	healing, isCritical, err := e.resolveHealing(match.random, source)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		targets.finish()
@@ -83,13 +78,13 @@ func (e heroDrainSchedule) tickArenaNecroLocked(source gameplayPeerSession, dead
 	previous := source.deployedHitPoint()
 	health := min(maximum, previous+healing)
 	healed := health - previous
+	overflowPackets, err := source.commitHeroHealing(source.deployedCreatureIndex, previous, health, healing)
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		targets.finish()
+		return nil, fmt.Errorf("arenaNecroHeal: %w", err)
+	}
 	if healed > 0 {
-		_, err = source.setDeployedHitPoints(health)
-		if err != nil {
-			e.runtime.registry.mutex.Unlock()
-			targets.finish()
-			return nil, fmt.Errorf("arenaNecroHeal: %w", err)
-		}
 		match.result.recordHealing(source.binding.UserID, source.binding.UserID, healed)
 	}
 	effectPackets, err := e.run.attachEffects(e.definition.MuzzleEffectName, e.definition.HitEffectName)
@@ -101,15 +96,16 @@ func (e heroDrainSchedule) tickArenaNecroLocked(source gameplayPeerSession, dead
 	e.runtime.registry.sessions[e.sessionKey] = source
 	e.run.queuePresentationLocked(effectPackets)
 	var healingPackets [][]byte
-	if healed > 0 {
-		healingPackets, err = abilityraknet.ChannelDrainHealing(e.sourceObjectID, health, healed)
+	if healing > 0 {
+		healingPackets, err = supportHealerHealingPackets(e.sourceObjectID, e.sourceObjectID, previous, health, healing, isCritical)
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
 			targets.finish()
 			return nil, fmt.Errorf("arenaNecroHealPacket: %w", err)
 		}
-		e.runtime.registry.queueArenaAbilityResourcesLocked(source, healingPackets)
 	}
+	healingPackets = append(healingPackets, overflowPackets...)
+	e.runtime.registry.queueArenaAbilityResourcesLocked(source, healingPackets)
 	e.runtime.registry.mutex.Unlock()
 	packets, err := targets.packets(results)
 	targets.finish()

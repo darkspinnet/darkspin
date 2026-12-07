@@ -100,6 +100,12 @@ func (e gameplayPendingRuntime) heroCombatPackets(req raknet.Packet) ([][]byte, 
 	}
 	packets := make([][]byte, 0)
 	for _, state := range peerSession.zone.HeroCombatStates() {
+		if state.ObjectID == presentation.objectID {
+			err := e.retimeHeroCombatMovement(sessionKey, peerSession.generation, presentation, state.IsInCombat)
+			if err != nil {
+				return nil, fmt.Errorf("heroCombatMovement: %w", err)
+			}
+		}
 		packet, err := raknet.MarshalApplication(raknet.HeroCombatStateMessage{
 			ObjectID: state.ObjectID, IsInCombat: state.IsInCombat,
 			AttackerCount: state.AttackerCount,
@@ -121,4 +127,43 @@ func (e gameplayPendingRuntime) heroCombatPackets(req raknet.Packet) ([][]byte, 
 		return nil, fmt.Errorf("heroCombatCommit: %w", err)
 	}
 	return packets, nil
+}
+
+func (e gameplayPendingRuntime) retimeHeroCombatMovement(
+	sessionKey string, generation uint64, presentation *heroCombatPresentation, isInCombat bool,
+) error {
+	e.registry.mutex.Lock()
+	defer e.registry.mutex.Unlock()
+	member, isFound := e.registry.sessions[sessionKey]
+	if !isFound || member.generation != generation || member.transportGeneration != presentation.transportGeneration ||
+		member.zone != presentation.zone || member.deployedObjectID != presentation.objectID ||
+		member.playerMotion == nil || member.isHeroSelectionPending || member.heroCharge != nil || member.heroQuantumBlink != nil {
+		return nil
+	}
+	now := e.now()
+	if member.isEnemyFearActive(now) || member.isEnemyRootActive(now) || member.isSleepingCloudActive(now) {
+		return nil
+	}
+	movement := member.playerMotion.Snapshot().Movement()
+	if !movement.IsMoving {
+		return nil
+	}
+	nonCombatSpeed, combatSpeed := member.heroMovementSpeeds()
+	if nonCombatSpeed == combatSpeed {
+		return nil
+	}
+	baseSpeed := nonCombatSpeed
+	if isInCombat {
+		baseSpeed = combatSpeed
+	}
+	increase := max(float32(-0.9), e.registry.passiveMovementIncrease(member)+member.enemyMovementSpeedBuff())
+	speed := baseSpeed * (1 + increase)
+	if speed == movement.Speed {
+		return nil
+	}
+	err := member.playerMotion.SetSpeed(now, speed)
+	if err != nil {
+		return fmt.Errorf("combatRetiming: %w", err)
+	}
+	return nil
 }

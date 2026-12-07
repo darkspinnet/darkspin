@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"time"
 
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 )
@@ -48,6 +49,9 @@ func (s *Session) PublishInTargetRange(targets []Target) ([]Snapshot, error) {
 			continue
 		}
 		npc.IsPublished = true
+		if npc.stalkerResurrection.startedAt.IsZero() {
+			npc.stalkerResurrection = startStalkerResurrection(npc.Plan, time.Now())
+		}
 		s.npcs[objectID] = npc
 		published = append(published, npc)
 	}
@@ -83,6 +87,9 @@ func (s *Session) SetPublished(
 	for _, objectID := range objectIDs {
 		npc := s.npcs[objectID]
 		npc.IsPublished = isPublished
+		if isPublished && npc.stalkerResurrection.startedAt.IsZero() {
+			npc.stalkerResurrection = startStalkerResurrection(npc.Plan, time.Now())
+		}
 		if !isPublished {
 			queueSubsequentAggro(&npc)
 			npc.TargetObjectID = 0

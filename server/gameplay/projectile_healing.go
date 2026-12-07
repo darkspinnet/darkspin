@@ -2,12 +2,11 @@ package gameplay
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/zone"
-	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
-	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
@@ -24,14 +23,21 @@ func (e campaignProjectileSchedule) applyDamageHealingLocked(
 	// source team/game even if its hero changed while the projectile travelled.
 	sourceSession := gameplayPeerSession{binding: e.binding}
 	sourceSession.zone = sourceZone
-	projectedHealing, err := zoneability.ProjectHealing(
-		e.creature, e.definition, damage*e.definition.DamageHealingFraction,
-	)
+	random, err := e.runtime.registry.abilityRandomLocked(sourceSession)
 	if err != nil {
-		return nil, fmt.Errorf("supportBasicProject: %w", err)
+		return nil, fmt.Errorf("supportBasicRandom: %w", err)
 	}
+	base := damage * e.definition.DamageHealingFraction
+	roll := heroHealingRoll{random: random, creature: e.creature, definition: e.definition,
+		tuning: e.runtime.program.Critical, difficulty: e.binding.Difficulty, minimum: base, maximum: base}
 	packets := make([][]byte, 0)
-	for sessionKey, targetSession := range e.runtime.registry.sessions {
+	sessionKeys := make([]string, 0, len(e.runtime.registry.sessions))
+	for sessionKey := range e.runtime.registry.sessions {
+		sessionKeys = append(sessionKeys, sessionKey)
+	}
+	slices.Sort(sessionKeys)
+	for _, sessionKey := range sessionKeys {
+		targetSession := e.runtime.registry.sessions[sessionKey]
 		if !isActivePartyRecipient(targetSession, sourceSession) || targetSession.deployedObjectID == 0 ||
 			targetSession.deployedCreatureIndex >=
 				uint32(len(targetSession.binding.Creatures)) ||
@@ -41,8 +47,12 @@ func (e campaignProjectileSchedule) applyDamageHealingLocked(
 			) > e.definition.HealingRadius {
 			continue
 		}
+		critical, rollErr := roll.resolve()
+		if rollErr != nil {
+			return nil, fmt.Errorf("supportBasicRoll: %w", rollErr)
+		}
 		healing, reductionErr := game.ApplyTargetHealingReduction(
-			projectedHealing,
+			critical.Damage,
 			targetSession.healingTargetProfile(targetSession.deployedCreatureIndex),
 		)
 		if reductionErr != nil {
@@ -54,10 +64,10 @@ func (e campaignProjectileSchedule) applyDamageHealingLocked(
 		previousHitPoint := targetSession.deployedHitPoint()
 		hitPoint := min(maximumHitPoint, previousHitPoint+healing)
 		healedAmount := hitPoint - previousHitPoint
-		if healedAmount <= 0 {
+		if healing <= 0 {
 			continue
 		}
-		_, commitErr := targetSession.setDeployedHitPoints(hitPoint)
+		overflowPackets, commitErr := targetSession.commitHeroHealing(targetSession.deployedCreatureIndex, previousHitPoint, hitPoint, healing)
 		if commitErr != nil {
 			return nil, fmt.Errorf("supportBasicCommit: %w", commitErr)
 		}
@@ -66,9 +76,12 @@ func (e campaignProjectileSchedule) applyDamageHealingLocked(
 				targetSession.binding.UserID, targetSession.generation,
 			)
 		}
-		healingPackets, marshalErr := abilityraknet.DamageHealing(
-			e.sourceObjectID, targetSession.deployedObjectID,
-			hitPoint, healedAmount,
+		if sessionKey != e.sessionKey && e.binding.Mode != game.ModeArena {
+			targetSession.queueCampaignPackets(overflowPackets)
+		}
+		healingPackets, marshalErr := supportHealerHealingPackets(
+			e.sourceObjectID, targetSession.deployedObjectID, previousHitPoint,
+			hitPoint, healing, critical.IsCritical,
 		)
 		if marshalErr != nil {
 			return nil, fmt.Errorf("supportBasicMarshal: %w", marshalErr)
@@ -81,6 +94,7 @@ func (e campaignProjectileSchedule) applyDamageHealingLocked(
 		}
 		packets = append(packets, healingPackets...)
 		packets = append(packets, resourcePacket)
+		packets = append(packets, overflowPackets...)
 		e.runtime.registry.sessions[sessionKey] = targetSession
 		if e.binding.Mode == game.ModeArena {
 			match := e.runtime.registry.arenaMatches[e.binding.GameID]
@@ -96,14 +110,15 @@ func (e campaignProjectileSchedule) applyDamageHealingLocked(
 	for _, companion := range sourceZone.Companion().Snapshots() {
 		if !e.runtime.registry.isActivePartyCompanionLocked(companion, sourceSession) ||
 			!companion.IsTargetable || companion.HitPoint <= 0 ||
-			companion.HitPoint >= companion.MaximumHitPoint ||
 			zonegeometry.Distance(center, companion.Position) >
 				e.definition.HealingRadius {
 			continue
 		}
-		hitPoint := min(
-			companion.MaximumHitPoint, companion.HitPoint+projectedHealing,
-		)
+		critical, rollErr := roll.resolve()
+		if rollErr != nil {
+			return nil, fmt.Errorf("supportBasicCompanionRoll: %w", rollErr)
+		}
+		hitPoint := min(companion.MaximumHitPoint, companion.HitPoint+critical.Damage)
 		healedAmount := hitPoint - companion.HitPoint
 		if healedAmount <= 0 {
 			continue
@@ -114,8 +129,9 @@ func (e campaignProjectileSchedule) applyDamageHealingLocked(
 		if commitErr != nil {
 			return nil, fmt.Errorf("supportBasicCompanionCommit: %w", commitErr)
 		}
-		healingPackets, marshalErr := abilityraknet.DamageHealing(
-			e.sourceObjectID, companion.ObjectID, hitPoint, healedAmount,
+		healingPackets, marshalErr := supportHealerHealingPackets(
+			e.sourceObjectID, companion.ObjectID, companion.HitPoint,
+			hitPoint, critical.Damage, critical.IsCritical,
 		)
 		if marshalErr != nil {
 			return nil, fmt.Errorf("supportBasicCompanionMarshal: %w", marshalErr)

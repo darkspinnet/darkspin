@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 )
 
@@ -78,17 +79,46 @@ func (s *Session) FirstEnergyDamageAlly(
 	}
 	for _, objectID := range s.objectIDs {
 		candidate := s.npcs[objectID]
-		profile, isProfileFound := ActionProfileForPlan(candidate.Plan)
+		nounType := candidate.Plan.NPCProfile.NounType
 		if candidate.Faction != source.Faction || candidate.IsDefeated ||
 			!candidate.IsPublished || candidate.Plan.IsFixture || candidate.HitPoint <= 0 ||
+			nounType != 0 && nounType != game.NounTypeCreature ||
 			at.Before(candidate.status.energyBuffExpiresAt) ||
 			zonegeometry.Distance(source.Plan.Position, candidate.Plan.Position) > maximumRange ||
-			!isProfileFound || profile.DamageSource != 1 {
+			!hasEnergyDamageAbility(candidate.Plan) {
 			continue
 		}
 		return candidate, true
 	}
 	return Snapshot{}, false
+}
+
+func hasEnergyDamageAbility(plan SpawnPlan) bool {
+	profile, isProfileFound := ActionProfileForPlan(plan)
+	if isProfileFound && profile.DescriptorMask&(1<<7) != 0 {
+		return true
+	}
+	graph := plan.NPCProfile.AIGraph
+	if graph == nil || !graph.IsResolved {
+		return false
+	}
+	for _, node := range graph.Nodes {
+		if node.Phase == nil {
+			continue
+		}
+		for _, gambit := range node.Phase.Gambits {
+			if gambit.Ability == nil {
+				continue
+			}
+			// These build-103 abilities have live cast routes with IsEnergyDamage
+			// even when the actor's main profile is a blink, haste, or pull.
+			switch *gambit.Ability {
+			case "ZelemBasicRanged", "ZelemHasterAttack", "ZelemSpecialTwo_Push":
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *Session) ApplyEnergyBuff(

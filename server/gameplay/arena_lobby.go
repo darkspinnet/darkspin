@@ -38,6 +38,25 @@ func (e gameplayArenaRuntime) acceptSquad(
 		e.recordSquadDecision(sessionKey, peerSession, req, "ignored", "lobby changed during squad selection")
 		return nil, nil
 	}
+	var scorePackets [][]byte
+	if current.binding.DeckScore != binding.DeckScore {
+		scorePacket, marshalErr := raknet.MarshalApplication(raknet.LabsPlayerDeckScoreMessage{
+			PlayerSlot: uint8(binding.Slot), DeckScore: binding.DeckScore,
+		})
+		if marshalErr != nil {
+			e.registry.mutex.Unlock()
+			return nil, fmt.Errorf("arenaDeckScore: %w", marshalErr)
+		}
+		scorePackets = append(scorePackets, scorePacket)
+		for candidateKey, candidate := range e.registry.sessions {
+			if candidateKey == sessionKey || candidate.binding.GameID != binding.GameID ||
+				candidate.binding.Mode != binding.Mode || !candidate.isArenaLobbyEntered {
+				continue
+			}
+			candidate.queuePackets(scorePackets)
+			e.registry.sessions[candidateKey] = candidate
+		}
+	}
 	current.binding = binding
 	// Each accepted round may bring a different equipped squad. Loading must
 	// publish its complete character records once before sparse progress.
@@ -54,7 +73,7 @@ func (e gameplayArenaRuntime) acceptSquad(
 	if err != nil {
 		return nil, fmt.Errorf("arenaPrepare: %w", err)
 	}
-	return packets, nil
+	return append(scorePackets, packets...), nil
 }
 
 // Retain the admission reason in sync snapshots even if the ordinary log tail

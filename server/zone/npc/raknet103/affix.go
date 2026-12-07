@@ -46,6 +46,7 @@ func affixAuraMessage(plan zonenpc.SpawnPlan, aura zonenpc.AffixAura) (raknet.Mo
 	return raknet.ModifierCreatedMessage{
 		TargetID: plan.ObjectID, NPCAffixAssetID: 0,
 		ModifierGUID: util.HashID(aura.ModifierName), InstanceID: instanceID,
+		Rank:              uint32(max(1, aura.Rank)),
 		StartMilliseconds: permanentModifierStartMilliseconds, StackCount: 1,
 		DurationMilliseconds: uint32(zonenpc.EliteModifierDuration.Milliseconds()),
 	}, nil
@@ -131,7 +132,7 @@ func affixAttributes(npc zonenpc.Snapshot) map[uint8]float32 {
 	attributes := map[uint8]float32{
 		7: plan.NPCProfile.DodgeRating + physical, 9: plan.NPCProfile.ResistRating + energy,
 		10: npc.EffectiveCriticalRating(), 23: zonenpc.EffectiveAttackSpeedBonus(plan),
-		24: plan.AffixCooldownReductionBonus, 27: zonenpc.ZelemMeleeAOEResistance(plan), 48: zonenpc.EffectiveMovementSpeedBuff(plan),
+		24: zonenpc.EffectiveCooldownReductionBonus(plan), 27: zonenpc.ZelemMeleeAOEResistance(plan), 48: zonenpc.EffectiveMovementSpeedBuff(plan),
 		61: 0, 72: 0, 73: 0, 75: 0, 76: 0, 77: 0, 78: 0, 84: 0, 93: 0, 102: armor, 103: armor,
 	}
 	if plan.HasAffixModifier("Shifted_NPCAffixModifier") {

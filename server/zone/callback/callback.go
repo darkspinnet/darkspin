@@ -8,6 +8,7 @@ import (
 const (
 	RandomUnlock      = "nTutorial_RandomUnlock.main"
 	SoloSupportUnlock = "nTutorial_SoloSupportUnlock.main"
+	SoloSupportClient = "nTutorial_SoloSupportUnlockClient.main"
 	SupportUnlock     = "nTutorial_SupportUnlock.main"
 	OverdriveUnlock   = "nTutorial_OverdriveUnlock.main"
 	OverdriveClient   = "nTutorial_OverdriveUnlockClient.main"
@@ -17,7 +18,7 @@ const (
 
 func IsClientOnly(callbackName string) bool {
 	switch callbackName {
-	case OverdriveClient, LevelObjectDeath:
+	case SoloSupportClient, OverdriveClient, LevelObjectDeath:
 		return true
 	default:
 		return false

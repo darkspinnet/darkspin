@@ -9,7 +9,6 @@ import (
 	"github.com/darkspinnet/darkspin/server/util"
 )
 
-const turretLaserAnimation = "TurretLaser"
 const turretLaserBeamEffect = "cyber_laser_turret_beam.ServerEventDef"
 const turretLaserHitEffect = "cyber_common_hit_small.ServerEventDef"
 const pipeBombTauntEffect = "cyber_trapper_taunt.ServerEventDef"
@@ -17,7 +16,6 @@ const pipeBombTauntEffect = "cyber_trapper_taunt.ServerEventDef"
 type TurretLaserRequest struct {
 	SourceObjectID uint32
 	TargetObjectID uint32
-	SourceTime     uint64
 }
 
 func TurretLaser(req TurretLaserRequest) ([][]byte, error) {
@@ -25,10 +23,6 @@ func TurretLaser(req TurretLaserRequest) ([][]byte, error) {
 		return nil, errors.New("turret laser invalid")
 	}
 	messages := []raknet.ApplicationMessage{
-		raknet.SetAnimationStateMessage{
-			ObjectID: req.SourceObjectID, State: util.HashID(turretLaserAnimation),
-			Timestamp: req.SourceTime, Scale: 1,
-		},
 		raknet.ChainedEffectMessage{
 			Asset: util.HashID(turretLaserBeamEffect), ObjectID: req.SourceObjectID,
 			SecondaryObjectID: req.TargetObjectID,

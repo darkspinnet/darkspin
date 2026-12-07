@@ -37,7 +37,11 @@ func (e *Session) StartInvincitronRage(ownerObjectID uint32, at time.Time) ([]In
 		if actor.Plan.OwnerObjectID != ownerObjectID || actor.IsDefeated || !actor.IsPublished || !strings.EqualFold(actor.Plan.NounName, "NomadDrone.Noun") {
 			continue
 		}
-		actor.Plan.InvincitronRage = InvincitronRage{StartedAt: at, ExpiresAt: at.Add(duration), MovementBuff: [...]float32{1, 1.5, 2}[rank-1], AttackBonus: 0.5}
+		actor.Plan.InvincitronRage = InvincitronRage{
+			StartedAt: at, ExpiresAt: at.Add(duration),
+			MovementBuff: [...]float32{1, 1.5, 2}[rank-1],
+			AttackBonus:  [...]float32{0.5, 1, 1.5}[rank-1],
+		}
 		e.npcs[objectID] = actor
 		starts = append(starts, InvincitronRageStart{Actor: actor, Rank: rank, Duration: duration})
 	}
@@ -79,7 +83,7 @@ func purgeInvincitronDebuffs(actor *Snapshot) {
 	status.damageTakenIncrease = 0
 	status.damageVulnerabilityOwner = 0
 	status.beastVulnerability = BeastVulnerability{}
-	status.physicalTakenIncrease = 0
+	status.physicalTakenFlat = 0
 	status.physicalVulnerabilityEnd = time.Time{}
 	status.energyTakenIncrease = 0
 	status.energyVulnerabilityOwner = 0

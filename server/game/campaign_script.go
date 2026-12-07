@@ -23,13 +23,15 @@ type CampaignScriptRegistration struct {
 // authenticated object interaction. A consumer still owns script admission,
 // execution, use limits, rewards, and replication.
 type CampaignScriptInvocation struct {
-	SourceObjectID uint32
-	TargetObjectID uint32
-	MarkerID       uint32
-	CallbackName   string
-	Position       Vec3
-	Challenge      int32
-	Bindings       []CampaignScriptBinding
+	SourceObjectID        uint32
+	TargetObjectID        uint32
+	MarkerID              uint32
+	CallbackName          string
+	Position              Vec3
+	Challenge             int32
+	Bindings              []CampaignScriptBinding
+	TargetFootprintRadius float32
+	InteractableEvents    CampaignInteractableEvents
 }
 
 // CampaignScriptUse is a prepared authoritative use. The caller may encode
@@ -39,6 +41,7 @@ type CampaignScriptUse struct {
 	Invocation CampaignScriptInvocation
 	UseCount   int32
 	UseLimit   int32
+	IsRetired  bool
 }
 
 type CampaignScriptUseRejection string
@@ -58,6 +61,8 @@ type CampaignScriptRegistry struct {
 	interactablesByMarkerID map[uint32]CampaignScriptObject
 	registrationsByObjectID map[uint32]CampaignScriptRegistration
 	useCountsByObjectID     map[uint32]int32
+	retiredObeliskObjectIDs map[uint32]bool
+	securitySwitchesByID    map[uint32]*SecuritySwitchUse
 }
 
 func NewCampaignScriptRegistry(director CampaignDirector) (*CampaignScriptRegistry, error) {
@@ -70,7 +75,7 @@ func NewCampaignScriptRegistry(director CampaignDirector) (*CampaignScriptRegist
 			return nil, fmt.Errorf("createScript[%d]: invalid", index)
 		}
 	}
-	objects, err := director.obeliskObjects()
+	objects, err := director.campaignInteractableObjects()
 	if err != nil {
 		return nil, fmt.Errorf("registryInteractables: %w", err)
 	}
@@ -151,7 +156,8 @@ func (r *CampaignScriptRegistry) PrepareUse(
 		return use, CampaignScriptUseRejectedDistance, nil
 	}
 	useCount := r.useCountsByObjectID[targetObjectID]
-	if registration.UseLimit >= 0 && useCount >= registration.UseLimit {
+	if registration.UseLimit >= 0 && useCount >= registration.UseLimit ||
+		r.securitySwitchesByID[targetObjectID] != nil || r.retiredObeliskObjectIDs[targetObjectID] {
 		return use, CampaignScriptUseRejectedExhausted, nil
 	}
 	if useCount == math.MaxInt32 {
@@ -199,7 +205,7 @@ func (r *CampaignScriptRegistry) SnapshotUses() []CampaignScriptUse {
 				TargetObjectID: objectID, MarkerID: registration.MarkerID,
 				CallbackName: registration.CallbackName,
 			},
-			UseCount: useCount, UseLimit: registration.UseLimit,
+			UseCount: useCount, UseLimit: registration.UseLimit, IsRetired: r.retiredObeliskObjectIDs[objectID],
 		})
 	}
 	sort.Slice(uses, func(left int, right int) bool {
@@ -209,6 +215,27 @@ func (r *CampaignScriptRegistry) SnapshotUses() []CampaignScriptUse {
 	return uses
 }
 
+func (r *CampaignScriptRegistry) RetireObelisk(objectID uint32) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	registration, isFound := r.registrationsByObjectID[objectID]
+	if !isFound || !IsObeliskAbility(registration.CallbackName) || r.useCountsByObjectID[objectID] == 0 || r.retiredObeliskObjectIDs[objectID] {
+		return false
+	}
+	if r.retiredObeliskObjectIDs == nil {
+		r.retiredObeliskObjectIDs = make(map[uint32]bool)
+	}
+	r.retiredObeliskObjectIDs[objectID] = true
+	return true
+}
+
+func IsObeliskAbility(callbackName string) bool {
+	return callbackName == "InteractWithObelisk" || callbackName == "InteractHealthObelisk"
+}
+
 func (r *CampaignScriptRegistry) RestoreUses(uses []CampaignScriptUse) error {
 	if r == nil {
 		return errors.New("restore campaign script: nil registry")
@@ -216,6 +243,7 @@ func (r *CampaignScriptRegistry) RestoreUses(uses []CampaignScriptUse) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	restoredCounts := make(map[uint32]int32, len(uses))
+	retiredObjectIDs := make(map[uint32]bool)
 	for index, use := range uses {
 		objectID := use.Invocation.TargetObjectID
 		registration, isFound := r.registrationsByObjectID[objectID]
@@ -223,18 +251,24 @@ func (r *CampaignScriptRegistry) RestoreUses(uses []CampaignScriptUse) error {
 			registration.MarkerID != use.Invocation.MarkerID ||
 			registration.CallbackName != use.Invocation.CallbackName ||
 			registration.UseLimit != use.UseLimit ||
-			(registration.UseLimit >= 0 && use.UseCount > registration.UseLimit) {
+			(registration.UseLimit >= 0 && use.UseCount > registration.UseLimit &&
+				!(registration.CallbackName == SecuritySwitchAbility && use.UseLimit == 1 && use.UseCount == SecuritySwitchClearUseCount)) {
 			return fmt.Errorf("restoreScriptUse[%d]: invalid", index)
 		}
 		if restoredCounts[objectID] != 0 {
 			return fmt.Errorf("restoreScriptUse[%d]: duplicate", index)
 		}
 		restoredCounts[objectID] = use.UseCount
+		// Checkpoints restore the committed use without its in-flight animation.
+		if IsObeliskAbility(registration.CallbackName) {
+			retiredObjectIDs[objectID] = true
+		}
 	}
 	clear(r.useCountsByObjectID)
 	for objectID, useCount := range restoredCounts {
 		r.useCountsByObjectID[objectID] = useCount
 	}
+	r.retiredObeliskObjectIDs = retiredObjectIDs
 	return nil
 }
 
@@ -274,9 +308,26 @@ func (r *CampaignScriptRegistry) resolve(
 			fmt.Errorf("resolve campaign script: binding missing %d/%s",
 				registration.MarkerID, registration.CallbackName)
 	}
+	var targetFootprintRadius float32
+	var interactableEvents CampaignInteractableEvents
+	if object, isInteractable := r.interactablesByMarkerID[registration.MarkerID]; isInteractable {
+		if object.Interactable != nil {
+			interactableEvents = CampaignInteractableEvents{StartHash: object.Interactable.StartEventHash,
+				EndHash: object.Interactable.EndEventHash, OptionalHash: object.Interactable.OptionalEventHash}
+		}
+		footprint, isFootprintFound := r.director.NavigationFootprintForAsset(object.NounName)
+		if isFootprintFound {
+			var footprintErr error
+			targetFootprintRadius, footprintErr = footprint.ActorRadius(object.Scale)
+			if footprintErr != nil {
+				return CampaignScriptInvocation{}, false, fmt.Errorf("scriptTargetFootprint: %w", footprintErr)
+			}
+		}
+	}
 	return CampaignScriptInvocation{
 		SourceObjectID: sourceObjectID, TargetObjectID: targetObjectID,
 		MarkerID: registration.MarkerID, CallbackName: registration.CallbackName,
 		Position: registration.Position, Challenge: registration.Challenge, Bindings: bindings,
+		TargetFootprintRadius: targetFootprintRadius, InteractableEvents: interactableEvents,
 	}, true, nil
 }

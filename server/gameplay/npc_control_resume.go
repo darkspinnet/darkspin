@@ -27,6 +27,7 @@ type campaignNPCControlResume struct {
 	deferredAt       time.Time
 	resumeAction     campaignNPCArrival
 	resumeCommit     func() ([][]byte, error)
+	isSilenceIgnored bool
 }
 
 func (e *campaignNPCControlResume) remaining() (time.Duration, bool) {
@@ -59,7 +60,7 @@ func (e *campaignNPCControlResume) remaining() (time.Duration, bool) {
 	}
 	now := e.runtime.now()
 	remaining := max(npc.StunRemaining(e.objectID, now), npc.SleepRemaining(e.objectID, now))
-	if e.resumeAction != nil {
+	if e.resumeAction != nil && !e.isSilenceIgnored {
 		remaining = max(remaining, npc.SilenceRemaining(e.objectID, now))
 	}
 	return remaining, true

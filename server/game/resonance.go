@@ -12,8 +12,8 @@ const (
 	resonanceResistChanceCap = float32(0.8)
 )
 
-func resolveDefenseDamageBonus(profile DamageProfile) (float32, error) {
-	if profile.BasicDefenseBoost == 0 {
+func resolveDefenseDamageBonus(profile DamageProfile, coefficient float32) (float32, error) {
+	if coefficient == 0 {
 		return 0, nil
 	}
 	if profile.DefenseRatingPerPercent <= 0 {
@@ -29,7 +29,7 @@ func resolveDefenseDamageBonus(profile DamageProfile) (float32, error) {
 	)
 	// The authored coefficient is 0.01 for 100% of the combined chances:
 	// ratings become percentage points above, so do not divide by 100 again.
-	return (dodgePercent + resistPercent) * profile.BasicDefenseBoost, nil
+	return (dodgePercent + resistPercent) * coefficient, nil
 }
 
 // ConfigureDefenseDamage selects the same difficulty-indexed conversion exposed
@@ -45,10 +45,12 @@ func (e *GameplayBinding) ConfigureDefenseDamage(conversions []float32) error {
 	}
 	isDefenseDamageActive := false
 	for _, creature := range e.Creatures {
-		isDefenseDamageActive = isDefenseDamageActive || creature.DamageProfile.BasicDefenseBoost != 0
+		isDefenseDamageActive = isDefenseDamageActive || creature.DamageProfile.BasicDefenseBoost != 0 ||
+			creature.DamageProfile.PhysicalDefenseDamageBoost != 0
 	}
 	for _, creature := range e.ActivatedCreatures {
-		isDefenseDamageActive = isDefenseDamageActive || creature.DamageProfile.BasicDefenseBoost != 0
+		isDefenseDamageActive = isDefenseDamageActive || creature.DamageProfile.BasicDefenseBoost != 0 ||
+			creature.DamageProfile.PhysicalDefenseDamageBoost != 0
 	}
 	if e.Difficulty == 0 || e.Difficulty > uint32(len(conversions)) {
 		if !isDefenseDamageActive {
@@ -56,7 +58,8 @@ func (e *GameplayBinding) ConfigureDefenseDamage(conversions []float32) error {
 		}
 		return fmt.Errorf("defenseDifficulty: %d", e.Difficulty)
 	}
-	conversion := conversions[e.Difficulty-1]
+	// The nTuning accessor indexes the table with the one-based difficulty.
+	conversion := conversions[min(e.Difficulty, uint32(len(conversions)-1))]
 	if !isFiniteDamage(float64(conversion)) || conversion <= 0 {
 		if !isDefenseDamageActive {
 			return nil

@@ -19,7 +19,7 @@ func (e heroChargeSchedule) beginPhantomSlide() ([][]byte, error) {
 	}
 	jumpPacket, err := actionraknet.ChargeSlide(
 		e.sourceObjectID, game.Vec3(e.startPosition), game.Vec3(e.destination),
-		zonePlayerMoveSpeed*e.definition.MovementSpeedMultiplier,
+		e.chargeSpeed,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("phantomSlide: %w", err)

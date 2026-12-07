@@ -21,6 +21,7 @@ func isGenericHeroActiveKind(kind sim.AbilityKind) bool {
 		kind == sim.AbilityKindHealingTicks ||
 		kind == sim.AbilityKindAuraArea ||
 		kind == sim.AbilityKindProjectileStatus ||
+		kind == sim.AbilityKindTargetedStatus ||
 		kind == sim.AbilityKindCharge ||
 		kind == sim.AbilityKindTeleportArea ||
 		kind == sim.AbilityKindRepulsion ||

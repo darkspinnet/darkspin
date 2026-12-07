@@ -82,17 +82,19 @@ func (e trapperStealthStep) produce() ([][]byte, error) {
 	}
 	peerSession.isTrapperStealthed = !e.isExit
 	objectID := peerSession.deployedObjectID
-	userID := peerSession.binding.UserID
-	campaignZone := peerSession.zone
+	isVisibilityChanged := !peerSession.isShadowCloaked()
+	var acquired []npc.Snapshot
+	var err error
+	if isVisibilityChanged {
+		acquired, err = peerSession.zone.SetHeroStealthed(peerSession.binding.UserID, e.generation, objectID, !e.isExit)
+		if err != nil {
+			e.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("trapperStealthTargeting: %w", err)
+		}
+	}
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
-	acquired, err := campaignZone.SetHeroStealthed(
-		userID, e.generation, objectID, !e.isExit,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("trapperStealthTargeting: %w", err)
-	}
-	packets, err := trapperStealthPackets(objectID, !e.isExit)
+	packets, err := trapperStealthPackets(objectID, !e.isExit, isVisibilityChanged)
 	if err != nil {
 		return nil, fmt.Errorf("trapperStealthMarshal: %w", err)
 	}
@@ -135,7 +137,8 @@ func (e *gameplayPeerSession) breakTrapperStealth() ([][]byte, error) {
 		return nil, nil
 	}
 	e.isTrapperStealthed = false
-	if e.zone != nil {
+	isVisibilityChanged := !e.isShadowCloaked()
+	if e.zone != nil && isVisibilityChanged {
 		_, err := e.zone.SetHeroStealthed(
 			e.binding.UserID, e.generation, e.deployedObjectID, false,
 		)
@@ -143,7 +146,11 @@ func (e *gameplayPeerSession) breakTrapperStealth() ([][]byte, error) {
 			return nil, fmt.Errorf("trapperStealthTargetBreak: %w", err)
 		}
 	}
-	return trapperStealthPackets(e.deployedObjectID, false)
+	packets, err := trapperStealthPackets(e.deployedObjectID, false, isVisibilityChanged)
+	if err != nil {
+		return nil, fmt.Errorf("trapperBreakMarshal: %w", err)
+	}
+	return packets, nil
 }
 
 func breakTrapperStealthForDamage(
@@ -176,7 +183,7 @@ func (e *gameplayPeerSession) stopTrapperStealth() ([][]byte, error) {
 	return e.breakTrapperStealth()
 }
 
-func trapperStealthPackets(objectID uint32, isStealthed bool) ([][]byte, error) {
+func trapperStealthPackets(objectID uint32, isStealthed bool, isVisibilityChanged bool) ([][]byte, error) {
 	if objectID == 0 {
 		return nil, errors.New("trapper stealth object unavailable")
 	}
@@ -186,14 +193,15 @@ func trapperStealthPackets(objectID uint32, isStealthed bool) ([][]byte, error) 
 		stealth = trapperTechnologyStealth
 		effectName = "cyber_trapper_enter_stealth.ServerEventDef"
 	}
-	message := []raknet.ApplicationMessage{
-		raknet.HeroStealthMessage{
+	messages := make([]raknet.ApplicationMessage, 0, 2)
+	if isVisibilityChanged {
+		messages = append(messages, raknet.HeroStealthMessage{
 			ObjectID: objectID, Stealth: stealth,
-		},
-		raknet.ServerEventMessage{Asset: util.HashID(effectName), ObjectID: objectID},
+		})
 	}
-	packets := make([][]byte, 0, len(message))
-	for index, current := range message {
+	messages = append(messages, raknet.ServerEventMessage{Asset: util.HashID(effectName), ObjectID: objectID})
+	packets := make([][]byte, 0, len(messages))
+	for index, current := range messages {
 		packet, err := raknet.MarshalApplication(current)
 		if err != nil {
 			return nil, fmt.Errorf("trapperStealthPacket[%d]: %w", index, err)

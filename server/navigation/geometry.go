@@ -9,26 +9,39 @@ func validatePolygonGeometry(polygon Polygon) error {
 	if len(polygon.Edges) < 3 {
 		return errors.New("edge count")
 	}
-	normal := Vec3{}
-	origin := Vec3{}
+	// BFX stores float32 vertices in level coordinates. Compute the plane in
+	// local float64 coordinates to avoid cancellation on distant polygons.
+	anchor := polygon.Edges[0].Vertex
+	var normalX, normalY, normalZ, centerX, centerY, centerZ float64
 	for edgeIndex := range polygon.Edges {
 		current := polygon.Edges[edgeIndex].Vertex
 		next := polygon.Edges[(edgeIndex+1)%len(polygon.Edges)].Vertex
-		normal.X += (current.Y - next.Y) * (current.Z + next.Z)
-		normal.Y += (current.Z - next.Z) * (current.X + next.X)
-		normal.Z += (current.X - next.X) * (current.Y + next.Y)
-		origin = add(origin, current)
+		x := float64(current.X) - float64(anchor.X)
+		y := float64(current.Y) - float64(anchor.Y)
+		z := float64(current.Z) - float64(anchor.Z)
+		nextX := float64(next.X) - float64(anchor.X)
+		nextY := float64(next.Y) - float64(anchor.Y)
+		nextZ := float64(next.Z) - float64(anchor.Z)
+		normalX += y*nextZ - z*nextY
+		normalY += z*nextX - x*nextZ
+		normalZ += x*nextY - y*nextX
+		centerX += x
+		centerY += y
+		centerZ += z
 	}
-	origin = scale(origin, 1/float32(len(polygon.Edges)))
-	normalLength := float32(math.Sqrt(float64(dot(normal, normal))))
+	normalLength := math.Sqrt(normalX*normalX + normalY*normalY + normalZ*normalZ)
 	if normalLength <= 0 {
 		return errors.New("zero area")
 	}
-	normal = scale(normal, 1/normalLength)
+	edgeCount := float64(len(polygon.Edges))
+	meanDot := (centerX*normalX + centerY*normalY + centerZ*normalZ) / edgeCount
+	maxDot := float64(bfxPlanarEpsilon) * normalLength
 	maximumRadius := float32(0)
 	for _, edge := range polygon.Edges {
-		planeDistance := float32(math.Abs(float64(dot(subtract(edge.Vertex, origin), normal))))
-		if planeDistance > bfxPlanarEpsilon {
+		x := float64(edge.Vertex.X) - float64(anchor.X)
+		y := float64(edge.Vertex.Y) - float64(anchor.Y)
+		z := float64(edge.Vertex.Z) - float64(anchor.Z)
+		if math.Abs(x*normalX+y*normalY+z*normalZ-meanDot) > maxDot {
 			return errors.New("nonplanar")
 		}
 		maximumRadius = max(maximumRadius, distance(edge.Vertex, polygon.Center))
@@ -36,6 +49,7 @@ func validatePolygonGeometry(polygon Polygon) error {
 	if float32(math.Abs(float64(maximumRadius-polygon.Radius))) > bfxRadiusEpsilon {
 		return errors.New("radius mismatch")
 	}
+	normal := Vec3{X: float32(normalX / normalLength), Y: float32(normalY / normalLength), Z: float32(normalZ / normalLength)}
 	winding := float32(0)
 	for edgeIndex := range polygon.Edges {
 		a := polygon.Edges[edgeIndex].Vertex

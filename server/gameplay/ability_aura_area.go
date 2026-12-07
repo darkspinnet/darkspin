@@ -3,6 +3,7 @@ package gameplay
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -281,6 +282,12 @@ func (e heroAuraAreaSchedule) tick(
 		if planErr != nil {
 			e.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("auraAreaPlan: %w", planErr)
+		}
+		if e.definition.Name == "Psistorm" {
+			at := e.runtime.now()
+			plan.Target = slices.DeleteFunc(plan.Target, func(target zonenpc.Snapshot) bool {
+				return target.IsIntangibleAt(at)
+			})
 		}
 		results, err = zoneability.CommitArea(
 			peerSession.zone.Population().Random(), peerSession.zone.NPCs(),
@@ -685,12 +692,10 @@ func (r campaignAbilityCommandRuntime) handleHeroAuraArea(
 		}
 	}
 	isSleepingCloud := projected.Name == "SleepingCloud"
-	channelDuration := time.Duration(0)
 	startHitDelay := projected.HitDelay
 	if isSleepingCloud {
 		// Packaged Lua waits until timetoendanimation from activation, not
 		// from the first trigger scan. Its channel bar spans that entire cast.
-		channelDuration = projected.ReleaseDelay
 		startHitDelay = 0
 		projected.Duration = projected.ReleaseDelay - projected.HitDelay
 	}
@@ -700,7 +705,7 @@ func (r campaignAbilityCommandRuntime) handleHeroAuraArea(
 		SourceTime: req.packet.SourceTime, AnimationName: projected.AnimationName,
 		MuzzleEffectName: projected.MuzzleEffectName,
 		HitDelay:         startHitDelay, ReleaseDelay: projected.ReleaseDelay,
-		Cooldown: projected.Cooldown, ChannelDuration: channelDuration,
+		Cooldown: projected.Cooldown,
 	})
 	if err != nil {
 		r.registry.mutex.Unlock()

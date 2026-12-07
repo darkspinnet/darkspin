@@ -145,7 +145,7 @@ func (e campaignDamageRuntime) applyBasicHitModifier(packet raknet.Packet, sessi
 			StartMilliseconds: int64(timestamp), StackCount: state.StackCount,
 		})
 	} else {
-		modifierPacket, err = effectraknet.ModifierCreate(effectraknet.ModifierCreateRequest{SourceObjectID: record.SourceObjectID, TargetObjectID: key.targetID, ModifierID: record.GUID, InstanceID: record.InstanceID, StackCount: state.StackCount, Duration: record.Duration, Timestamp: timestamp})
+		modifierPacket, err = effectraknet.ModifierCreate(effectraknet.ModifierCreateRequest{SourceObjectID: record.SourceObjectID, TargetObjectID: key.targetID, ModifierID: record.GUID, InstanceID: record.InstanceID, Rank: record.Rank, StackCount: state.StackCount, Duration: record.Duration, Timestamp: timestamp})
 	}
 	if err != nil {
 		return nil, fmt.Errorf("basicPublish: %w", err)
@@ -311,7 +311,7 @@ func (e *gameplaySessionRegistry) basicHitModifierReplay(peerSession gameplayPee
 			continue
 		}
 		record := run.modifier.record
-		packet, err := effectraknet.ModifierCreate(effectraknet.ModifierCreateRequest{SourceObjectID: record.SourceObjectID, TargetObjectID: key.targetID, ModifierID: record.GUID, InstanceID: record.InstanceID, StackCount: record.StackCount, Duration: run.state.ExpiresAt.Sub(at), Timestamp: timestamp})
+		packet, err := effectraknet.ModifierCreate(effectraknet.ModifierCreateRequest{SourceObjectID: record.SourceObjectID, TargetObjectID: key.targetID, ModifierID: record.GUID, InstanceID: record.InstanceID, Rank: record.Rank, StackCount: record.StackCount, Duration: run.state.ExpiresAt.Sub(at), Timestamp: timestamp})
 		if err != nil {
 			return nil, fmt.Errorf("basicReplay: %w", err)
 		}

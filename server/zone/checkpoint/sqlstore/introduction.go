@@ -13,12 +13,19 @@ import (
 // entrance operands; runtime clocks and combat ActionProfile data stay private.
 type checkpointPayload struct {
 	checkpoint.Snapshot
-	NPCs                []npcPayload
-	ObjectiveRuntimes   []objectiveRuntimePayload
-	ObjectiveDrops      []questDropPayload
-	QuestCrystals       []questCrystalPayload
-	ObjectiveEvents     []questEventPayload
-	ObjectiveNextDropID uint64
+	NPCs                      []npcPayload
+	ObjectiveRuntimes         []objectiveRuntimePayload
+	ObjectiveDrops            []questDropPayload
+	QuestCrystals             []questCrystalPayload
+	ObjectiveEvents           []questEventPayload
+	ObjectiveNextDropID       uint64
+	PlacedDoors               []placedDoorPayload `json:"PlacedDoors,omitempty"`
+	OccupiedPressureSwitchIDs []uint32            `json:"OccupiedPressureSwitchIDs,omitempty"`
+}
+
+type placedDoorPayload struct {
+	MarkerID uint32
+	IsClosed bool
 }
 
 type npcPayload struct {
@@ -68,6 +75,10 @@ func encodeCheckpoint(snapshot checkpoint.Snapshot) checkpointPayload {
 	encoded.ObjectiveRuntimes = encodeObjectiveRuntimes(snapshot.ObjectiveRuntimes)
 	encodeQuestState(&encoded)
 	encoded.ObjectiveNextDropID = snapshot.ObjectiveNextDropID
+	for _, door := range snapshot.PlacedDoors {
+		encoded.PlacedDoors = append(encoded.PlacedDoors, placedDoorPayload(door))
+	}
+	encoded.OccupiedPressureSwitchIDs = snapshot.OccupiedPressureSwitchIDs
 	for _, npc := range snapshot.NPCs {
 		encoded.NPCs = append(encoded.NPCs, npcPayload{State: npcStatePayload{Snapshot: npc.State},
 			Introduction: encodeIntroduction(npc.Introduction), Mutation: encodeMutation(npc.State.Mutation, npc.MutationCapturedAt)})
@@ -80,6 +91,11 @@ func decodeCheckpoint(encoded checkpointPayload) checkpoint.Snapshot {
 	snapshot.ObjectiveRuntimes = decodeObjectiveRuntimes(encoded.ObjectiveRuntimes)
 	snapshot.ObjectiveDrops, snapshot.QuestCrystals, snapshot.ObjectiveEvents = decodeQuestState(encoded)
 	snapshot.ObjectiveNextDropID = encoded.ObjectiveNextDropID
+	snapshot.PlacedDoors = nil
+	for _, door := range encoded.PlacedDoors {
+		snapshot.PlacedDoors = append(snapshot.PlacedDoors, game.CampaignPlacedDoorState(door))
+	}
+	snapshot.OccupiedPressureSwitchIDs = encoded.OccupiedPressureSwitchIDs
 	snapshot.NPCs = make([]checkpoint.NPC, 0, len(encoded.NPCs))
 	for _, npc := range encoded.NPCs {
 		state := npc.State.Snapshot

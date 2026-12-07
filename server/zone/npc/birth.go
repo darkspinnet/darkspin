@@ -1,6 +1,9 @@
 package npc
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
 
 // Baseline materialization retains accepted births even while their live wire
 // publication is pending. Combat selection uses LiveSnapshots instead.
@@ -51,6 +54,7 @@ func (e *Session) CommitBirth(plans []SpawnPlan, owner ActionOwner) {
 			continue
 		}
 		actor.IsBirthPending = false
+		actor.stalkerResurrection = startStalkerResurrection(actor.Plan, time.Now())
 		actor.birthOwner = owner
 		e.npcs[plan.ObjectID] = actor
 	}

@@ -114,8 +114,14 @@ func (e gameplayPeerSession) isHeroArrivalProtected(at time.Time) bool {
 
 func (e gameplayPeerSession) isHeroDamageImmune(at time.Time) bool {
 	isTunnelTransfer := e.campaignTunnelTransfer != nil && e.campaignTunnelTransfer.route.IsTunnel
-	return e.isGodModeEnabled || isTunnelTransfer || e.isHeroArrivalProtected(at) || e.hasHeroDamageImmunity() ||
+	return e.isGodModeEnabled || isTunnelTransfer || e.isHeroArrivalProtected(at) || e.hasHeroDeployBonus(at) || e.hasHeroDamageImmunity(at) ||
 		e.heroQuantumBlink != nil || e.hasOmniShieldAt(e.deployedObjectID, at) || e.isArenaBanished(at)
+}
+
+func (e gameplayPeerSession) hasHeroDeployBonus(at time.Time) bool {
+	return e.deployedObjectID != 0 && e.heroInputLockedObjectID == e.deployedObjectID &&
+		e.heroInputLockedUntil.Equal(e.heroDeployBonusStartsAt) &&
+		!at.Before(e.heroDeployBonusStartsAt) && at.Before(e.heroDeployBonusEndsAt)
 }
 
 func advanceHeroArrivalTimestamp(
@@ -134,6 +140,13 @@ func advanceHeroArrivalTimestamp(
 func (e *gameplayPeerSession) beginHeroArrival(at time.Time) {
 	e.heroInputLockedObjectID = e.deployedObjectID
 	e.heroInputLockedUntil = at.Add(heroArrivalLockDuration)
+	e.heroDeployBonusStartsAt = e.heroInputLockedUntil
+	e.heroDeployBonusEndsAt = e.heroDeployBonusStartsAt
+	// Build-103 DeployModifier requests Deploy_BonusModifier at the end of
+	// its one-second landing. The child grants damage and debuff immunity.
+	if seconds := e.deployedEquipmentAttribute(equipmentDeployBonusTime); seconds > 0 {
+		e.heroDeployBonusEndsAt = e.heroDeployBonusStartsAt.Add(time.Duration(float64(seconds) * float64(time.Second)))
+	}
 }
 
 func campaignCharacterEntry(creature game.GameplayCreature) string {
@@ -149,6 +162,7 @@ type heroArrivalCommit struct {
 	sessionKey string
 	generation uint64
 	objectID   uint32
+	timestamp  uint64
 	now        func() time.Time
 }
 
@@ -161,12 +175,14 @@ func (e heroArrivalCommit) commit() {
 		return
 	}
 	at := e.now()
-	peerSession.beginHeroArrival(at.Add(campaignEntryDelay(peerSession.binding)))
+	delay := campaignEntryDelay(peerSession.binding)
+	peerSession.beginHeroArrival(at.Add(delay))
 	packets, err := peerSession.refreshEnemyImmobilizedAttributes(at)
 	if err != nil {
 		e.registry.logger.Printf("RakNet hero arrival movement hold failed object=%d: %v", e.objectID, err)
 	}
 	e.registry.sessions[e.sessionKey] = peerSession
+	e.registry.scheduleHeroDeployShieldLocked(peerSession, e.timestamp+uint64((delay+heroArrivalLockDuration)/time.Millisecond))
 	e.registry.queueProjectileRetirementLocked(peerSession.zone, packets)
 	if !peerSession.binding.IsServerBot && e.registry.logger != nil {
 		e.registry.logger.Printf("RakNet diagnostic mission entry committed game=%d user=%d generation=%d object=%d; server publication only",

@@ -74,6 +74,7 @@ type LevelDirectorMarker struct {
 	IsVisible               bool
 	IsCollisionEnabled      bool
 	TargetMarkerID          uint32
+	DefaultGraphicsState    uint32
 	TeleporterTriggerRadius float32
 	SpatialRadius           float32
 	ExclusionRadius         float32
@@ -103,6 +104,7 @@ type LevelDirectorTrigger struct {
 	PositionZ         float32
 	Events            []LevelDirectorEvent
 	SpawnTrigger      *SpawnTriggerDefinition
+	SharedTrigger     *TriggerVolumeDefinition
 	EventListener     *EventListenerDefinition
 	Interactable      *InteractableDefinition
 	Combatant         *CombatantDefinition
@@ -169,8 +171,6 @@ type LevelDirector struct {
 	PlanetConfigName string
 	PrimaryType      uint32
 	SecondaryType    uint32
-	TertiaryType     uint32
-	QuaternaryType   uint32
 	EntryPositions   [][3]float32
 	Pools            []LevelDirectorPool
 	ExternalPools    []LevelDirectorPool
@@ -195,7 +195,7 @@ func (s *Store) LevelDirector(ctx context.Context, levelName string) (LevelDirec
 	var levelCatalogOrdinal sql.NullInt64
 	err := s.database.QueryRowContext(ctx, `
 		SELECT level.id, level.name, level.planet_config,
-		       level.primary_type, level.secondary_type, level.tertiary_type, level.quaternary_type,
+		       level.primary_type, level.secondary_type,
 		       catalog.ordinal, COALESCE(catalog.asset_name, ''), COALESCE(catalog.source_file_name, '')
 		FROM level
 		JOIN level_alias ON level_alias.level_id=level.id
@@ -203,8 +203,7 @@ func (s *Store) LevelDirector(ctx context.Context, levelName string) (LevelDirec
 		    SELECT MIN(ordinal) FROM asset_catalog WHERE content_source_resource_id=level.content_source_resource_id)
 		WHERE level_alias.alias=? COLLATE NOCASE
 		LIMIT 1`, levelName).Scan(&director.LevelID, &director.Name, &director.PlanetConfigName,
-		&director.PrimaryType, &director.SecondaryType, &director.TertiaryType,
-		&director.QuaternaryType,
+		&director.PrimaryType, &director.SecondaryType,
 		&levelCatalogOrdinal, &director.CatalogAssetName, &director.CatalogSourceName)
 	if err != nil {
 		return LevelDirector{}, fmt.Errorf("directorLevel[%s]: %w", levelName, err)
@@ -652,6 +651,10 @@ func (s *Store) LevelDirector(ctx context.Context, levelName string) (LevelDirec
 	}
 	if closeErr != nil {
 		return LevelDirector{}, fmt.Errorf("directorEventClose: %w", closeErr)
+	}
+	err = s.readDirectorMarkerResources(ctx, &director)
+	if err != nil {
+		return LevelDirector{}, fmt.Errorf("directorMarkerResources: %w", err)
 	}
 
 	rows, err = s.database.QueryContext(ctx, `

@@ -70,7 +70,7 @@ func (r campaignAbilityCommandRuntime) startTerrifyFlee(
 	}
 	source, isSourceFound := npcSession.NPC(sourceObjectID)
 	combatTargetObjectID := sourceObjectID
-	if isSourceFound && peerSession.deployedObjectID != 0 {
+	if isSourceFound && source.Plan.ObjectID == sourceObjectID && peerSession.deployedObjectID != 0 {
 		combatTargetObjectID = peerSession.deployedObjectID
 	}
 	if target.TargetObjectID == 0 {
@@ -106,13 +106,9 @@ func (r campaignAbilityCommandRuntime) startTerrifyFlee(
 	if profile.MovementSpeed <= 0 {
 		profile.MovementSpeed = 5
 	}
-	profile.Range = max(float32(0.5), target.Plan.NPCProfile.FootprintRadius*0.5)
-	sourcePosition := game.Vec3(peerSession.playerPosition)
-	if isSourceFound {
-		sourcePosition = source.Plan.Position
-	}
-	destination, isDestinationFound, err := campaignChronoStrikerFleeDestination(
-		target.Plan.Position, sourcePosition,
+	profile.Range = 1.5 * max(float32(0.1), target.Plan.NPCProfile.FootprintRadius)
+	destination, isDestinationFound, err := authoredFearDestination(
+		target.Plan.Position,
 		peerSession.zone.NPCRandom().Float64,
 		func(candidate game.Vec3) (game.Vec3, bool, error) {
 			return zoneaction.NPCDirectMovementDestination(
@@ -390,8 +386,11 @@ func (r campaignAbilityCommandRuntime) applyNPCFear(
 	isTargetAccepted := isTargetFound && !target.IsDefeated && target.HitPoint > 0
 	if isTargetAccepted && isFriendlyCreatureOnly {
 		source, isSourceFound := peerSession.zone.NPCs().NPC(sourceObjectID)
-		isTargetAccepted = isSourceFound && target.IsPublished && !target.Plan.IsFixture &&
-			target.Faction == source.Faction
+		// ValidateFriendlyTarget uses the same-team combatant gate and checks Intangible.
+		at := r.now()
+		isTargetAccepted = isSourceFound && target.IsPublished &&
+			peerSession.zone.DirectorDefinition().NounTypeForAsset(target.Plan.NounName) == game.NounTypeCreature &&
+			target.Faction == source.Faction && !target.IsIntangibleAt(at) && !target.BlocksTerrify(at)
 	}
 	if !isTargetAccepted {
 		r.registry.mutex.Unlock()

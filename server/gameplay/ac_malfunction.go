@@ -1,18 +1,18 @@
 package gameplay
 
 import (
+	"context"
 	"fmt"
 	"time"
 
-	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
-// AcMalfunction waits six seconds, warns for two, then applies AcFreeze to
-// hostile heroes within eight units. The modifier's authored life is 3.5s.
-const acMalfunctionRest = 6 * time.Second
+// Build 103 AcMalfunction draws an integer rest from six through eleven
+// seconds before each two-second warning and freeze wave.
 const acMalfunctionQueue = 2 * time.Second
 const acMalfunctionFreeze = 3500 * time.Millisecond
 const acMalfunctionRadius = float32(8)
@@ -25,8 +25,9 @@ type acMalfunctionCycle struct {
 	completedCycle uint64
 }
 
-func (e *acMalfunctionCycle) rest(now time.Time) {
-	e.warningAt = now.Add(acMalfunctionRest)
+func (e *acMalfunctionCycle) rest(random *sim.SimulatorRandom, now time.Time) {
+	rest := 6 + int(random.Float64()*6)
+	e.warningAt = now.Add(time.Duration(rest) * time.Second)
 	e.dischargeAt = e.warningAt.Add(acMalfunctionQueue)
 	e.cycle++
 }
@@ -52,11 +53,21 @@ func (e gameplayPendingRuntime) pollACMalfunctions(packet raknet.Packet) ([][]by
 	}
 	peerPackets := make([][]byte, 0)
 	for index, plan := range plans {
+		damagePackets, isDamaged, damageErr := e.applyACMalfunctionDamage(sessionKey, member.generation, plan, packet.SourceTime)
+		peerPackets = append(peerPackets, damagePackets...)
+		if damageErr != nil {
+			e.logger.Printf("AC malfunction failed to damage target=%d: %v", plan.TargetObjectID, damageErr)
+			continue
+		}
+		if !isDamaged {
+			continue
+		}
 		modifierPackets, modifierErr := e.damage.npc.applyCampaignNPCTimedModifier(
 			packet, sessionKey, member.generation, plan, packet.SourceTime,
 		)
 		if modifierErr != nil {
-			return nil, fmt.Errorf("acMalfunctionFreeze[%d]: %w", index, modifierErr)
+			e.logger.Printf("AC malfunction failed to freeze target=%d plan=%d: %v", plan.TargetObjectID, index, modifierErr)
+			continue
 		}
 		peerPackets = append(peerPackets, modifierPackets...)
 	}
@@ -92,7 +103,7 @@ func (e gameplayPendingRuntime) updateACMalfunctionsLocked(
 			}
 			if state == nil {
 				state = &acMalfunctionCycle{}
-				state.rest(now)
+				state.rest(member.zone.NPCRandom(), now)
 			}
 			member.acMalfunctions[objectID] = state
 		}
@@ -107,7 +118,7 @@ func (e gameplayPendingRuntime) updateACMalfunctionsLocked(
 		if !now.Before(state.dischargeAt) {
 			state.completedCycle = state.cycle
 			state.completedAt = now
-			state.rest(now)
+			state.rest(member.zone.NPCRandom(), now)
 		}
 		if state.completedCycle == 0 || member.acMalfunctionDischarges[objectID] == state.completedCycle ||
 			!now.Before(state.completedAt.Add(time.Second)) {
@@ -119,39 +130,64 @@ func (e gameplayPendingRuntime) updateACMalfunctionsLocked(
 		}
 		packets = append(packets, wave)
 		member.acMalfunctionDischarges[objectID] = state.completedCycle
-		plan, isTargetFound, err := e.acMalfunctionTargetLocked(member, source, now)
-		if err != nil {
-			return nil, nil, fmt.Errorf("acMalfunctionTarget: %w", err)
-		}
-		if isTargetFound {
+		for _, target := range member.zone.LiveNPCTargets() {
+			if target.UserID != member.binding.UserID || target.PeerGeneration != member.generation || target.HitPoint <= 0 ||
+				target.IsHero && member.isHeroSelectionPending {
+				continue
+			}
+			target, err = member.sampleNPCTarget(target, now)
+			if err != nil {
+				return nil, nil, fmt.Errorf("acMalfunctionPosition: %w", err)
+			}
+			if target.Position.Sub(source.Plan.Position).Length() > acMalfunctionRadius {
+				continue
+			}
+			profile := zonenpc.ActionProfile{
+				Family: zonenpc.ActionRetainedArea, AbilityName: "AcMalfunction", IsRetainedVolumeDamage: true,
+				MinimumDamage: 1, MaximumDamage: 3, DamageType: 3, DamageSource: 1, IsDamageProfileKnown: true,
+				ModifierName: "AcFreeze", ModifierDuration: acMalfunctionFreeze,
+			}
+			plan, planErr := zonenpc.PlanRetainedAreaAttackWithProfile(source, target.ObjectID, target.Position, profile)
+			if planErr != nil {
+				return nil, nil, fmt.Errorf("acMalfunctionPlan: %w", planErr)
+			}
 			plans = append(plans, plan)
 		}
 	}
 	return packets, plans, nil
 }
 
-func (e gameplayPendingRuntime) acMalfunctionTargetLocked(
-	member *gameplayPeerSession, source zonenpc.Snapshot, now time.Time,
-) (zonenpc.AttackPlan, bool, error) {
-	if member.deployedObjectID == 0 || member.deployedHitPoint() <= 0 ||
-		member.isHeroSelectionPending || e.damage.npc.isTargetStatusImmuneLocked(member, member.deployedObjectID) {
-		return zonenpc.AttackPlan{}, false, nil
+func (e gameplayPendingRuntime) applyACMalfunctionDamage(sessionKey string, generation uint64, plan zonenpc.AttackPlan,
+	timestamp uint64,
+) ([][]byte, bool, error) {
+	e.registry.mutex.Lock()
+	member, isFound := e.registry.sessions[sessionKey]
+	if !isFound || member.generation != generation || member.zone == nil || member.isZoneTerminal() {
+		e.registry.mutex.Unlock()
+		return nil, false, nil
 	}
-	position := game.Vec3(member.playerPosition)
-	if member.playerMotion != nil {
-		sampled, err := member.playerMotion.SamplePosition(now)
-		if err != nil {
-			return zonenpc.AttackPlan{}, false, fmt.Errorf("acMalfunctionPosition: %w", err)
-		}
-		position = game.Vec3(sampled)
+	target, isFound := member.campaignNPCTarget(generation, plan.TargetObjectID)
+	if !isFound {
+		e.registry.mutex.Unlock()
+		return nil, false, nil
 	}
-	if position.Sub(source.Plan.Position).Length() > acMalfunctionRadius {
-		return zonenpc.AttackPlan{}, false, nil
+	result, err := zonenpc.CommitAttack(member.zone.NPCRandom(), plan, 0, e.damage.npc.program.Critical)
+	if err != nil {
+		e.registry.mutex.Unlock()
+		return nil, false, fmt.Errorf("acDamageRoll: %w", err)
 	}
-	return zonenpc.AttackPlan{
-		SourceObjectID: source.Plan.ObjectID, TargetObjectID: member.deployedObjectID,
-		Profile: zonenpc.ActionProfile{ModifierName: "AcFreeze", ModifierDuration: acMalfunctionFreeze},
-	}, true, nil
+	packets, statDelta, isApplied, err := e.damage.npc.applyEnemyStatusDamage(&member, generation, plan, result, timestamp)
+	survivor, isAlive := member.campaignNPCTarget(generation, plan.TargetObjectID)
+	e.registry.sessions[sessionKey] = member
+	e.registry.mutex.Unlock()
+	if err != nil {
+		return packets, false, fmt.Errorf("acDamageCommit: %w", err)
+	}
+	statErr := e.stats.Record(context.Background(), member.binding, statDelta)
+	if statErr != nil {
+		e.logger.Printf("AC malfunction stats failed for user=%d: %v", member.binding.UserID, statErr)
+	}
+	return packets, isApplied && isAlive && survivor.HitPoint < target.HitPoint, nil
 }
 
 func acMalfunctionEffect(objectID uint32, name string) ([]byte, error) {

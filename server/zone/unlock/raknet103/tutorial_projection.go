@@ -96,6 +96,9 @@ func marshalSageCharacter(
 		objectID, resources.Health, resources.Mana, resources.MaxHealth, resources.MaxMana,
 	)
 	for _, message := range messages {
+		if attributes, isAttribute := message.(raknet.AttributeDataUpdateMessage); isAttribute {
+			attributes.Value[11], attributes.Value[12] = creature.MovementSpeeds()
+		}
 		statePacket, marshalErr := raknet.MarshalApplication(message)
 		if marshalErr != nil {
 			return nil, fmt.Errorf("sageState: %w", marshalErr)

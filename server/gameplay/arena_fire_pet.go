@@ -8,7 +8,6 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
-	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	zonecompanion "github.com/darkspinnet/darkspin/server/zone/companion"
@@ -63,7 +62,7 @@ func (e fireTempestStep) arenaCurrentLocked() (gameplayPeerSession, *arenaCombat
 func (e fireTempestStep) arenaSpawn() ([][]byte, error) {
 	e.run.runtime.registry.mutex.Lock()
 	member, _, isCurrent := e.arenaCurrentLocked()
-	if !isCurrent {
+	if !isCurrent || !e.run.isSummonPaid {
 		e.run.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -71,7 +70,8 @@ func (e fireTempestStep) arenaSpawn() ([][]byte, error) {
 	if hitPoint <= 0 {
 		hitPoint = fireTempestFallbackHitPoint
 	}
-	hitPoint = member.petHitPoint(hitPoint)
+	mirror := member.mirroredCompanionAttributes(e.run.runtime.program, util.HashID(e.definition.SpawnNoun), hitPoint)
+	hitPoint = mirror.MaximumHitPoint
 	footprint, footprintErr := e.run.runtime.program.FootprintRadius(e.definition.SpawnNoun)
 	if footprintErr != nil || footprint <= 0 {
 		footprint = fireTempestFallbackFootprint
@@ -88,7 +88,8 @@ func (e fireTempestStep) arenaSpawn() ([][]byte, error) {
 	}
 	messages := []raknet.ApplicationMessage{
 		raknet.AttributeDataUpdateMessage{ObjectID: e.run.petObjectID,
-			Value: map[uint8]float32{11: 0, 12: 0, 48: 0}},
+			Value: companionraknet.AttributesWithMirror(map[uint8]float32{11: 0, 12: 0, 48: 0}, mirror)},
+		raknet.CombatantDataDeltaMessage{ObjectID: e.run.petObjectID, HitPoints: hitPoint, IsHitPointChanged: true},
 		raknet.SetAnimationStateMessage{ObjectID: e.run.petObjectID,
 			State: util.HashID("cast_firetempest_pet_spawn"), Scale: 1},
 		raknet.ServerEventMessage{Asset: util.HashID(e.definition.HitEffectName), ObjectID: e.run.petObjectID},
@@ -111,7 +112,9 @@ func (e fireTempestStep) arenaSpawn() ([][]byte, error) {
 		ObjectID: e.run.petObjectID, OwnerObjectID: e.run.ownerObjectID,
 		Noun: util.HashID(e.definition.SpawnNoun), Position: e.position,
 		FootprintRadius: footprint, HitPoint: hitPoint, MaximumHitPoint: hitPoint,
-		IsTargetable: true, IsCombatant: true,
+		MirroredAttributes: mirror,
+		MovementSpeedBuff:  mirror.MovementSpeedBuff,
+		IsTargetable:       true, IsCombatant: true,
 	})
 	if err != nil {
 		e.run.runtime.registry.mutex.Unlock()
@@ -140,20 +143,18 @@ func (e fireTempestStep) arenaSpawnRelease() ([][]byte, error) {
 		e.run.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
+	actor, isActorFound := pet.world.companion.Snapshot(pet.objectID)
 	e.run.runtime.registry.mutex.Unlock()
+	if !isActorFound {
+		return nil, nil
+	}
 	attributePacket, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
 		ObjectID: e.run.petObjectID, Value: map[uint8]float32{
-			11: zonecompanion.CompatibilityMovementSpeed,
-			12: zonecompanion.CompatibilityMovementSpeed, 48: 0},
+			11: actor.NonCombatSpeed(zonecompanion.CompatibilityMovementSpeed),
+			12: actor.CombatSpeed(zonecompanion.CompatibilityMovementSpeed), 48: actor.MovementSpeedBuff},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("arenaFireReleaseAttribute: %w", err)
-	}
-	animationPacket, err := raknet.MarshalApplication(raknet.SetAnimationStateMessage{
-		ObjectID: e.run.petObjectID, State: util.HashID("relaxed"), Scale: 1,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("arenaFireReleaseAnimation: %w", err)
 	}
 	attackPackets, err := e.run.runtime.damage.startArenaFireTempestPetAttack(
 		e.run.packet, e.run.sessionKey, e.run.generation,
@@ -161,7 +162,7 @@ func (e fireTempestStep) arenaSpawnRelease() ([][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("arenaFireReleaseAttack: %w", err)
 	}
-	return append([][]byte{attributePacket, animationPacket}, attackPackets...), nil
+	return append([][]byte{attributePacket}, attackPackets...), nil
 }
 
 func (e fireTempestStep) arenaExpire() ([][]byte, error) {
@@ -172,7 +173,7 @@ func (e fireTempestStep) arenaExpire() ([][]byte, error) {
 		return nil, nil
 	}
 	member.fireTempestActive = nil
-	packets, err := member.stopArenaFireTempestRun(e.run)
+	packets, err := member.stopFireTempestRun(e.run)
 	e.run.runtime.registry.sessions[e.run.sessionKey] = member
 	e.run.runtime.registry.mutex.Unlock()
 	if err != nil {
@@ -248,45 +249,10 @@ func (e *gameplayPeerSession) stopArenaFireTempestRun(run *fireTempestActiveRun)
 	return packets, nil
 }
 
-func (e fireTempestStep) arenaEnrageStart() ([][]byte, error) {
-	e.run.runtime.registry.mutex.Lock()
-	_, pet, isCurrent := e.arenaCurrentLocked()
-	if !isCurrent || pet == nil || e.run.enrageInstanceID == 0 {
-		e.run.runtime.registry.mutex.Unlock()
-		return nil, nil
-	}
-	actor, isFound := e.run.arenaWorld.companion.Snapshot(pet.objectID)
-	e.run.runtime.registry.mutex.Unlock()
-	if !isFound || actor.HitPoint <= 0 {
-		return nil, nil
-	}
-	modifierPacket, err := effectraknet.ModifierCreate(effectraknet.ModifierCreateRequest{
-		SourceObjectID: e.run.ownerObjectID, TargetObjectID: pet.objectID,
-		ModifierID: e.definition.SecondaryModifierID, InstanceID: e.run.enrageInstanceID,
-		Duration: fireTempestEnrageDuration, Timestamp: e.timestamp + uint64(e.deadline/time.Millisecond),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("arenaFireEnrageModifier: %w", err)
-	}
-	animationPacket, err := raknet.MarshalApplication(raknet.SetAnimationStateMessage{
-		ObjectID: pet.objectID, State: util.HashID("firetempest_pet_enraged"), Scale: 1})
-	if err != nil {
-		return nil, fmt.Errorf("arenaFireEnrageAnimation: %w", err)
-	}
-	effectPacket, err := raknet.MarshalApplication(raknet.ServerEventMessage{
-		Asset: util.HashID(e.definition.ActivationEffectName), ObjectID: pet.objectID,
-		Position: raknet.Vector3(actor.Position),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("arenaFireEnrageEffect: %w", err)
-	}
-	return [][]byte{modifierPacket, animationPacket, effectPacket}, nil
-}
-
 func (e fireTempestStep) arenaEnragePulse() ([][]byte, error) {
 	e.run.runtime.registry.mutex.Lock()
 	member, pet, isCurrent := e.arenaCurrentLocked()
-	if !isCurrent || pet == nil || e.run.enrageInstanceID == 0 {
+	if !isCurrent || e.run.enrageCast != e.cast || pet == nil || e.run.enrageInstanceID == 0 {
 		e.run.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -321,8 +287,7 @@ func (e fireTempestStep) arenaEnragePulse() ([][]byte, error) {
 	creature := e.creature
 	creature.DamageProfile = fireTempestPetDamageProfile(creature)
 	creature.DamageProfile.DamageBuff += fireTempestEnrageDamageBuff
-	definition := e.definition
-	definition.Kind = sim.AbilityKindAuraArea
+	definition := e.enragePulseDefinition()
 	timestamp := e.timestamp + uint64(e.deadline/time.Millisecond)
 	targets := e.run.runtime.registry.abilityTargetsLocked(e.run.runtime, member, definition, timestamp).(*arenaAbilityTargets)
 	plan, err := zoneability.PlanFixedArea(targets, pet.objectID, actor.Position, creature, definition)
@@ -365,13 +330,14 @@ func (e fireTempestStep) arenaEnragePulse() ([][]byte, error) {
 func (e fireTempestStep) arenaEnrageExpire() ([][]byte, error) {
 	e.run.runtime.registry.mutex.Lock()
 	_, pet, isCurrent := e.arenaCurrentLocked()
-	if !isCurrent || e.run.enrageInstanceID == 0 {
+	if !isCurrent || e.run.enrageCast != e.cast || e.run.enrageInstanceID == 0 {
 		e.run.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
 	instanceID := e.run.enrageInstanceID
 	e.run.enrageInstanceID = 0
 	e.run.enrageCancel = nil
+	e.run.enrageCast = nil
 	isApplied := e.run.isEnrageBuffApplied
 	e.run.isEnrageBuffApplied = false
 	if isApplied && pet != nil {
@@ -447,6 +413,7 @@ func (e fireTempestStep) arenaMonitor() ([][]byte, error) {
 		e.run.enrageCancel()
 		e.run.enrageCancel = nil
 	}
+	e.run.enrageCast = nil
 	e.run.enrageInstanceID = 0
 	e.run.isEnrageBuffApplied = false
 	e.run.stackCount = 1

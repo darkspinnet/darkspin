@@ -111,10 +111,40 @@ func (e campaignNPCLobSchedule) planBabySlothLocked(member *gameplayPeerSession,
 		rollbackErr := member.zone.NPCs().RollbackAdd([]zonenpc.SpawnPlan{plan})
 		return zonenpc.SpawnPlan{}, nil, fmt.Errorf("slothMarshal: %w", errors.Join(err, rollbackErr))
 	}
+	err = e.recordBabySlothThreatLocked(member, plan.ObjectID)
+	if err != nil {
+		rollbackErr := member.zone.NPCs().RollbackAdd([]zonenpc.SpawnPlan{plan})
+		return zonenpc.SpawnPlan{}, nil, fmt.Errorf("slothThreat: %w", errors.Join(err, rollbackErr))
+	}
 	err = member.zone.PublishNPCSpawn(zoneprojection.NPCSpawn{Plans: []zonenpc.SpawnPlan{plan}, TargetObjectID: e.plan.TargetObjectID}, member.binding.UserID, member.generation)
 	if err != nil {
 		rollbackErr := member.zone.NPCs().RollbackAdd([]zonenpc.SpawnPlan{plan})
 		return zonenpc.SpawnPlan{}, nil, fmt.Errorf("slothPublish: %w", errors.Join(err, rollbackErr))
 	}
 	return plan, packets, nil
+}
+
+// Build 103 Baby Toss adds threat on the new Sloth against the intended
+// impact target. The native Lua binding resolves both objects at this point.
+func (e campaignNPCLobSchedule) recordBabySlothThreatLocked(member *gameplayPeerSession, slothObjectID uint32) error {
+	req := zonenpc.AddThreatRequest{
+		ObjectID: slothObjectID, TargetObjectID: e.plan.TargetObjectID, Amount: 10, ReasonFlags: 1,
+	}
+	hero, isHero := member.zone.Hero().SnapshotByObjectID(req.TargetObjectID)
+	if isHero {
+		req.TargetThreatIncrease, req.TargetThreatDecrease = e.runtime.registry.targetThreatModifiersLocked(member.zone, hero)
+	} else {
+		companion, isFound := member.zone.Companion().Snapshot(req.TargetObjectID)
+		if !isFound || companion.ObjectID != req.TargetObjectID {
+			return nil
+		}
+	}
+	actor, isAdded, err := member.zone.NPCs().AddThreat(req)
+	if err != nil {
+		return fmt.Errorf("babyAggro: %w", err)
+	}
+	if isAdded && e.runtime.logger != nil {
+		e.runtime.logger.Printf("Baby Toss threat source=%d target=%d", actor.Plan.ObjectID, req.TargetObjectID)
+	}
+	return nil
 }

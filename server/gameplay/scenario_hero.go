@@ -116,7 +116,7 @@ func (e *gameplaySessionRegistry) ScenarioResetHero(ctx context.Context, req sce
 		// every roster creature. A freshly materialized scenario template lacks
 		// it, which rejects Resonance basic damage before ability admission.
 		conversion := member.binding.Creatures[index].DamageProfile.DefenseRatingPerPercent
-		if creature.DamageProfile.BasicDefenseBoost != 0 &&
+		if (creature.DamageProfile.BasicDefenseBoost != 0 || creature.DamageProfile.PhysicalDefenseDamageBoost != 0) &&
 			(conversion <= 0 || !isFiniteZonePosition(raknet.Vector3{X: conversion})) {
 			return result, errors.New("replacement hero defense conversion unavailable")
 		}

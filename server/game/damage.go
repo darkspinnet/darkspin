@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+
+	"github.com/darkspinnet/darkspin/server/sim"
 )
 
 // PrimaryAttributeIgnoreAmount is the signed integer at offset 0x34 in
@@ -32,6 +34,7 @@ type DamageProfile struct {
 	PrimaryAttributeBaseline        float32
 	IsPrimaryAttributeBaselineFound bool
 	BasicDefenseBoost               float32
+	PhysicalDefenseDamageBoost      float32
 	DefenseRatingPerPercent         float32
 	PhysicalDefenseBoost            float32 // Total derived physical defense rating.
 	EnergyDefenseBoost              float32 // Total derived energy defense rating.
@@ -47,11 +50,24 @@ type DamageProfile struct {
 	EnergyDamage                    float32
 	EnergyAbilityDamageIncrease     float32
 	DirectAttackDamage              float32
+	sidekickRatio                   float32
+	minimumBaseWeaponDamage         float32
+	maximumBaseWeaponDamage         float32
 }
 
 type DamageRange struct {
-	Minimum float32
-	Maximum float32
+	Minimum  float32
+	Maximum  float32
+	sidekick sidekickDamageRange
+}
+
+// Both lines use the same draw. Interpolating the clamped endpoints would
+// change a weapon roll when the authored floor crosses the scaled range.
+type sidekickDamageRange struct {
+	minimum, maximum           float32
+	floorMinimum, floorMaximum float32
+	flat                       float32
+	isSet                      bool
 }
 
 // ResolveAbilityDamageRange applies sub_9E4E60, sub_9E4F40, and sub_9E4EF0 in
@@ -69,7 +85,7 @@ func ResolveAbilityDamageRange(ability AbilityDamage, profile DamageProfile) (Da
 	}
 	profileNumber := []float32{
 		profile.PrimaryAttribute, profile.PrimaryAttributeBaseline,
-		profile.BasicDefenseBoost, profile.DefenseRatingPerPercent, profile.PhysicalDefenseBoost,
+		profile.BasicDefenseBoost, profile.PhysicalDefenseDamageBoost, profile.DefenseRatingPerPercent, profile.PhysicalDefenseBoost,
 		profile.EnergyDefenseBoost, profile.DamageBuff, profile.ProjectileDamage,
 		profile.EnergyDamageBuff, profile.AreaDamage, profile.DamageOverTimeIncrease,
 		profile.DirectAttackDamagePercent, profile.PhysicalDamage,
@@ -83,16 +99,18 @@ func ResolveAbilityDamageRange(ability AbilityDamage, profile DamageProfile) (Da
 		}
 	}
 	multiplier := float32(1) + profile.DamageBuff
+	var defenseCoefficient float32
 	if ability.IsDescriptorFound && ability.Descriptor&2 != 0 {
-		// Resonance follows its client Lua tooltip's capped dodge/resist
-		// chances. This intentionally replaces the raw-defense multiplication
-		// in native builds 103/127, which disagrees with that authored effect.
-		defenseBonus, err := resolveDefenseDamageBonus(profile)
-		if err != nil {
-			return DamageRange{}, fmt.Errorf("defenseBonus: %w", err)
-		}
-		multiplier += defenseBonus
+		defenseCoefficient += profile.BasicDefenseBoost
 	}
+	if ability.IsDescriptorFound && ability.Descriptor&64 != 0 {
+		defenseCoefficient += profile.PhysicalDefenseDamageBoost
+	}
+	defenseBonus, err := resolveDefenseDamageBonus(profile, defenseCoefficient)
+	if err != nil {
+		return DamageRange{}, fmt.Errorf("defenseBonus: %w", err)
+	}
+	multiplier += defenseBonus
 	if ability.IsDamageTypeFound && ability.DamageType < uint8(len(profile.ScienceDamage)) {
 		multiplier += profile.ScienceDamage[ability.DamageType]
 	}
@@ -137,13 +155,57 @@ func ResolveAbilityDamageRange(ability AbilityDamage, profile DamageProfile) (Da
 	}
 	minimum *= multiplier
 	maximum *= multiplier
+	var flatDamage float32
 	if ability.IsDescriptorFound && ability.Descriptor&4 == 0 && ability.Descriptor&4096 == 0 {
-		minimum += profile.DirectAttackDamage
-		maximum += profile.DirectAttackDamage
+		flatDamage = profile.DirectAttackDamage
 	}
-	minimum = max(0, minimum)
-	maximum = max(0, maximum)
+	if profile.sidekickRatio > 0 && profile.sidekickRatio < 1 && ability.IsDescriptorFound && ability.Descriptor&2 != 0 {
+		projection := sidekickDamageRange{
+			minimum: minimum * profile.sidekickRatio, maximum: maximum * profile.sidekickRatio,
+			flat: flatDamage, isSet: true,
+		}
+		if ability.Descriptor&4 == 0 {
+			projection.floorMinimum = profile.minimumBaseWeaponDamage
+			projection.floorMaximum = profile.maximumBaseWeaponDamage
+		}
+		return DamageRange{Minimum: projection.at(0), Maximum: projection.at(1), sidekick: projection}, nil
+	}
+	minimum = max(0, minimum+flatDamage)
+	maximum = max(0, maximum+flatDamage)
 	return DamageRange{Minimum: minimum, Maximum: maximum}, nil
+}
+
+func (e sidekickDamageRange) at(fraction float32) float32 {
+	scaled := e.minimum + (e.maximum-e.minimum)*fraction
+	floor := e.floorMinimum + (e.floorMaximum-e.floorMinimum)*fraction
+	return max(0, max(scaled, floor)+e.flat)
+}
+
+func (e DamageRange) Scale(multiplier float32) DamageRange {
+	if e.sidekick.isSet && e.Minimum == e.sidekick.at(0) && e.Maximum == e.sidekick.at(1) {
+		e.sidekick.minimum *= multiplier
+		e.sidekick.maximum *= multiplier
+		e.sidekick.floorMinimum *= multiplier
+		e.sidekick.floorMaximum *= multiplier
+		e.sidekick.flat *= multiplier
+		e.Minimum, e.Maximum = e.sidekick.at(0), e.sidekick.at(1)
+		return e
+	}
+	e.Minimum *= multiplier
+	e.Maximum *= multiplier
+	return e
+}
+
+func (e DamageRange) Select(random *sim.SimulatorRandom, scale float32) (float32, error) {
+	if e.sidekick.isSet && e.Minimum == e.sidekick.at(0) && e.Maximum == e.sidekick.at(1) &&
+		random != nil && scale >= 0 && isFiniteDamage(float64(scale)) {
+		return e.sidekick.at(float32(random.Float64())) * scale, nil
+	}
+	damage, err := sim.SelectRankDamage(random, sim.DamageRange{Minimum: e.Minimum * scale, Maximum: e.Maximum * scale})
+	if err != nil {
+		return 0, fmt.Errorf("damageSelect: %w", err)
+	}
+	return damage, nil
 }
 
 func damageProfile(primaryAttribute float32, isPrimaryAttributeFound bool, attribute [partAttributeCount]float32) DamageProfile {

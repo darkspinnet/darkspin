@@ -100,7 +100,7 @@ func (h *Handoff) AcceptEntrant(
 	created, err := raknet.MarshalApplication(raknet.ModifierCreatedMessage{
 		TargetID: objectID, ModifierGUID: zoneteleport.ModifierGUIDID,
 		InstanceID:           instanceID,
-		DurationMilliseconds: 0, Overdrive: 1, StackCount: 1,
+		DurationMilliseconds: 0, Rank: 1, StackCount: 1,
 		StartMilliseconds: sourceTime, NPCAffixAssetID: 0, IsBound: true,
 	})
 	if err != nil {

@@ -3,7 +3,6 @@ package zone
 import (
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
@@ -188,26 +187,19 @@ func (e *Zone) commitPopulationPlans(
 ) ([]zonenpc.SpawnPlan, error) {
 	occupiedSpawnGroups := make(map[uint32]struct{})
 	operativeCount := 0
-	compositionContext := zonepopulation.GroupCompositionContext{}
-	agentEntries := zonepopulation.PoolEntries(e.info.DirectorDefinition, "agent")
+	alivePartyCount := 0
 	for _, hero := range e.info.Hero.Snapshots() {
 		member, isMemberFound := e.members[hero.UserID]
 		if isMemberFound && member.IsConnected && member.PeerGeneration == hero.PeerGeneration && hero.HitPoint > 0 {
-			compositionContext.AlivePartyCount++
+			alivePartyCount++
 		}
 	}
 	for spawnGroupID := range e.clearedSpawnGroups {
 		occupiedSpawnGroups[spawnGroupID] = struct{}{}
 	}
-	for _, npc := range e.info.NPCs.Snapshots() {
-		if !npc.IsDefeated && npc.HitPoint > 0 {
-			for _, entry := range agentEntries {
-				if strings.EqualFold(entry.NounName, npc.Plan.NounName) {
-					compositionContext.ActiveAgentCount++
-					break
-				}
-			}
-		}
+	snapshots := e.info.NPCs.Snapshots()
+	compositionContext := e.info.Population.GroupCompositionContext(e.info.DirectorDefinition, alivePartyCount, snapshots)
+	for _, npc := range snapshots {
 		// Defeated actors remain in durable snapshots and spend the map budget.
 		profile, isOperative := zonenpc.OperativeProfile(npc.Plan.NounName)
 		if isOperative && zonenpc.IsOperativeCage(profile.ModifierName) {
@@ -246,7 +238,7 @@ func (e *Zone) commitPopulationPlans(
 	plans = e.info.Population.AddOperatives(
 		e.info.DirectorDefinition, plans, connectedCount > 1, operativeCount,
 	)
-	plans, err = e.info.Population.ApplyRules(e.info.DirectorDefinition, plans, e.info.NPCs.Snapshots())
+	plans, err = e.info.Population.ApplyRules(e.info.DirectorDefinition, plans, snapshots)
 	if err != nil {
 		return nil, fmt.Errorf("populationPolicy: %w", err)
 	}

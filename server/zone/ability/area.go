@@ -51,12 +51,14 @@ func projectAreaRadius(
 		return sim.AbilityDefinition{}, fmt.Errorf("areaRadius: %w", err)
 	}
 	definition.Radius = radius
+	// Impact may re-query the admitted plan with the same caster snapshot.
+	definition.IsAreaRadiusScaled = false
 	return definition, nil
 }
 
 func PlanShockwave(
 	enemies TargetReader, sourceObjectID uint32, targetObjectID uint32,
-	sourcePosition game.Vec3, targetPosition game.Vec3, creature game.GameplayCreature,
+	sourcePosition game.Vec3, targetPosition game.Vec3, sourceFootprint float32, creature game.GameplayCreature,
 	definition sim.AbilityDefinition,
 ) (AreaPlan, error) {
 	if enemies == nil || sourceObjectID == 0 || creature.Noun == 0 ||
@@ -67,18 +69,17 @@ func PlanShockwave(
 		!isFinitePosition(targetPosition) {
 		return AreaPlan{}, errors.New("invalid Shockwave ability")
 	}
-	directionX := targetPosition.X - sourcePosition.X
-	directionY := targetPosition.Y - sourcePosition.Y
-	directionZ := targetPosition.Z - sourcePosition.Z
-	directionLength := float32(math.Sqrt(float64(
-		directionX*directionX + directionY*directionY + directionZ*directionZ,
-	)))
-	if directionLength <= 0 {
-		return AreaPlan{}, errors.New("Shockwave direction unavailable")
+	primaryArc, err := NewMeleeArc(sourcePosition, targetPosition.Sub(sourcePosition), definition.Radius+sourceFootprint, 180)
+	if err != nil {
+		return AreaPlan{}, fmt.Errorf("shockwavePrimaryArc: %w", err)
 	}
-	directionX /= directionLength
-	directionY /= directionLength
-	directionZ /= directionLength
+	// Build 103's primary arc adds the caster footprint to its length.
+	// The additional area keeps its own length and advances its origin instead.
+	secondaryOrigin := sourcePosition.Add(primaryArc.Facing.Scale(sourceFootprint))
+	secondaryArc, err := NewMeleeArc(secondaryOrigin, primaryArc.Facing, 4.5, 180)
+	if err != nil {
+		return AreaPlan{}, fmt.Errorf("shockwaveSecondaryArc: %w", err)
+	}
 	projected, err := ProjectTiming(creature, definition)
 	if err != nil {
 		return AreaPlan{}, fmt.Errorf("shockwaveTiming: %w", err)
@@ -89,47 +90,34 @@ func PlanShockwave(
 	if err != nil {
 		return AreaPlan{}, fmt.Errorf("shockwaveDamage: %w", err)
 	}
-	eligible := make([]zonenpc.Snapshot, 0)
-	primaryIndex := -1
-	primaryDistance := float32(math.MaxFloat32)
+	primary, isPrimaryFound := enemies.NPC(targetObjectID)
+	if !isPrimaryFound || !IsHostileMeleeTarget(primary) ||
+		!primaryArc.Contains(primary.Plan.Position, primary.Plan.ActorFootprintRadius()) {
+		primary, isPrimaryFound = primaryArc.BestTarget(enemies, sourcePosition, primaryArc.Facing)
+	}
+	var targets []zonenpc.Snapshot
+	if isPrimaryFound {
+		targets = append(targets, primary)
+	}
+	additionalCount := 0
 	for _, enemy := range enemies.LiveSnapshots() {
-		if enemy.Faction != zonenpc.FactionNonPlayerAligned {
+		if enemy.Plan.ObjectID == primary.Plan.ObjectID || !IsHostileMeleeTarget(enemy) {
 			continue
 		}
-		deltaX := enemy.Plan.Position.X - sourcePosition.X
-		deltaY := enemy.Plan.Position.Y - sourcePosition.Y
-		deltaZ := enemy.Plan.Position.Z - sourcePosition.Z
-		distance := positionDistance(sourcePosition, enemy.Plan.Position)
-		dot := deltaX*directionX + deltaY*directionY + deltaZ*directionZ
-		footprintRadius := max(float32(0), enemy.Plan.NPCProfile.FootprintRadius)
-		if distance > projected.Radius+footprintRadius || dot < 0 {
+		footprint := enemy.Plan.ActorFootprintRadius()
+		if positionDistance(secondaryOrigin, enemy.Plan.Position) >= secondaryArc.Length+footprint ||
+			!secondaryArc.Contains(enemy.Plan.Position, footprint) {
 			continue
 		}
-		eligible = append(eligible, enemy)
-		index := len(eligible) - 1
-		isExplicit := targetObjectID != 0 && enemy.Plan.ObjectID == targetObjectID
-		isSelectedExplicit := primaryIndex >= 0 && targetObjectID != 0 &&
-			eligible[primaryIndex].Plan.ObjectID == targetObjectID
-		if isExplicit || !isSelectedExplicit && (distance < primaryDistance ||
-			distance == primaryDistance && (primaryIndex < 0 ||
-				enemy.Plan.ObjectID < eligible[primaryIndex].Plan.ObjectID)) {
-			primaryIndex = index
-			primaryDistance = distance
+		targets = append(targets, enemy)
+		additionalCount++
+		if additionalCount == 999 {
+			break
 		}
-	}
-	target := make([]zonenpc.Snapshot, 0, len(eligible))
-	if primaryIndex >= 0 {
-		target = append(target, eligible[primaryIndex])
-	}
-	for index, enemy := range eligible {
-		if index == primaryIndex {
-			continue
-		}
-		target = append(target, enemy)
 	}
 	return AreaPlan{
 		SourceObjectID: sourceObjectID, AbilityID: util.HashID(projected.Name),
-		Definition: projected, Damage: damage, Center: sourcePosition, Target: target,
+		Definition: projected, Damage: damage, Center: sourcePosition, Target: targets,
 	}, nil
 }
 
@@ -439,6 +427,12 @@ func PlanCone(
 		target = append(target, enemy)
 		distanceRatio := distance / projected.Radius
 		targetScale := 1 - (1-minimumScale)*distanceRatio
+		switch definition.Name {
+		case "BinarySentinelActive":
+			targetScale = minimumScale + (1-minimumScale)*min(distance/definition.Radius, 1)
+		case "BinarySentinelSupport":
+			targetScale = 1 - (1-minimumScale)*min(distance/definition.Radius, 1)
+		}
 		if projected.IsFixedDamageScale {
 			targetScale = minimumScale
 		}
@@ -616,12 +610,7 @@ func CommitArea(
 		if scaledDamage, isScaled := plan.DamageScale[target.Plan.ObjectID]; isScaled {
 			damageScale = scaledDamage
 		}
-		minimumDamage := targetDamage.Minimum * damageScale
-		maximumDamage := targetDamage.Maximum * damageScale
-		selectedDamage, err := sim.SelectRankDamage(random, sim.DamageRange{
-			Minimum: minimumDamage,
-			Maximum: maximumDamage,
-		})
+		selectedDamage, err := targetDamage.Select(random, damageScale)
 		if err != nil {
 			return nil, fmt.Errorf("areaSelect[%d]: %w", target.Plan.ObjectID, err)
 		}
@@ -638,7 +627,8 @@ func CommitArea(
 		}
 		damage, err := enemies.Hit(zonenpc.HitRequest{
 			SourceObjectID: plan.SourceObjectID, TargetObjectID: target.Plan.ObjectID, Damage: critical.Damage,
-			IsArea: !plan.IsSingleTarget, SourcePosition: &plan.Center, Metadata: NPCDamageMetadata(plan.Definition),
+			IsCritical: critical.IsCritical,
+			IsArea:     !plan.IsSingleTarget, SourcePosition: &plan.Center, Metadata: NPCDamageMetadata(plan.Definition),
 		})
 		if err != nil {
 			return nil, fmt.Errorf("areaApply[%d]: %w", target.Plan.ObjectID, err)

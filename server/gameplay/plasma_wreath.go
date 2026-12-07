@@ -56,7 +56,7 @@ func plasmaWreathAttributePacket(objectID uint32, creature game.GameplayCreature
 	packet, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
 		ObjectID: objectID,
 		Value: map[uint8]float32{
-			9: creature.EnergyDefense, 23: creature.TimingProfile.AttackSpeed,
+			9: creature.EnergyDefense, 23: min(creature.TimingProfile.AttackSpeed, game.MaximumAttackSpeed),
 		},
 	})
 	if err != nil {

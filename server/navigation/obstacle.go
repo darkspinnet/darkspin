@@ -10,12 +10,14 @@ import (
 // Obstacle is an upright collision box in game coordinates. The
 // selected layout owns these boxes; the cached terrain mesh remains immutable.
 type Obstacle struct {
-	MarkerID            uint32
-	Position            Vec3
-	Minimum             Vec3
-	Maximum             Vec3
-	Yaw                 float32
-	IsInitiallyDisabled bool
+	MarkerID                  uint32
+	Position                  Vec3
+	Minimum                   Vec3
+	Maximum                   Vec3
+	Yaw                       float32
+	IsInitiallyDisabled       bool
+	IsStaticProjectileBlocker bool
+	IsNavigationOnly          bool
 	// Selected Nocturna wall proxies permit bounded projection to free faces.
 	// Other obstacles retain strict rejection of an obstructed projection.
 	IsBoundaryProjectionEnabled bool
@@ -96,14 +98,17 @@ func (e *Mesh) IsSegmentClear(start, end Vec3, planLayer uint8) bool {
 	return true
 }
 
-// FirstObstacleContact returns the earliest fraction of a segment inside an
-// enabled authored blocker, without the clearance used for walking actors.
+// FirstObstacleContact returns the earliest fraction of a projectile segment
+// inside an enabled world blocker, without walking clearance.
 func (e *Mesh) FirstObstacleContact(start, end Vec3) (float32, bool) {
 	if e == nil || !isFinite(start) || !isFinite(end) {
 		return 0, false
 	}
 	nearest := float32(1)
 	for _, obstacle := range e.obstacles {
+		if obstacle.IsNavigationOnly {
+			continue
+		}
 		entry, isHit := obstacle.segmentEntry(start, end, 0, 0)
 		if isHit && entry < nearest {
 			nearest = entry
@@ -116,10 +121,13 @@ func (e *Mesh) FirstObstacleContact(start, end Vec3) (float32, bool) {
 }
 
 func (e Obstacle) local(point Vec3) Vec3 {
+	return e.localDirection(subtract(point, e.Position))
+}
+
+func (e Obstacle) localDirection(direction Vec3) Vec3 {
 	angle := float64(e.Yaw) * math.Pi / 180
 	cosine, sine := float32(math.Cos(angle)), float32(math.Sin(angle))
-	delta := subtract(point, e.Position)
-	return Vec3{X: cosine*delta.X + sine*delta.Y, Y: -sine*delta.X + cosine*delta.Y, Z: delta.Z}
+	return Vec3{X: cosine*direction.X + sine*direction.Y, Y: -sine*direction.X + cosine*direction.Y, Z: direction.Z}
 }
 
 func (e Obstacle) intersects(start Vec3, end Vec3, radius float32, height float32) bool {

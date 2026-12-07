@@ -25,6 +25,14 @@ type TargetedAOEInput struct {
 	Position   Position
 }
 
+func (e AbilityDefinition) TargetedPulseDeadline(tick uint32) time.Duration {
+	offset := time.Duration(tick)
+	if !e.IsTargetedAreaTemplate && !e.IsInitialPulse {
+		offset++
+	}
+	return e.HitDelay + offset*e.TickDuration
+}
+
 func StartTargetedAOE(
 	simulator *Simulator, scope CancelScope, input TargetedAOEInput,
 ) (*TargetedAOEBehavior, error) {
@@ -40,7 +48,7 @@ func StartTargetedAOE(
 		definition.EffectNouns[0] == "" || definition.MuzzleEffectName == "" || definition.Cooldown <= 0 ||
 		definition.Range <= 0 || definition.ManaCost < 0 || definition.Radius <= 0 ||
 		definition.HitDelay < 0 || definition.ReleaseDelay < definition.HitDelay ||
-		definition.TickDuration <= 0 || definition.NumberOfTicks == 0 ||
+		definition.TickDuration <= 0 || (definition.NumberOfTicks == 0 && !definition.IsTargetedAreaTemplate) ||
 		definition.MinimumDamagePerTick < 0 ||
 		definition.MaximumDamagePerTick < definition.MinimumDamagePerTick ||
 		definition.MinimumHealingPerTick < 0 ||
@@ -49,11 +57,14 @@ func StartTargetedAOE(
 		return nil, fmt.Errorf("targeted AOE input: %#v", input)
 	}
 	behavior := &TargetedAOEBehavior{simulator: simulator, scope: scope, input: input}
-	for index, intent := range []Intent{
-		AnimationIntent{Role: input.ActorRole, AnimationName: definition.AnimationName},
-		CooldownIntent{Role: input.ActorRole, AbilityName: definition.Name, Duration: definition.Cooldown},
-		ResourceChangeIntent{Role: input.ActorRole, Delta: -definition.ManaCost},
-	} {
+	intents := []Intent{AnimationIntent{Role: input.ActorRole, AnimationName: definition.AnimationName}}
+	if !definition.GlobalCooldown.IsManual {
+		intents = append(intents,
+			CooldownIntent{Role: input.ActorRole, AbilityName: definition.Name, Duration: definition.Cooldown},
+			ResourceChangeIntent{Role: input.ActorRole, Delta: -definition.ManaCost},
+		)
+	}
+	for index, intent := range intents {
 		err := behavior.emit(intent)
 		if err != nil {
 			return nil, fmt.Errorf("activationEmit[%d]: %w", index, err)
@@ -67,20 +78,19 @@ func StartTargetedAOE(
 	if err != nil {
 		return nil, fmt.Errorf("releaseSchedule: %w", err)
 	}
-	firstTick := uint32(1)
-	if definition.IsInitialPulse {
-		firstTick = 0
-	}
-	for tick := firstTick; tick <= definition.NumberOfTicks; tick++ {
-		if definition.IsInitialPulse && tick == definition.NumberOfTicks {
-			break
-		}
+	for tick := uint32(0); tick < definition.NumberOfTicks; tick++ {
 		currentTick := tick
-		deadline := definition.HitDelay +
-			time.Duration(tick)*definition.TickDuration
+		deadline := definition.TargetedPulseDeadline(tick)
 		err = behavior.schedule(deadline, func() error { return behavior.pulse(currentTick) })
 		if err != nil {
 			return nil, fmt.Errorf("pulseSchedule[%d]: %w", tick, err)
+		}
+	}
+	if definition.IsTargetedAreaTemplate {
+		// The job waits once after the final pulse before deleting its effect.
+		err = behavior.schedule(definition.TargetedPulseDeadline(definition.NumberOfTicks), behavior.despawn)
+		if err != nil {
+			return nil, fmt.Errorf("despawnSchedule: %w", err)
 		}
 	}
 	return behavior, nil
@@ -116,9 +126,13 @@ func (b *TargetedAOEBehavior) pulse(tick uint32) error {
 		minimumDamage = definition.MinimumDamage
 		maximumDamage = definition.MaximumDamage
 	}
+	eventTick := tick
+	if !definition.IsTargetedAreaTemplate && !definition.IsInitialPulse {
+		eventTick++
+	}
 	err := b.emit(AreaPulseIntent{
 		Role: b.input.EffectRole, ActorRole: b.input.ActorRole,
-		Position: b.input.Position, Radius: definition.Radius, Tick: tick,
+		Position: b.input.Position, Radius: definition.Radius, Tick: eventTick,
 		DamageMinimum: minimumDamage, DamageMaximum: maximumDamage,
 		DamageCoefficient: definition.DamageCoefficient,
 		HealingMinimum:    definition.MinimumHealingPerTick, HealingMaximum: definition.MaximumHealingPerTick,
@@ -130,14 +144,17 @@ func (b *TargetedAOEBehavior) pulse(tick uint32) error {
 	if err != nil {
 		return fmt.Errorf("pulseEmit[%d]: %w", tick, err)
 	}
-	isFinalTick := tick == definition.NumberOfTicks
-	if definition.IsInitialPulse {
-		isFinalTick = tick+1 == definition.NumberOfTicks
-	}
-	if !isFinalTick {
+	if definition.IsTargetedAreaTemplate || tick+1 < definition.NumberOfTicks {
 		return nil
 	}
-	err = b.emit(DespawnIntent{Role: b.input.EffectRole})
+	return b.despawn()
+}
+
+func (b *TargetedAOEBehavior) despawn() error {
+	if b.isDone || !b.isSpawned {
+		return nil
+	}
+	err := b.emit(DespawnIntent{Role: b.input.EffectRole})
 	if err != nil {
 		return fmt.Errorf("despawnEmit: %w", err)
 	}
@@ -147,16 +164,17 @@ func (b *TargetedAOEBehavior) pulse(tick uint32) error {
 }
 
 func (b *TargetedAOEBehavior) release() error {
-	if b.isDone {
-		return nil
-	}
-	return b.emit(AbilityReleaseIntent{
+	err := b.emit(AbilityReleaseIntent{
 		Role: b.input.ActorRole, AbilityName: b.input.Definition.Name,
 	})
+	if err != nil {
+		return fmt.Errorf("releaseEmit: %w", err)
+	}
+	return nil
 }
 
 func (b *TargetedAOEBehavior) Cancel() error {
-	if b == nil || b.simulator == nil || b.isDone {
+	if b == nil || b.simulator == nil {
 		return nil
 	}
 	for _, taskID := range b.tasks {

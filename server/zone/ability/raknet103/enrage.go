@@ -65,9 +65,6 @@ func NewEnrageRun(
 	}
 	primaryAttribute := creature.DamageProfile.PrimaryAttribute
 	damageBonus := 5 * (1 + (primaryAttribute-8)*0.05)
-	if isCompanion {
-		damageBonus = 0.5
-	}
 	if damageBonus <= 0 || zoneability.IsInvalidNumber(damageBonus) {
 		return nil, errors.New("invalid campaign Enrage damage bonus")
 	}

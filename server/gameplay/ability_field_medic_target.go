@@ -1,11 +1,14 @@
 package gameplay
 
 import (
-	"math"
+	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 )
+
+// Build 103 FieldMedicSupport searches ten units around the target position.
+const fieldMedicSearchRadius = 10
 
 type fieldMedicHealingTarget struct {
 	sessionKey    string
@@ -21,7 +24,7 @@ type fieldMedicHealingTarget struct {
 func fieldMedicSupportTargetLocked(
 	registry *gameplaySessionRegistry, sourceSessionKey string,
 	sourceSession gameplayPeerSession,
-	requestedObjectID uint32, cursor game.Vec3, radius float32,
+	requestedObjectID uint32, targetPosition game.Vec3, at time.Time,
 ) fieldMedicHealingTarget {
 	fallback := fieldMedicHealingTarget{
 		sessionKey: sourceSessionKey,
@@ -30,22 +33,17 @@ func fieldMedicSupportTargetLocked(
 		creatureIndex: sourceSession.deployedCreatureIndex,
 		binding:       sourceSession.binding, position: game.Vec3(sourceSession.playerPosition),
 	}
-	if registry == nil || (sourceSession.zone == nil && sourceSession.binding.Mode != game.ModeArena) || radius <= 0 {
+	if registry == nil || (sourceSession.zone == nil && sourceSession.binding.Mode != game.ModeArena) {
 		return fallback
 	}
-	nearestDistance := float32(math.MaxFloat32)
+	nearestDistance := float32(fieldMedicSearchRadius * fieldMedicSearchRadius)
 	selected := fieldMedicHealingTarget{}
 	for sessionKey, candidate := range registry.sessions {
 		if !isActivePartyRecipient(candidate, sourceSession) ||
 			candidate.deployedObjectID == 0 ||
 			candidate.deployedHitPoint() <= 0 ||
+			candidate.isHeroIntangible(at) ||
 			candidate.deployedCreatureIndex >= uint32(len(candidate.binding.Creatures)) {
-			continue
-		}
-		distanceFromSource := zonegeometry.Distance(
-			game.Vec3(sourceSession.playerPosition), game.Vec3(candidate.playerPosition),
-		)
-		if distanceFromSource > radius {
 			continue
 		}
 		current := fieldMedicHealingTarget{
@@ -57,13 +55,12 @@ func fieldMedicSupportTargetLocked(
 		if requestedObjectID != 0 && candidate.deployedObjectID == requestedObjectID {
 			return current
 		}
-		distanceFromCursor := zonegeometry.Distance(
-			cursor, game.Vec3(candidate.playerPosition),
-		)
-		if distanceFromCursor > radius || distanceFromCursor >= nearestDistance {
+		distance := zonegeometry.DistanceSquared(targetPosition, current.position)
+		if !zonegeometry.IsFiniteScalar(distance) || distance > nearestDistance ||
+			(distance == nearestDistance && selected.objectID != 0 && current.objectID >= selected.objectID) {
 			continue
 		}
-		nearestDistance = distanceFromCursor
+		nearestDistance = distance
 		selected = current
 	}
 	if sourceSession.zone == nil {
@@ -73,13 +70,7 @@ func fieldMedicSupportTargetLocked(
 		return fallback
 	}
 	for _, companion := range sourceSession.zone.Companion().Snapshots() {
-		if !companion.IsTargetable || companion.HitPoint <= 0 {
-			continue
-		}
-		distanceFromSource := zonegeometry.Distance(
-			game.Vec3(sourceSession.playerPosition), companion.Position,
-		)
-		if distanceFromSource > radius {
+		if !companion.IsTargetable || companion.HitPoint <= 0 || companion.IsIntangible {
 			continue
 		}
 		ownerSessionKey := ""
@@ -104,11 +95,12 @@ func fieldMedicSupportTargetLocked(
 		if requestedObjectID != 0 && companion.ObjectID == requestedObjectID {
 			return current
 		}
-		distanceFromCursor := zonegeometry.Distance(cursor, companion.Position)
-		if distanceFromCursor > radius || distanceFromCursor >= nearestDistance {
+		distance := zonegeometry.DistanceSquared(targetPosition, current.position)
+		if !zonegeometry.IsFiniteScalar(distance) || distance > nearestDistance ||
+			(distance == nearestDistance && selected.objectID != 0 && current.objectID >= selected.objectID) {
 			continue
 		}
-		nearestDistance = distanceFromCursor
+		nearestDistance = distance
 		selected = current
 	}
 	if selected.objectID != 0 {

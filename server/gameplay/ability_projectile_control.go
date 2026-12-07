@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
@@ -14,9 +13,6 @@ import (
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 )
 
-const repulsionProjectileInnerRadius = float32(2)
-const repulsionProjectileMaximumSpeed = float32(20)
-const repulsionProjectileMinimumSpeed = float32(7)
 const campaignProjectileMotionPollInterval = 250 * time.Millisecond
 
 type hostileProjectileFreezeStep struct {
@@ -242,96 +238,4 @@ func destroyHostileProjectilesLocked(
 		destroyedCount++
 	}
 	return nil, destroyedCount, nil
-}
-
-func reflectHostileProjectilesLocked(
-	peerSession *gameplayPeerSession, center game.Vec3, radius float32, now time.Time,
-) ([][]byte, uint32, error) {
-	if peerSession == nil || radius <= repulsionProjectileInnerRadius || now.IsZero() {
-		return nil, 0, nil
-	}
-	packets := make([][]byte, 0)
-	reflectedCount := uint32(0)
-	for objectID, run := range peerSession.campaignNPCProjectiles {
-		snapshot := run.Snapshot(now)
-		if !snapshot.IsActive {
-			continue
-		}
-		position := game.Vec3(snapshot.Position)
-		delta := position.Sub(center)
-		delta.Z = 0
-		distance := delta.Length()
-		if distance > radius {
-			continue
-		}
-		if distance <= 0 {
-			delta = game.Vec3{X: 1}
-			distance = 1
-		}
-		direction := delta.Scale(1 / distance)
-		falloff := min(
-			float32(1), max(float32(0),
-				(distance-repulsionProjectileInnerRadius)/
-					(radius-repulsionProjectileInnerRadius),
-			),
-		)
-		speed := repulsionProjectileMaximumSpeed -
-			(repulsionProjectileMaximumSpeed-repulsionProjectileMinimumSpeed)*falloff
-		if math.IsNaN(float64(speed)) || math.IsInf(float64(speed), 0) {
-			return nil, reflectedCount, fmt.Errorf(
-				"hostileProjectileReflectionSpeed[%d]: invalid", objectID,
-			)
-		}
-		team := uint8(1)
-		linearVelocity := raknet.Vector3{
-			X: direction.X * speed, Y: direction.Y * speed,
-		}
-		projectilePosition := raknet.Vector3{
-			X: position.X, Y: position.Y, Z: position.Z,
-		}
-		objectPacket, err := raknet.MarshalApplication(
-			raknet.ObjectUpdateContractMessage{
-				ObjectID: objectID,
-				Object: raknet.ObjectReflection{
-					Team: &team, Position: &projectilePosition,
-					LinearVelocity: &linearVelocity,
-				},
-			},
-		)
-		if err != nil {
-			return nil, reflectedCount, fmt.Errorf(
-				"hostileProjectileReflectionObject[%d]: %w", objectID, err,
-			)
-		}
-		targetObjectID := uint32(0)
-		initialDirection := raknet.Vector3{
-			X: direction.X, Y: direction.Y,
-		}
-		reflectedLastUpdate := int32(1000)
-		locomotionPacket, err := raknet.MarshalApplication(
-			raknet.LocomotionUpdateContractMessage{
-				ObjectID: objectID,
-				Locomotion: raknet.LocomotionReflection{
-					Projectile: &raknet.ProjectileParameter{
-						Speed: speed, Range: run.Definition().Distance,
-						Direction: initialDirection,
-					},
-					TargetObjectID:      &targetObjectID,
-					TargetPosition:      &projectilePosition,
-					InitialDirection:    &initialDirection,
-					ReflectedLastUpdate: &reflectedLastUpdate,
-				},
-			},
-		)
-		if err != nil {
-			return nil, reflectedCount, fmt.Errorf(
-				"hostileProjectileReflectionLocomotion[%d]: %w", objectID, err,
-			)
-		}
-		run.Stop()
-		peerSession.untrackCampaignNPCProjectile(objectID, run)
-		packets = append(packets, objectPacket, locomotionPacket)
-		reflectedCount++
-	}
-	return packets, reflectedCount, nil
 }

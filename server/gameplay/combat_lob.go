@@ -17,6 +17,7 @@ import (
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
+	zonehero "github.com/darkspinnet/darkspin/server/zone/hero"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
@@ -63,8 +64,9 @@ func (r campaignNPCActionRuntime) isNomadRuptionMagmaReady(
 	if !isEnemyFound || enemy.IsDefeated {
 		return false
 	}
-	_, isFamilyFound := zonenpc.NomadRuptionHurlMagmaProfile(enemy.Plan.NounName)
-	return isFamilyFound && timestamp >= peerSession.campaignNPCRuptionNextMagmas[objectID]
+	profile, isFamilyFound := zonenpc.NomadRuptionHurlMagmaProfile(enemy.Plan.NounName)
+	return isFamilyFound && timestamp >= peerSession.campaignNPCRuptionNextMagmas[objectID] &&
+		len(campaignMagmaTargets(peerSession.zone, enemy.Plan.Position, profile.Range)) != 0
 }
 
 func (r campaignNPCActionRuntime) isNomadShielderGrenadeReady(
@@ -142,6 +144,9 @@ func (e campaignNPCLobSchedule) launch() ([][]byte, error) {
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := e.isCurrent(peerSession, isFound) &&
 		peerSession.isCampaignNPCSourceActive(e.generation, e.objectID)
+	if isCurrent && e.plan.Profile.AbilityName == "HurlMagma" {
+		isCurrent = peerSession.isCampaignNPCSourceGenerationActive(e.generation, e.objectID, e.plan.ActionGeneration)
+	}
 	if isCurrent {
 		e.run.isLaunched = true
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
@@ -329,16 +334,20 @@ func (e campaignNPCLobSchedule) landing() ([][]byte, error) {
 	reflection := thornBarkReflection{}
 	isStatusEligible := false
 	statDelta := sporenet.PlayerStatDelta{}
+	if isCollision && e.plan.Profile.DescriptorMask&(1<<13) != 0 && e.runtime.isGhostFormTarget(&peerSession, target) {
+		packet, err := ghostFormPassthroughPacket(target.ObjectID)
+		if err != nil {
+			e.runtime.registry.mutex.Unlock()
+			return e.fail("enemyLobPassthrough", err)
+		}
+		damagePackets = append(damagePackets, packet)
+		isCollision = false
+	}
 	if isCollision {
 		isLocalTarget := target.IsHero &&
 			target.UserID == peerSession.binding.UserID &&
 			target.PeerGeneration == e.generation
-		isDamageImmune := isLocalTarget &&
-			((peerSession.ghostFormRun != nil &&
-				peerSession.ghostFormRun.IsActive(
-					peerSession.deployedCreatureIndex,
-					peerSession.deployedHitPoint() > 0,
-				)) || peerSession.isHeroDamageImmune(e.runtime.now()))
+		isDamageImmune := isLocalTarget && peerSession.isHeroDamageImmune(e.runtime.now())
 		var isApplied bool
 		var err error
 		damagePackets, statDelta, reflection, isApplied, err =
@@ -356,7 +365,9 @@ func (e campaignNPCLobSchedule) landing() ([][]byte, error) {
 		isStatusEligible = isApplied && !isDamageImmune &&
 			isLiveTargetFound && liveTarget.HitPoint > 0
 	}
-	if e.plan.Profile.AbilityName == "ShadowToss" {
+	landing := e.toss
+	if e.plan.Profile.AbilityName == "ShadowToss" && !isCollision {
+		landing.Definition.Toss.ImpactEffectName = "shadow_lob_impact_spawn_creature"
 		var spawnErr error
 		nashiraPlans, nashiraPackets, spawnErr = e.runtime.planCampaignNashiraFiend(
 			&peerSession, e.objectID,
@@ -386,7 +397,7 @@ func (e campaignNPCLobSchedule) landing() ([][]byte, error) {
 	}
 
 	landingPackets, err := abilityraknet.TossDirectLanding(
-		e.toss, e.projectileObjectID, damagePackets,
+		landing, e.projectileObjectID, damagePackets,
 	)
 	if err != nil {
 		return e.fail("enemyLobLanding", err)
@@ -542,64 +553,36 @@ func (e campaignNPCMagmaStep) produce() ([][]byte, error) {
 }
 
 func (e campaignNPCLobSchedule) magmaTick(timestamp uint64) ([][]byte, error) {
-	e.runtime.registry.mutex.Lock()
+	e.runtime.registry.mutex.RLock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
-	if !e.isCurrent(peerSession, isFound) || peerSession.zone.NPCRandom() == nil {
-		e.runtime.registry.mutex.Unlock()
+	if !e.isCurrent(peerSession, isFound) {
+		e.runtime.registry.mutex.RUnlock()
 		return nil, nil
 	}
 	center := game.Vec3{X: e.toss.Destination.X, Y: e.toss.Destination.Y, Z: e.toss.Destination.Z}
-	packets := make([][]byte, 0)
-	burnPlan := make([]zonenpc.AttackPlan, 0)
-	statDelta := sporenet.PlayerStatDelta{}
-	for _, target := range campaignLobAreaTargets(
+	targets := campaignLobAreaTargets(
 		peerSession.zone.LiveNPCTargets(), center, e.plan.Profile.Radius,
-	) {
-		plan, planErr := zonenpc.PlanRetainedAreaAttackWithProfile(
-			e.source, target.ObjectID, target.Position, e.plan.Profile,
-		)
-		if planErr != nil {
-			continue
+	)
+	e.runtime.registry.mutex.RUnlock()
+	packets := make([][]byte, 0, len(targets)*2)
+	for _, target := range targets {
+		plan := e.plan
+		plan.TargetObjectID = target.ObjectID
+		plan.TargetPosition = target.Position
+		hitPacket, hitErr := raknet.MarshalApplication(raknet.ServerEventMessage{
+			Asset: util.HashID(e.plan.Profile.ImpactEffectName), ObjectID: target.ObjectID,
+		})
+		if hitErr != nil {
+			return nil, fmt.Errorf("enemyMagmaEffect: %w", hitErr)
 		}
-		result, commitErr := zonenpc.CommitAttack(
-			peerSession.zone.NPCRandom(), plan,
-			e.source.EffectiveCriticalRating(), e.runtime.program.Critical,
-		)
-		if commitErr != nil {
-			e.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("enemyMagmaCommit: %w", commitErr)
-		}
-		hitPackets, targetStatDelta, isApplied, damageErr :=
-			e.runtime.applyEnemyAreaAttackDamage(
-				&peerSession, e.generation, plan, result, timestamp,
-			)
-		if damageErr != nil {
-			e.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("enemyMagmaDamage: %w", damageErr)
-		}
-		packets = append(packets, hitPackets...)
-		statDelta.PVEDamageTaken += targetStatDelta.PVEDamageTaken
-		liveTarget, isLiveTargetFound := peerSession.campaignNPCTarget(
-			e.generation, target.ObjectID,
-		)
-		if isApplied && isLiveTargetFound && liveTarget.HitPoint > 0 {
-			burnPlan = append(burnPlan, plan)
-		}
-	}
-	e.runtime.registry.sessions[e.sessionKey] = peerSession
-	e.runtime.registry.mutex.Unlock()
-	for _, plan := range burnPlan {
 		modifierPackets, err := e.runtime.applyCampaignNPCPoison(
 			e.packet, e.sessionKey, e.generation, plan, timestamp,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("enemyMagmaBurn: %w", err)
 		}
+		packets = append(packets, hitPacket)
 		packets = append(packets, modifierPackets...)
-	}
-	err := e.runtime.stats.Record(context.Background(), e.binding, statDelta)
-	if err != nil {
-		return nil, fmt.Errorf("enemyMagmaStats: %w", err)
 	}
 	return packets, nil
 }
@@ -641,6 +624,9 @@ func (e campaignNPCLobSchedule) next() ([][]byte, error) {
 	if e.plan.Profile.AbilityName == "HurlMagma" ||
 		e.plan.Profile.AbilityName == "NomadShielderGrenade" ||
 		e.plan.Profile.AbilityName == "SleepMushroom" {
+		delay = e.plan.Profile.ReleaseDelay
+	}
+	if e.plan.Profile.AbilityName == "ShadowToss" && e.source.Plan.OwnerObjectID == 0 && e.source.IsScenarioAIEnabled() {
 		delay = e.plan.Profile.ReleaseDelay
 	}
 	timestamp := e.timestamp + uint64(delay/time.Millisecond)
@@ -857,7 +843,7 @@ func (r campaignNPCActionRuntime) produceEnemyLob(
 	if isShielderFamily {
 		profile, isProfileFound = zonenpc.ApplyAffixTiming(shielderProfile, enemy.Plan), true
 	}
-	if !isEnemyFound || enemy.IsDefeated || !isTargetFound ||
+	if !isEnemyFound || enemy.IsDefeated || !isTargetFound && !isMagmaFamily ||
 		!isProfileFound || !zonenpc.IsTossActionProfile(profile) {
 		r.registry.mutex.Unlock()
 		r.releaseAction(sessionKey, generation, objectID)
@@ -866,10 +852,45 @@ func (r campaignNPCActionRuntime) produceEnemyLob(
 	isSleepMushroom := profile.AbilityName == "SleepMushroom"
 	isGrenade := profile.AbilityName == "CitadelGrenadeRoll"
 	isMagma := profile.AbilityName == "HurlMagma"
+	isNashiraToss := profile.AbilityName == "ShadowToss" && enemy.Plan.OwnerObjectID == 0 && enemy.IsScenarioAIEnabled()
+	castAt := r.now()
+	if isNashiraToss {
+		target, err = r.registry.sampleNPCTargetLocked(peerSession.zone, target, castAt)
+		if err != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("nashiraLobTarget: %w", err)
+		}
+	}
 	isShielderGrenade := profile.AbilityName == "NomadShielderGrenade"
+	var magmaTargets []zonehero.Actor
+	if isMagma {
+		magmaTargets = campaignMagmaTargets(peerSession.zone, enemy.Plan.Position, profile.Range)
+		if len(magmaTargets) == 0 || timestamp < peerSession.campaignNPCRuptionNextMagmas[objectID] {
+			r.registry.mutex.Unlock()
+			packets, meleeErr := r.produceEnemyMelee(packet, sessionKey, generation, objectID, timestamp)
+			if meleeErr != nil {
+				return nil, fmt.Errorf("magmaFallback: %w", meleeErr)
+			}
+			return packets, nil
+		}
+		for index, candidate := range magmaTargets {
+			if candidate.ObjectID == enemy.TargetObjectID {
+				magmaTargets[0], magmaTargets[index] = magmaTargets[index], magmaTargets[0]
+				break
+			}
+		}
+		target = zone.NPCTarget{ObjectID: magmaTargets[0].ObjectID, Position: magmaTargets[0].Position}
+	}
 	var plan zonenpc.AttackPlan
 	var planErr error
-	if isSleepMushroom {
+	if isMagma {
+		// The target list already passed the authored radius and team check.
+		// The cast does not require the target chosen by the melee AI.
+		plan = zonenpc.AttackPlan{
+			SourceObjectID: objectID, TargetObjectID: target.ObjectID, ActionGeneration: enemy.ActionGeneration,
+			SourcePosition: enemy.Plan.Position, TargetPosition: target.Position, Profile: profile,
+		}
+	} else if isSleepMushroom {
 		plan, planErr = zonenpc.PlanControlWithProfile(
 			enemy, target.ObjectID, target.Position, profile,
 			target.ActorFootprintRadius,
@@ -924,34 +945,16 @@ func (r campaignNPCActionRuntime) produceEnemyLob(
 			return nil, fmt.Errorf("enemyLobCommit: %w", err)
 		}
 	}
-	definition := campaignNPCTossDefinition(profile)
-	distance := zonegeometry.Distance(enemy.Plan.Position, target.Position)
-	cast, err := sim.ResolveTossCast(definition, distance)
+	tossPlan, err := r.campaignNPCTossPlan(peerSession.zone, enemy.Plan, plan)
 	if err != nil {
 		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("enemyLobCast: %w", err)
+		return nil, fmt.Errorf("enemyLobPlan: %w", err)
 	}
-	plan.Profile.AnimationName = cast.AnimationName
-	launchPosition, err := zoneability.TossLaunchPosition(
-		enemy.Plan.Position, target.Position, cast.Offset,
-	)
-	if err != nil {
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("enemyLobPosition: %w", err)
-	}
-	destination := sim.Position{
-		X: target.Position.X, Y: target.Position.Y, Z: target.Position.Z,
-	}
-	lob, err := sim.BuildTossLob(
-		profile.HitDelay, launchPosition, destination, cast.Height,
-		definition.Toss.FlightTime, cast.Speed, 0, 0, true, false,
-	)
-	if err != nil {
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("enemyLobTrajectory: %w", err)
-	}
+	plan.Profile.AnimationName = tossPlan.Cast.AnimationName
 	objectIDCount := uint32(1) + profile.SubmunitionCount
-	if isSleepMushroom || isMagma {
+	if isMagma {
+		objectIDCount = uint32(len(magmaTargets)) * 2
+	} else if isSleepMushroom {
 		objectIDCount = 2
 	}
 	projectileObjectID, err := peerSession.reserveCampaignProjectileIDs(
@@ -961,18 +964,26 @@ func (r campaignNPCActionRuntime) produceEnemyLob(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("enemyLobObjectID: %w", err)
 	}
-	tossPlan := zoneability.TossPlan{
-		SourceObjectID: objectID, TargetObjectID: target.ObjectID,
-		AbilityID: util.HashID(profile.AbilityName), Definition: definition,
-		Cast: cast, LaunchPosition: launchPosition,
-		Destination: destination, Lob: lob,
+	schedule := campaignNPCLobSchedule{
+		runtime: r, packet: packet, sessionKey: sessionKey,
+		generation: generation, objectID: objectID,
+		projectileObjectID: projectileObjectID, timestamp: timestamp,
+		plan: plan, toss: tossPlan, result: result, source: enemy,
+		binding: peerSession.binding, run: &campaignNPCLobRun{},
+	}
+	if isSleepMushroom || isMagma {
+		schedule.retainedObjectID = projectileObjectID + 1
+	}
+	magmaSchedules, err := schedule.magmaSchedules(peerSession.zone, magmaTargets)
+	if err != nil {
+		r.registry.mutex.Unlock()
+		return nil, fmt.Errorf("enemyMagmaPlans: %w", err)
 	}
 	startPackets, err := marshalNPCAttack(peerSession.zone.NPCs(), plan, timestamp)
 	if err != nil {
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("enemyLobStart: %w", err)
 	}
-	run := &campaignNPCLobRun{}
 	submunitions := make([]campaignNPCSubmunition, 0, profile.SubmunitionCount)
 	if isShielderGrenade && profile.SubmunitionCount > 0 {
 		if peerSession.zone.NPCRandom() == nil {
@@ -991,7 +1002,11 @@ func (r campaignNPCActionRuntime) produceEnemyLob(
 	if peerSession.campaignNPCLobs == nil {
 		peerSession.campaignNPCLobs = make(map[uint32]*campaignNPCLobRun)
 	}
-	peerSession.campaignNPCLobs[projectileObjectID] = run
+	schedule.submunitions = submunitions
+	peerSession.campaignNPCLobs[projectileObjectID] = schedule.run
+	for _, magma := range magmaSchedules {
+		peerSession.campaignNPCLobs[magma.projectileObjectID] = magma.run
+	}
 	previousSleepMushroomTimestamp := uint64(0)
 	if isSleepMushroom {
 		if peerSession.campaignNPCNextSleepMushrooms == nil {
@@ -1019,28 +1034,15 @@ func (r campaignNPCActionRuntime) produceEnemyLob(
 		peerSession.campaignNPCShielderNextGrenades[objectID] = timestamp +
 			uint64(profile.Cooldown/time.Millisecond)
 	}
-	binding := peerSession.binding
 	r.registry.sessions[sessionKey] = peerSession
 	r.registry.mutex.Unlock()
-
-	schedule := campaignNPCLobSchedule{
-		runtime: r, packet: packet, sessionKey: sessionKey,
-		generation: generation, objectID: objectID,
-		projectileObjectID: projectileObjectID, timestamp: timestamp,
-		plan: plan, toss: tossPlan, result: result, source: enemy,
-		submunitions: submunitions,
-		binding:      binding, run: run,
-	}
-	if isSleepMushroom || isMagma {
-		schedule.retainedObjectID = projectileObjectID + 1
-	}
-	landingDelay := profile.HitDelay + lob.Duration
+	landingDelay := profile.HitDelay + tossPlan.Lob.Duration
 	nextDelay := profile.Cooldown
 	if profile.AbilityName == "BabyToss" {
 		nextDelay += profile.HitDelay
 		peerSession.zone.NPCs().PayAdditionalKitCooldown(objectID, profile.AbilityName, timestamp+uint64(nextDelay/time.Millisecond))
 	}
-	if isMagma || isShielderGrenade || isSleepMushroom {
+	if isMagma || isShielderGrenade || isSleepMushroom || isNashiraToss {
 		nextDelay = profile.ReleaseDelay
 	}
 	producers := []raknet.ScheduledPacketProducer{
@@ -1077,27 +1079,15 @@ func (r campaignNPCActionRuntime) produceEnemyLob(
 		)
 	}
 	if isMagma {
-		for tick := uint32(1); tick < profile.NumberOfTicks; tick++ {
-			delay := time.Duration(tick) * profile.TickDuration
-			step := campaignNPCMagmaStep{schedule: schedule, delay: delay}
-			producers = append(producers, raknet.ScheduledPacketProducer{
-				Delay: landingDelay + delay, Produce: step.produce,
-			})
+		producers = schedule.appendMagmaTicks(producers, landingDelay)
+		for _, magma := range magmaSchedules {
+			magmaLandingDelay := profile.HitDelay + magma.toss.Lob.Duration
+			producers = append(producers,
+				raknet.ScheduledPacketProducer{Delay: profile.HitDelay, Produce: magma.launch},
+				raknet.ScheduledPacketProducer{Delay: magmaLandingDelay, Produce: magma.landing},
+			)
+			producers = magma.appendMagmaTicks(producers, magmaLandingDelay)
 		}
-		effectDelay := time.Duration(profile.NumberOfTicks) * profile.TickDuration
-		effectRemoval := campaignNPCMagmaStep{
-			schedule: schedule, delay: effectDelay, isEffectRemoval: true,
-		}
-		producers = append(producers, raknet.ScheduledPacketProducer{
-			Delay: landingDelay + effectDelay, Produce: effectRemoval.produce,
-		})
-		cleanupDelay := effectDelay + 3*time.Second
-		cleanup := campaignNPCMagmaStep{
-			schedule: schedule, delay: cleanupDelay, isFinal: true,
-		}
-		producers = append(producers, raknet.ScheduledPacketProducer{
-			Delay: landingDelay + cleanupDelay, Produce: cleanup.produce,
-		})
 	}
 	sortScheduledPacketProducersByDelay(producers)
 	cancel, scheduleErr := scheduleNPCProducers(r.registry, packet, producers)
@@ -1108,8 +1098,11 @@ func (r campaignNPCActionRuntime) produceEnemyLob(
 		r.registry.mutex.Lock()
 		latest, isLatestFound := r.registry.sessions[sessionKey]
 		if isLatestFound && latest.generation == generation &&
-			latest.campaignNPCLobs[projectileObjectID] == run {
+			latest.campaignNPCLobs[projectileObjectID] == schedule.run {
 			delete(latest.campaignNPCLobs, projectileObjectID)
+			for _, magma := range magmaSchedules {
+				delete(latest.campaignNPCLobs, magma.projectileObjectID)
+			}
 			if isSleepMushroom {
 				latest.campaignNPCNextSleepMushrooms[objectID] = previousSleepMushroomTimestamp
 			}
@@ -1127,9 +1120,17 @@ func (r campaignNPCActionRuntime) produceEnemyLob(
 	r.registry.mutex.Lock()
 	latest, isLatestFound := r.registry.sessions[sessionKey]
 	isTracked := isLatestFound && latest.generation == generation &&
-		latest.campaignNPCLobs[projectileObjectID] == run
+		latest.campaignNPCLobs[projectileObjectID] == schedule.run
+	if isTracked && isNashiraToss && !latest.zone.NPCs().PayNashiraCooldown(plan, castAt) {
+		delete(latest.campaignNPCLobs, projectileObjectID)
+		r.registry.sessions[sessionKey] = latest
+		isTracked = false
+	}
 	if isTracked {
-		run.cancel = cancel
+		schedule.run.cancel = cancel
+		for _, magma := range magmaSchedules {
+			magma.run.cancel = cancel
+		}
 		r.registry.sessions[sessionKey] = latest
 	}
 	r.registry.mutex.Unlock()

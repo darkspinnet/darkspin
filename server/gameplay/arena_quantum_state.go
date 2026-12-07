@@ -10,7 +10,6 @@ import (
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
-	"github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
@@ -115,21 +114,21 @@ func (e arenaQuantumStateReaction) apply() {
 func (e arenaQuantumStateReaction) statusLocked(owner gameplayPeerSession) error {
 	duration := quantumStateSlowDuration
 	kind := sim.AbilityStatusKindSlow
-	modifierName := "QuantumSlowDebuff"
+	modifierName := quantumStateSlowModifier
 	if e.ownerRun.quantum.rank%2 == 0 {
 		duration = time.Second
 	}
 	switch e.kind {
 	case quantumStateReactionStun:
 		kind = sim.AbilityStatusKindStun
-		modifierName = "QuantumStunDebuff"
+		modifierName = quantumStateStunModifier
 		duration = quantumStateStunDuration
 		if e.ownerRun.quantum.rank%2 == 0 {
 			duration = 500 * time.Millisecond
 		}
 	case quantumStateReactionBanish:
 		kind = sim.AbilityStatusKindBanish
-		modifierName = "QuantumBanishDebuff"
+		modifierName = quantumStateBanishModifier
 		duration = quantumStateBanishDuration
 	}
 	definition := sim.AbilityDefinition{Name: "QuantumStateReaction", StatusKind: kind,
@@ -156,7 +155,7 @@ func (e arenaQuantumStateReaction) areaLocked(owner gameplayPeerSession,
 	creature := owner.binding.Creatures[e.ownerRun.quantum.creatureIndex]
 	definition := sim.AbilityDefinition{Name: "QuantumStateArea", Kind: sim.AbilityKindPointBlank,
 		Radius: 3, IsAreaRadiusScaled: true, MinimumDamage: 4, MaximumDamage: 8,
-		DamageCoefficient: .06, DescriptorMask: 8, DamageType: 2, DamageSource: 1,
+		DamageCoefficient: .06, DescriptorMask: 136, DamageType: 1, DamageSource: 1,
 		IsDescriptorFound: true, IsDamageTypeFound: true, IsDamageSourceFound: true,
 		ActivationEffectName: "spacetime_quantum_explosion_hit_effect.ServerEventDef",
 		ImpactEffectName:     "spacetime_bite.ServerEventDef"}
@@ -166,13 +165,6 @@ func (e arenaQuantumStateReaction) areaLocked(owner gameplayPeerSession,
 	if err != nil {
 		return nil, fmt.Errorf("arenaQuantumAreaPlan: %w", err)
 	}
-	selected := plan.Target[:0]
-	for _, candidate := range plan.Target {
-		if candidate.Plan.ObjectID != e.attackerID {
-			selected = append(selected, candidate)
-		}
-	}
-	plan.Target = selected
 	results, err := zoneability.CommitArea(match.random, targets, plan, creature,
 		owner.binding.Difficulty, e.runtime.program.Critical)
 	if err != nil {
@@ -203,18 +195,12 @@ func (e arenaQuantumStateReaction) areaLocked(owner gameplayPeerSession,
 func (e arenaQuantumStateReaction) knockbackLocked(owner, target gameplayPeerSession,
 	match *arenaMatchState,
 ) error {
-	if match.navigation == nil || e.runtime.registry.timer == nil || target.isEnemyRootActive(e.runtime.now()) {
+	if match.navigation == nil || e.runtime.registry.timer == nil || target.isEnemyRootActive(e.runtime.now()) || target.isArenaBanished(e.runtime.now()) {
 		return nil
 	}
 	sourcePosition := game.Vec3(owner.playerPosition)
 	targetPosition := game.Vec3(target.playerPosition)
-	delta := targetPosition.Sub(sourcePosition)
-	distance := delta.Length()
-	if distance <= 0 {
-		delta = game.Vec3{X: 1}
-		distance = 1
-	}
-	desired := targetPosition.Add(delta.Scale(quantumStateKnockbackDistance / distance))
+	desired := knockbackDestination(sourcePosition, targetPosition, quantumStateKnockbackDistance)
 	destination, isReachable, err := navigationClippedMovementDestination(match.navigation,
 		targetPosition, desired, max(target.deployedCampaignNavigationRadius(), float32(.25)))
 	if err != nil {
@@ -223,12 +209,12 @@ func (e arenaQuantumStateReaction) knockbackLocked(owner, target gameplayPeerSes
 	if !isReachable {
 		return nil
 	}
-	jump := npc.AttackPlan{SourceObjectID: e.ownerObjectID, TargetObjectID: e.attackerID,
-		SourcePosition: sourcePosition, TargetPosition: targetPosition,
-		Profile: npc.ActionProfile{ForcedMovementSpeed: quantumStateKnockbackSpeed,
-			ForcedMovementDistance:     quantumStateKnockbackDistance,
-			ForcedMovementReactionName: "react_knockback", ForcedMovementEffectName: "QuantumKnockback"}}
-	jumpPackets, err := npcraknet.ForcedJump(jump, destination, e.timestamp, [3]float32{2, 4, 4})
+	plan := quantumKnockbackPlan(e.ownerObjectID, e.attackerID, sourcePosition, targetPosition)
+	jump, isNativeJump := plan.Profile.NativeForcedJump()
+	if !isNativeJump {
+		return errors.New("Arena Quantum State jump authority unavailable")
+	}
+	jumpPackets, err := npcraknet.ForcedJump(plan, destination, e.timestamp, jump.ArcParameters)
 	if err != nil {
 		return fmt.Errorf("arenaQuantumJump: %w", err)
 	}
@@ -245,16 +231,17 @@ func (e arenaQuantumStateReaction) knockbackLocked(owner, target gameplayPeerSes
 		return nil
 	}
 	now := e.runtime.now()
-	travel := basicKnockbackTravel(jump, destination)
+	travel := basicKnockbackTravel(plan, destination)
+	duration := travel + jump.Outro
 	run := &arenaHitPushRun{runtime: e.runtime, targetKey: key, gameID: e.gameID,
 		generation: current.generation, transportGeneration: current.transportGeneration,
 		squad: current.squad, noun: current.binding.Creatures[current.deployedCreatureIndex].Noun,
 		index: current.deployedCreatureIndex, objectID: current.deployedObjectID,
-		modifierID: util.HashID("QuantumKnockbackDebuff"), instanceID: instanceID,
-		landingAt: now.Add(travel), holdUntil: now.Add(travel + quantumStateKnockbackDuration),
+		modifierID: util.HashID(quantumStateKnockbackModifier), instanceID: instanceID,
+		landingAt: now.Add(travel), holdUntil: now.Add(duration),
 		landingTime: e.timestamp + uint64(travel/time.Millisecond)}
 	created, err := quantumStateModifierPacket(e.ownerObjectID, e.attackerID,
-		"QuantumKnockbackDebuff", instanceID, quantumStateKnockbackDuration, e.timestamp)
+		quantumStateKnockbackModifier, instanceID, duration, e.timestamp)
 	if err != nil {
 		return run.discard("arenaQuantumCreate", err)
 	}
@@ -265,7 +252,7 @@ func (e arenaQuantumStateReaction) knockbackLocked(owner, target gameplayPeerSes
 	if err != nil {
 		return run.discard("arenaQuantumLanding", err)
 	}
-	run.expiryCancel, err = e.runtime.registry.timer.Schedule(travel+quantumStateKnockbackDuration, run.expire)
+	run.expiryCancel, err = e.runtime.registry.timer.Schedule(duration, run.expire)
 	if err == nil && run.expiryCancel == nil {
 		err = errors.New("outro cancellation unavailable")
 	}

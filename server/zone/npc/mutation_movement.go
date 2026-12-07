@@ -459,15 +459,19 @@ func (e *Session) mutationDestinationLocked(actor Snapshot, origin game.Vec3) (g
 }
 
 func (e *Session) mutationFleeDestinationLocked(actor Snapshot, direction game.Vec3) (game.Vec3, bool, error) {
-	// A direct corridor slightly beyond four units is a conservative adapter
-	// for native DistanceToObstacle > 4, not a claim of raycast equivalence.
-	desired := actor.Plan.Position.Add(direction.Scale(4.01))
-	clearDestination, isClear, err := zoneaction.NPCDirectMovementDestination(e.navigationMesh,
-		actor.Plan.Position, desired, actor.NavigationRadius(), actor.Navigation)
+	layer, isLayerFound := e.navigationMesh.ActorLayer(actor.NavigationRadius(), actor.Navigation)
+	if !isLayerFound {
+		return actor.Plan.Position, false, nil
+	}
+	// Build 103 DistanceToObstacle probes up to 1000 units from the actor.
+	probe, err := e.navigationMesh.Probe(navigation.Vec3(actor.Plan.Position), navigation.Vec3(direction), 1000, layer)
 	if err != nil {
+		if errors.Is(err, navigation.ErrProjectionUnavailable) {
+			return actor.Plan.Position, false, nil
+		}
 		return game.Vec3{}, false, fmt.Errorf("mutationClear: %w", err)
 	}
-	if !isClear || zonegeometry.Distance(actor.Plan.Position, clearDestination) <= 4 {
+	if probe.Distance <= 4 {
 		return actor.Plan.Position, false, nil
 	}
 	destination, isProjected, err := zoneaction.NPCProjectPosition(e.navigationMesh,
@@ -509,7 +513,7 @@ func (e *Session) selectMutationAllyLocked(source Snapshot, req MutationAllyRequ
 			continue
 		}
 		distance := zonegeometry.Distance(source.Plan.Position, candidate.Plan.Position)
-		if distance <= 5 || distance > 15 || distance >= nearestDistance {
+		if distance >= nearestDistance {
 			continue
 		}
 		selected = candidate
@@ -526,5 +530,5 @@ func isMutationAllyCandidate(source Snapshot, candidate Snapshot, at time.Time) 
 		return false
 	}
 	distance := zonegeometry.Distance(source.Plan.Position, candidate.Plan.Position)
-	return distance > 5 && distance <= 15
+	return distance <= 15 && distance-source.Plan.ActorFootprintRadius()-candidate.Plan.ActorFootprintRadius() > 5
 }

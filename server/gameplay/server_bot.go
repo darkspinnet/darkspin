@@ -167,19 +167,20 @@ func (e gameplayStatusRuntime) publishServerBotStatus(
 	packets := make([][]byte, 0, len(keys))
 	for _, key := range keys {
 		member := e.registry.sessions[key]
+		publishedStatus := raknet.PlayerStatus{Status: member.lastPlayerStatus.Status | status.Status, Progress: status.Progress}
 		packet, err := memberraknet.Status(memberraknet.StatusRequest{
 			PlayerIndex: uint8(member.binding.Slot),
-			Status:      status.Status,
-			Progress:    status.Progress,
+			Status:      publishedStatus.Status,
+			Progress:    publishedStatus.Progress,
 		})
 		if member.binding.Mode == game.ModeChain && status.Status == 2 {
-			packet, err = marshalCampaignInitialPlayer(member.binding, status, member.presentedOverdriveEnergy(e.registry.now()))
+			packet, err = marshalCampaignInitialPlayer(member.binding, publishedStatus, member.presentedOverdriveEnergy(e.registry.now()))
 		}
 		if err != nil {
 			e.registry.mutex.Unlock()
 			return nil, fmt.Errorf("botStatus[%d]: %w", member.binding.Slot, err)
 		}
-		member.lastPlayerStatus = status
+		member.lastPlayerStatus = publishedStatus
 		member.isPlayerStatusKnown = true
 		e.registry.sessions[key] = member
 		packets = append(packets, packet)
@@ -211,7 +212,8 @@ func (e gameplayStatusRuntime) startServerBotDungeon(ctx context.Context, packet
 		abilityInterval /= 2
 	}
 	member.playerAI = playerAIState{isEnabled: true, nextAbilityAt: e.registry.now().Add(abilityInterval)}
-	member.lastPlayerStatus = raknet.PlayerStatus{Status: 8, Progress: 1}
+	member.lastPlayerStatus.Status |= 2 | 4 | 8
+	member.lastPlayerStatus.Progress = 1
 	member.isPlayerStatusKnown = true
 	botPacket := serverBotPacket(packet, member)
 	var startPackets [][]byte
@@ -429,7 +431,7 @@ func (e gameplaySetupRuntime) publishCampaignServerBot(
 		return nil, false, fmt.Errorf("botPeerArrival: %w", err)
 	}
 	arrival := heroArrivalCommit{registry: e.registry, sessionKey: packet.Address.String(),
-		generation: member.generation, objectID: member.deployedObjectID, now: e.now}
+		generation: member.generation, objectID: member.deployedObjectID, timestamp: packet.SourceTime, now: e.now}
 	err = packet.AfterResponseCommit(arrival.commit)
 	if err != nil {
 		return nil, false, fmt.Errorf("botArrivalCommit: %w", err)

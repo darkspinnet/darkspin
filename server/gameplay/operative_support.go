@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
@@ -13,9 +14,6 @@ import (
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 	zoneprojection "github.com/darkspinnet/darkspin/server/zone/projection"
 )
-
-// A two-metre orbit at the healing drone's authored idle speed of 3 m/s.
-const omicronDroneOrbitDuration = 4190 * time.Millisecond
 
 // Agent support belongs to the actual authored summoner, not the director pool.
 // Chunk690 creates CyberOne's unattackable drone; chunk24 owns two pet slots.
@@ -183,7 +181,9 @@ func (e *agentSupportState) tick() ([][]byte, error) {
 		}
 		position := owner.Plan.Position
 		if e.isDrone {
-			position = campaignDroneOrbitPosition(position, 0, omicronDroneOrbitDuration)
+			// Chunk 690 creates the drone at the world origin before binding
+			// its owner. Native locomotion initializes the radial vector there.
+			position = game.Vec3{}
 		} else {
 			position = position.Add(owner.Facing.Scale(owner.Plan.ActorFootprintRadius() + 4))
 			projected, isProjected, projectionErr := zoneaction.NPCProjectPosition(member.zone.Navigation(), position, max(npcProfile.FootprintRadius, float32(0.1)))
@@ -196,6 +196,7 @@ func (e *agentSupportState) tick() ([][]byte, error) {
 			}
 		}
 		actionProfile := zonenpc.AgentChildProfile(nounName, npcProfile.NPCRank)
+		actionProfile.IsNativeOrbitControlled = e.isDrone
 		plan := zonenpc.SpawnPlan{ObjectID: objectID, OwnerObjectID: e.ownerObjectID, NounName: nounName, Position: position, LocusID: owner.Plan.LocusID, MarkerSetName: owner.Plan.MarkerSetName, IsEncounterAuxiliary: true, IsOwnedDeathPersistent: !e.isDrone && zonenpc.EffectivePassiveRank(owner.Plan) >= 2, IsLootSuppressed: true, IsExperienceSuppressed: true, NPCProfile: npcProfile, ActionProfile: actionProfile, IsActionKnown: true}
 		targetObjectID := owner.TargetObjectID
 		if e.isDrone {
@@ -269,13 +270,19 @@ func (e *agentSupportState) tick() ([][]byte, error) {
 	if e.isDrone && len(e.childObjectIDs) > 0 && owner.HitPoint < owner.Plan.NPCProfile.HitPoint {
 		child, isChildFound := member.zone.NPCs().NPC(e.childObjectIDs[0])
 		if isChildFound && !child.IsDefeated && child.Plan.OwnerObjectID == e.ownerObjectID {
-			healed, amount, err := member.zone.NPCs().Heal(e.ownerObjectID, 3)
+			profile := zonenpc.ActionProfile{MinimumHealing: 3, MaximumHealing: 3}
+			projected, err := e.runtime.projectNPCHealing(member, profile)
+			if err != nil {
+				e.runtime.registry.mutex.Unlock()
+				return nil, fmt.Errorf("agentDroneHealProject: %w", err)
+			}
+			healed, amount, err := member.zone.NPCs().Heal(e.ownerObjectID, projected)
 			if err != nil {
 				e.runtime.registry.mutex.Unlock()
 				return nil, fmt.Errorf("agentDroneHeal: %w", err)
 			}
 			if amount > 0 {
-				healPackets, err := npcraknet.HealDelta(e.ownerObjectID, healed, amount)
+				healPackets, err := npcraknet.HealDelta(child.Plan.ObjectID, healed, amount)
 				if err != nil {
 					e.runtime.registry.mutex.Unlock()
 					return nil, fmt.Errorf("agentDroneHealMarshal: %w", err)

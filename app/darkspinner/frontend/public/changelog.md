@@ -1,5 +1,262 @@
 # Changelog
 
+### 2026-12-06
+
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore build-103 combat event alignment and damage-number signs so the client can identify the attacker and target and display combat feedback once.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Allow difficulty-24 Nocturna replays to start when both Nashira variants are eligible and keep the selection stable on rejoin.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Shadow Cloak’s Power cost, 15-second base cooldown and one-second immunity, and end its stealth and critical bonus on the authored damage and ability events.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Send equipped and live combat attributes in the client’s correct fields, including body scale, immunities and cached weapon damage.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore the full Strength contribution to hero health and bind Skar Beta and Gamma to their authored nouns, stats and ability kits.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore the level and rarity scaling for Crit, Dexterity, Dodge, Mana, Mind and Strength catalysts, grant Energy Defense from Deflection catalysts, and show the correct level on ground catalysts.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show the winning team on the final Arena results screen when team two wins.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) End each Arena round at ten minutes, awarding it to the team with more surviving heroes, then the higher team health percentage, and choosing a winner at random if both match.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore the 24 fire vents in Infinity Arena, including their warning before each damaging eruption.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply Spacetime resistance to Pack Brawler, Drakon and Polaris attacks, physical defense to Zelem hybrid melee, and area defense to Polaris’s push.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Lifeforce Siphon’s Supernatural damage bonuses and 12-second base cooldown at both ranks, and apply the caster’s area radius bonus to the splash from Terrifying Curse.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Preserve empty slots before a hero when reloading a saved squad.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make Suppression Mechanoid missiles snare at rank one and stun for 1.5 or three seconds at ranks two and three.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply Magnos’s Resonance bonus to physical attacks, including physical specials.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply equipment range bonuses to the flight distance of ordinary hero projectiles.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Scale Dynosphere shields with mission difficulty and party size, and let Arcturus use Twin Laser while Saw Blade Shot cools down.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore the authored damage, timing and knockback for Corruptor’s melee, Twin Laser and Shadow Charge.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Poison Cloud and Stagnant Nova poison behavior, and make Hurl Magma pools apply their burn without an added direct hit.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply ranked area resistance to Warp Spawners and Sting Raiders.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Keep surviving campaign destructibles in the navigation map and clear their blockers when collision ends.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Krel’s three-second passive stun and recharge cadence during Overdrive, and classify Webbed Lightning as channelled area damage.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Populate the friends leaderboard with saved friends and sort account searches by online status when requested.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Start Webbed Lightning’s cast animation before launch and release the caster at the end of its one-second base channel.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply Technology damage bonuses to Zetawatt Beam and Titan Concussive Blast.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Trioculists’ ranked Chain Lightning and let Charging Grendels use Headbutt while Charge cools down.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Scale enemy resurrection range and restored health by rank, and conceal enemies that start their idle phase stealthed.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Send horde events to matching doors and gates throughout the level so the Infinity encounter can close both sides.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Scale Huge Damage objective thresholds with mission difficulty and make Nomad Special Three projectiles use Life damage and energy defense.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply equipped ranks to Sage’s healing, Field Medic’s cooldown, Rocket Barrage’s projectile speed, Pipe Bomb’s taunt, Arc Weld’s leap range, and Shockwave’s stun.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Deliver party invitation replies and withdrawals to the other player and clear resolved invites.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Count connected mesh reports toward game readiness and include actor footprints in enemy attack selection.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Arcturus’s ranked turret sweep and landing damage.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Verdanth’s stacking melee slow and apply Nomad Drag’s movement, attack and projectile penalties.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Limit Dynosphere melee to a single target, restore the Distracted Mongrel’s attack, and restore damage scaling for three Citadel melee abilities.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Renew Arboreal Might when recast at maximum stacks.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Throw Hurl Magma at each eligible campaign hero and apply Exhausted when Burst Shot ends.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Use the correct defensive rating table row for Resonance and restore inherited damage scaling for six Zelem melee attacks.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Harrowers pursue and swipe while their jump cools down.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Shockwave’s separate secondary hit arc, let lone Pack Brawlers attack between cowers, and apply Exhausted when Drifters finish a drain.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Encode large Blaze lists and maps with the client’s collection count format, and preserve RakNet peers when their open request is retried.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Scale Necrodactyl poison by rank, limit Drifter Charge silence to rank three, and make Cryos Poison Melee strike one target per swing.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Verdanth attack classifications and let Scaldron Masers resume attacking when Cleanse releases.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make Hasters buff eligible allies on their ability cooldown and shoot when no ally needs haste.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Cryos Arena’s geysers and show actual player kills and deaths for each Arena round.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Rezzers revive eligible allies across encounter boundaries while excluding fading and critical-death corpses.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Field Medic Support select allies around the cursor and limit the Beast’s campaign taunt to owners with the matching passive.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Preserve matchmaking setup details and advertise build-103 dedicated topology with both player slot capacities.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply the authored landing limits to hero tosses and the narrow arc to Energy Sentinel’s third basic swing.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore authored first-aggro animations, cap horde gate displacement, and let Mutation Agents stop at actual navigation obstructions.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Trigger Polaris’s Blink from actual health lost since the last Blink, refresh Vex and Lightspeed stacks at their cap, and restore ranked Ragetusk Enrage stacks.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Nashira’s two-clone split at one-third health, including when a hit crosses both split thresholds.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Nashira’s ranked clone vulnerability and let the main boss use Toss, Swipe and Pose in the authored order.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Merak’s Chain Lightning hops and the Sinkhole’s two-percent activation chance.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore ranked Webspinner emergence and attack range, and apply the inherited damage scaling to three Verdanth melee attacks.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Protect enemy affix revivals during their recovery and preserve equipment when the client requests an appearance reset.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Advance the tutorial through both ability unlocks before completing its final step.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Barracudas alternate ordinary shots and Blink, and let Voltroids pass their full charge plus one to nearby allies.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Use hero footprints when entering campaign triggers, recognize authorized teleporter routes and keep decorative client proxies from blocking movement.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make destroyed Toxicacti poison nearby creatures on their own side.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Shadow Toss’s launch tuning, let Arachno Strikers attack in melee between shots, and keep Zelem seekers on marked targets.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Scale Haster and Zelem homing projectiles by enemy rank, and restore damage scaling and classifications for Nomad attacks.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore the Skeet’s Darting Attack speed multiplier and give Nashira’s Fiends their ranked Poison Spit.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Use Voltroid’s authored discharge damage and clear its charge on release, remove knockback from Arcturus’s falling missiles, and make Strontium Fist’s melee briefly taunt its victim.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Scaldron Blink enemies choose the close attack while Blink is unavailable and let Arachno homing shots select a new target in flight.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Play the HUD Beam Out effect and animation before removing the hero and showing campaign voting.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Merak approach and sidestep between attacks, use Enrage’s ranked healing interval, and keep Beast Charge and Entangling Rush from triggering melee retaliation.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Keep Laser Tanks in place while their beams persist, cleanse Arcturus before launch, and restore the Maser’s cleanse roll.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Match weapon resale and buyback prices to the level-based values shown by the client.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply area bonuses to Comets, restore Quantum Strike’s lowest damage roll, and summon Fiends only when Shadow Toss misses.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore ranked Nomad Snipe Slow and Tail Zap, correct five Cryos attack coefficients, and classify Cryos poison as damage over time.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Start the first campaign boss after two seconds inside the server trigger and preserve group objective medals when the first player leaves.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make Arcturus’s missiles fall faster at higher ranks.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let supported homing shots reacquire targets in flight, restore the Quantum State knockback jump, and choose new fear destinations from the unit’s current position.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Skeets circle while Darting Attack recharges and show channeled ability bars from activation through release.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show Blitz’s updated gear score as soon as the tutorial starter weapon is equipped.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Keep RakNet peers connected while traffic is still arriving and time reliable resends from measured round-trip latency.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Play the departure and arrival sequence on campaign and tutorial security and boss pads.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Binary Sentinel’s pull and push briefly hold eligible bosses and restore Corruptor’s directed panic movement.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Use each Gravity Orb’s own rank, restore Corruptor’s orb recovery, and apply Drone Rage’s ranked attack speed.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Respect Nomad shield facing, restore Ride the Lightning’s ranked Shock, and allow Lifeforce Siphon to maintain its channel beyond cast range.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Keep cumulative loading readiness through co-op rejoin and restore the first two campaign missions’ staged ability unlocks.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show Grasping Dead’s aura on the caster and correct damage classifications for Plasma Sentinel Support, Claymore Trap and Turret Trap.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Curse of Weakness’s extra pulses, Delaying Sphere’s ranked size, and Nashira’s four Swipe animations and impact reach.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Correct Cryos charge and Mutation Agent aura damage classifications, and let malfunctioning Cryos air conditioners freeze only creatures their wave damages.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Use the authored factory vent passive even when the vent has no creature class, and suppress Homing Swarm’s unwanted target-facing turn.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Drifter’s persistent life drain and Firebomb’s rank-based burn stacks, and let Mending Tanglids act between heals and roots.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show Pyrachnids’ fire passive from spawn until death and restore the planet’s agent selection for campaign spikes using the authored encounter rules.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Find offline players by their public persona and add them to friend or ignore lists while they are offline.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make Repulsion Wave reach targets as its ring expands and show the appropriate ring effect for the equipped rank.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make Nashira and Corruptor fear their selected Shadow Panic target and apply the movement to the affected co-op player.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Scale Orcus’s Ground Slam, Disease Cone and plague damage by boss rank.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Orcus’s basic melee wind-up range, contact arc, Life damage and impact effect.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Limit campaign mission objectives to the five the game can display and keep Loot Crystals visible when resuming older missions.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Pouncing Stalkers’ rank-based self-resurrection windows and show when a Stalker can revive.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply Quantum damage bonuses and defenses to Gravity Storm, Wormhole, upgraded Repulsion Wave and Quantum State’s area hit.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Split the weapon damage from Seraph-XS’s grenade among the targets in its blast while retaining the 20% bonus for each target.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make Shadow Sting add a flat bonus to later physical hits based on the original hit and the caster’s Dexterity.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Essence Volley keep the damage bonus from the souls consumed by that cast.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Check Corruptor’s Disease Cone throughout its breath and use the primary plague’s rank-based damage and duration.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply Tree of Life’s 16-second cooldown and 8–14 expiration heal at rank two and above.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply the caster’s healing critical chance before target healing reduction for Field Medic Support, Tree of Life, Necro Random, Support Healer Basic, Strangling Briars and Sporogenesis.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Merak’s Chain Lightning Bolt priority and let him use melee between casts.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply gravity orb and sinkhole forces through the client’s gravity field, and restore damage and knockback when a gravity orb expires.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make running charges add to the hero’s ordinary movement speed bonuses and make Phantom Charge slide at eight times combat speed.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Share the party’s matchmaking status and each member’s choice to stay in the party, including when a member rejoins.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore companion class movement speeds during following, pursuit and Beast Charge recovery.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Lightning Ball’s higher-rank impact damage, secondary damage and projectile speed.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply Thorn Bark’s rank-based melee reflection in campaign and Arena and credit reflected kills to the defender.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Scale ordinary NPC heals with party size and mission difficulty.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Give Cryos Fiery burns their rank-based stack limits and refresh their three-second duration when another stack lands.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Remove duplicate defensive bonuses from Citadel Fragbots and Laser Tanks and correct the extra damage bonus on captains.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Include the triggering attacker in Quantum State’s area hit when it is within range.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Roar of Derision charge to open ground and taunt enemies on arrival.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply Technology, Energy and area damage bonuses and defenses to SRS-42’s Rocket Barrage.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Keep eligible campaign party members together when matchmaking and cancel stale party searches as a group.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply build-103 limits to hero attack speed, cooldown and channel timing, and to the movement bonus from equipped parts.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let campaign players vote to remove a teammate, block rejoining that mission and party until ship return, and notify the remaining players.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Resolve campaign Continue and Cash Out by group majority, use the party leader’s vote on a tie, and keep the party together when it returns to the ship.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let ship party leaders remove a member and distinguish kicks and disconnects from voluntary departures.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Strangling Briars’ alternating slow strength and its 20% and 10% root chances at ranks seven and eight.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Give replacement weapon stats to heroes missing the corresponding limbs and restore Thorns catalyst damage against melee attackers.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply Arena item scaling, the Arena health bonus and class stat limits to heroes in ranked and unranked matches.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Align voluntary hero swaps with the deck’s 15-second cooldown in campaign and Arena.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Limit Ghost Form’s dodge to eligible physical hits, let projectiles pass through, and restore its four-second duration at even ranks.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Use each hero class’s authored movement speeds in and out of combat.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Charge Pipe Bomb’s authored Power cost and restore all four impacts of Verdanth’s Ground Slam.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Use the ability owner’s highest matching equipped rank, including when you use a reserve hero’s support ability from your squad bar, and show that rank in the client.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Preserve hero health and Power percentages when catalysts change their maximums and when the Field Medic health buff starts or ends.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Use the authored defense and critical ratings for unowned enemies and restore attack priorities for Baby Mortar, Creature X, Stagnant and Verdanth Special One.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Honor equipped control immunities on verified campaign attacks, Surefooted on root and slow effects, and extra deployment protection after landing in campaign.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply the half-second campaign and one-second Arena global cooldown to ordinary registered hero abilities, and charge Omni Shield, Field Medic Support, Strangling Briars, Dimensional Rift and Meteor Strike at their authored payment points.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply diminishing returns to verified Arena roots, taunts, Phantom Silence, stuns, banishes, shocks and fear from Death’s Embrace.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Use authored collision shapes on supported projectile paths, split SRS-42’s basic blast damage among targets, and let every Rocket Barrage shell damage enemies throughout its blast.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Scale summoned pets’ starting attributes from their owner and apply the resulting defenses and critical ratings to supported pet combat.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Prefer eligible enemies already on an NPC’s threat list and direct newly spawned Baby Toss Sloths at the original target.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Preserve roots during Repulsion Wave and Quantum State knockbacks and honor boss knockback immunity in campaign.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show the completed campaign difficulty, boss completion time, awarded DNA and separate mission and chain statistics on the results screen.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Include offline players in global leaderboard standings and keep nearby rank pages consistent as scores are saved.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show authored knockback and pull trajectories for supported enemy attacks, Repulsion Wave, Quantum State and deployment, including for co-op teammates.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply Carapace’s difficulty-scaled damage limit per hit to enemies spawned with the affix.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Drifter’s authored Ghost Charger speed bonus at each rank and combine it with other movement effects.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Give Phantom Charge a separate arrival hit against its selected target when it finishes within reach.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Scale eligible co-op heroes against the campaign mission’s gear range, including their core attributes and ordinary Basic attack damage.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Activate the equipped Mana Shield, Shock Field, Damage Reduction and Attack Speed Boost item effects in supported combat paths.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply area-radius bonuses to Death’s Embrace and area-duration bonuses to Strangling Briars and Dimensional Rift, and make Strangling Briars pulse as soon as it lands.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Open another regional lobby when ten players fill the current room and keep returning players in their existing lobby.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Grant ten supported squad passives during Soul Link, including Rampant Growth, Gravity Tempest, Resonance, Lightspeed Tempest and Crushing Dread.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Correct Char’s cost to summon or enrage his elemental, apply burn immunity against Citadel plasma pools, and use Titan’s effective Energy Defense when generating his shield.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Charge Char’s Power when the summon or enrage lands and preserve an active enrage when recasting at maximum stacks.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let each Phantom Burst projectile damage enemies throughout its blast, up to four hits per enemy per cast.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Boomer switch between Charge and Smash based on cooldown and distance, and correct five other enemy attack distance checks.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let intangible targets pass through supported campaign projectiles and apply Fireball’s contact rules to Char’s elemental.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Include the chain bonus for each additional planet in cash-out rewards and round the displayed and awarded rarity chances after the daily bonus.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore the Sprite’s authored healing amount and ally priority in campaign and Arena.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Correct exported basic ability IDs for all 100 heroes and make Gravity Well gain damage with distance up to its authored radius.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Respect matchmaking search deadlines while retaining unranked bot fill at the 30-second boundary.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Polaris’s ordered attacks, independent cooldowns and Mark Seeker’s minimum distance.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Exclude intangible targets from Psychic Storm and Sprite healing, and apply Enrage as flat damage on eligible pet attacks.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Use Elements and Energy damage for the aura around Char’s enraged elemental.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Use the authored science and damage source for five Zelem attacks and the correct enemy science pools in later campaign and replay missions.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Accept the two shipped near-planar navigation meshes and stop heroes at a reachable point when their requested destination is blocked.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply Terrifying Curse to its selected target after the cast wind-up and let targets at ranks five and six keep attacking while immobilized.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore the Verdanth roots’ response to the matching vine death and retain their updated state for rejoining players.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore recipient effects for Grasped, Weakened and Spirit Catcher in campaign and Weakened in Arena, including after rejoin.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Spend Power and start cooldown at the authored point in Webbed Lightning, Lightning Tempest, Rocket Barrage, Twinblaze, both Soul Ravager abilities, Lifeforce Siphon and Web Transfusion.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Carrion Shamblers roll a 50% chance to seek a corpse within 20 units and skip enemies killed by a critical hit.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make Harrowers roar when their jump target dies or moves beyond reach during the wind-up, and place Trapped Soul effects relative to the hero’s footprint.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply only physical damage bonuses to Twinblaze, restore its ranked projectile trails, and make higher-rank Leucopods fire faster bolts that lead their targets.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply the authored damage flags to Exploder Scarab detonations while retaining Technology damage and Energy defense.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Place Polaris and Corruptor gravity orbs near hero positions and let Nomad Drones choose their own hostile targets.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make heroes approach loot and health obelisks to their authored ranges and release the interaction after 0.6 and 1.4 seconds respectively.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply diminishing returns to repeated Strangling Briars, Entangling Rush, Phantom Charge and Dimensional Rift controls in campaign, and let curse immunity block Nashira’s Shadow Curse.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Send the registered icons and effects for Quantum State and its four reactions, and let players in solo parties receive invitations from other parties.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Fill the damage value on hero-profile tooltips that declare an explicit damage token, including Magnos’s two abilities.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Stagnant Nova’s ranked recovery, Drainer Melee’s damage scaling, and the authored damage flags for Stealth Attack and Bite.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Value parts with a missing saved cost using the installed level-based price formula.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show the equipped Deploy Bonus protection after landing in campaign and retain the shield through co-op rejoin.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore 12 missing ability labels and descriptions on hero profiles, and link Blitz’s abilities to their correct text.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore the distance and speed of Arcturus’s landing knockback and limit rank-three Saw Blade Shot target leading to 45 degrees.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Give Orcus’s Biosoid servants room to spread out and make Nomad Drag choose Taunt on its own cooldown.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply Range Increase to Twinblaze, both Soul Ravager bursts, Lightning Tempest and the Rocket Barrage descent.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply Nomad Drag’s slow to combat companions and restore its effect behavior when spheres overlap.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore ranked projectile speed for Suppression Mechanoids and Nomad Special Three and give Rezzers their one-second wind-up before casting Resurrect.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore tutorial actor variants, including the introductory Quadra’s health and the Chlorosaurs that drop no orbs, and restore Psychic Storm’s damage roll.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Give Laser Tanks their stationary wind-up and let nearby eligible creatures react to Exploding Tree and Nightmare Vine deaths.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let ungrouped players from the same co-op game assemble in one ship party through the client’s game key.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Report ship-party joinability with the native open and closed values, and let party leaders update shared attributes after promotion.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Recall Pain Hounds to their owner when they stray more than 25 units away in campaign or Arena.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Vampiric Leaper jump distance and ranked recovery, Probability Assault’s full wind-up and release, and the Laser Tank’s unscaled base damage.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make Necrotic Plants apply Fear to eligible creatures within four units after the authored 0.2-second delay.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show the authored Blazer entrance before Plasma Wall and keep passive Cryos geyser cracks out of the destructible roster.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Move ground companions through active horde gates with their red beam effects and seven-unit limit.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show teammates’ sampled movement positions while they’re walking or following, and use enemies’ first-alert reactions when a nearby ally alerts them.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make TNX pressure switches open and close their authored covers, including collision and rejoin state.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Display active objectives as in progress until a medal is earned and allow ordinary campaign rosters to repeat a noun drawn from different pools.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Correct wide text and vector byte order in the offline PROP converter.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Broadcast each player’s party key to the game roster and connect Security Switches to their authored cover events.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make Doppler and its clone split to opposite sides of their target, and restore Rocket Barrage’s target reticle and release animation.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Use the five authored maps for random Arena matchmaking.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Clear the catalyst slot and play its cue on a world drop, and scatter dropped catalysts around the hero.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Keep Rooted Heal channeling while an eligible ally remains in range, and let Merak’s Cryos summons emerge in different directions.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let grounded enemies wander when they have no other idle behavior, and vary the time between Dysfunctional Ecostabilizer warnings.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Blastopod’s deployed stance on rejoin and notify the party when a hero is trapped or freed by a cage or lockdown.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Share excess hero healing with living reserves when Soul Link is active.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore nine ordinary spikes in alternate map layouts and apply overlap exclusions to the whole affected marker set.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make resurrection capsules and quest crystals resolve immediately.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Keep enemy affix auras active until the source corpse is removed, and show Quantum aura modifiers on party heroes and companions.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Correct rank-three Nomad poison pools from 10–16 to 8–16 damage.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show committed party cash-out rewards and each player’s accumulated medal totals on campaign results.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Use the authored first-aggro entrances for stealthed enemies and preserve marker target IDs and asset overrides when importing content.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show party equipment awards to active teammates and play the trapped and release poses for cage and lockdown effects.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show modifier descriptions in combat tooltips and use the known rank when sending ranked modifiers.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show Target Lock stacks and its full-stack glows, and let defeated Gravity Wells drop their authored resource orbs.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Notify room members when a player disconnects or logs out, and attempt an immediate in-game close notification on administrative disconnects.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Prevent confirmed melee and projectile sequences from restarting a locally predicted animation.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Use the authored Citadel laser beam anchors, and identify tutorials correctly in game-state updates.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Give eligible campaign sidekicks a 10% Loot Find bonus and show its buff icon.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Read exact marker names and trigger volumes from build-103 content, including the two-second dwell before the first-mission ability unlock.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Remove the extra captain body scale bonus and round native DNA drops to the nearest integer.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show Rampant Growth on nearby allies and remove scripted effects by their own asset names.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Load Holodeck’s shared navigation and keep purchased weapons at the rarity shown in the vendor.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore horde doors during dungeon setup and remove used obelisks after their animation.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore horde gate beams, Nashira’s arrival and summon effects, and the Plasma Sentinel pet landing effect.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Use Omicron’s authored drone orbit, show Krel’s charged stun in campaign, and expire Doppler duplicates ten seconds after spawning.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Center leaderboards on the signed-in player and add new friends and upgrade purchases to the profile feed.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Return specific hero save error messages and show the selected deck’s gear score in Arena.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Place tutorial health and power capsules when the mission starts and allow enemies to drop their authored orbs.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Match the XML declaration length expected by the game’s response parser.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Nestle enemies’ ranked wandering, facing and recovery pause.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Remove departed players from transient presence lists while keeping saved friends visible offline.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Keep Nashira Fiends clear of their owner’s line to the target before they spit poison.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Send the next combo index for ordered basic attacks and reduce repeated Meteor Strike, Shockwave, Ride the Lightning and Shock Field control in campaign.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Drainer overload warning stages and target-facing orbit direction for Scaldron Basic Copters and Verdanth Basic Skeets.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show the equipment-granted deployment shield after Arena swaps.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Account for creature body bounds when resolving projectile blasts and split Missile Tempest damage among creatures inside the blast.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Citadel Special Four enemies repair before pursuing and use Piston Punch when Ground Slam is unavailable.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Mending Tanglids prioritize healing nearby wounded allies and use Entangle to draw allies’ attention to the victim.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Have Verdanth Oozes back up and grow before pursuing a melee attack while they can still gain stacks.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore the Cannonator’s forward muzzle offset and the plasma flame effects on deployment and recall.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show ranked Binary Sentinel Support and Poison Nova effects, and spend Binary Sentinel Support’s Power and cooldown when the wave fires.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Give Verdanth Picky separate nearest melee and farthest charge targeting.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Corruptor boss HUD ownership during the two-stage encounter and show localized hero names in the profile feed.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Return specific failure codes for rejected party joins, missing list members and invalid matchmaking requests.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Nashira’s split movement and duplicate death effect.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore authored enemy idle poses and Nomad Ruption’s passive smoke.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Enable Arena lobby stats once a round finishes and preserve squad selection until preparation starts.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show the campaign departure message before removing the player from the roster, and avoid replaying catalyst acquisition notices when the grid is full.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show authored progress notices for enemy clears, damage objectives, quest crystals and health obelisks.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show Sage’s sapling summon effect at the caster before the sapling appears.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Use each hero’s authored critical death animation in campaign and Arena.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Launch targetless Affliction Bolt from the deployed hero’s authored offset in campaign and Arena.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Soul Link share Time Ravager’s attack-speed aura with nearby allies.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Nomad Spacetime Agents check Blink before pursuing a Cage cast.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Localize default squad labels in the profile.
+
 ### 2026-12-05
 
 - Split oversized daily and migrated legacy log ZIPs into numbered ZIP parts capped at 25 MB for GitHub attachments, including existing archives, while retaining admin downloads and seven-day expiration.

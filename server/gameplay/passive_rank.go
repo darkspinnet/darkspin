@@ -1,9 +1,19 @@
 package gameplay
 
 import (
+	"time"
+
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/util"
 )
+
+func (e gameplayPeerSession) deployedPassiveModifierRank(now time.Time) uint32 {
+	if e.isOverdriveActiveAt(now) {
+		// Build 103 StartOverdrive activates the deployed passive at rank 3.
+		return 3
+	}
+	return uint32(game.GameplayAbilityRank(e.binding.Creatures[:], e.deployedCreatureIndex, 1))
+}
 
 // projectOverdrivePassiveRank restores the third-slot operands consumed by
 // implicit common helper IsInOverdrive (chunk827). Ordinary defaults are
@@ -36,7 +46,7 @@ func projectOverdrivePassiveRank(creature game.GameplayCreature) game.GameplayCr
 	case util.HashID("SoulRavagerPassive"):
 		creature.PassiveKillDamageIncrease += 0.03
 	case util.HashID("BinarySentinelPassive"):
-		creature.DamageProfile.BasicDefenseBoost += 0.005
+		creature.DamageProfile.PhysicalDefenseDamageBoost += 0.005
 	}
 	return creature
 }

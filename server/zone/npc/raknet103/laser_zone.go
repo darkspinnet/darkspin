@@ -25,7 +25,7 @@ func LaserZoneStart(plan zonenpc.AttackPlan, objectIDs []uint32, endpoints []gam
 			return nil, errors.New("laser zone marker invalid")
 		}
 		messages = append(messages, raknet.ObjectCreateMessage{
-			ObjectID: objectIDs[index], Noun: util.HashID(twinLaserEndpointNounName),
+			ObjectID: objectIDs[index], Noun: util.HashID("LaserZoneEffect.Noun"),
 			PositionX: position.X, PositionY: position.Y, PositionZ: position.Z,
 			Scale: 1, OwnerID: plan.SourceObjectID, IsCollisionEnabled: false,
 		})

@@ -182,10 +182,11 @@ func (e arenaCountdownJob) activate() {
 	state.isCountdownScheduled = false
 	state.cancel = nil
 	e.registry.startArenaResultLocked(e.gameID, e.registry.now())
-	clock := &arenaRoundClock{registry: e.registry, match: state, gameID: e.gameID,
+	clock := &arenaRoundClock{registry: e.registry, match: state, modifierPool: e.modifierPool, gameID: e.gameID,
 		roundIndex: state.result.roundIndex, startedAt: state.result.startedAt,
 		sourceTime: e.animationTimestamp(state.result.startedAt)}
 	state.clock = clock
+	clock.recordRoundSquadsLocked()
 	clockErr := clock.scheduleLocked()
 	if clockErr != nil && e.logger != nil {
 		e.logger.Printf("Arena round clock start failed game=%d: %v", e.gameID, clockErr)

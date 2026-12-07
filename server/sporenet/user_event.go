@@ -6,7 +6,9 @@ import (
 )
 
 const (
+	UserEventMessageFriend    uint32 = 1
 	UserEventMessageCreature  uint32 = 2
+	UserEventMessageUpgrade   uint32 = 3
 	UserEventMessageMilestone uint32 = 4
 )
 
@@ -54,6 +56,33 @@ func (u *User) restoreEvents(events []UserEvent) {
 	u.mu.Lock()
 	u.Events = append([]UserEvent(nil), events...)
 	u.mu.Unlock()
+}
+
+func friendAddedEvents(previous, members []AssociationMember) []UserEvent {
+	knownIDs := make(map[int64]bool, len(previous)+len(members))
+	for _, member := range previous {
+		knownIDs[member.ID] = true
+	}
+	var events []UserEvent
+	addedAt := time.Now()
+	for _, member := range members {
+		if member.ID <= 0 || member.Name == "" || knownIDs[member.ID] {
+			continue
+		}
+		knownIDs[member.ID] = true
+		events = append(events, UserEvent{
+			Key: fmt.Sprintf("friend-added:%d:%d", member.ID, addedAt.UnixNano()), MessageID: UserEventMessageFriend,
+			Metadata: member.Name, IsPublic: true, OccurredAt: addedAt.Unix(),
+		})
+	}
+	return events
+}
+
+func upgradeUnlockedEvent(unlockID uint32) UserEvent {
+	return UserEvent{
+		Key: fmt.Sprintf("upgrade-unlocked:%d", unlockID), MessageID: UserEventMessageUpgrade,
+		Metadata: fmt.Sprint(unlockID), IsPublic: true,
+	}
 }
 
 func creatureAcquiredEvent(template *TemplateCreature, creatureID uint32) UserEvent {

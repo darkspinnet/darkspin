@@ -201,6 +201,7 @@ type Zone struct {
 	completionID           uint64
 	state                  State
 	startedAt              time.Time
+	missionCompletedAt     time.Time
 	info                   ZoneInfo
 	tutorialActivations    *zoneunlock.ActivationSession
 	members                map[uint64]Member
@@ -210,7 +211,11 @@ type Zone struct {
 	experienceAwards       map[uint32]ExperienceAward
 	experienceTotals       map[uint64]uint32
 	experienceCommits      map[uint64]ExperienceCommit
+	missionDNAAwards       map[uint64]uint32
+	completedDNAAwards     [4]uint32
+	completedXPAwards      [4]uint32
 	projection             *zoneprojection.Session
+	placedDoorStates       map[uint32]bool
 	silenceFieldContacts   map[silenceFieldKey]SilenceFieldContact
 	clearedSpawnGroups     map[uint32]struct{}
 	checkpointHeroes       map[uint64]zonecheckpoint.Hero
@@ -261,6 +266,7 @@ func New(id uint64, generation uint64, info ZoneInfo) (*Zone, error) {
 	info.Objective.BindRandom(info.DropRandom)
 	info.NPCs.BindStartupRandom(info.DropRandom)
 	info.NPCs.ConfigureAffixContext(info.Difficulty, 1)
+	info.NPCs.ConfigurePassiveHealth(info.DirectorDefinition.DifficultyHealthMultiplier, info.DirectorDefinition.DifficultyParticipantCount)
 	completionID := uint64(0)
 	if info.Restore != nil {
 		completionID = info.Restore.CompletionID
@@ -285,6 +291,7 @@ func New(id uint64, generation uint64, info ZoneInfo) (*Zone, error) {
 		experienceAwards:   make(map[uint32]ExperienceAward),
 		experienceTotals:   make(map[uint64]uint32),
 		experienceCommits:  make(map[uint64]ExperienceCommit),
+		missionDNAAwards:   make(map[uint64]uint32),
 		projection:         zoneprojection.NewSession(),
 		clearedSpawnGroups: make(map[uint32]struct{}),
 		checkpointHeroes:   make(map[uint64]zonecheckpoint.Hero),
@@ -779,6 +786,10 @@ func (e *Zone) leave(userID uint64, peerGeneration uint64, isPlayerDeparted bool
 	}
 	if !current.IsServerBot {
 		e.forfeitMissionEquipment(userID)
+		phase, isOutcomeFound := e.info.Outcome.Phase(outcomeMember(current))
+		if isOutcomeFound && phase == zoneoutcome.PhaseCommitted {
+			e.completedDNAAwards[current.Slot] = e.missionDNAAwards[userID]
+		}
 	}
 	delete(e.crystals, userID)
 	delete(e.missionEquipments, userID)
@@ -786,6 +797,7 @@ func (e *Zone) leave(userID uint64, peerGeneration uint64, isPlayerDeparted bool
 	delete(e.checkpointHeroes, userID)
 	delete(e.checkpointSquads, userID)
 	delete(e.experienceTotals, userID)
+	delete(e.missionDNAAwards, userID)
 	delete(e.experienceCommits, userID)
 	e.projection.Leave(zoneprojection.Subscriber{
 		UserID: userID, PeerGeneration: peerGeneration,
@@ -814,6 +826,7 @@ func (e *Zone) leave(userID uint64, peerGeneration uint64, isPlayerDeparted bool
 	e.projection.PublishHeroLeave(zoneprojection.HeroLeave{
 		ObjectIDs:  removedObjectIDs,
 		PlayerSlot: current.Slot, IsMemberRemoved: isPlayerDeparted,
+		IsHumanDeparture: isPlayerDeparted && !current.IsServerBot,
 	})
 	releasedTarget := make([]zonenpc.Snapshot, 0)
 	if isHeroFound {
@@ -1101,6 +1114,9 @@ func (e *Zone) ObserveNPCDamage(
 	if err != nil {
 		return zoneencounter.DamageTransition{},
 			fmt.Errorf("instanceDamageObserve: %w", err)
+	}
+	if transition.Boss.IsComplete && e.missionCompletedAt.IsZero() {
+		e.missionCompletedAt = time.Now()
 	}
 	return transition, nil
 }
@@ -2181,6 +2197,7 @@ func (e *Zone) restoreCheckpoint(snapshot zonecheckpoint.Snapshot) error {
 	if err != nil {
 		return fmt.Errorf("checkpointNPC: %w", err)
 	}
+	e.restoreFixtureNavigation(npcStates)
 	restoredPlans := make([]zonenpc.SpawnPlan, 0, len(npcStates))
 	for _, npcState := range npcStates {
 		restoredPlans = append(restoredPlans, npcState.Plan)
@@ -2232,6 +2249,9 @@ func (e *Zone) restoreCheckpoint(snapshot zonecheckpoint.Snapshot) error {
 			MemberAwards:   memberAwards,
 		}
 	}
+	for userID, amount := range snapshot.MissionDNAAwards {
+		e.missionDNAAwards[userID] = amount
+	}
 	for _, hero := range snapshot.Heroes {
 		if hero.UserID != 0 {
 			e.checkpointHeroes[hero.UserID] = hero
@@ -2274,6 +2294,14 @@ func (e *Zone) restoreCheckpoint(snapshot zonecheckpoint.Snapshot) error {
 	err = e.info.Director.RestoreTriggerProgress(snapshot.TriggerProgresses)
 	if err != nil {
 		return fmt.Errorf("checkpointTrigger: %w", err)
+	}
+	err = e.restorePlacedDoors(snapshot.PlacedDoors)
+	if err != nil {
+		return fmt.Errorf("checkpointPlacedDoors: %w", err)
+	}
+	err = e.info.Director.RestorePressureOccupancy(snapshot.OccupiedPressureSwitchIDs)
+	if err != nil {
+		return fmt.Errorf("checkpointPressure: %w", err)
 	}
 	if snapshot.Elapsed > 0 {
 		e.startedAt = time.Now().Add(-snapshot.Elapsed)
@@ -2528,6 +2556,12 @@ func (e *Zone) SaveCheckpoint(reason zonecheckpoint.Reason) {
 			MemberAwards: memberAwards,
 		})
 	}
+	dnaAwards := make(map[uint64]uint32, len(e.missionDNAAwards))
+	for userID, amount := range e.missionDNAAwards {
+		if humanIDs[userID] {
+			dnaAwards[userID] = amount
+		}
+	}
 	zoneID := e.id
 	generation := e.generation
 	runSeed := e.info.RunSeed
@@ -2547,6 +2581,8 @@ func (e *Zone) SaveCheckpoint(reason zonecheckpoint.Reason) {
 	introCapturedAt := time.Now()
 	dropRandom := e.info.DropRandom.Snapshot()
 	capsuleRandom := e.info.CapsuleRandom.Snapshot()
+	placedDoors := e.placedDoorStatesLocked()
+	occupiedPressureSwitchIDs := e.info.Director.OccupiedPressureSwitchIDs()
 	e.mu.Unlock()
 	sort.Slice(members, func(left int, right int) bool {
 		return members[left].UserID < members[right].UserID
@@ -2649,8 +2685,10 @@ func (e *Zone) SaveCheckpoint(reason zonecheckpoint.Reason) {
 		Squads:       squads, NPCs: npcs, Hordes: hordes, Crystals: crystals,
 		TriggerProgresses: triggerProgresses,
 		ExperienceAwards:  experienceAwards,
+		MissionDNAAwards:  dnaAwards,
 		MissionEquipments: missionEquipments,
 		Security:          security, Objectives: objectiveState.Objectives, ScriptUses: scriptUses,
+		PlacedDoors: placedDoors, OccupiedPressureSwitchIDs: occupiedPressureSwitchIDs,
 		ObjectiveRuntimes: objectiveState.Runtimes,
 		ObjectiveDrops:    objectiveState.Drops, ObjectiveNextDropID: objectiveState.NextDropID,
 		ObjectiveEvents:      objectiveState.Events,
@@ -2927,29 +2965,15 @@ func (e *Zone) CapsuleRandom() *sim.CapsuleRandom {
 	return e.info.CapsuleRandom
 }
 
-func (e *Zone) HordeBarrierPlans(markerSetName string) []zonebarrier.Plan {
+func (e *Zone) HordeBarrierPlans() []zonebarrier.Plan {
 	if e == nil {
 		return nil
 	}
-	plans := e.info.HordeBarrierPlans[strings.ToLower(markerSetName)]
-	return append([]zonebarrier.Plan(nil), plans...)
-}
-
-func (e *Zone) ActiveHordeBarrierPlans() [][]zonebarrier.Plan {
-	if e == nil || e.info.Horde == nil {
-		return nil
+	var plans []zonebarrier.Plan
+	for _, set := range e.info.DirectorDefinition.MarkerSets {
+		plans = append(plans, e.info.HordeBarrierPlans[strings.ToLower(set.Name)]...)
 	}
-	active := make([][]zonebarrier.Plan, 0)
-	for _, snapshot := range e.info.Horde.Snapshots() {
-		if !snapshot.IsGateActive {
-			continue
-		}
-		plans := e.HordeBarrierPlans(snapshot.MarkerSetName)
-		if len(plans) != 0 {
-			active = append(active, plans)
-		}
-	}
-	return active
+	return plans
 }
 
 func (e *Zone) ScriptObjects() []game.CampaignScriptObject {
@@ -3370,6 +3394,7 @@ func (e *Zone) PublishNPCDeath(
 	if e == nil {
 		return
 	}
+	e.applyFixtureNavigationDeaths(deaths)
 	e.projection.PublishNPCDeath(deaths, zoneprojection.Subscriber{
 		UserID: sourceUserID, PeerGeneration: sourceGeneration,
 	})
@@ -3409,6 +3434,7 @@ func (e *Zone) recordNPCDeaths(ctx context.Context, deaths []zonenpc.DeathEvent,
 	}
 	e.questMutex.Lock()
 	defer e.questMutex.Unlock()
+	e.info.NPCs.RecordAffixAuraDeletions(deaths)
 	e.destroyDeletedFixtureListeners(deaths)
 	var objectiveErr error
 	for _, death := range deaths {
@@ -3469,6 +3495,7 @@ func (e *Zone) recordNPCDeaths(ctx context.Context, deaths []zonenpc.DeathEvent,
 	if isPresentationPublished {
 		e.PublishNPCDeath(deaths, sourceUserID, sourceGeneration)
 	} else {
+		e.applyFixtureNavigationDeaths(deaths)
 		e.projection.RecordNPCDeathState(deaths)
 	}
 	return objectiveErr

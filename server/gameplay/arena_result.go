@@ -99,8 +99,26 @@ func (e *arenaResultState) recordDamage(sourceUserID uint64, targetUserID uint64
 		e.lastKillers[targetUserID] = sourceUserID
 		source.Kills++
 		target.Deaths++
+		if e.roundIndex < len(source.Round) {
+			source.Round[e.roundIndex].Kills++
+			target.Round[e.roundIndex].Deaths++
+		}
 	}
 	e.players[sourceUserID] = source
+	e.players[targetUserID] = target
+}
+
+func (e *arenaResultState) recordEnvironmentDeath(targetUserID uint64) {
+	if e.isRoundComplete || e.isCompleted || e.startedAt.IsZero() {
+		return
+	}
+	target, isFound := e.players[targetUserID]
+	if !isFound || e.roundIndex >= len(target.Round) {
+		return
+	}
+	delete(e.lastKillers, targetUserID)
+	target.Deaths++
+	target.Round[e.roundIndex].Deaths++
 	e.players[targetUserID] = target
 }
 
@@ -183,6 +201,8 @@ func (e *gameplaySessionRegistry) completeArenaResultLocked(gameID uint32, winne
 		player.PlayerID = current.PlayerID
 		player.AvatarID = current.AvatarID
 		player.Team = current.Team
+		current.Round[0].Kills = player.Round[result.roundIndex].Kills
+		current.Round[0].Deaths = player.Round[result.roundIndex].Deaths
 		player.Round[result.roundIndex] = current.Round[0]
 		result.players[member.binding.UserID] = player
 		result.body.Player[member.binding.Slot] = player
@@ -194,10 +214,6 @@ func (e *gameplaySessionRegistry) completeArenaResultLocked(gameID uint32, winne
 		if !isFound {
 			continue
 		}
-		if uint32(player.Team) == winnerTeam {
-			player.Round[result.roundIndex].Outcome = 3
-		}
-		result.players[player.PlayerID] = player
 		result.body.Player[index] = player
 	}
 	result.isRoundComplete = true
@@ -264,11 +280,11 @@ func (e gameplayArenaRuntime) arenaResultBodyLocked(gameID uint32) raknet.ArenaR
 	}
 	result := match.result.body
 	// Build 103 copies this body to cArenaResultsUI+4. OnContinueClicked
-	// checks its second word (UI+8) before requesting Spaceship state 2;
-	// zero only hides the results UI. Intermediate rounds must retain zero.
+	// checks its second dword (UI+8) before requesting Spaceship state 2.
+	// The results header uses that same dword as the winning team.
 	result.SelectorB = 0
 	if match.result.isCompleted {
-		result.SelectorB = 1
+		result.SelectorB = result.SelectorA
 	}
 	return result
 }

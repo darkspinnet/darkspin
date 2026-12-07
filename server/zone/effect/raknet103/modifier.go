@@ -13,6 +13,7 @@ type ModifierCreateRequest struct {
 	TargetObjectID uint32
 	ModifierID     uint32
 	InstanceID     uint32
+	Rank           uint32
 	StackCount     uint32
 	Duration       time.Duration
 	Timestamp      uint64
@@ -33,6 +34,7 @@ func ModifierCreate(req ModifierCreateRequest) ([]byte, error) {
 		TargetID: req.TargetObjectID, ModifierGUID: req.ModifierID,
 		InstanceID:           req.InstanceID,
 		DurationMilliseconds: uint32(req.Duration.Milliseconds()),
+		Rank:                 req.Rank,
 		StackCount:           stackCount,
 		StartMilliseconds:    req.Timestamp,
 		// Build 103 reads this slot as an NPC affix asset, not a caster ID.

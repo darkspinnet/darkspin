@@ -53,6 +53,7 @@ type SpawnPlan struct {
 	ScalePreviewMultiplier float32
 	Experience             uint32
 	LocusID                uint32
+	DeathEventHash         uint32
 	Kind                   sim.DirectorLocusKind
 	IsCaptain              bool
 	IsElite                bool
@@ -62,6 +63,7 @@ type SpawnPlan struct {
 	// Current presentation state, retained across rejoin until the entrance reveals it.
 	IsIntroductionHidden       bool
 	IsIntroductionComplete     bool
+	IsFirstAlert               bool
 	IsSubsequentAggroPending   bool
 	IsStartupInitialized       bool
 	IsRoarInitialized          bool
@@ -119,6 +121,7 @@ func (e SpawnPlan) IsEqual(other SpawnPlan) bool {
 		e.ScalePreviewMultiplier == other.ScalePreviewMultiplier &&
 		e.Experience == other.Experience &&
 		e.LocusID == other.LocusID &&
+		e.DeathEventHash == other.DeathEventHash &&
 		e.Kind == other.Kind &&
 		e.IsCaptain == other.IsCaptain &&
 		e.IsElite == other.IsElite &&
@@ -220,6 +223,7 @@ type Snapshot struct {
 	IsTurtleTriggered               bool
 	IsTurtleActive                  bool
 	IsSelfResurrectionTriggered     bool
+	stalkerResurrection             stalkerResurrectionCycle
 	IsAffixResurrectionTriggered    bool
 	IsAffixResurrectionPending      bool
 	IsCorruptorStageTwo             bool
@@ -227,9 +231,26 @@ type Snapshot struct {
 	IsInvisibleToSecurityTeleporter bool
 	status                          status
 	corruptorCombat                 corruptorCombat
+	merakBoltReadyAt                time.Time
+	nashiraTossReadyAt              time.Time
+	nashiraSwipeReadyAt             time.Time
+	nocturnaHomerReadyAt            time.Time
+	scaldronBlinkMeleeReadyAt       time.Time
+	scaldronBlinkTeleportReadyAt    time.Time
+	merakMeleeReadyAt               time.Time
+	nomadDragReadiness              NomadDragReadiness
+	ArcturusSawReadyAt              time.Time
+	BarracudaShotReadyAt            time.Time
+	BarracudaBlinkReadyAt           time.Time
+	NomadLeapReadyAt                time.Time
+	SpacetimeBlinkReadyAt           time.Time
+	IsBlastopodDeployed             bool
+	BlastopodBoltReadyAt            time.Time
 	cinematic                       cinematicHold
 	actionRetryAt                   time.Time
+	nashiraSplit                    nashiraSplitState
 	zapCharge                       *zapChargeState
+	voltroidCharge                  voltroidChargeCounter
 	introduction                    introductionTimeline
 }
 
@@ -262,18 +283,13 @@ type DamageResult struct {
 	IsLocusCleared             bool
 	AreAllNPCsDefeated         bool
 	PassiveHeals               []PassiveHeal
-	PassiveEnrages             []PassiveEnrage
+	EnragedObjectIDs           []uint32
 }
 
 type PassiveHeal struct {
 	SourceObjectID uint32
 	Target         Snapshot
 	Amount         float32
-}
-
-type PassiveEnrage struct {
-	Target    Snapshot
-	BodyScale float32
 }
 
 // DamageEvent is one resolved nonlethal NPC damage outcome for member
@@ -301,18 +317,22 @@ const (
 	ActionEventReturn
 	ActionEventBossActive
 	ActionEventMovementPause
+	ActionEventAnimationState
 )
 
 type ActionEvent struct {
-	Kind      ActionEventKind
-	Plan      FirstActionPlan
-	Timestamp uint64
+	Kind                  ActionEventKind
+	Plan                  FirstActionPlan
+	Timestamp             uint64
+	DisplayedBossObjectID uint32
+	AnimationState        uint32
 }
 
 type ForcedMovementEvent struct {
 	Plan        AttackPlan
 	Destination game.Vec3
 	Timestamp   uint64
+	IsLanding   bool
 }
 
 type DeathEventKind uint8
@@ -333,24 +353,25 @@ const (
 // DeathEvent is one protocol-independent presentation mutation emitted by the
 // retained death simulation.
 type DeathEvent struct {
-	Kind               DeathEventKind
-	SourceObjectID     uint32
-	TargetObjectID     uint32
-	Damage             float32
-	HitPoint           float32
-	IntegerHitPoint    int32
-	Timestamp          uint64
-	AnimationName      string
-	EffectName         string
-	EffectSlot         uint8
-	GraphicsState      uint32
-	Position           game.Vec3
-	Facing             game.Vec3
-	IsFacingOmitted    bool
-	IsCritical         bool
-	IsTargetable       bool
-	IsEffectStopped    bool
-	IsCollisionEnabled bool
+	Kind                DeathEventKind
+	SourceObjectID      uint32
+	TargetObjectID      uint32
+	Damage              float32
+	HitPoint            float32
+	IntegerHitPoint     int32
+	Timestamp           uint64
+	AnimationName       string
+	EffectName          string
+	EffectSlot          uint8
+	GraphicsState       uint32
+	Position            game.Vec3
+	Facing              game.Vec3
+	IsFacingOmitted     bool
+	IsSimpleSwarmEffect bool
+	IsCritical          bool
+	IsTargetable        bool
+	IsEffectStopped     bool
+	IsCollisionEnabled  bool
 }
 
 func ValidateSpawnPlan(plan SpawnPlan, objectIDLimit uint32) error {

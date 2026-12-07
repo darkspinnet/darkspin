@@ -24,6 +24,8 @@ const (
 	SelectScenarioFixture
 	SelectNativeSilence
 	SelectPlayerAligned
+	SelectDrifterAura
+	SelectDrainerWarning
 )
 
 func (e *Session) SelectedSnapshots(selection SnapshotSelection) []Snapshot {
@@ -49,7 +51,7 @@ func (e *Session) SelectedSnapshots(selection SnapshotSelection) []Snapshot {
 func (e *Session) matchesSnapshotSelection(objectID uint32, selection SnapshotSelection) bool {
 	switch selection {
 	case SelectFireVent:
-		return game.SceneryHazardAbility(e.npcs[objectID].Plan.NounName) == "VentFlameCone"
+		return game.IsFireVentFixtureNoun(e.npcs[objectID].Plan.NounName)
 	case SelectCryosGeyser:
 		return game.CryosGeyserHook(e.npcs[objectID].Plan.NounName, e.npcs[objectID].Plan.NPCProfile) != ""
 	case SelectCryosMalfunction:
@@ -69,7 +71,7 @@ func (e *Session) matchesSnapshotSelection(objectID uint32, selection SnapshotSe
 		}
 		npc := e.npcs[objectID]
 		return npc.IsScenarioAIEnabled() && !IsAgentHealingChild(npc.Plan) &&
-			!IsArcturusTurret(npc.Plan) &&
+			!IsArcturusTurret(npc.Plan) && !npc.IsNashiraSplitActive(time.Now()) &&
 			!time.Now().Before(npc.actionRetryAt)
 	case SelectScenarioFixture:
 		if !e.npcs[objectID].Plan.IsFixture {
@@ -81,6 +83,12 @@ func (e *Session) matchesSnapshotSelection(objectID uint32, selection SnapshotSe
 		return !e.npcs[objectID].IsDefeated && !e.npcs[objectID].IsBirthPending && NativePassiveAura(e.npcs[objectID].Plan) == "CitadelSpecialTwo_SilenceAura"
 	case SelectPlayerAligned:
 		return !e.npcs[objectID].IsDefeated && !e.npcs[objectID].IsBirthPending && e.npcs[objectID].Faction == FactionPlayerAligned
+	case SelectDrifterAura:
+		source := e.npcs[objectID]
+		return source.IsPublished && !source.IsBirthPending && !source.IsDefeated && source.HitPoint > 0 &&
+			source.Faction == FactionNonPlayerAligned && !source.Plan.IsIntroductionHidden && HasDrifterAura(source.Plan)
+	case SelectDrainerWarning:
+		return e.npcs[objectID].DrainerWarningStage() != 0
 	default:
 		return false
 	}

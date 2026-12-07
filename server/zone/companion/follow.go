@@ -68,10 +68,7 @@ func (e *Session) MotionSnapshots(at time.Time) []MotionSnapshot {
 			snapshot.MovementSpeed = travelDistance /
 				float32(actor.followPlan.TravelDuration.Seconds())
 			if travelDistance == 0 {
-				snapshot.MovementSpeed = CompatibilityMovementSpeed * movementScale(actor)
-				if actor.MovementSpeed > 0 {
-					snapshot.MovementSpeed = actor.MovementSpeed * movementScale(actor)
-				}
+				snapshot.MovementSpeed = actor.NonCombatSpeed(CompatibilityMovementSpeed) * movementScale(actor)
 			}
 			snapshot.Follow = actor.followPlan
 			snapshot.Follow.Position = actor.Position

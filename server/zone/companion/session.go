@@ -23,6 +23,7 @@ const minimumPursuitDuration = 50 * time.Millisecond
 type Actor struct {
 	Navigation                navigation.ActorNavigation
 	navigationMesh            *navigation.Mesh
+	hordeGateContactMarkerID  uint32
 	followPaths               []game.Vec3
 	pursuitPaths              []game.Vec3
 	ActorFootprint            *game.NavigationFootprint
@@ -65,10 +66,12 @@ type Actor struct {
 	silenceImmunity           float32
 	poisonImmunity            float32
 	DamageBuff                float32
+	DirectAttackDamage        float32
 	EnergyDamageBuff          float32
 	AttackSpeed               float32
 	CooldownReduction         float32
 	MovementSpeedBuff         float32
+	MirroredAttributes        MirroredAttributes
 	buffModifiers             map[uint32]Buff
 	maximumHitPointModifierID uint32
 	maximumHitPointBase       float32
@@ -82,6 +85,8 @@ type Actor struct {
 	followStartedAt           time.Time
 	followDeadline            time.Time
 	followHoldUntil           time.Time
+	forcedJumpUntil           time.Time
+	forcedJumpRevision        uint64
 	cinematicUntil            time.Time
 	cinematicRevision         uint64
 	cinematicHolds            map[uint64]time.Time
@@ -95,11 +100,12 @@ func (e Actor) AcquisitionRange() float32 {
 }
 
 type Buff struct {
-	DamageBuff        float32
-	EnergyDamageBuff  float32
-	AttackSpeed       float32
-	CooldownReduction float32
-	MovementSpeedBuff float32
+	DamageBuff         float32
+	DirectAttackDamage float32
+	EnergyDamageBuff   float32
+	AttackSpeed        float32
+	CooldownReduction  float32
+	MovementSpeedBuff  float32
 }
 
 type Follow struct {
@@ -120,17 +126,18 @@ type Follow struct {
 }
 
 type Attack struct {
-	ObjectID          uint32
-	TargetObjectID    uint32
-	Position          game.Vec3
-	TargetPosition    game.Vec3
-	TargetHitPoint    float32
-	CenterRange       float32
-	CooldownEnd       time.Time
-	DamageBuff        float32
-	EnergyDamageBuff  float32
-	AttackSpeed       float32
-	CooldownReduction float32
+	ObjectID           uint32
+	TargetObjectID     uint32
+	Position           game.Vec3
+	TargetPosition     game.Vec3
+	TargetHitPoint     float32
+	CenterRange        float32
+	CooldownEnd        time.Time
+	DamageBuff         float32
+	DirectAttackDamage float32
+	EnergyDamageBuff   float32
+	AttackSpeed        float32
+	CooldownReduction  float32
 }
 
 type Pursuit struct {
@@ -281,6 +288,7 @@ func (e *Session) put(actor Actor, isRetained bool) error {
 	if actor.HitPoint <= 0 {
 		actor.clearCinematic()
 		actor.clearSilence()
+		actor.clearForcedJump()
 	}
 	if !isRetained && isFound && (actor.UserID != current.UserID ||
 		actor.PeerGeneration != current.PeerGeneration || actor.OwnerObjectID != current.OwnerObjectID ||
@@ -324,6 +332,8 @@ func (e *Session) SetPosition(objectID uint32, position game.Vec3) error {
 		return errors.New("companion actor unavailable")
 	}
 	actor.Position = position
+	actor.hordeGateContactMarkerID = 0
+	actor.clearForcedJump()
 	actor.clearPursuit()
 	actor.clearFollow()
 	actor.FollowRevision = e.nextFollowRevision()
@@ -336,6 +346,7 @@ func (e *Session) AddBuff(objectID uint32, buff Buff) error {
 		return errors.New("nil companion session")
 	}
 	if objectID == 0 || !isFiniteNonNegative(buff.DamageBuff) ||
+		!isFiniteNonNegative(buff.DirectAttackDamage) ||
 		!isFiniteNonNegative(buff.EnergyDamageBuff) ||
 		!isFiniteNonNegative(buff.AttackSpeed) ||
 		!isFiniteNonNegative(buff.CooldownReduction) ||
@@ -349,6 +360,7 @@ func (e *Session) AddBuff(objectID uint32, buff Buff) error {
 		return errors.New("companion actor unavailable")
 	}
 	actor.DamageBuff += buff.DamageBuff
+	actor.DirectAttackDamage += buff.DirectAttackDamage
 	actor.EnergyDamageBuff += buff.EnergyDamageBuff
 	actor.AttackSpeed += buff.AttackSpeed
 	actor.CooldownReduction += buff.CooldownReduction
@@ -368,6 +380,7 @@ func (e *Session) RemoveBuff(objectID uint32, buff Buff) {
 		return
 	}
 	actor.DamageBuff = max(float32(0), actor.DamageBuff-buff.DamageBuff)
+	actor.DirectAttackDamage = max(float32(0), actor.DirectAttackDamage-buff.DirectAttackDamage)
 	actor.EnergyDamageBuff = max(
 		float32(0), actor.EnergyDamageBuff-buff.EnergyDamageBuff,
 	)
@@ -427,6 +440,7 @@ func (e *Session) SetHitPoint(
 	if hitPoint == 0 {
 		actor.clearCinematic()
 		actor.clearSilence()
+		actor.clearForcedJump()
 		actor.clearFollow()
 		actor.FollowRevision = e.nextFollowRevision()
 		actor.clearPursuit()
@@ -523,7 +537,7 @@ func (e *Session) followActors(
 			actor.HitPoint <= 0 || actor.IsAbilityControlled || actor.IsStationary {
 			continue
 		}
-		if at.Before(actor.followHoldUntil) || actor.IsCinematicImmobilized(at) {
+		if at.Before(actor.followHoldUntil) || actor.IsCinematicImmobilized(at) || actor.isForcedJumpActive(at) {
 			continue
 		}
 		actor = e.refreshMovementModifiersLocked(actor, at)
@@ -544,10 +558,7 @@ func (e *Session) followActors(
 			continue
 		}
 		goal := ownerPosition.Add(delta.Scale(actorStopDistance / distance))
-		actorMovementSpeed := movementSpeed * movementScale(actor)
-		if actor.MovementSpeed > 0 {
-			actorMovementSpeed = actor.MovementSpeed * movementScale(actor)
-		}
+		actorMovementSpeed := actor.NonCombatSpeed(movementSpeed) * movementScale(actor)
 		points, destination, pathErr := e.walkingPaths(actor, goal)
 		if pathErr != nil {
 			continue
@@ -677,7 +688,7 @@ func (e *Session) ReserveAttacks(
 		e.actors[objectID] = actor
 		actor.Position = actor.followPosition(at)
 		if !actor.IsCombatant || actor.IsAttackDisabled || actor.HitPoint <= 0 || actor.IsAbilityControlled ||
-			actor.isSilenced(at) ||
+			actor.isSilenced(at) || actor.isForcedJumpActive(at) ||
 			actor.TargetObjectID != 0 || actor.PursuitObjectID != 0 ||
 			at.Before(actor.CooldownEnd) {
 			continue
@@ -716,18 +727,20 @@ func (e *Session) ReserveAttacks(
 			actor.FollowRevision = e.nextFollowRevision()
 		}
 		actor.TargetObjectID = selected.Plan.ObjectID
-		actorCooldown := resolveCooldown(cooldown, actor)
+		attackSpeed := e.effectiveAttackSpeedLocked(actor, at)
+		actorCooldown := resolveCooldown(cooldown, attackSpeed)
 		actor.CooldownEnd = at.Add(actorCooldown)
 		e.actors[objectID] = actor
 		attack = append(attack, Attack{
 			ObjectID: objectID, TargetObjectID: selected.Plan.ObjectID,
 			Position: actor.Position, TargetPosition: selected.Plan.Position,
 			TargetHitPoint: selected.HitPoint, CenterRange: selectedRange,
-			CooldownEnd:       actor.CooldownEnd,
-			DamageBuff:        actor.DamageBuff,
-			EnergyDamageBuff:  actor.EnergyDamageBuff,
-			AttackSpeed:       actor.AttackSpeed,
-			CooldownReduction: actor.CooldownReduction,
+			CooldownEnd:        actor.CooldownEnd,
+			DamageBuff:         actor.DamageBuff,
+			DirectAttackDamage: actor.DirectAttackDamage,
+			EnergyDamageBuff:   actor.EnergyDamageBuff,
+			AttackSpeed:        attackSpeed,
+			CooldownReduction:  actor.CooldownReduction,
 		})
 	}
 	sort.Slice(attack, func(left int, right int) bool {
@@ -754,7 +767,7 @@ func (e *Session) ReserveActorAttack(
 	defer e.mu.Unlock()
 	actor, isFound := e.actors[objectID]
 	if !isFound || !actor.IsCombatant || actor.IsAttackDisabled || actor.HitPoint <= 0 || actor.IsAbilityControlled ||
-		actor.isSilenced(at) ||
+		actor.isSilenced(at) || actor.isForcedJumpActive(at) ||
 		actor.TargetObjectID != 0 || actor.PursuitObjectID != 0 ||
 		at.Before(actor.CooldownEnd) {
 		return Attack{}, false, nil
@@ -793,18 +806,20 @@ func (e *Session) ReserveActorAttack(
 		actor.FollowRevision = e.nextFollowRevision()
 	}
 	actor.TargetObjectID = selected.Plan.ObjectID
-	actorCooldown := resolveCooldown(cooldown, actor)
+	attackSpeed := e.effectiveAttackSpeedLocked(actor, at)
+	actorCooldown := resolveCooldown(cooldown, attackSpeed)
 	actor.CooldownEnd = at.Add(actorCooldown)
 	e.actors[objectID] = actor
 	return Attack{
 		ObjectID: objectID, TargetObjectID: selected.Plan.ObjectID,
 		Position: actor.Position, TargetPosition: selected.Plan.Position,
 		TargetHitPoint: selected.HitPoint, CenterRange: selectedRange,
-		CooldownEnd:       actor.CooldownEnd,
-		DamageBuff:        actor.DamageBuff,
-		EnergyDamageBuff:  actor.EnergyDamageBuff,
-		AttackSpeed:       actor.AttackSpeed,
-		CooldownReduction: actor.CooldownReduction,
+		CooldownEnd:        actor.CooldownEnd,
+		DamageBuff:         actor.DamageBuff,
+		DirectAttackDamage: actor.DirectAttackDamage,
+		EnergyDamageBuff:   actor.EnergyDamageBuff,
+		AttackSpeed:        attackSpeed,
+		CooldownReduction:  actor.CooldownReduction,
 	}, true, nil
 }
 
@@ -832,7 +847,7 @@ func (e *Session) ReservePursuits(
 		e.actors[objectID] = actor
 		actor.Position = actor.followPosition(at)
 		if !actor.IsCombatant || actor.IsAttackDisabled || actor.HitPoint <= 0 || actor.IsAbilityControlled ||
-			actor.TargetObjectID != 0 || actor.PursuitObjectID != 0 || actor.IsCinematicImmobilized(at) {
+			actor.TargetObjectID != 0 || actor.PursuitObjectID != 0 || actor.IsCinematicImmobilized(at) || actor.isForcedJumpActive(at) {
 			continue
 		}
 		selection := e.selectPursuit(actor, targets, attackRange, aggroRadius, false)
@@ -843,7 +858,7 @@ func (e *Session) ReservePursuits(
 		selectedStopDistance := selection.stopDistance
 		source := actor.Position
 		points, destination := selection.paths, selection.destination
-		actorMovementSpeed := movementSpeed * movementScale(actor)
+		actorMovementSpeed := actor.CombatSpeed(movementSpeed) * movementScale(actor)
 		travelDistance := selection.distance - selection.stopDistance
 		if len(points) != 0 {
 			travelDistance = walkingDistance(points, e.navigationMesh)
@@ -930,7 +945,7 @@ func (e *Session) reserveActorPursuit(
 	if len(capturedTimes) > 0 {
 		at = capturedTimes[0]
 	}
-	if actor.IsCinematicImmobilized(at) {
+	if actor.IsCinematicImmobilized(at) || actor.isForcedJumpActive(at) {
 		return Pursuit{}, false, nil
 	}
 	actor = e.refreshMovementModifiersLocked(actor, at)
@@ -943,7 +958,7 @@ func (e *Session) reserveActorPursuit(
 	selectedStopDistance := selection.stopDistance
 	source := actor.Position
 	points, destination := selection.paths, selection.destination
-	actorMovementSpeed := movementSpeed * movementScale(actor)
+	actorMovementSpeed := actor.CombatSpeed(movementSpeed) * movementScale(actor)
 	if isForced {
 		actorMovementSpeed = movementSpeed * max(float32(.05), 1+actor.MovementSpeedBuff)
 	}
@@ -983,8 +998,8 @@ func (e *Session) reserveActorPursuit(
 	return plan, true, nil
 }
 
-func resolveCooldown(cooldown time.Duration, actor Actor) time.Duration {
-	attackScale := max(float32(0.05), 1+actor.AttackSpeed)
+func resolveCooldown(cooldown time.Duration, attackSpeed float32) time.Duration {
+	attackScale := max(float32(0.05), 1+attackSpeed)
 	return time.Duration(float64(cooldown) / float64(attackScale))
 }
 

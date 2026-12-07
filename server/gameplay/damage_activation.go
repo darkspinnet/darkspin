@@ -37,5 +37,9 @@ func (e campaignAbilityCommandRuntime) handleSquadActivation(
 		return nil, fmt.Errorf("squadUse: %w", err)
 	}
 	e.recordScenarioAbilityDispatch(packet, command, member, packets, startedAt)
-	return packets, nil
+	stealthPackets, err := e.updateStealthOnAcceptedAbility(packet, packet.Address.String(), member.generation, packets, false)
+	if err != nil {
+		return nil, fmt.Errorf("squadCloak: %w", err)
+	}
+	return append(packets, stealthPackets...), nil
 }

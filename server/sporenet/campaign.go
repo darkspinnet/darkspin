@@ -165,7 +165,7 @@ func (e *UserManager) grantCampaignExperience(ctx context.Context, userID int64,
 		// an interrupted result flow. The durable receipt owns this award;
 		// replay its result without granting or replacing experience again.
 		experience := TutorialExperience{
-			CumulativeXP: receipt.CumulativeXP, Level: receipt.Level,
+			CumulativeXP: receipt.CumulativeXP, Level: receipt.Level, AwardedXP: receipt.Amount,
 		}
 		user.mu.Unlock()
 		return experience, nil
@@ -181,7 +181,7 @@ func (e *UserManager) grantCampaignExperience(ctx context.Context, userID int64,
 	user.Account.CreatureRewards += heroRewardEntitlementCount(user.Account.Level) -
 		heroRewardEntitlementCount(previousAccount.Level)
 	experience := TutorialExperience{
-		CumulativeXP: user.Account.XP, Level: user.Account.Level,
+		CumulativeXP: user.Account.XP, Level: user.Account.Level, AwardedXP: amount,
 	}
 	var campaignNumber, campaignLevelNumber uint32
 	if levelIndex != 0 {

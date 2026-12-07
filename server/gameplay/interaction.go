@@ -17,6 +17,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/sim/raknet103"
 	"github.com/darkspinnet/darkspin/server/sporenet"
 	"github.com/darkspinnet/darkspin/server/util"
+	"github.com/darkspinnet/darkspin/server/zone"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
 	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
@@ -1123,7 +1124,7 @@ func (s *gameplayPeerSession) spawnCampaignEquipmentWithPolicy(
 	if s.zone.DropRandom() == nil {
 		return nil, 0, roll, errors.New("campaign drop random unavailable")
 	}
-	roll.ChanceScale = 1 + s.campaignPartAttribute(campaignLootFindAttribute)
+	roll.ChanceScale = 1 + s.campaignLootFind()
 	var err error
 	roll.ChanceThreshold, err = sim.EquipmentDropThreshold(
 		int(s.campaignLootParticipantCount()), invocation.Challenge, 0.45, roll.ChanceScale,
@@ -1467,25 +1468,6 @@ func (s campaignCrystalPickupStep) produce() ([][]byte, error) {
 				worldPackets = append(worldPackets, publication.RelaunchPacket)
 			}
 			packet = append(packet, publication.EventPacket)
-			inventory, isInventoryFound := peerSession.zone.CrystalInventory(
-				peerSession.binding.UserID, peerSession.generation,
-			)
-			if !isInventoryFound {
-				err = errors.New("crystal repair inventory unavailable")
-			} else {
-				var stagedSession gameplayPeerSession
-				stagedSession, err = peerSession.prepareCrystalInventory(inventory)
-				var repairPackets [][]byte
-				if err == nil {
-					repairPackets, err = marshalCrystalRepair(stagedSession)
-				}
-				if err == nil {
-					err = peerSession.commitCrystalInventory(stagedSession, 0)
-				}
-				if err == nil {
-					packet = append(packet, repairPackets...)
-				}
-			}
 		}
 	} else {
 		peerSession.zone.Pickups().Release(s.objectID)
@@ -2490,6 +2472,7 @@ type campaignInteractionRuntime struct {
 	logger        *log.Logger
 	gameplayJoin  *game.GameplayJoin
 	now           func() time.Time
+	timer         zone.Timer
 
 	interactWithObelisk   sim.AbilityDefinition
 	interactHealthObelisk sim.AbilityDefinition
@@ -2593,11 +2576,12 @@ func (a *campaignInteractablePacketAdapter) advance(
 }
 
 type campaignInteractableAdvanceStep struct {
-	registry   *gameplaySessionRegistry
-	adapter    *campaignInteractablePacketAdapter
-	sessionKey string
-	generation uint64
-	deadline   time.Duration
+	registry      *gameplaySessionRegistry
+	adapter       *campaignInteractablePacketAdapter
+	sessionKey    string
+	generation    uint64
+	deadline      time.Duration
+	releasePacket []byte
 }
 
 func (s campaignInteractableAdvanceStep) produce() ([][]byte, error) {
@@ -2608,17 +2592,25 @@ func (s campaignInteractableAdvanceStep) produce() ([][]byte, error) {
 	if !isCurrent {
 		return nil, nil
 	}
-	return s.adapter.advance(s.deadline)
+	packets, err := s.adapter.advance(s.deadline)
+	if err != nil {
+		return nil, fmt.Errorf("interactableHit: %w", err)
+	}
+	if len(s.releasePacket) != 0 {
+		packets = append(packets, s.releasePacket)
+	}
+	return packets, nil
 }
 
 type campaignInteractableDropStep struct {
-	runtime    campaignInteractionRuntime
-	adapter    *campaignInteractablePacketAdapter
-	sessionKey string
-	generation uint64
-	use        game.CampaignScriptUse
-	sourceTime uint64
-	deadline   time.Duration
+	runtime       campaignInteractionRuntime
+	adapter       *campaignInteractablePacketAdapter
+	sessionKey    string
+	generation    uint64
+	use           game.CampaignScriptUse
+	sourceTime    uint64
+	deadline      time.Duration
+	releasePacket []byte
 }
 
 func (s campaignInteractableDropStep) produce() ([][]byte, error) {
@@ -2680,7 +2672,11 @@ func (s campaignInteractableDropStep) produce() ([][]byte, error) {
 	if err != nil {
 		return append(packet, dropPacket...), fmt.Errorf("campaignInteractableLoot: %w", err)
 	}
-	return append(packet, dropPacket...), nil
+	packets := append(packet, dropPacket...)
+	if len(s.releasePacket) != 0 {
+		packets = append(packets, s.releasePacket)
+	}
+	return packets, nil
 }
 
 type campaignInteractableFinalStep struct {
@@ -2692,7 +2688,7 @@ type campaignInteractableFinalStep struct {
 	markerID   uint32
 	run        *zoneinteract.Run
 	deadline   time.Duration
-	release    []byte
+	obelisk    *campaignObeliskRetirement
 }
 
 func (s campaignInteractableFinalStep) produce() ([][]byte, error) {
@@ -2711,7 +2707,9 @@ func (s campaignInteractableFinalStep) produce() ([][]byte, error) {
 	// RemovePhysicsForObject after finalWaitTime. The wire event already
 	// removes client physics; retire the same server navigation obstacle.
 	peerSession.zone.Navigation().DisableObstacle(s.markerID)
-	packet = append(packet, s.release)
+	if s.obelisk != nil && !s.obelisk.isScheduled {
+		s.obelisk.execute()
+	}
 	s.runtime.releaseSchedule(
 		s.sessionKey, s.generation, s.objectID, s.run,
 	)
@@ -2764,6 +2762,8 @@ func (r campaignInteractionRuntime) handleScriptUse(
 		return [][]byte{rejectionPacket}, nil
 	}
 	var use game.CampaignScriptUse
+	var ability sim.AbilityDefinition
+	var maximumDistance float32
 	rejection := game.CampaignScriptUseRejectedIdentity
 	if isCurrentFound && currentSession.zone != nil && command.Common.ObjectID == currentSession.deployedObjectID &&
 		currentSession.zone.Script() != nil {
@@ -2781,14 +2781,32 @@ func (r campaignInteractionRuntime) handleScriptUse(
 			return nil, fmt.Errorf("interactablePose: %w", err)
 		}
 		r.registry.sessions[sessionKey] = currentSession
-		use, rejection, err = currentSession.zone.Script().PrepareUse(
-			currentSession.deployedObjectID, command.Common.ObjectID, command.Value,
-			game.Vec3{
-				X: currentSession.playerPosition.X, Y: currentSession.playerPosition.Y,
-				Z: currentSession.playerPosition.Z,
-			},
-			campaignInteractableCompatibilityRange,
-		)
+		registry := currentSession.zone.Script()
+		invocation, isResolved, resolveErr := registry.Resolve(currentSession.deployedObjectID, command.Common.ObjectID, command.Value)
+		if resolveErr != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("campaignInteractableResolve: %w", resolveErr)
+		}
+		if isResolved {
+			switch invocation.CallbackName {
+			case "InteractWithObelisk":
+				ability = r.interactWithObelisk
+			case "InteractHealthObelisk":
+				ability = r.interactHealthObelisk
+			case game.SecuritySwitchAbility:
+				ability.Range = 1
+			}
+			if ability.Range <= 0 {
+				rejection = game.CampaignScriptUseRejectedConfiguration
+			} else {
+				// Build 103 9DE710 subtracts both 9D70E0 actor footprints from 3D separation.
+				maximumDistance = ability.Range + invocation.TargetFootprintRadius + currentSession.deployedCampaignActorFootprintRadius()
+				use, rejection, err = registry.PrepareUse(
+					currentSession.deployedObjectID, command.Common.ObjectID, command.Value,
+					game.Vec3(currentSession.playerPosition), maximumDistance,
+				)
+			}
+		}
 	}
 	if err != nil {
 		r.registry.mutex.Unlock()
@@ -2827,6 +2845,10 @@ func (r campaignInteractionRuntime) handleScriptUse(
 	if rejection != "" {
 		invocation := use.Invocation
 		if rejection == game.CampaignScriptUseRejectedDistance {
+			if zonegeometry.Distance(approach, invocation.Position) > maximumDistance {
+				r.registry.mutex.Unlock()
+				return r.rejectScriptUse(command, "approach outside authored range")
+			}
 			pursuitPackets, marshalErr := actionraknet.PursuitTransfer(
 				command.Common.Unknown[0], command.Common.ObjectID,
 			)
@@ -2861,7 +2883,8 @@ func (r campaignInteractionRuntime) handleScriptUse(
 				runtime: r, sessionKey: sessionKey, generation: currentSession.generation,
 				transportGeneration: currentSession.transportGeneration,
 				motionRevision:      currentSession.playerMotionRevision(), command: command,
-				destination: approach, expiresAt: r.now().Add(zoneaction.PursuitTimeout),
+				destination: approach, targetPosition: invocation.Position, maximumDistance: maximumDistance,
+				expiresAt: r.now().Add(zoneaction.PursuitTimeout),
 			}
 			r.registry.sessions[sessionKey] = currentSession
 			r.registry.mutex.Unlock()
@@ -2870,7 +2893,7 @@ func (r campaignInteractionRuntime) handleScriptUse(
 				currentSession.playerPosition.X, currentSession.playerPosition.Y,
 				currentSession.playerPosition.Z,
 				invocation.Position.X, invocation.Position.Y, invocation.Position.Z,
-				campaignInteractableCompatibilityRange)
+				maximumDistance)
 			return pursuitPackets, nil
 		}
 		r.registry.mutex.Unlock()
@@ -2879,7 +2902,7 @@ func (r campaignInteractionRuntime) handleScriptUse(
 			currentSession.playerPosition.X, currentSession.playerPosition.Y,
 			currentSession.playerPosition.Z,
 			invocation.Position.X, invocation.Position.Y, invocation.Position.Z,
-			campaignInteractableCompatibilityRange)
+			maximumDistance)
 		if rejection != game.CampaignScriptUseRejectedDistance {
 			rejectionPacket, marshalErr := actionraknet.Reject(command)
 			if marshalErr != nil {
@@ -2889,15 +2912,12 @@ func (r campaignInteractionRuntime) handleScriptUse(
 		}
 		return nil, nil
 	}
-	ability := sim.AbilityDefinition{}
-	switch use.Invocation.CallbackName {
-	case "InteractWithObelisk":
-		ability = r.interactWithObelisk
-	case "InteractHealthObelisk":
-		ability = r.interactHealthObelisk
-	default:
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("campaignInteractableAbility: %q", use.Invocation.CallbackName)
+	if use.Invocation.CallbackName == game.SecuritySwitchAbility {
+		packets, err := r.beginSecuritySwitchLocked(packet, command, sessionKey, currentSession, use)
+		if err != nil {
+			return nil, fmt.Errorf("securitySwitchBegin: %w", err)
+		}
+		return packets, nil
 	}
 	interactableRun, startEvent, runErr := zoneinteract.NewRun(ctx, use, ability)
 	if runErr != nil {
@@ -2938,13 +2958,13 @@ func (r campaignInteractionRuntime) handleScriptUse(
 		return nil, errors.New("campaignInteractableSchedule: duplicate")
 	}
 	deadline := interactableRun.Deadlines()
-	if len(deadline) != 3 {
+	if len(deadline) != 3 || (ability.ReleaseDelay != deadline[0] && ability.ReleaseDelay != deadline[1]) {
 		interactableRun.Stop()
 		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("campaignInteractableDeadlines: %d", len(deadline))
+		return nil, fmt.Errorf("campaignInteractableDeadlines: %v with release %s", deadline, ability.ReleaseDelay)
 	}
 	acceptPacket, marshalErr := actionraknet.Accept(
-		command, ability.Name, packet.SourceTime, deadline[0], deadline[2],
+		command, ability.Name, packet.SourceTime, deadline[0], ability.ReleaseDelay,
 	)
 	if marshalErr != nil {
 		interactableRun.Stop()
@@ -2957,7 +2977,7 @@ func (r campaignInteractionRuntime) handleScriptUse(
 	}
 	releasePacket, marshalErr := abilityraknet.ReleaseResponse(
 		command.Common.Unknown[0], util.HashID(ability.Name), abilityIndex,
-		packet.SourceTime, deadline[0], deadline[2],
+		packet.SourceTime, deadline[0], ability.ReleaseDelay,
 	)
 	if marshalErr != nil {
 		interactableRun.Stop()
@@ -2996,7 +3016,18 @@ func (r campaignInteractionRuntime) handleScriptUse(
 		runtime: r, adapter: packetAdapter, sessionKey: sessionKey,
 		generation: generation, objectID: use.Invocation.TargetObjectID,
 		markerID: use.Invocation.MarkerID,
-		run:      interactableRun, deadline: deadline[2], release: releasePacket,
+		run:      interactableRun, deadline: deadline[2],
+	}
+	isObjectiveObelisk := game.IsObeliskAbility(use.Invocation.CallbackName)
+	if isObjectiveObelisk {
+		finalStep.obelisk = &campaignObeliskRetirement{
+			runtime: r, world: currentSession.zone, markerID: use.Invocation.MarkerID, objectID: use.Invocation.TargetObjectID,
+		}
+	}
+	if ability.ReleaseDelay == deadline[0] {
+		advanceStep.releasePacket = releasePacket
+	} else {
+		dropStep.releasePacket = releasePacket
 	}
 	producers := []raknet.ScheduledPacketProducer{
 		{Delay: deadline[0], Produce: advanceStep.produce},
@@ -3027,8 +3058,6 @@ func (r campaignInteractionRuntime) handleScriptUse(
 		return nil, fmt.Errorf("campaignInteractableSchedule: %w", runErr)
 	}
 	var objectiveUpdates []zoneobjective.Update
-	isObjectiveObelisk := use.Invocation.CallbackName == "InteractWithObelisk" ||
-		use.Invocation.CallbackName == "InteractHealthObelisk"
 	if isObjectiveObelisk {
 		if currentSession.zone == nil || currentSession.zone.Objective() == nil {
 			interactableCancel()
@@ -3058,6 +3087,7 @@ func (r campaignInteractionRuntime) handleScriptUse(
 		return nil, fmt.Errorf("campaignInteractableCommit: %w", err)
 	}
 	if isObjectiveObelisk {
+		finalStep.obelisk.schedule(deadline[2])
 		objectiveEventKind := sim.LuaObjectiveEventTouchedObelisk
 		if use.Invocation.CallbackName == "InteractHealthObelisk" {
 			objectiveEventKind = sim.LuaObjectiveEventTouchedHealthObelisk

@@ -31,13 +31,15 @@ type DefenseProfile struct {
 type DefenseRequest struct {
 	// Damage is the incoming hit before passive, aura, and equipment reductions.
 	// It keeps the combined mitigation limit independent of the number of stages.
-	Damage        float32
-	DamageSource  uint8
-	DamageType    uint8
-	IsSourceKnown bool
-	IsTypeKnown   bool
-	IsArea        bool
-	IsPeriodic    bool
+	Damage              float32
+	DamageSource        uint8
+	DamageType          uint8
+	IsSourceKnown       bool
+	IsTypeKnown         bool
+	IsArea              bool
+	IsPeriodic          bool
+	IsDirectAttack      bool
+	IsProjectileContact bool
 }
 
 // RollAvoidance uses a diminishing-returns server curve, C*r/(r+C*k), where C

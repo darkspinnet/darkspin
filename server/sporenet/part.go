@@ -2,6 +2,7 @@ package sporenet
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/darkspinnet/darkspin/server/util"
 )
@@ -85,13 +86,38 @@ func (p *Part) Normalize() {
 	}
 }
 
-// FallbackPartCost keeps legacy parts economically usable when no catalog-derived
-// authored price was persisted.
+// FallbackPartCost uses build 103's installed loot defaults when catalog
+// tuning is unavailable.
 func FallbackPartCost(level uint16) uint32 {
+	return LevelPartCost(level, 20, 1.03, 10)
+}
+
+// LevelPartCost calculates the full level-based price using loot tuning.
+func LevelPartCost(level uint16, base, curve float32, increment uint32) uint32 {
+	if !(base > 0 && curve > 0) || increment == 0 {
+		return FallbackPartCost(level)
+	}
 	if level == 0 {
 		level = 1
 	}
-	return uint32(level) * 10
+	// Build 103 rounds pow and its product to float32 before truncation.
+	factor := float32(math.Pow(float64(curve), float64(level)))
+	rawPrice := float32(base * factor)
+	if math.IsNaN(float64(rawPrice)) || rawPrice < 0 {
+		return FallbackPartCost(level)
+	}
+	// Saturate when the native signed conversion would overflow.
+	if float64(rawPrice) >= float64(math.MaxInt32)+1 {
+		return math.MaxUint32
+	}
+	price := int64(int32(rawPrice))
+	priceIncrement := int64(increment)
+	remainder := price % priceIncrement
+	price -= remainder
+	if remainder >= int64(float32(increment)*0.5) {
+		price += priceIncrement
+	}
+	return uint32(min(int64(math.MaxUint32), max(price, priceIncrement)))
 }
 
 func (p *Part) SetRigblock(rigblock uint16) {

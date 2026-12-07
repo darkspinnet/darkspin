@@ -45,7 +45,11 @@ func (e *gameplayPeerSession) refreshEnemyImmobilizedAttributes(at time.Time) ([
 	if err != nil {
 		return nil, fmt.Errorf("frozenRefresh: %w", err)
 	}
-	return append(packets, frozenPackets...), nil
+	mindControlPackets, err := e.refreshEnemyMindControl(at)
+	if err != nil {
+		return nil, fmt.Errorf("mindControlRefresh: %w", err)
+	}
+	return append(append(packets, frozenPackets...), mindControlPackets...), nil
 }
 
 func marshalEnemyImmobilizedAttribute(objectID uint32, amount float32) ([]byte, error) {

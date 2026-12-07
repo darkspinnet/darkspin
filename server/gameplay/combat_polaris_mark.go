@@ -175,8 +175,8 @@ func (e campaignPolarisMarkStep) next() ([][]byte, error) {
 	if !isCurrent {
 		return nil, nil
 	}
-	packets, err := e.runtime.producePolarisSeeker(e.packet, e.sessionKey, e.generation,
-		e.plan.SourceObjectID, e.timestamp+uint64(max(e.plan.Profile.HitDelay, e.plan.Profile.ReleaseDelay)/time.Millisecond))
+	packets, err := e.runtime.producePolarisPhaseTransition(e.packet, e.sessionKey, e.generation,
+		e.plan.SourceObjectID, e.plan.ActionGeneration, e.timestamp+uint64(max(e.plan.Profile.HitDelay, e.plan.Profile.ReleaseDelay)/time.Millisecond))
 	if err != nil {
 		return nil, fmt.Errorf("markNext: %w", err)
 	}

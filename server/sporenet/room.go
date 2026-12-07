@@ -7,6 +7,9 @@ import (
 	"github.com/darkspinnet/darkspin/server/blaze/tdf"
 )
 
+const lobbyRoomCapacity = 10
+const lobbyRoomLimit = 10
+
 // RoomView groups related room categories.
 type RoomView struct {
 	ID   uint32
@@ -39,24 +42,25 @@ type RoomCategory struct {
 	Name        string
 	Description string
 	Password    string
+	roomCount   uint32
 }
 
 func (c *RoomCategory) Fields() []tdf.Field {
 	return []tdf.Field{
-		tdf.FieldNamed("CAPA", tdf.IntegerValue(10)),
+		tdf.FieldNamed("CAPA", tdf.IntegerValue(lobbyRoomCapacity)),
 		tdf.FieldNamed("CMET", tdf.MapValue(tdf.String, tdf.String)),
 		tdf.FieldNamed("CRIT", tdf.MapValue(tdf.String, tdf.String)),
 		tdf.FieldNamed("CTID", tdf.IntegerValue(uint64(c.ID))),
 		tdf.FieldNamed("DESC", tdf.StringValue(c.Description)),
 		tdf.FieldNamed("DISP", tdf.StringValue("")),
 		tdf.FieldNamed("DISR", tdf.StringValue("")),
-		tdf.FieldNamed("EMAX", tdf.IntegerValue(10)),
+		tdf.FieldNamed("EMAX", tdf.IntegerValue(lobbyRoomLimit)),
 		tdf.FieldNamed("EPCT", tdf.IntegerValue(0)),
 		tdf.FieldNamed("FLAG", tdf.IntegerValue(0)),
 		tdf.FieldNamed("GMET", tdf.MapValue(tdf.String, tdf.String)),
 		tdf.FieldNamed("LOCL", tdf.StringValue("")),
 		tdf.FieldNamed("NAME", tdf.StringValue(c.Name)),
-		tdf.FieldNamed("NEXP", tdf.IntegerValue(1)),
+		tdf.FieldNamed("NEXP", tdf.IntegerValue(uint64(c.roomCount))),
 		tdf.FieldNamed("PASS", tdf.StringValue(c.Password)),
 		tdf.FieldNamed("UCRT", tdf.IntegerValue(1)),
 		tdf.FieldNamed("VWID", tdf.IntegerValue(uint64(c.ViewID))),
@@ -91,7 +95,7 @@ func NewRoomManager() *RoomManager {
 	manager.views[1] = &RoomView{ID: 1, Name: "Lobby View #1"}
 	for id := uint32(1); id <= 4; id++ {
 		manager.categories[id] = &RoomCategory{ID: id, ViewID: 1, Name: fmt.Sprintf("Lobby Category #%d", id)}
-		manager.rooms[id] = &Room{ID: id, CategoryID: id, Name: fmt.Sprintf("Lobby #%d", id), Capacity: 10, users: make(map[int64]*User)}
+		manager.rooms[id] = &Room{ID: id, CategoryID: id, Name: fmt.Sprintf("Lobby #%d", id), Capacity: lobbyRoomCapacity, users: make(map[int64]*User)}
 	}
 	return manager
 }
@@ -105,9 +109,24 @@ func (m *RoomManager) Room(id uint32) *Room {
 
 func (m *RoomManager) Category(id uint32) *RoomCategory {
 	m.mu.RLock()
-	category := m.categories[id]
-	m.mu.RUnlock()
-	return category
+	defer m.mu.RUnlock()
+	return m.categorySnapshotLocked(id)
+}
+
+func (e *RoomManager) categorySnapshotLocked(id uint32) *RoomCategory {
+	category := e.categories[id]
+	if category == nil {
+		return nil
+	}
+	snapshot := *category
+	for _, room := range e.rooms {
+		room.mu.RLock()
+		if room.CategoryID == id {
+			snapshot.roomCount++
+		}
+		room.mu.RUnlock()
+	}
+	return &snapshot
 }
 
 func (m *RoomManager) View(id uint32) *RoomView {
@@ -120,7 +139,7 @@ func (m *RoomManager) View(id uint32) *RoomView {
 func (m *RoomManager) CreateRoom() *Room {
 	m.mu.Lock()
 	id := nextMapID(m.rooms)
-	room := &Room{ID: id, Name: fmt.Sprintf("Lobby #%d", id), Capacity: 10, users: make(map[int64]*User)}
+	room := &Room{ID: id, Name: fmt.Sprintf("Lobby #%d", id), Capacity: lobbyRoomCapacity, users: make(map[int64]*User)}
 	m.rooms[id] = room
 	m.mu.Unlock()
 	return room
@@ -180,15 +199,15 @@ func (r *Room) AddUser(user *User) bool {
 		return false
 	}
 	r.mu.Lock()
-	if uint32(len(r.users)) >= r.Capacity {
+	if r.users[user.Account.ID] == nil && uint32(len(r.users)) >= r.Capacity {
 		r.mu.Unlock()
 		return false
 	}
 	r.users[user.Account.ID] = user
-	r.mu.Unlock()
 	user.mu.Lock()
 	user.RoomID = r.ID
 	user.mu.Unlock()
+	r.mu.Unlock()
 	return true
 }
 
@@ -203,12 +222,12 @@ func (r *Room) RemoveUser(user *User) {
 		return
 	}
 	delete(r.users, user.Account.ID)
-	r.mu.Unlock()
 	user.mu.Lock()
 	if user.RoomID == r.ID {
 		user.RoomID = 0
 	}
 	user.mu.Unlock()
+	r.mu.Unlock()
 }
 
 // Users returns a snapshot of the lobby's current members.

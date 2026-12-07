@@ -13,7 +13,7 @@ import (
 // The caller holds the registry lock. Positions are sampled at the same time,
 // including peers who are still travelling along their accepted movement.
 func (e *gameplaySessionRegistry) advanceCampaignTriggersLocked(
-	actor gameplayPeerSession, previous game.Vec3, current game.Vec3, now time.Time,
+	actor gameplayPeerSession, previous game.Vec3, current game.Vec3, now time.Time, timestamp uint64,
 ) ([]game.CampaignDirectorPublication, error) {
 	if actor.binding.Mode != game.ModeChain {
 		publications, err := actor.zone.AdvanceDirector(previous, current)
@@ -46,7 +46,7 @@ func (e *gameplaySessionRegistry) advanceCampaignTriggersLocked(
 		}
 		participants = append(participants, game.CampaignTriggerParticipant{
 			Slot: candidate.binding.Slot, ObjectID: candidate.deployedObjectID,
-			Position: position, IsLevelBeaten: isReplay,
+			Position: position, FootprintRadius: candidate.deployedCampaignFootprintRadius(), IsLevelBeaten: isReplay,
 		})
 	}
 	slices.SortFunc(participants, func(a, b game.CampaignTriggerParticipant) int {
@@ -54,7 +54,7 @@ func (e *gameplaySessionRegistry) advanceCampaignTriggersLocked(
 	})
 	publications, err := actor.zone.AdvanceDirectorParticipants(game.CampaignTriggerRequest{
 		ActorObjectID: actor.deployedObjectID, Previous: previous, Current: current,
-		Elapsed: actor.zone.Elapsed(now), Participants: participants,
+		Elapsed: actor.zone.Elapsed(now), Timestamp: timestamp, Participants: participants,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("triggerAdvance: %w", err)
@@ -75,7 +75,8 @@ func (e gameplayPendingRuntime) pollCampaignTriggers(packet raknet.Packet) ([][]
 	e.registry.mutex.Lock()
 	peerSession, isFound := e.registry.sessions[sessionKey]
 	if !isFound || peerSession.transportGeneration != packet.TransportGeneration ||
-		peerSession.zone == nil || peerSession.binding.Mode != game.ModeChain ||
+		peerSession.zone == nil ||
+		(peerSession.binding.Mode != game.ModeChain && peerSession.binding.Mode != game.ModeTutorial) ||
 		!peerSession.stage.IsDungeon() || !peerSession.dungeonSetup.IsCommitted() ||
 		peerSession.isRejoinPending || peerSession.isZoneTerminal() {
 		e.registry.mutex.Unlock()
@@ -91,7 +92,22 @@ func (e gameplayPendingRuntime) pollCampaignTriggers(packet raknet.Packet) ([][]
 		}
 		position = game.Vec3(sampledPosition)
 	}
-	publications, err := e.registry.advanceCampaignTriggersLocked(peerSession, position, position, now)
+	if peerSession.binding.Mode == game.ModeTutorial {
+		// Sample the accepted pose while travelling or standing still. A
+		// movement segment through the finale volume does not satisfy dwell.
+		isEligible := !peerSession.isHeroSelectionPending && peerSession.deployedObjectID != 0 && peerSession.deployedHitPoint() > 0
+		isReady := peerSession.tutorialHorde != nil && peerSession.tutorialHorde.reserveStart(position, now, isEligible)
+		e.registry.mutex.Unlock()
+		if !isReady {
+			return nil, nil
+		}
+		err := e.startTutorialFinale(packet, peerSession)
+		if err != nil {
+			return nil, fmt.Errorf("tutorialFinalePoll: %w", err)
+		}
+		return nil, nil
+	}
+	publications, err := e.registry.advanceCampaignTriggersLocked(peerSession, position, position, now, packet.SourceTime)
 	if err != nil {
 		e.registry.mutex.Unlock()
 		return nil, fmt.Errorf("triggerPollAdvance: %w", err)
@@ -147,8 +163,7 @@ func (e gameplayPendingRuntime) pollCampaignTriggers(packet raknet.Packet) ([][]
 	if err != nil {
 		return nil, fmt.Errorf("triggerPollBoss: %w", err)
 	}
-	packets := append(encounter.hordePackets, encounter.unlockPackets...)
-	packets = append(packets, encounter.namedBossPackets...)
+	packets := append(encounter.hordePackets, encounter.namedBossPackets...)
 	packets = append(packets, firstPackets...)
 	packets = append(packets, unlockPackets...)
 	packets = append(packets, bossPackets...)

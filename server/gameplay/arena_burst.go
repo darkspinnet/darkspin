@@ -97,6 +97,16 @@ func (e heroBurstStep) produceArenaBurstImpact(member gameplayPeerSession) ([][]
 	results := make([]zoneability.AreaResult, 0, 1)
 	previousHealth, damage := float32(0), schedule.plan.Damage.Maximum
 	isCritical := false
+	var passthroughPacket []byte
+	if targetID != 0 && targets.isGhostFormTarget(targetID) {
+		var passthroughErr error
+		passthroughPacket, passthroughErr = ghostFormPassthroughPacket(targetID)
+		if passthroughErr != nil {
+			schedule.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("burstPassthrough: %w", passthroughErr)
+		}
+		targetID = 0
+	}
 	if targetID != 0 {
 		target, isFound := targets.NPC(targetID)
 		if isFound {
@@ -157,5 +167,8 @@ func (e heroBurstStep) produceArenaBurstImpact(member gameplayPeerSession) ([][]
 		return nil, fmt.Errorf("burstWebbedStatus: %w", statusErr)
 	}
 	packets = append(filterProjectileCombatPackets(packets), hitPackets...)
+	if passthroughPacket != nil {
+		packets = append(packets, passthroughPacket)
+	}
 	return append(packets, statusPackets...), nil
 }

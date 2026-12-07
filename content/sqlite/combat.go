@@ -24,6 +24,7 @@ const (
 	difficultyStarDamageBaseOffset   = 60
 	difficultyHealthMultiplierOffset = 72
 	difficultyDamageMultiplierOffset = 360
+	difficultyGearRangeOffset        = 968
 	difficultyExpectedLevelOffset    = 1544
 	difficultyRatingConversionOffset = 1832
 	difficultyTuningCount            = 72
@@ -44,6 +45,8 @@ type DifficultyTuning struct {
 	DamageMultiplier    float32
 	ExpectedAvatarLevel int
 	RatingConversion    float32
+	MinimumGearScore    float32
+	MaximumGearScore    float32
 }
 
 // DifficultyScaling retains the authored Star Mode bases and complete
@@ -104,7 +107,8 @@ func writeCombatTuning(ctx context.Context, transaction *sql.Tx, installPath str
 	statement, err := transaction.PrepareContext(ctx, `
 		INSERT INTO difficulty_tuning
 		(difficulty, content_source_resource_id, health_multiplier, damage_multiplier,
-		 expected_avatar_level, rating_conversion) VALUES (?, ?, ?, ?, ?, ?)`)
+		 expected_avatar_level, rating_conversion, minimum_gear_score, maximum_gear_score)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return fmt.Errorf("ratingPrepare: %w", err)
 	}
@@ -113,7 +117,7 @@ func writeCombatTuning(ctx context.Context, transaction *sql.Tx, installPath str
 		_, execErr := statement.ExecContext(ctx,
 			difficulty.Difficulty, difficultyResourceID, difficulty.HealthMultiplier,
 			difficulty.DamageMultiplier, difficulty.ExpectedAvatarLevel,
-			difficulty.RatingConversion,
+			difficulty.RatingConversion, difficulty.MinimumGearScore, difficulty.MaximumGearScore,
 		)
 		if execErr != nil {
 			return fmt.Errorf("difficultyInsert[%d]: %w", difficulty.Difficulty, execErr)
@@ -225,6 +229,7 @@ func decodeDifficultyTuning(payload []byte) ([]DifficultyTuning, error) {
 		healthOffset := difficultyHealthMultiplierOffset + index*4
 		damageOffset := difficultyDamageMultiplierOffset + index*4
 		levelOffset := difficultyExpectedLevelOffset + index*4
+		gearOffset := difficultyGearRangeOffset + index*8
 		ratingOffset := difficultyRatingConversionOffset + index*4
 		difficulty[index] = DifficultyTuning{
 			Difficulty: index + 1,
@@ -240,8 +245,14 @@ func decodeDifficultyTuning(payload []byte) ([]DifficultyTuning, error) {
 			RatingConversion: math.Float32frombits(binary.LittleEndian.Uint32(
 				payload[ratingOffset : ratingOffset+4],
 			)),
+			MinimumGearScore: math.Float32frombits(binary.LittleEndian.Uint32(payload[gearOffset : gearOffset+4])),
+			MaximumGearScore: math.Float32frombits(binary.LittleEndian.Uint32(payload[gearOffset+4 : gearOffset+8])),
 		}
 		row := difficulty[index]
+		if math.IsNaN(float64(row.MinimumGearScore)) || math.IsInf(float64(row.MinimumGearScore), 0) ||
+			row.MinimumGearScore < 0 || invalidPositiveTuning(row.MaximumGearScore) || row.MaximumGearScore < row.MinimumGearScore {
+			return nil, fmt.Errorf("gearRange[%d]: %g to %g", index, row.MinimumGearScore, row.MaximumGearScore)
+		}
 		if invalidPositiveTuning(row.HealthMultiplier) ||
 			(index > 0 && row.HealthMultiplier < difficulty[index-1].HealthMultiplier) {
 			return nil, fmt.Errorf("healthMultiplier[%d]: %g", index, row.HealthMultiplier)
@@ -337,7 +348,7 @@ func (s *Store) DifficultyTuning(ctx context.Context) ([]DifficultyTuning, error
 	}
 	rows, err := s.database.QueryContext(ctx, `
 		SELECT difficulty, health_multiplier, damage_multiplier,
-		       expected_avatar_level, rating_conversion
+		       expected_avatar_level, rating_conversion, minimum_gear_score, maximum_gear_score
 		FROM difficulty_tuning ORDER BY difficulty`)
 	if err != nil {
 		return nil, fmt.Errorf("difficultyQuery: %w", err)
@@ -348,7 +359,7 @@ func (s *Store) DifficultyTuning(ctx context.Context) ([]DifficultyTuning, error
 		var row DifficultyTuning
 		err = rows.Scan(
 			&row.Difficulty, &row.HealthMultiplier, &row.DamageMultiplier,
-			&row.ExpectedAvatarLevel, &row.RatingConversion,
+			&row.ExpectedAvatarLevel, &row.RatingConversion, &row.MinimumGearScore, &row.MaximumGearScore,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("difficultyScan: %w", err)

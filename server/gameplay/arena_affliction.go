@@ -29,7 +29,7 @@ type arenaAfflictionRun struct {
 }
 
 func (e gameplayPeerSession) isArenaStealthed() bool {
-	return e.isTrapperStealthed || e.shadowStealthModifier() != nil
+	return e.isTrapperStealthed || e.isShadowCloaked()
 }
 
 type arenaAfflictionTickStep struct {

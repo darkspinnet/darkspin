@@ -35,6 +35,11 @@ func (e *arenaAbilityTargets) applyBasicStatusLocked(result zonenpc.DamageResult
 		return e.applyBasicBurnLocked(result, sourceCreature, rank, timestamp)
 	case "LightspeedTempestBasic":
 		name, kind, duration = "LightSpeedHaste", arenaBasicHaste, 20*time.Second
+	case timeRavagerBasicName:
+		if result.Damage <= 0 {
+			return nil
+		}
+		name, kind, duration = "TimeRavagerBasicModifier", sim.AbilityStatusKindSlow, timeRavagerSlowDuration
 	case "EnergySentinelBasic":
 		name, kind, duration = "EnergySentinelHealDebuff", arenaBasicHealingReduction, e.definition.StatusDuration
 	default:
@@ -57,12 +62,13 @@ func (e *arenaAbilityTargets) applyBasicStatusLocked(result zonenpc.DamageResult
 		statusKey.sourceObjectID = e.source.deployedObjectID
 	}
 	previous := target.arenaHitStatuses[statusKey]
-	if (kind == arenaBasicEnergyVulnerability || kind == arenaBasicHaste) && previous != nil && previous.matches(target) &&
+	isStackingSlow := kind == sim.AbilityStatusKindSlow
+	if (kind == arenaBasicEnergyVulnerability || kind == arenaBasicHaste || isStackingSlow) && previous != nil && previous.matches(target) &&
 		previous.kind == kind && e.runtime.now().Before(previous.expiresAt) {
-		if previous.stackCount >= 5 {
+		if previous.stackCount >= 5 && kind == arenaBasicEnergyVulnerability {
 			return nil
 		}
-		err := previous.updateBasic(&target, timestamp, previous.stackCount+1)
+		err := previous.updateBasic(&target, timestamp, min(previous.stackCount+1, 5))
 		if err != nil {
 			return fmt.Errorf("arenaBasicStack: %w", err)
 		}
@@ -77,6 +83,10 @@ func (e *arenaAbilityTargets) applyBasicStatusLocked(result zonenpc.DamageResult
 	if kind == arenaBasicHealingReduction {
 		status.isCasterUnique = true
 	}
+	if isStackingSlow {
+		status.movementScale = 1 + timeRavagerMovementAdjustmentPerStack
+		status.attackScale = 1 + timeRavagerAttackAdjustmentPerStack
+	}
 	if target.arenaHitStatuses == nil {
 		target.arenaHitStatuses = make(map[arenaHitStatusKey]*arenaHitStatus)
 	}
@@ -85,7 +95,7 @@ func (e *arenaAbilityTargets) applyBasicStatusLocked(result zonenpc.DamageResult
 	}
 	target.arenaHitStatuses[statusKey] = status
 	packets := [][]byte{createPacket}
-	if kind == arenaBasicHaste || kind == arenaBasicHealingReduction {
+	if kind == arenaBasicHaste || kind == arenaBasicHealingReduction || isStackingSlow {
 		attributePackets, attributeErr := status.refresh(&target)
 		if attributeErr != nil {
 			delete(target.arenaHitStatuses, statusKey)
@@ -210,11 +220,15 @@ func (e *arenaHitStatus) updateBasic(target *gameplayPeerSession, timestamp uint
 	}
 	previousCancel := e.cancel
 	e.stackCount = stackCount
+	if e.kind == sim.AbilityStatusKindSlow && e.modifierID == util.HashID("TimeRavagerBasicModifier") {
+		e.movementScale = 1 + float32(stackCount)*timeRavagerMovementAdjustmentPerStack
+		e.attackScale = 1 + float32(stackCount)*timeRavagerAttackAdjustmentPerStack
+	}
 	e.expiresAt = e.runtime.now().Add(e.duration)
 	e.revision = nextRevision
 	e.cancel = cancel
 	packets := [][]byte{updatePacket}
-	if e.kind == arenaBasicHaste {
+	if e.kind == arenaBasicHaste || e.kind == sim.AbilityStatusKindSlow {
 		attributePackets, attributeErr := e.refresh(target)
 		if attributeErr != nil {
 			if e.runtime.logger != nil {

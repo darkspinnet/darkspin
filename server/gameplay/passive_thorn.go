@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
@@ -71,7 +72,11 @@ func (e campaignNPCActionRuntime) applyEnemyAttackDamage(
 		return packets, statDelta, thornBarkReflection{}, true, nil
 	}
 	acceptedDamage := max(float32(0), previousHitPoint-target.HitPoint)
-	reflection, err := targetSession.commitThornBarkReflection(plan, acceptedDamage)
+	shockRuntime := campaignAbilityCommandRuntime{registry: e.registry, npc: e, now: e.now,
+		modifierPool: e.modifierPool, effectPool: e.effectPool, logger: e.logger}
+	shockRuntime.queueEquipmentShockLocked(targetSession, plan.SourceObjectID, plan.Profile.DescriptorMask,
+		acceptedDamage, peerSession.zone.NPCRandom(), timestamp)
+	reflection, err := targetSession.commitThornBarkReflection(plan, acceptedDamage, e.now())
 	if err != nil {
 		return nil, sporenet.PlayerStatDelta{}, thornBarkReflection{}, false,
 			fmt.Errorf("thornBarkCommit: %w", err)
@@ -88,7 +93,7 @@ func (e thornBarkReflection) isEmpty() bool {
 }
 
 func (e *gameplayPeerSession) commitThornBarkReflection(
-	plan zonenpc.AttackPlan, acceptedDamage float32,
+	plan zonenpc.AttackPlan, acceptedDamage float32, at time.Time,
 ) (thornBarkReflection, error) {
 	if e == nil || e.zone == nil || e.deployedCreatureIndex >=
 		uint32(len(e.binding.Creatures)) || acceptedDamage <= 0 ||
@@ -96,9 +101,8 @@ func (e *gameplayPeerSession) commitThornBarkReflection(
 		plan.TargetObjectID != e.deployedObjectID {
 		return thornBarkReflection{}, nil
 	}
-	creature := e.binding.Creatures[e.deployedCreatureIndex]
-	if creature.PassiveAbility != util.HashID("ThornBarkModifier") ||
-		creature.DamageReflection <= 0 {
+	reflection := e.thornBarkReflectionFraction(at)
+	if reflection <= 0 {
 		return thornBarkReflection{}, nil
 	}
 	target, isFound := e.zone.NPCs().NPC(plan.SourceObjectID)
@@ -109,7 +113,7 @@ func (e *gameplayPeerSession) commitThornBarkReflection(
 	damage, err := e.zone.NPCs().Hit(zonenpc.HitRequest{
 		SourceObjectID: e.deployedObjectID,
 		TargetObjectID: plan.SourceObjectID,
-		Damage:         acceptedDamage * creature.DamageReflection,
+		Damage:         acceptedDamage * reflection,
 		SourcePosition: &sourcePosition,
 		Metadata:       zonenpc.DamageMetadata{DamageSource: 0},
 	})
@@ -126,6 +130,29 @@ func (e *gameplayPeerSession) commitThornBarkReflection(
 		result:         zoneability.AreaResult{Snapshot: target, Damage: damage},
 		transition:     transition,
 	}, nil
+}
+
+func (e gameplayPeerSession) thornBarkReflectionFraction(at time.Time) float32 {
+	if e.deployedCreatureIndex >= uint32(len(e.binding.Creatures)) {
+		return 0
+	}
+	creature := e.binding.Creatures[e.deployedCreatureIndex]
+	passiveID := util.HashID("ThornBarkModifier")
+	if creature.PassiveAbility != passiveID {
+		if e.hasSoulLinkPassive(passiveID, at) {
+			return 0.50
+		}
+		return 0
+	}
+	rank := game.GameplayAbilityRank(e.binding.Creatures[:], e.deployedCreatureIndex, 1)
+	if e.isOverdriveActiveAt(at) {
+		// Build 103 StartOverdrive replaces the deployed passive at rank 3.
+		rank = 3
+	}
+	if rank == 1 {
+		return creature.DamageReflection
+	}
+	return [...]float32{0.25, 1, 0.25}[min(rank, 4)-2]
 }
 
 func (e campaignNPCActionRuntime) publishThornBarkReflection(

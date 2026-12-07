@@ -8,7 +8,6 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
-	"github.com/darkspinnet/darkspin/server/util"
 	zonecontent "github.com/darkspinnet/darkspin/server/zone/content"
 	zonedifficulty "github.com/darkspinnet/darkspin/server/zone/difficulty"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
@@ -17,12 +16,8 @@ import (
 )
 
 const (
-	invincitronDroneOrbitRadius   = float32(2)
-	invincitronDroneOrbitHeight   = float32(2)
-	invincitronDroneOrbitDuration = 6 * time.Second
-	invincitronDroneOrbitSpeed    = float32(2 * math.Pi * 2 / 6)
-	invincitronDroneFollowDelay   = 100 * time.Millisecond
-	invincitronDroneGoalLead      = 300 * time.Millisecond
+	invincitronDroneOrbitSpeed  = float32(2 * math.Pi * 2 / 6)
+	invincitronDroneFollowDelay = 100 * time.Millisecond
 )
 
 func (r campaignNPCActionRuntime) ensureInvincitronDrone(
@@ -176,48 +171,31 @@ func (r campaignNPCActionRuntime) startCampaignDroneFollow(
 			return nil
 		}
 	}
-	angle := math.Atan2(float64(drone.Plan.Position.Y-owner.Plan.Position.Y), float64(drone.Plan.Position.X-owner.Plan.Position.X))
-	if angle < 0 {
-		angle += 2 * math.Pi
-	}
-	period := invincitronDroneOrbitDuration
-	if isOmicronDrone {
-		period = omicronDroneOrbitDuration
+	definition, isOrbitFound := r.program.NounOrbitDefinition(drone.Plan.NounName)
+	if !isOrbitFound {
+		r.registry.mutex.Unlock()
+		return fmt.Errorf("droneOrbitDefinition: missing %s", drone.Plan.NounName)
 	}
 	follow := &campaignDroneFollowStep{
 		runtime: r, packet: packet, sessionKey: sessionKey, generation: generation,
 		objectID: objectID, ownerObjectID: drone.Plan.OwnerObjectID, advancedAt: r.now(),
-		orbitElapsed: time.Duration(angle / (2 * math.Pi) * float64(period)),
-		orbitPeriod:  period,
+		orbitDefinition: definition, orbitDirection: drone.OrbitDirection, orbitRage: drone.Plan.InvincitronRage,
 	}
-	if isInvincitronDrone {
-		definition, isOrbitFound := r.program.OrbitDefinitionsByNoun[util.HashID(drone.Plan.NounName)]
-		if !isOrbitFound {
-			r.registry.mutex.Unlock()
-			return fmt.Errorf("droneOrbitDefinition: missing %s", drone.Plan.NounName)
+	if follow.orbitDirection.Length() == 0 {
+		// Build 103 A2F2F0 initializes member+312 from the full birth offset
+		// before adding OrbitDef.Height. Coincident actors use owner forward.
+		direction := drone.Plan.Position.Sub(owner.Plan.Position)
+		if direction.X*direction.X+direction.Y*direction.Y+direction.Z*direction.Z <= 0.000015258789 {
+			direction = owner.FacingSpawnPlan().InitialFacing()
 		}
-		follow.orbitDefinition = &definition
-		follow.orbitDirection = drone.OrbitDirection
-		if follow.orbitDirection.Length() == 0 {
-			// Build 103 A2F2F0 initializes member+312 from the full birth
-			// offset, including Z. Do not flatten it or include OrbitDef.Height.
-			follow.orbitDirection = drone.Plan.Position.Sub(owner.Plan.Position)
-			direction := follow.orbitDirection
-			// Native A2F2F0's squared near-coincident threshold selects
-			// the resolved owner's forward, not an invented planar offset.
-			if direction.X*direction.X+direction.Y*direction.Y+direction.Z*direction.Z <= 0.000015258789 {
-				follow.orbitDirection = owner.FacingSpawnPlan().InitialFacing()
-			}
-			follow.orbitDirection = follow.orbitDirection.Scale(1 / follow.orbitDirection.Length())
-		}
-		follow.orbitRage = drone.Plan.InvincitronRage
-		// Project immediately at dt=0 so server AI never spends the first
-		// 100ms at world origin. The encoded native birth remains unchanged.
-		err := follow.advanceNativeOrbit(member.zone.NPCs(), owner, drone, follow.advancedAt)
-		if err != nil {
-			r.registry.mutex.Unlock()
-			return fmt.Errorf("droneOrbitInitial: %w", err)
-		}
+		follow.orbitDirection = direction.Scale(1 / direction.Length())
+	}
+	// Store the server projection immediately. The native birth is already
+	// queued from the original plan and the client initializes its own orbit.
+	err := follow.advanceNativeOrbit(member.zone.NPCs(), owner, drone, follow.advancedAt)
+	if err != nil {
+		r.registry.mutex.Unlock()
+		return fmt.Errorf("droneOrbitInitial: %w", err)
 	}
 	if member.droneFollows == nil {
 		member.droneFollows = make(map[uint32]*campaignDroneFollowStep)
@@ -225,7 +203,7 @@ func (r campaignNPCActionRuntime) startCampaignDroneFollow(
 	member.droneFollows[objectID] = follow
 	r.registry.sessions[sessionKey] = member
 	r.registry.mutex.Unlock()
-	err := follow.schedule()
+	err = follow.schedule()
 	if err != nil {
 		r.registry.mutex.Lock()
 		current, isCurrentFound := r.registry.sessions[sessionKey]
@@ -247,12 +225,9 @@ type campaignDroneFollowStep struct {
 	objectID        uint32
 	ownerObjectID   uint32
 	advancedAt      time.Time
-	orbitElapsed    time.Duration
-	orbitPeriod     time.Duration
-	orbitDefinition *zonecontent.OrbitDefinition
+	orbitDefinition zonecontent.OrbitDefinition
 	orbitDirection  game.Vec3
 	orbitRage       zonenpc.InvincitronRage
-	isMoveStarted   bool
 }
 
 func (e *campaignDroneFollowStep) release() {
@@ -264,30 +239,6 @@ func (e *campaignDroneFollowStep) release() {
 	}
 	delete(member.droneFollows, e.objectID)
 	e.runtime.registry.sessions[e.sessionKey] = member
-}
-
-// This is the retained Omicron trajectory. Invincitron's native mode-5
-// continuation uses the installed OrbitDef instead.
-func campaignDroneOrbitPosition(owner game.Vec3, elapsed, period time.Duration) game.Vec3 {
-	angle := (elapsed % period).Seconds() * 2 * math.Pi / period.Seconds()
-	return owner.Add(game.Vec3{
-		X: invincitronDroneOrbitRadius * float32(math.Cos(angle)),
-		Y: invincitronDroneOrbitRadius * float32(math.Sin(angle)),
-		Z: invincitronDroneOrbitHeight,
-	})
-}
-
-func invincitronDroneFacing(position game.Vec3, goal game.Vec3) raknet.Vector3 {
-	delta := goal.Sub(position)
-	length := float32(math.Sqrt(float64(
-		delta.X*delta.X + delta.Y*delta.Y + delta.Z*delta.Z,
-	)))
-	if length == 0 {
-		return raknet.Vector3{X: 1}
-	}
-	return raknet.Vector3{
-		X: delta.X / length, Y: delta.Y / length, Z: delta.Z / length,
-	}
 }
 
 func (e *campaignDroneFollowStep) schedule() error {
@@ -329,135 +280,16 @@ func (e *campaignDroneFollowStep) produce() ([][]byte, error) {
 		e.release()
 		return nil, nil
 	}
-	now := e.runtime.now()
-	if e.orbitDefinition != nil {
-		err := e.advanceNativeOrbit(peerSession.zone.NPCs(), owner, drone, now)
-		e.runtime.registry.mutex.RUnlock()
-		if err != nil {
-			return nil, fmt.Errorf("droneOrbitAdvance: %w", err)
-		}
-		// Native mode 5 owns its physical orbit through OwnerID and
-		// OrbitDef; walking goals and discontinuity pose writes do not drive it.
-		err = e.schedule()
-		if err != nil {
-			e.release()
-			return nil, fmt.Errorf("droneOrbitNext: %w", err)
-		}
-		return nil, nil
-	}
-	interval := max(time.Duration(0), now.Sub(e.advancedAt))
-	e.orbitElapsed += interval
-	// Integrate the active interval so rage expiry cannot jump the orbit phase.
-	activeInterval := min(interval, max(time.Duration(0), drone.Plan.InvincitronRage.ExpiresAt.Sub(e.advancedAt)))
-	e.orbitElapsed += time.Duration(float64(activeInterval) * float64(drone.Plan.InvincitronRage.MovementBuff))
-	e.advancedAt = now
-	position := campaignDroneOrbitPosition(owner.Plan.Position, e.orbitElapsed, e.orbitPeriod)
-	lead := invincitronDroneGoalLead
-	if drone.Plan.InvincitronRage.IsActive(now) {
-		lead = time.Duration(float64(lead) * float64(1+drone.Plan.InvincitronRage.MovementBuff))
-	}
-	goal := campaignDroneOrbitPosition(
-		owner.Plan.Position, e.orbitElapsed+lead, e.orbitPeriod,
-	)
-	isMoved := position != drone.Plan.Position
-	var err error
-	if isMoved {
-		err = peerSession.zone.NPCs().SetPosition(e.objectID, position)
-	}
+	err := e.advanceNativeOrbit(peerSession.zone.NPCs(), owner, drone, e.runtime.now())
 	e.runtime.registry.mutex.RUnlock()
 	if err != nil {
-		return nil, fmt.Errorf("droneFollowPosition: %w", err)
+		return nil, fmt.Errorf("droneOrbitAdvance: %w", err)
 	}
-	packets := make([][]byte, 0, 3)
-	if isMoved {
-		// Keep ordinary orbit steps interpolated. Reconcile discontinuities
-		// such as an owner warp with a position update.
-		isDiscontinuous := position.Sub(drone.Plan.Position).Length() > 2*invincitronDroneOrbitRadius
-		if isDiscontinuous {
-			positionPacket, positionErr := raknet.MarshalApplication(raknet.ObjectPositionUpdateMessage{
-				ObjectID: e.objectID, PositionX: position.X, PositionY: position.Y, PositionZ: position.Z,
-			})
-			if positionErr != nil {
-				return nil, fmt.Errorf("droneFollowPose: %w", positionErr)
-			}
-			packets = append(packets, positionPacket)
-		}
-		goalPosition := raknet.Vector3(goal)
-		facing := invincitronDroneFacing(position, goal)
-		goalFlags := uint32(0x01)
-		stopDistance := float32(0)
-		targetObjectID := uint32(0)
-		if !e.isMoveStarted || isDiscontinuous {
-			goalPacket, marshalErr := raknet.MarshalApplication(raknet.ObjectPlayerMoveMessage{
-				ObjectID: e.objectID, GoalFlags: 0x01, GoalPosition: goalPosition, Facing: facing,
-			})
-			if marshalErr != nil {
-				return nil, fmt.Errorf("droneFollowStart: %w", marshalErr)
-			}
-			packets = append(packets, goalPacket)
-		}
-		// Combat leaves the drone with a fifteen-metre attack stop distance.
-		// Orbit goals are less than a metre apart: clear that distance and
-		// any combat target whenever the orbit reclaims locomotion ownership.
-		locomotionPacket, marshalErr := raknet.MarshalApplication(raknet.LocomotionUpdateContractMessage{
-			ObjectID: e.objectID, Locomotion: raknet.LocomotionReflection{
-				GoalPosition: &goalPosition, PartialGoalPosition: &goalPosition, Facing: &facing,
-				GoalFlags: &goalFlags, AllowedStopDistance: &stopDistance,
-				DesiredStopDistance: &stopDistance, TargetObjectID: &targetObjectID,
-			},
-		})
-		if marshalErr != nil {
-			return nil, fmt.Errorf("droneFollowLocomotion: %w", marshalErr)
-		}
-		packets = append(packets, locomotionPacket)
-		e.isMoveStarted = true
-	}
+	// Native mode 5 owns client motion through the reflected OwnerID and OrbitDef.
 	err = e.schedule()
 	if err != nil {
 		e.release()
-		return nil, fmt.Errorf("droneFollowNext: %w", err)
+		return nil, fmt.Errorf("droneOrbitNext: %w", err)
 	}
-	return packets, nil
-}
-
-func (r campaignNPCActionRuntime) syncInvincitronDroneTarget(
-	sessionKey string, generation uint64, objectID uint32,
-) error {
-	r.registry.mutex.RLock()
-	peerSession, isFound := r.registry.sessions[sessionKey]
-	isCurrent := isFound && peerSession.generation == generation &&
-		peerSession.zone != nil && peerSession.zone.NPCs() != nil
-	if !isCurrent {
-		r.registry.mutex.RUnlock()
-		return nil
-	}
-	drone, isDroneFound := peerSession.zone.NPCs().NPC(objectID)
-	owner, isOwnerFound := peerSession.zone.NPCs().NPC(drone.Plan.OwnerObjectID)
-	_, isInvincitron := zonenpc.NomadWithDroneShieldDuration(owner.Plan.NounName)
-	if !isDroneFound || !isOwnerFound || owner.IsDefeated || !isInvincitron ||
-		owner.TargetObjectID == 0 || drone.TargetObjectID == owner.TargetObjectID {
-		r.registry.mutex.RUnlock()
-		return nil
-	}
-	target, isTargetFound := peerSession.campaignNPCTarget(
-		generation, owner.TargetObjectID,
-	)
-	if !isTargetFound {
-		r.registry.mutex.RUnlock()
-		return nil
-	}
-	_, _, err := peerSession.zone.NPCs().Retarget(objectID, zonenpc.Target{
-		ObjectID: target.ObjectID, Position: target.Position,
-		FootprintRadius: target.FootprintRadius,
-		Faction:         zonenpc.FactionPlayerAligned,
-		Owner: zonenpc.ActionOwner{
-			UserID: target.UserID, PeerGeneration: target.PeerGeneration,
-		},
-		IsAlive: true,
-	})
-	r.registry.mutex.RUnlock()
-	if err != nil {
-		return fmt.Errorf("invincitronDroneRetarget: %w", err)
-	}
-	return nil
+	return nil, nil
 }

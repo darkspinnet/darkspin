@@ -291,8 +291,8 @@ func (s *Store) LootRigblocks(ctx context.Context) ([]LootRigblock, error) {
 		SELECT loot_rigblock.id, slot_type, loot_rigblock.class_type, loot_rigblock.science_type,
 		       content_flags, minimum_level, maximum_level, is_unique_family,
 		       CASE WHEN slot_type != 'weapon' THEN ''
-		            WHEN creature_template.is_hand_present=1 THEN 'grasper'
-		            WHEN creature_template.is_foot_present=1 THEN 'foot'
+		            WHEN creature_template.is_hand_present=0 THEN 'grasper'
+		            WHEN creature_template.is_foot_present=0 THEN 'foot'
 		            ELSE '' END,
 		       CASE WHEN slot_type='weapon' THEN COALESCE(creature_template.name, '') ELSE '' END,
 		       catalog.ordinal

@@ -142,6 +142,31 @@ func (e *Repository) overlay(record sporenet.UserRecord) sporenet.UserRecord {
 	return record
 }
 
+func (e *Repository) ListIdentities(ctx context.Context) ([]sporenet.UserIdentity, error) {
+	directory, isAvailable := e.store.(sporenet.UserIdentityRepository)
+	if !isAvailable {
+		return nil, errors.New("profile directory unavailable")
+	}
+	err := e.acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("identityGate: %w", err)
+	}
+	defer e.release()
+	identities, err := directory.ListIdentities(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("identityLoad: %w", err)
+	}
+	e.mutex.Lock()
+	for index, identity := range identities {
+		pending := e.snapshots[identity.ID]
+		if pending.record != nil {
+			identities[index] = sporenet.SummaryFromRecord(*pending.record).Identity
+		}
+	}
+	e.mutex.Unlock()
+	return identities, nil
+}
+
 func (e *Repository) PendingTutorialCompletionLoginNames(ctx context.Context) ([]string, error) {
 	err := e.acquire(ctx)
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 const campaignMajorStageCountProperty = uint32(0x4392e73c)
 const campaignMinorStageCountProperty = uint32(0xe1ce1738)
 const sidekickProgressionGapProperty = uint32(0x37a8a855)
+const sidekickGearScoreBonusProperty = uint32(0x1aaa25b1)
 const forceSidekickingProperty = uint32(0xf92b4fbd)
 
 // Authored operands stay nullable; effective settings use sub_9D4160's
@@ -21,6 +22,7 @@ type RewardProgressionTuning struct {
 	MajorStageCount        uint32
 	MinorStageCount        uint32
 	SidekickProgressionGap int32
+	SidekickGearScoreBonus int32
 	IsSidekickingForced    bool
 	Authored               RewardProgressionProperties
 }
@@ -30,6 +32,7 @@ type RewardProgressionProperties struct {
 	MajorStageCount         *uint32
 	MinorStageCount         *uint32
 	SidekickProgressionGap  *int32
+	SidekickGearScoreBonus  *int32
 	IsSidekickingForced     *bool
 }
 
@@ -55,7 +58,7 @@ func (e *Store) RewardProgressionTuning(ctx context.Context) (RewardProgressionT
 	if e == nil || e.database == nil || ctx == nil {
 		return RewardProgressionTuning{}, errors.New("reward progression store or context unavailable")
 	}
-	tuning := RewardProgressionTuning{MajorStageCount: 10, MinorStageCount: 4, SidekickProgressionGap: 4}
+	tuning := RewardProgressionTuning{MajorStageCount: 10, MinorStageCount: 4, SidekickProgressionGap: 4, SidekickGearScoreBonus: 5}
 	var resourceID int64
 	err := e.database.QueryRowContext(ctx, `SELECT resource.id FROM content_source_resource AS resource
 		JOIN content_source_package AS package ON package.id=resource.content_source_package_id
@@ -69,7 +72,7 @@ func (e *Store) RewardProgressionTuning(ctx context.Context) (RewardProgressionT
 		return RewardProgressionTuning{}, fmt.Errorf("progressionSource: %w", err)
 	}
 	tuning.Authored.ContentSourceResourceID = &resourceID
-	for _, propertyID := range []uint32{campaignMajorStageCountProperty, campaignMinorStageCountProperty, sidekickProgressionGapProperty, forceSidekickingProperty} {
+	for _, propertyID := range []uint32{campaignMajorStageCountProperty, campaignMinorStageCountProperty, sidekickProgressionGapProperty, sidekickGearScoreBonusProperty, forceSidekickingProperty} {
 		propertyType, payload, propertyErr := e.directorProperty(ctx, propertyID)
 		if errors.Is(propertyErr, sql.ErrNoRows) {
 			continue
@@ -94,6 +97,10 @@ func (e *Store) RewardProgressionTuning(ctx context.Context) (RewardProgressionT
 			gap := int32(binary.BigEndian.Uint32(payload))
 			tuning.SidekickProgressionGap = gap
 			tuning.Authored.SidekickProgressionGap = &gap
+		case sidekickGearScoreBonusProperty:
+			bonus := int32(binary.BigEndian.Uint32(payload))
+			tuning.SidekickGearScoreBonus = bonus
+			tuning.Authored.SidekickGearScoreBonus = &bonus
 		case forceSidekickingProperty:
 			isForced := payload[0] != 0
 			tuning.IsSidekickingForced = isForced

@@ -73,7 +73,7 @@ func (e *gameplayPeerSession) spawnDestructorEquipment(
 		return nil, 0, fmt.Errorf("bossAttempts: %w", err)
 	}
 	threshold, err := sim.EquipmentDropThreshold(int(participantCount), challenge, 0.45,
-		1+e.campaignPartAttribute(campaignLootFindAttribute))
+		1+e.campaignLootFind())
 	if err != nil {
 		return nil, 0, fmt.Errorf("bossThreshold: %w", err)
 	}

@@ -13,8 +13,6 @@ import (
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
-const initialMarkerSetName = "zelems_1_design_spawners.Markerset"
-const initialTriggerCallback = "nTutorial_SoloSupportUnlockClient.main"
 const genericTriggerCallback = "DirectorTrigger_SpawnBoss"
 
 type Phase uint8
@@ -39,6 +37,8 @@ type Snapshot struct {
 	IsLeaderDeferred      bool
 	Publication           game.CampaignDirectorPublication
 	LeaderObjectID        uint32
+	DisplayedBossObjectID uint32
+	IsDisplayedBossSet    bool
 	LeaderHitPoint        float32
 	Plans                 []zonenpc.SpawnPlan
 	LiveObjectIDs         []uint32
@@ -57,6 +57,8 @@ type Session struct {
 	isLeaderDeferred      bool
 	publication           game.CampaignDirectorPublication
 	leaderObjectID        uint32
+	displayedBossObjectID uint32
+	isDisplayedBossSet    bool
 	leaderHitPoint        float32
 	plans                 []zonenpc.SpawnPlan
 	liveObjectIDs         map[uint32]bool
@@ -92,6 +94,8 @@ func (s *Session) Arm(
 	s.isLeaderDeferred = plans[0].IsCaptain && len(plans) > 1
 	s.publication = clonePublication(publication)
 	s.leaderObjectID = plans[0].ObjectID
+	s.displayedBossObjectID = 0
+	s.isDisplayedBossSet = false
 	s.leaderHitPoint = plans[0].NPCProfile.HitPoint
 	s.plans = make([]zonenpc.SpawnPlan, len(plans))
 	for index, plan := range plans {
@@ -548,6 +552,10 @@ func (s *Session) CompleteWithLeaderForDeveloper(leaderObjectID uint32) error {
 
 func (s *Session) complete(leaderObjectID uint32) {
 	s.phase = PhaseComplete
+	if s.leaderObjectID != leaderObjectID {
+		s.displayedBossObjectID = 0
+		s.isDisplayedBossSet = false
+	}
 	s.leaderObjectID = leaderObjectID
 	s.leaderHitPoint = 0
 	s.liveObjectIDs = make(map[uint32]bool)
@@ -582,6 +590,34 @@ func (s *Session) Snapshot() Snapshot {
 	return s.clone()
 }
 
+// SetDisplayedBoss changes only the director's reflected boss object. The
+// encounter's leader and completion tracking retain their own identity.
+func (s *Session) SetDisplayedBoss(leaderObjectID, objectID uint32) bool {
+	if s == nil || leaderObjectID == 0 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.leaderObjectID != leaderObjectID ||
+		(s.isDisplayedBossSet && s.displayedBossObjectID == objectID) {
+		return false
+	}
+	s.displayedBossObjectID, s.isDisplayedBossSet = objectID, true
+	return true
+}
+
+func (s *Session) DisplayedBoss(leaderObjectID uint32) uint32 {
+	if s == nil {
+		return leaderObjectID
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.leaderObjectID == leaderObjectID && s.isDisplayedBossSet {
+		return s.displayedBossObjectID
+	}
+	return leaderObjectID
+}
+
 func (s *Session) clone() Snapshot {
 	liveObjectIDs := make([]uint32, 0, len(s.liveObjectIDs))
 	for objectID := range s.liveObjectIDs {
@@ -597,6 +633,7 @@ func (s *Session) clone() Snapshot {
 		Phase: s.phase, IsInitialChain: s.isInitialChain,
 		IsLeaderDeferred: s.isLeaderDeferred,
 		Publication:      clonePublication(s.publication), LeaderObjectID: s.leaderObjectID,
+		DisplayedBossObjectID: s.displayedBossObjectID, IsDisplayedBossSet: s.isDisplayedBossSet,
 		LeaderHitPoint:        s.leaderHitPoint,
 		Plans:                 append([]zonenpc.SpawnPlan(nil), s.plans...),
 		LiveObjectIDs:         liveObjectIDs,
@@ -614,6 +651,8 @@ func (s *Session) restore(snapshot Snapshot) {
 	s.isLeaderDeferred = snapshot.IsLeaderDeferred
 	s.publication = clonePublication(snapshot.Publication)
 	s.leaderObjectID = snapshot.LeaderObjectID
+	s.displayedBossObjectID = snapshot.DisplayedBossObjectID
+	s.isDisplayedBossSet = snapshot.IsDisplayedBossSet
 	s.leaderHitPoint = snapshot.LeaderHitPoint
 	s.plans = append([]zonenpc.SpawnPlan(nil), snapshot.Plans...)
 	s.liveObjectIDs = make(map[uint32]bool, len(snapshot.LiveObjectIDs))
@@ -633,8 +672,7 @@ func (s *Session) restore(snapshot Snapshot) {
 }
 
 func isInitialPublication(publication game.CampaignDirectorPublication) bool {
-	return strings.EqualFold(publication.MarkerSetName, initialMarkerSetName) &&
-		publication.CallbackName == initialTriggerCallback
+	return IsInitialTriggerEvent(publication) && publication.CallbackName == InitialTriggerCallback
 }
 
 func isGenericCallback(callbackName string) bool {

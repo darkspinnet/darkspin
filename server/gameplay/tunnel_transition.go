@@ -19,6 +19,8 @@ type campaignTunnelTransfer struct {
 	readyAt          time.Time
 	isArrivalPending bool
 	objectID         uint32
+	securityRoute    int // Legacy first-campaign route index plus one.
+	sourceTime       uint64
 }
 
 func (e *gameplayPeerSession) campaignTunnelEvent(name string) ([]byte, error) {

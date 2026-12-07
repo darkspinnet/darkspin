@@ -45,6 +45,7 @@ func (e gameplaySwitchRuntime) restartOverdriveEntryPassives(
 			peerSession.energySentinelPassive = nil
 		}
 	case util.HashID("FireRavagerPassive"):
+		peerSession.retireFireRavagerGlow()
 		peerSession.fireRavagerPassive = fireRavagerPassiveState{}
 	case util.HashID("TCShieldedSentinelPassive"):
 		stopPackets, err := peerSession.stopTCShield(peerSession.deployedCreatureIndex, e.effectPool)

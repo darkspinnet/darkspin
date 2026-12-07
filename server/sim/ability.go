@@ -50,6 +50,7 @@ const (
 	AbilityKindHealingTicks     AbilityKind = "healing_ticks"
 	AbilityKindAuraArea         AbilityKind = "aura_area"
 	AbilityKindProjectileStatus AbilityKind = "projectile_status"
+	AbilityKindTargetedStatus   AbilityKind = "targeted_status"
 	AbilityKindCharge           AbilityKind = "charge"
 	AbilityKindTeleportArea     AbilityKind = "teleport_area"
 	AbilityKindRepulsion        AbilityKind = "repulsion"
@@ -61,6 +62,7 @@ const (
 
 const (
 	AbilityStatusKindFear                  AbilityStatusKind = "fear"
+	AbilityStatusKindRoot                  AbilityStatusKind = "root"
 	AbilityStatusKindBanish                AbilityStatusKind = "banish"
 	AbilityStatusKindCurse                 AbilityStatusKind = "curse"
 	AbilityStatusKindSilence               AbilityStatusKind = "silence"
@@ -161,6 +163,7 @@ type LightningSecondaryAbilityDefinition struct {
 // AbilityDefinition is the rank-one authored projection of a packaged Lua
 // ability registration. It contains content data, not runtime combat state.
 type AbilityDefinition struct {
+	GlobalCooldown                  GlobalCooldownPolicy
 	ProjectileWave                  *ProjectileWaveDefinition
 	IsPiercing                      bool
 	IsHoming                        bool
@@ -177,9 +180,12 @@ type AbilityDefinition struct {
 	SlideAnimationName              string
 	OutAnimationName                string
 	AnimationNames                  []string
+	IsNativeAnimationSequence       bool
+	IsOrderedAnimationSequence      bool
 	AnimationProjectileOffsets      [][]Position
 	AnimationProjectileAngles       [][]float32
 	AnimationAdditionalTargetCounts []uint32
+	AnimationHitAngles              []float32
 	AnimationDamageMultipliers      []float32
 	RandomMeleeDamagePolicies       []MeleeDamagePolicy
 	AdditionalTargetRange           float32
@@ -219,6 +225,7 @@ type AbilityDefinition struct {
 	Radius                          float32
 	IsAreaRadiusScaled              bool
 	IsAreaDurationScaled            bool
+	IsTargetedAreaTemplate          bool
 	Angle                           float32
 	MinimumDamagePercent            float32
 	IsFixedDamageScale              bool
@@ -238,6 +245,7 @@ type AbilityDefinition struct {
 	ManaCoefficient                 float32
 	Duration                        time.Duration
 	TickDuration                    time.Duration
+	MaximumDrainDistance            float32
 	MinimumHealingPerTick           float32
 	MaximumHealingPerTick           float32
 	MinimumFinalHealing             float32
@@ -283,6 +291,7 @@ type AbilityDefinition struct {
 	StatusDamageBuff                float32
 	StatusDamageReduction           float32
 	StatusPhysicalIncrease          float32
+	StatusPhysicalFlat              float32
 	StatusEnergyIncrease            float32
 	Toss                            TossAbilityDefinition
 	CloudLob                        CloudLobAbilityDefinition
@@ -352,6 +361,20 @@ func abilityDefinitionFromLua(table *luaTable, provenance Provenance) (AbilityDe
 			definition.HitAngle = amount
 		}
 	}
+	if definition.Name == "EnergySentinelBasic" {
+		// MakeHitArc reads this table by combo step instead of ability rank.
+		angles, angleErr := luaAbilitySequenceNumbers(table, "hitAngle")
+		if angleErr != nil {
+			return AbilityDefinition{}, fmt.Errorf("sentinelHitAngles: %w", angleErr)
+		}
+		definition.AnimationHitAngles = make([]float32, len(angles))
+		for index, angle := range angles {
+			if math.IsNaN(angle) || angle <= 0 || angle > 360 {
+				return AbilityDefinition{}, fmt.Errorf("sentinelHitAngle[%d]: invalid", index)
+			}
+			definition.AnimationHitAngles[index] = float32(angle)
+		}
+	}
 	if table.has(stringLuaKey("manaCost")) {
 		manaCost, manaErr := luaAbilityRankNumber(table, "manaCost", 1)
 		if manaErr != nil {
@@ -378,6 +401,8 @@ func abilityDefinitionFromLua(table *luaTable, provenance Provenance) (AbilityDe
 	var releaseDelay []float64
 	animationSequence := table.get(stringLuaKey("animationSequence"))
 	if animationSequence.kind == luaTableValue && animationSequence.table != nil {
+		selectionMethod := animationSequence.table.get(stringLuaKey("selectionMethod"))
+		definition.IsOrderedAnimationSequence = selectionMethod.kind == luaNumber && selectionMethod.number == 0
 		definition.AnimationNames, animationHitDelay, releaseDelay, err =
 			luaAbilityAnimationSequence(animationSequence.table)
 		if err != nil {
@@ -408,6 +433,9 @@ func abilityDefinitionFromLua(table *luaTable, provenance Provenance) (AbilityDe
 			// their muzzle event for presentation and author no cast animation.
 			definition.AnimationNames = []string{""}
 		}
+		// The native basic dispatcher uses ordered selection with one entry
+		// when no animationSequence is authored.
+		definition.IsOrderedAnimationSequence = animationSequence.kind == luaNil && len(definition.AnimationNames) == 1
 		hitDelayKey := "timetohit"
 		if !table.has(stringLuaKey(hitDelayKey)) && table.has(stringLuaKey("timeToHit")) {
 			hitDelayKey = "timeToHit"
@@ -618,8 +646,12 @@ func abilityDefinitionFromLua(table *luaTable, provenance Provenance) (AbilityDe
 		case "InteractWithObelisk":
 			definition.IsLootDrop = true
 			definition.IsCrystalDrop = true
+			// The first ReleaseAgent runs before the loot wait.
+			definition.ReleaseDelay = definition.HitDelay
 		case "InteractHealthObelisk":
 			definition.IsOrbDrop = true
+			// The absolute release wait follows the relative loot wait.
+			definition.ReleaseDelay = max(definition.ReleaseDelay, definition.HitDelay+definition.LootDelay)
 		default:
 			return AbilityDefinition{}, fmt.Errorf("interactableDrop: %s", definition.Name)
 		}

@@ -40,6 +40,8 @@ type staticBuiltin uint8
 const (
 	staticBuiltinNone staticBuiltin = iota
 	staticBuiltinBitOr
+	staticBuiltinRegisterAbility
+	staticBuiltinAssetName
 )
 
 type staticTable struct {
@@ -51,12 +53,30 @@ type staticTable struct {
 // the main prototype. Calls and other runtime-dependent operations become
 // unknown instead of being guessed.
 func StaticGlobals(chunk *Chunk) map[string]StaticValue {
+	return staticGlobals(chunk, nil)
+}
+
+func staticGlobals(chunk *Chunk, registrations map[string]staticAbilityRegistration) map[string]StaticValue {
 	if chunk == nil || chunk.Main == nil {
 		return nil
 	}
 	prototype := chunk.Main
 	register := make([]staticValue, int(prototype.MaxStackSize)+1)
 	global := staticRuntimeGlobals()
+	if registrations != nil {
+		global["nAbilityPrimaryStat"] = staticValue{kind: StaticTable, table: staticNumberTable(map[string]uint32{
+			"Damage": 1, "Radius": 2, "Duration": 3, "Healing": 4, "Cooldown": 5, "PowerCost": 6,
+			"ChannelDuration": 7, "PetDamage": 8, "PetHealth": 9, "PetHealAmount": 10,
+			"BuffDuration": 11, "DebuffDuration": 12, "SingleDamage": 13, "SingleHealing": 14,
+			"DamagePerSecond": 15, "HealingPerSecond": 16, "Percent": 17,
+		})}
+		global["nAbility"] = staticValue{kind: StaticTable, table: &staticTable{fields: map[string]staticValue{
+			"RegisterAbility": {builtin: staticBuiltinRegisterAbility},
+		}}}
+		global["nUtil"] = staticValue{kind: StaticTable, table: &staticTable{fields: map[string]staticValue{
+			"SPID": {builtin: staticBuiltinAssetName},
+		}}}
+	}
 	for pc := 0; pc < len(prototype.Instructions); pc++ {
 		instruction := prototype.Instructions[pc]
 		a := int(instruction.A())
@@ -124,16 +144,23 @@ func StaticGlobals(chunk *Chunk) map[string]StaticValue {
 			if resultCount <= 0 {
 				resultCount = 1
 			}
-			if register[a].builtin == staticBuiltinBitOr {
-				register[a] = staticBitOr(register, a, int(instruction.B()))
-				for index := 1; index < resultCount && a+index < len(register); index++ {
-					register[a+index] = staticValue{}
+			result := staticValue{}
+			switch register[a].builtin {
+			case staticBuiltinBitOr:
+				result = staticBitOr(register, a, int(instruction.B()))
+			case staticBuiltinRegisterAbility:
+				if instruction.B() == 3 && a+2 < len(register) && register[a+1].kind == StaticString && register[a+2].table != nil {
+					registrations[register[a+1].text] = staticAbilityRegistration{table: register[a+2].table}
 				}
-				continue
+			case staticBuiltinAssetName:
+				if instruction.B() == 2 && a+1 < len(register) && register[a+1].kind == StaticString {
+					result = register[a+1]
+				}
 			}
 			for index := 0; index < resultCount && a+index < len(register); index++ {
 				register[a+index] = staticValue{}
 			}
+			register[a] = result
 		case OpcodeClosure, OpcodeVararg:
 			register[a] = staticValue{}
 		}
@@ -141,6 +168,15 @@ func StaticGlobals(chunk *Chunk) map[string]StaticValue {
 	result := make(map[string]StaticValue, len(global))
 	for name, field := range global {
 		result[name] = exportStatic(field)
+	}
+	for ability, registration := range registrations {
+		for name, field := range global {
+			if strings.HasPrefix(name, "nAbility_") && field.table == registration.table &&
+				(registration.tableName == "" || name < registration.tableName) {
+				registration.tableName = name
+			}
+		}
+		registrations[ability] = registration
 	}
 	return result
 }

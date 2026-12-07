@@ -10,7 +10,6 @@ import (
 	developerfeature "github.com/darkspinnet/darkspin/server/developer"
 	developerraknet "github.com/darkspinnet/darkspin/server/developer/raknet103"
 	"github.com/darkspinnet/darkspin/server/game"
-	"github.com/darkspinnet/darkspin/server/playerstat"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/sporenet"
@@ -106,6 +105,7 @@ func (e *tutorialCompletionStep) finish() {
 	if !isCurrent {
 		return
 	}
+	stopGameplayPeerSession(peerSession, e.runtime.modifierPool, e.runtime.effectPool)
 	// This autonomous scheduled continuation outlives the initiating request.
 	// Publish POST_GAME only after transport writes the completion snapshot.
 	// Its native callback sends RemovePlayer; that handshake owns retirement.
@@ -227,6 +227,7 @@ func (r gameplayStatusRuntime) handleChain(
 		return r.campaignBeamOut(ctx, packet, peerSession)
 	}
 	if status.Status == 2 {
+		status.Status |= peerSession.lastPlayerStatus.Status
 		if peerSession.isCampaignPlayerInitialized {
 			playerPacket, err := memberraknet.Status(memberraknet.StatusRequest{
 				PlayerIndex: uint8(peerSession.binding.Slot),
@@ -272,6 +273,7 @@ func (r gameplayStatusRuntime) handleChain(
 	if status.Status != 4 {
 		return nil, nil
 	}
+	status.Status |= peerSession.lastPlayerStatus.Status
 	playerPacket, err := memberraknet.Status(memberraknet.StatusRequest{
 		PlayerIndex: uint8(peerSession.binding.Slot),
 		Status:      status.Status, Progress: status.Progress,
@@ -329,6 +331,7 @@ func (r gameplayStatusRuntime) startCampaign(
 	ctx context.Context, packet raknet.Packet, peerSession gameplayPeerSession,
 	status raknet.PlayerStatus,
 ) ([][]byte, error) {
+	status.Status |= peerSession.lastPlayerStatus.Status
 	startPacket, err := marshalZoneStart(peerSession.binding)
 	if err != nil {
 		return nil, fmt.Errorf("statusChainStart: %w", err)
@@ -414,6 +417,7 @@ func (r gameplayStatusRuntime) startArena(
 	packet raknet.Packet, peerSession gameplayPeerSession,
 	status raknet.PlayerStatus,
 ) ([][]byte, error) {
+	status.Status |= peerSession.lastPlayerStatus.Status
 	startPacket, err := marshalZoneStart(peerSession.binding)
 	if err != nil {
 		return nil, fmt.Errorf("statusArenaStart: %w", err)
@@ -495,27 +499,13 @@ func (r gameplayStatusRuntime) campaignBeamOut(
 		)
 	}
 	creature := currentSession.binding.Creatures[currentSession.deployedCreatureIndex]
-	beamPackets, err := heroraknet.BeamOut(
-		currentSession.deployedObjectID, campaignCharacterBeam(creature, false),
-		zonePosition(currentSession.playerPosition), packet.SourceTime,
-	)
+	beamPackets, hiddenPacket, err := missionBeamOutPresentation(currentSession, creature, packet.SourceTime)
 	if err != nil {
 		rollbackErr := r.rollbackCampaignBeamOut(sessionKey, generation)
 		return nil, fmt.Errorf(
 			"statusCampaignBeamPresentation: %w", errors.Join(err, rollbackErr),
 		)
 	}
-	hiddenPacket, err := heroraknet.Visibility(
-		currentSession.deployedObjectID,
-		zonePosition(currentSession.playerPosition), false,
-	)
-	if err != nil {
-		rollbackErr := r.rollbackCampaignBeamOut(sessionKey, generation)
-		return nil, fmt.Errorf(
-			"statusCampaignBeamHidden: %w", errors.Join(err, rollbackErr),
-		)
-	}
-	beamPackets = append(beamPackets, hiddenPacket)
 	bossObjectID, isBossFound := currentSession.zone.
 		ReservedResultBossObjectID(zoneResultMember(currentSession))
 	if !isBossFound {
@@ -546,6 +536,7 @@ func (r gameplayStatusRuntime) campaignBeamOut(
 		)
 	}
 	snapshot.RewardClassType = creature.ClassType
+	snapshot.VoteLeaders, snapshot.IsStayingInParty = r.gameplayJoin.CampaignResultGroup(currentSession.binding)
 	snapshot.RewardElementType = creature.ElementType
 	nextBinding := currentSession.binding
 	nextBinding.Level = snapshot.NextLevel
@@ -596,6 +587,15 @@ func (r gameplayStatusRuntime) campaignBeamOut(
 	snapshot.StartingExperience = startingExperience
 	snapshot.FinalExperience = experienceCommit.CumulativeXP
 	snapshot.FinalLevel = experienceCommit.Level
+	snapshot.CompletionDuration = currentSession.zone.MissionCompletionDuration()
+	snapshot.ChainStats = currentSession.chainStats
+	for slot, stat := range r.registry.playerStatRecorder.SnapshotMission(currentSession.binding) {
+		snapshot.RoundStats[slot] = zoneresult.PlayerStat{
+			Kills: stat.Kills, DamageDealt: stat.DamageDealt, DamageTaken: stat.DamageTaken,
+			HealingDone: stat.HealingDone, HealingReceived: stat.HealingReceived,
+		}
+		snapshot.ChainStats[slot] = snapshot.ChainStats[slot].Add(snapshot.RoundStats[slot])
+	}
 	err = currentSession.zone.CompleteObjectives(ctx, time.Now())
 	if err != nil {
 		if r.logger != nil {
@@ -623,7 +623,7 @@ func (r gameplayStatusRuntime) campaignBeamOut(
 			currentSession.chainMedalCounts[playerIndex].Bronze
 	}
 	objectivePacket, err := marshalCampaignObjectivesComplete(
-		currentSession.zone.Objective().State(),
+		currentSession.zone.Objective().State(), snapshot.MedalCounts,
 	)
 	if err != nil {
 		rollbackErr := r.rollbackCampaignBeamOut(sessionKey, generation)
@@ -631,7 +631,7 @@ func (r gameplayStatusRuntime) campaignBeamOut(
 			"statusCampaignObjectiveComplete: %w", errors.Join(err, rollbackErr),
 		)
 	}
-	votingPacket, err := resultraknet.VotingEntry(packet.SourceTime)
+	votingPacket, err := resultraknet.VotingEntry(packet.SourceTime + uint64(missionBeamOutDuration/time.Millisecond))
 	if err != nil {
 		rollbackErr := r.rollbackCampaignBeamOut(sessionKey, generation)
 		return nil, fmt.Errorf(
@@ -665,11 +665,40 @@ func (r gameplayStatusRuntime) campaignBeamOut(
 	}
 	stopGameplayPeerRuntime(&committedSession, r.modifierPool, r.effectPool)
 	r.logger.Printf(
-		"RakNet campaign Beam Out accepted for %s result=%d; chain voting entered with A9 body pending",
-		packet.Address, snapshot.ResultID,
+		"RakNet campaign Beam Out accepted for %s result=%d beam_duration_ms=%d",
+		packet.Address, snapshot.ResultID, missionBeamOutDuration.Milliseconds(),
 	)
-	packets := append(beamPackets, objectivePacket, votingPacket)
-	return append(packets, transitionPacket), nil
+	step := missionBeamOutStep{
+		registry: r.registry, zone: currentSession.zone, sessionKey: sessionKey,
+		generation: generation, objectID: currentSession.deployedObjectID, hidden: hiddenPacket,
+		ownerPackets: [][]byte{objectivePacket, votingPacket, transitionPacket},
+		modifierPool: r.modifierPool,
+	}
+	beamPackets, modifierErr := step.addModifier(beamPackets, packet.SourceTime)
+	if modifierErr != nil && r.logger != nil {
+		r.logger.Printf("RakNet campaign Beam Out modifier omitted for %s: %v", packet.Address, modifierErr)
+	}
+	cancelDeparture, scheduleErr := packet.Autonomous().ScheduleProducers([]raknet.ScheduledPacketProducer{{
+		Delay: missionBeamOutDuration, Produce: step.produce,
+	}})
+	if scheduleErr == nil && cancelDeparture == nil {
+		scheduleErr = errors.New("campaign beam out cancellation unavailable")
+	}
+	if scheduleErr != nil {
+		if r.logger != nil {
+			r.logger.Printf("RakNet campaign Beam Out delay unavailable for %s: %v", packet.Address, scheduleErr)
+		}
+		finishPackets, finishErr := step.produce()
+		if finishErr != nil {
+			return beamPackets, fmt.Errorf("beamOutFallback: %w", finishErr)
+		}
+		return append(beamPackets, finishPackets...), nil
+	}
+	publishErr := step.queueStartAfterCommit(packet, beamPackets[1:])
+	if publishErr != nil && r.logger != nil {
+		r.logger.Printf("RakNet campaign Beam Out peer presentation omitted for %s: %v", packet.Address, publishErr)
+	}
+	return beamPackets, nil
 }
 
 func campaignMedalCounts(state *sim.ObjectiveState) ([4]zoneresult.MedalCount, error) {
@@ -716,6 +745,11 @@ func (r gameplayStatusRuntime) reserveCampaignBeamOut(
 	if !isReserved {
 		return gameplayPeerSession{}, false
 	}
+	err := peerSession.stopPlayerMovement(time.Now())
+	if err != nil && r.logger != nil {
+		r.logger.Printf("RakNet campaign Beam Out stop user=%d: %v", peerSession.binding.UserID, err)
+	}
+	r.registry.sessions[sessionKey] = peerSession
 	return peerSession, true
 }
 
@@ -747,12 +781,13 @@ func (r gameplayStatusRuntime) commitCampaignExperience(
 		return zone.ExperienceCommit{}, fmt.Errorf("experienceGrant: %w", err)
 	}
 	if !peerSession.zone.CommitExperience(
-		peerSession.binding.UserID, experience.CumulativeXP, experience.Level,
+		peerSession.binding.UserID, experience.CumulativeXP, experience.Level, experience.AwardedXP,
 	) {
 		return zone.ExperienceCommit{}, errors.New("campaign experience commit rejected")
 	}
 	commit.CumulativeXP = experience.CumulativeXP
 	commit.Level = experience.Level
+	commit.Amount = experience.AwardedXP
 	commit.IsReserved = false
 	commit.IsCommitted = true
 	return commit, nil
@@ -857,6 +892,10 @@ func (r gameplayStatusRuntime) completeTutorial(
 		isReserved, err = currentSession.beginTutorialCompletion()
 	}
 	if isReserved {
+		stopErr := currentSession.stopPlayerMovement(time.Now())
+		if stopErr != nil && r.logger != nil {
+			r.logger.Printf("RakNet tutorial Beam Out stop user=%d: %v", currentSession.binding.UserID, stopErr)
+		}
 		r.registry.sessions[sessionKey] = currentSession
 	}
 	r.registry.mutex.Unlock()
@@ -890,13 +929,8 @@ func (r gameplayStatusRuntime) completeTutorial(
 			errors.Join(errors.New("tutorial beam character missing"), rollbackErr),
 		)
 	}
-	beamName := campaignCharacterBeam(
-		currentSession.binding.Creatures[currentSession.deployedCreatureIndex], false,
-	)
-	beamPackets, err := heroraknet.BeamOut(
-		currentSession.deployedObjectID, beamName,
-		zonePosition(currentSession.playerPosition), packet.SourceTime,
-	)
+	creature := currentSession.binding.Creatures[currentSession.deployedCreatureIndex]
+	beamPackets, hiddenPacket, err := missionBeamOutPresentation(currentSession, creature, packet.SourceTime)
 	if err != nil {
 		rollbackErr := r.rollbackTutorialCompletion(sessionKey, generation)
 		return nil, fmt.Errorf("statusBeamPresentation: %w", errors.Join(err, rollbackErr))
@@ -939,13 +973,22 @@ func (r gameplayStatusRuntime) completeTutorial(
 		runtime: r, sessionKey: sessionKey, generation: generation,
 		packets: [][]byte{completionPacket},
 	}
+	beamStep := missionBeamOutStep{
+		registry: r.registry, zone: currentSession.zone, sessionKey: sessionKey,
+		generation: generation, objectID: currentSession.deployedObjectID, hidden: hiddenPacket,
+		modifierPool: r.modifierPool,
+	}
+	beamPackets, modifierErr := beamStep.addModifier(beamPackets, packet.SourceTime)
+	if modifierErr != nil && r.logger != nil {
+		r.logger.Printf("RakNet tutorial Beam Out modifier omitted for %s: %v", packet.Address, modifierErr)
+	}
 	autonomousPacket := packet.Autonomous()
 	isCompletionScheduled := false
 	if autonomousPacket.ScheduleGroup != nil || autonomousPacket.ScheduleGroupResult != nil {
-		cancelCompletion, scheduleErr := autonomousPacket.ScheduleProducers([]raknet.ScheduledPacketProducer{{
-			Delay: tutorialCompletionBeamDuration, Produce: completionStep.produce,
-			AfterCommit: completionStep.finish,
-		}})
+		cancelCompletion, scheduleErr := autonomousPacket.ScheduleProducers([]raknet.ScheduledPacketProducer{
+			{Delay: missionBeamOutDuration, Produce: beamStep.produce},
+			{Delay: tutorialCompletionBeamDuration, Produce: completionStep.produce, AfterCommit: completionStep.finish},
+		})
 		err = scheduleErr
 		if err == nil && cancelCompletion == nil {
 			err = errors.New("tutorial completion cancellation unavailable")
@@ -964,7 +1007,22 @@ func (r gameplayStatusRuntime) completeTutorial(
 			packet.Address,
 		)
 	}
-	stopGameplayPeerSession(currentSession, r.modifierPool, r.effectPool)
+	if !isCompletionScheduled {
+		hiddenPackets, hideErr := beamStep.produce()
+		if hideErr != nil {
+			return beamPackets, fmt.Errorf("tutorialBeamOutFallback: %w", hideErr)
+		}
+		beamPackets = append(beamPackets, hiddenPackets...)
+		beamPackets = append(beamPackets, completionPacket)
+		completionStep.isPublished = true
+		commitErr := packet.AfterResponseCommit(completionStep.finish)
+		if commitErr != nil {
+			stopGameplayPeerSession(currentSession, r.modifierPool, r.effectPool)
+			if r.logger != nil {
+				r.logger.Printf("RakNet tutorial Beam Out transition commit unavailable for %s: %v", packet.Address, commitErr)
+			}
+		}
+	}
 	r.logger.Printf(
 		"RakNet tutorial Beam Out accepted for %s; progression persisted cumulativeXP=%d changed=%t transition=BlazePostGame transition_delay_ms=%d transition_scheduled=%t tutorialSnapshot=true",
 		packet.Address, completion.CumulativeXP, completion.IsChanged,
@@ -980,6 +1038,11 @@ func (r gameplayStatusRuntime) begin(
 	if err != nil {
 		return gameplayStatusContext{}, fmt.Errorf("statusDecode: %w", err)
 	}
+	switch status.Status {
+	case 2, 4, 8, 0x20:
+	default:
+		return gameplayStatusContext{}, nil
+	}
 	r.logger.Printf(
 		"RakNet gameplay status from %s status=%d progress=%g",
 		packet.Address, status.Status, status.Progress,
@@ -988,7 +1051,8 @@ func (r gameplayStatusRuntime) begin(
 	peerSession, isFound := r.registry.sessions[packet.Address.String()]
 	if isFound {
 		peerSession.recordScenarioPrepareStatus(packet, status, time.Now())
-		peerSession.lastPlayerStatus = status
+		peerSession.lastPlayerStatus.Status |= status.Status
+		peerSession.lastPlayerStatus.Progress = status.Progress
 		peerSession.isPlayerStatusKnown = true
 		r.registry.sessions[packet.Address.String()] = peerSession
 	}
@@ -1095,7 +1159,6 @@ func (r gameplayStatusRuntime) rollbackTutorialCompletion(
 
 type campaignResultRuntime struct {
 	registry           *gameplaySessionRegistry
-	stats              *playerstat.Recorder
 	chain              campaignChainProgression
 	cashOutProgression campaignCashOutProgression
 	gameplayJoin       *game.GameplayJoin
@@ -1114,6 +1177,10 @@ func (r campaignResultRuntime) handle(
 	r.registry.mutex.RUnlock()
 	if !isFound {
 		return nil, nil
+	}
+	if len(packet.Payload) > 0 && (raknet.ChainPlayerCommandType(packet.Payload[0]) == raknet.ChainPlayerSlotUpdate ||
+		raknet.ChainPlayerCommandType(packet.Payload[0]) == raknet.ChainPlayerFlagUpdate) {
+		return r.handleKick(ctx, packet, peerSession)
 	}
 	if peerSession.binding.Mode == game.ModeChain && peerSession.chainResult != nil {
 		return r.handleActiveResult(ctx, packet, peerSession)
@@ -1224,23 +1291,13 @@ func (r campaignResultRuntime) poll(
 		return [][]byte{setupPacket}, nil
 	case zoneresult.ChainCashOut:
 		if !snapshot.CashOutReceipt.IsCommitted {
-			cashOutPacket, err := resultraknet.CashOutRoute()
+			cashOutPacket, err := resultraknet.CashOutRoute(snapshot.IsStayingInParty)
 			if err != nil {
 				return nil, fmt.Errorf("campaignCashOutReplay: %w", err)
 			}
 			return [][]byte{cashOutPacket}, nil
 		}
-		cashOutPacket, err := resultraknet.CashOutReceipt(
-			resultraknet.CashOutReceiptRequest{
-				PlayerSlot:         peerSession.binding.Slot,
-				Receipt:            snapshot.CashOutReceipt,
-				CompletedIndex:     snapshot.CompletedIndex,
-				PlanetsCompleted:   snapshot.PlanetsCompleted,
-				MedalCounts:        snapshot.MedalCounts,
-				StartingExperience: snapshot.StartingExperience,
-				FinalExperience:    snapshot.FinalExperience,
-			},
-		)
+		cashOutPacket, err := resultraknet.CashOutReceipt(r.cashOutReceiptRequest(peerSession, snapshot, snapshot.CashOutReceipt))
 		if err != nil {
 			return nil, fmt.Errorf("campaignCashOutReceiptReplay: %w", err)
 		}
@@ -1340,20 +1397,8 @@ func (r campaignResultRuntime) votingData(
 		return nil, fmt.Errorf("campaignVoteProgression: %w", err)
 	}
 	seconds := float32(remaining.Seconds())
-	planetStats := [4]raknet.ChainPlanetStat{}
-	if r.stats != nil {
-		missionStats := r.stats.SnapshotMission(peerSession.binding)
-		for slot, stat := range missionStats {
-			planetStats[slot] = raknet.ChainPlanetStat{
-				Kills:           uint32(min(stat.Kills, uint64(^uint32(0)))),
-				DamageDealt:     float32(stat.DamageDealt),
-				DamageTaken:     float32(stat.DamageTaken),
-				HealingDone:     float32(stat.HealingDone),
-				HealingReceived: float32(stat.HealingReceived),
-			}
-		}
-	}
-	votePacket, err := resultraknet.VoteWithCountdown(snapshot, seconds, planetStats)
+	snapshot.DNAAwards, snapshot.XPAwards = peerSession.zone.MissionRewardAmounts()
+	votePacket, err := resultraknet.VoteWithCountdown(snapshot, seconds)
 	if err != nil {
 		return nil, fmt.Errorf("campaignVote: %w", err)
 	}
@@ -1472,19 +1517,14 @@ func (s *gameplayPeerSession) applyDeveloperResourceCommand(
 	}
 	packets, err := developerraknet.Damage(developerraknet.DamageRequest{
 		ObjectID: s.deployedObjectID,
-		Position: game.Vec3{
-			X: s.playerPosition.X,
-			Y: s.playerPosition.Y,
-			Z: s.playerPosition.Z,
-		},
-		Damage: mutation.Damage, HitPoint: mutation.HitPoint,
+		Damage:   mutation.Damage, HitPoint: mutation.HitPoint,
 	})
 	if err != nil {
 		return nil, sporenet.PlayerStatDelta{}, fmt.Errorf("damagePackets: %w", err)
 	}
 	if s.binding.Mode == game.ModeChain {
 		packets, statDelta, transitionErr := s.applyCampaignDamageHitPackets(
-			packets, s.deployedObjectID, mutation.HitPoint, timestamp, now,
+			packets, mutation.HitPoint, timestamp, now,
 		)
 		if transitionErr != nil {
 			return nil, sporenet.PlayerStatDelta{}, fmt.Errorf("damageCampaign: %w", transitionErr)
@@ -2001,6 +2041,11 @@ func (r campaignResultRuntime) continueChain(
 	maximumHitPoints := peerSession.maximumHitPoints
 	maximumManaPoints := peerSession.maximumManaPoints
 	isSquadChanged := squadID != nextBinding.SquadID
+	nextBinding.Level = snapshot.NextLevel
+	nextBinding.ChainLevelIndex = snapshot.CompletedIndex + 1
+	nextBinding.Difficulty = nextBinding.ChainLevelIndex
+	nextBinding.IsReplayRandomized = snapshot.IsNextReplayRandomized
+	nextBinding.IsNoReplay = snapshot.IsNextNoReplay
 	// A deck keeps its ID when the player edits its members. Refresh the
 	// roster for a new Continue, while duplicate accepted requests retain the
 	// already committed destination roster.
@@ -2018,13 +2063,15 @@ func (r campaignResultRuntime) continueChain(
 		if isSquadChanged {
 			maximumHitPoints = [squad.Size]float32{}
 			maximumManaPoints = [squad.Size]float32{}
+		} else {
+			for index, creature := range selectedBinding.Creatures {
+				if creature.SidekickDamageRatio != peerSession.binding.Creatures[index].SidekickDamageRatio {
+					maximumHitPoints[index] = 0
+					maximumManaPoints[index] = 0
+				}
+			}
 		}
 	}
-	nextBinding.Level = snapshot.NextLevel
-	nextBinding.ChainLevelIndex = snapshot.CompletedIndex + 1
-	nextBinding.Difficulty = nextBinding.ChainLevelIndex
-	nextBinding.IsReplayRandomized = snapshot.IsNextReplayRandomized
-	nextBinding.IsNoReplay = snapshot.IsNextNoReplay
 	destination, destinationErr := r.gameplayJoin.ResolveCampaignDestination(ctx, nextBinding)
 	if destinationErr != nil {
 		return nil, fmt.Errorf("continueDestination: %w", destinationErr)
@@ -2104,6 +2151,7 @@ func (r campaignResultRuntime) continueChain(
 			chainPeerRuntime: chainPeerRuntime{
 				chainPlanetsCompleted: snapshot.PlanetsCompleted,
 				chainMedalCounts:      snapshot.MedalCounts,
+				chainStats:            snapshot.ChainStats,
 			},
 			controlledHeroState: controlledHeroState{
 				maximumHitPoints:  maximumHitPoints,
@@ -2169,7 +2217,7 @@ func (r campaignResultRuntime) cashOut(
 	packet raknet.Packet, peerSession gameplayPeerSession,
 	snapshot zoneresult.Snapshot,
 ) ([][]byte, error) {
-	cashOutPacket, err := resultraknet.CashOutRoute()
+	cashOutPacket, err := resultraknet.CashOutRoute(snapshot.IsStayingInParty)
 	if err != nil {
 		return nil, fmt.Errorf("campaignCashOut: %w", err)
 	}
@@ -2238,17 +2286,7 @@ func (r campaignResultRuntime) presentCashOut(
 	if err != nil {
 		return nil, fmt.Errorf("campaignCashOutCollect: %w", err)
 	}
-	cashOutPacket, err := resultraknet.CashOutReceipt(
-		resultraknet.CashOutReceiptRequest{
-			PlayerSlot:         peerSession.binding.Slot,
-			Receipt:            collectResult.Receipt,
-			CompletedIndex:     snapshot.CompletedIndex,
-			PlanetsCompleted:   snapshot.PlanetsCompleted,
-			MedalCounts:        snapshot.MedalCounts,
-			StartingExperience: snapshot.StartingExperience,
-			FinalExperience:    snapshot.FinalExperience,
-		},
-	)
+	cashOutPacket, err := resultraknet.CashOutReceipt(r.cashOutReceiptRequest(peerSession, snapshot, collectResult.Receipt))
 	if err != nil {
 		return nil, fmt.Errorf("campaignCashOutMarshal: %w", err)
 	}

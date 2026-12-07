@@ -64,7 +64,7 @@ func (e *Session) replaceBuffModifier(objectID, instanceID, previousID uint32, b
 		}
 	}
 	actor = addActorBuff(actor, buff, 1)
-	if !isFiniteBuff(Buff{DamageBuff: actor.DamageBuff, EnergyDamageBuff: actor.EnergyDamageBuff,
+	if !isFiniteBuff(Buff{DamageBuff: actor.DamageBuff, EnergyDamageBuff: actor.EnergyDamageBuff, DirectAttackDamage: actor.DirectAttackDamage,
 		AttackSpeed: actor.AttackSpeed, CooldownReduction: actor.CooldownReduction, MovementSpeedBuff: actor.MovementSpeedBuff}) {
 		return errors.New("companion buff aggregate invalid")
 	}
@@ -110,6 +110,7 @@ func (e *Session) rebaseBuffMovementLocked(actor Actor, previousBuff float32) Ac
 
 func addActorBuff(actor Actor, buff Buff, scale float32) Actor {
 	actor.DamageBuff += scale * buff.DamageBuff
+	actor.DirectAttackDamage += scale * buff.DirectAttackDamage
 	actor.EnergyDamageBuff += scale * buff.EnergyDamageBuff
 	actor.AttackSpeed += scale * buff.AttackSpeed
 	actor.CooldownReduction += scale * buff.CooldownReduction
@@ -132,7 +133,7 @@ func clearActorBuffModifiers(actor Actor) Actor {
 }
 
 func isFiniteBuff(buff Buff) bool {
-	for _, amount := range [...]float32{buff.DamageBuff, buff.EnergyDamageBuff, buff.AttackSpeed, buff.CooldownReduction, buff.MovementSpeedBuff} {
+	for _, amount := range [...]float32{buff.DamageBuff, buff.EnergyDamageBuff, buff.DirectAttackDamage, buff.AttackSpeed, buff.CooldownReduction, buff.MovementSpeedBuff} {
 		if math.IsNaN(float64(amount)) || math.IsInf(float64(amount), 0) {
 			return false
 		}

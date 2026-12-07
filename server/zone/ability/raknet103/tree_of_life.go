@@ -276,10 +276,12 @@ func (e *areaHealingEncoder) encodeResource(
 }
 
 type Healing struct {
-	SourceObjectID uint32
-	ObjectID       uint32
-	HitPoint       float32
-	Amount         float32
+	SourceObjectID  uint32
+	ObjectID        uint32
+	HitPoint        float32
+	Amount          float32
+	RequestedAmount float32
+	IsCritical      bool
 }
 
 func MarshalTreeOfLifeHealing(
@@ -299,16 +301,24 @@ func MarshalTreeOfLifeHealing(
 		})
 	}
 	for _, healedCharacter := range healing {
+		requested := healedCharacter.RequestedAmount
+		if requested == 0 {
+			requested = healedCharacter.Amount
+		}
 		if healedCharacter.SourceObjectID == 0 || healedCharacter.ObjectID == 0 ||
-			healedCharacter.Amount <= 0 {
+			requested <= 0 || healedCharacter.Amount < 0 {
 			return nil, errors.New("invalid Tree of Life healing")
 		}
 		previousHitPoint := healedCharacter.HitPoint - healedCharacter.Amount
 		integerChange := int32(healedCharacter.HitPoint) - int32(previousHitPoint)
+		flags := uint16(0x0002)
+		if healedCharacter.IsCritical {
+			flags |= 0x0008
+		}
 		messages = append(
 			messages,
 			raknet.DamageCombatEventMessage{
-				Flags: 0x0002, DeltaHealth: -healedCharacter.Amount,
+				Flags: flags, DeltaHealth: -requested,
 				TargetID:        healedCharacter.ObjectID,
 				SourceID:        healedCharacter.SourceObjectID,
 				IntegerHPChange: -integerChange,

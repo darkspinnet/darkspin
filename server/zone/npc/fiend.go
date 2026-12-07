@@ -7,6 +7,7 @@ import (
 )
 
 const nashiraMaximumFiendCount = 12
+const legacyNashiraFiendAbility = "ShadowBossMinionBolt"
 
 func hasNashiraPassive(plan SpawnPlan) bool {
 	graph := plan.NPCProfile.AIGraph
@@ -121,9 +122,10 @@ func ValidateNashiraFiends(snapshots []Snapshot) error {
 		}
 		owner, isFound := actorsByID[ownerObjectID]
 		profile, isFiend := NashiraFiendProfile(actor.Plan.NounName)
+		abilityName := actor.Plan.ActionProfile.AbilityName
 		if !isFound || !owner.IsNashiraPassiveActive || actor.IsDefeated || actor.HitPoint <= 0 ||
 			actor.Plan.OwnerObjectID != ownerObjectID || actor.NashiraFiendCasterObjectID == 0 ||
-			!isFiend || profile.AbilityName != actor.Plan.ActionProfile.AbilityName {
+			!isFiend || (abilityName != profile.AbilityName && abilityName != legacyNashiraFiendAbility) {
 			return fmt.Errorf("fiendMember[%d]: invalid", actor.Plan.ObjectID)
 		}
 		countsByOwner[ownerObjectID]++

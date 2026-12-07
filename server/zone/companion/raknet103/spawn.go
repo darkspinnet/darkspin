@@ -18,19 +18,19 @@ type SpawnRequest struct {
 	ObjectID      uint32
 	OwnerObjectID uint32
 	Intent        sim.CompanionSpawnIntent
+	Mirror        zonecompanion.MirroredAttributes
 	Position      game.Vec3
+	OwnerPosition game.Vec3
 }
 
 func Spawn(req SpawnRequest) ([][]byte, error) {
 	if req.ObjectID == 0 || req.OwnerObjectID == 0 || req.OwnerObjectID >= zonehero.FirstSharedObjectID() ||
 		req.Intent.NounName == "" || req.Intent.SpawnEffectID == 0 ||
 		req.Intent.SpawnAbilityID == 0 || req.Intent.BurrowModifierID == 0 ||
-		!isFinitePosition(req.Position) {
+		!isFinitePosition(req.Position) || !isFinitePosition(req.OwnerPosition) {
 		return nil, errors.New("companion spawn invalid")
 	}
-	position := raknet.Vector3{
-		X: req.Position.X, Y: req.Position.Y, Z: req.Position.Z,
-	}
+	ownerPosition := raknet.Vector3(req.OwnerPosition)
 	actorTeam := req.ActorTeam
 	if actorTeam == 0 {
 		actorTeam = 1
@@ -47,24 +47,34 @@ func Spawn(req SpawnRequest) ([][]byte, error) {
 	attributePacket, err := raknet.MarshalApplication(
 		raknet.AttributeDataUpdateMessage{
 			ObjectID: req.ObjectID,
-			Value: map[uint8]float32{
+			Value: AttributesWithMirror(map[uint8]float32{
 				11: zonecompanion.CompatibilityMovementSpeed,
 				12: zonecompanion.CompatibilityMovementSpeed,
 				48: 0,
-			},
+			}, req.Mirror),
 		},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("spawnAttribute: %w", err)
 	}
-	effectPacket, err := raknet.MarshalApplication(raknet.ServerEventMessage{
-		Asset: req.Intent.SpawnEffectID, ObjectID: req.ObjectID,
-		Position: position,
+	effectPacket, err := raknet.MarshalApplication(raknet.ServerEventContractMessage{
+		SimpleSwarmEffectID: &req.Intent.SpawnEffectID, Position: &ownerPosition,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("spawnEffect: %w", err)
 	}
-	return append(createPackets, attributePacket, effectPacket), nil
+	packets := append([][]byte{effectPacket}, createPackets...)
+	packets = append(packets, attributePacket)
+	if req.Mirror.IsMirrored {
+		healthPacket, healthErr := raknet.MarshalApplication(raknet.CombatantDataDeltaMessage{
+			ObjectID: req.ObjectID, HitPoints: req.Mirror.MaximumHitPoint, IsHitPointChanged: true,
+		})
+		if healthErr != nil {
+			return nil, fmt.Errorf("spawnHealth: %w", healthErr)
+		}
+		packets = append(packets, healthPacket)
+	}
+	return packets, nil
 }
 
 func isFinitePosition(position game.Vec3) bool {

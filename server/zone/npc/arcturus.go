@@ -54,6 +54,18 @@ func ArcturusRank(nounName string) int {
 	}
 }
 
+func (e *Session) PayArcturusSawCooldown(plan AttackPlan, startedAt time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	actor, isFound := e.npcs[plan.SourceObjectID]
+	if !isFound || actor.IsDefeated || !actor.IsActionStarted || actor.ActionGeneration != plan.ActionGeneration ||
+		ArcturusRank(actor.Plan.NounName) == 0 || startedAt.Before(actor.ArcturusSawReadyAt) {
+		return
+	}
+	actor.ArcturusSawReadyAt = startedAt.Add(plan.Profile.Cooldown)
+	e.npcs[plan.SourceObjectID] = actor
+}
+
 // ArcturusSawBladeProfile follows packaged Lua chunk 415, including its
 // non-homing, piercing projectile and rank-three target leading.
 func ArcturusSawBladeProfile(nounName string) (ActionProfile, bool) {
@@ -67,6 +79,7 @@ func ArcturusSawBladeProfile(nounName string) (ActionProfile, bool) {
 	}
 	cooldowns := [...]time.Duration{4 * time.Second, 3500 * time.Millisecond, 3 * time.Second}
 	speeds := [...]float32{20, 30, 40}
+	leadAngles := [...]float32{0, 0, 45}
 	return ActionProfile{
 		Family: ActionProjectile, AbilityName: "SawBladeShot",
 		AnimationName: "ctd_boss_tc_attack3",
@@ -80,11 +93,12 @@ func ArcturusSawBladeProfile(nounName string) (ActionProfile, bool) {
 		// timetohit is a three-entry shot sequence, not a single delay.
 		ProjectileShotCount: 3, ProjectileShotInterval: 333333343 * time.Nanosecond,
 		IsProjectilePiercing: true, IsProjectileTrackingBetweenShots: rank >= 2,
-		IsProjectileLeadingTarget: rank == 3,
-		TrailEffectName:           "citadel_boss_saw_blade.ServerEventDef",
-		ImpactEffectName:          "citadel_boss_saw_blade_hit.ServerEventDef",
-		SourceEffectName:          "citadel_boss_saw_blade_muzzle.ServerEventDef",
-		MissEffectName:            "ineffective_common_small.ServerEventDef",
-		IsFirstAggroDurationKnown: true,
+		IsProjectileLeadingTarget:  rank == 3,
+		ProjectileMaximumLeadAngle: leadAngles[rank-1],
+		TrailEffectName:            "citadel_boss_saw_blade.ServerEventDef",
+		ImpactEffectName:           "citadel_boss_saw_blade_hit.ServerEventDef",
+		SourceEffectName:           "citadel_boss_saw_blade_muzzle.ServerEventDef",
+		MissEffectName:             "ineffective_common_small.ServerEventDef",
+		IsFirstAggroDurationKnown:  true,
 	}, true
 }

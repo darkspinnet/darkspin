@@ -285,14 +285,7 @@ func (r campaignNPCActionRuntime) reparatronRepairCandidates(
 		if candidate.Faction != source.Faction {
 			continue
 		}
-		isRepairable := peerSession.zone.Death().IsRepairableCorpse(candidate.Plan.ObjectID)
-		if !isRepairable {
-			// The legacy peer scheduler retains its run outside the shared death
-			// session. It must apply the same killing-hit and fade exclusions.
-			run := peerSession.enemyDeaths[candidate.Plan.ObjectID]
-			isRepairable = run != nil && run.IsRepairableCorpse()
-		}
-		if !isRepairable {
+		if !hasRetainedNoncriticalCorpse(peerSession, candidate.Plan.ObjectID) {
 			continue
 		}
 		// The imported NPC class owns creature type. The partial noun-physics
@@ -303,6 +296,15 @@ func (r campaignNPCActionRuntime) reparatronRepairCandidates(
 		candidateObjectIDs = append(candidateObjectIDs, candidate.Plan.ObjectID)
 	}
 	return candidateObjectIDs
+}
+
+func hasRetainedNoncriticalCorpse(member gameplayPeerSession, objectID uint32) bool {
+	if member.zone.Death().IsRepairableCorpse(objectID) {
+		return true
+	}
+	// The legacy peer scheduler retains its run outside the shared death session.
+	run := member.enemyDeaths[objectID]
+	return run != nil && run.IsRepairableCorpse()
 }
 
 func (r campaignNPCActionRuntime) produceZelemBasicRepair(

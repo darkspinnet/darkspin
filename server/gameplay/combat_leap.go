@@ -61,10 +61,18 @@ func (e campaignLeapSchedule) resume(timestamp uint64) ([][]byte, error) {
 func (e campaignLeapSchedule) launch() ([][]byte, error) {
 	e.runtime.registry.mutex.RLock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
-	isCurrent := isFound && peerSession.isCampaignNPCAttackGenerationActiveAt(
-		e.generation, e.objectID, e.plan.TargetObjectID,
-		e.actionGeneration, e.runtime.now(),
-	)
+	isHarrower := e.plan.Profile.AbilityName == "NomadBioSpecialTwoJumpAttack"
+	var isCurrent bool
+	if isHarrower {
+		isCurrent = isFound && peerSession.isCampaignNPCSourceGenerationActive(
+			e.generation, e.objectID, e.actionGeneration,
+		) && peerSession.isCampaignNPCActionActiveAt(e.generation, e.objectID, e.runtime.now())
+	} else {
+		isCurrent = isFound && peerSession.isCampaignNPCAttackGenerationActiveAt(
+			e.generation, e.objectID, e.plan.TargetObjectID,
+			e.actionGeneration, e.runtime.now(),
+		)
+	}
 	if !isCurrent {
 		e.runtime.registry.mutex.RUnlock()
 		return nil, nil
@@ -74,10 +82,18 @@ func (e campaignLeapSchedule) launch() ([][]byte, error) {
 		e.generation, e.plan.TargetObjectID,
 	)
 	e.runtime.registry.mutex.RUnlock()
-	if !isEnemyFound || !isTargetFound || enemy.ActionGeneration != e.actionGeneration {
+	if !isEnemyFound || enemy.ActionGeneration != e.actionGeneration {
 		e.runtime.releaseActionGeneration(
 			e.sessionKey, e.generation, e.objectID, e.actionGeneration,
 		)
+		return nil, nil
+	}
+	if isHarrower && (!isTargetFound || target.HitPoint <= 0 ||
+		campaignNPCSurfaceDistance(enemy.Plan, target.Position, target.ActorFootprintRadius) > e.plan.Profile.Range) {
+		return e.roar()
+	}
+	if !isTargetFound {
+		e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.objectID, e.actionGeneration)
 		return nil, nil
 	}
 	animationPacket, err := npcraknet.AnimationState(
@@ -127,7 +143,7 @@ func (e campaignLeapSchedule) launch() ([][]byte, error) {
 		return append([][]byte{animationPacket}, landingPackets...), nil
 	}
 	var pursuitPackets [][]byte
-	if e.plan.Profile.AbilityName == "NomadBioSpecialTwoJumpAttack" {
+	if isHarrower {
 		// This leap is server-driven; ordinary pursuit cannot move its jump root.
 		pursuitPackets, err = npcraknet.StopAtPose(e.objectID, enemy.Plan.Position, enemy.Facing)
 	} else {
@@ -145,6 +161,26 @@ func (e campaignLeapSchedule) launch() ([][]byte, error) {
 		return e.fail("enemyLeapMoveSchedule", err)
 	}
 	return append([][]byte{animationPacket}, pursuitPackets...), nil
+}
+
+func (e campaignLeapSchedule) roar() ([][]byte, error) {
+	const roarDuration = 2725 * time.Millisecond
+	e.timestamp += uint64(e.plan.Profile.HitDelay / time.Millisecond)
+	e.plan.Profile.EndAnimationDelay = roarDuration
+	packet, err := npcraknet.AnimationState(e.objectID, "nomad_lieu_lf_2_roar", e.timestamp)
+	if err != nil {
+		return e.fail("enemyLeapRoar", err)
+	}
+	cancel, err := scheduleNPCProducers(e.runtime.registry, e.packet,
+		[]raknet.ScheduledPacketProducer{{Delay: roarDuration, Produce: e.next}},
+	)
+	if err == nil && cancel == nil {
+		err = errors.New("nil cancellation")
+	}
+	if err != nil {
+		return e.fail("enemyLeapRoarSchedule", err)
+	}
+	return [][]byte{packet}, nil
 }
 
 func (e campaignLeapSchedule) landWithDamage(
@@ -219,6 +255,11 @@ func (e campaignLeapSchedule) land(
 			return e.fail("hopperJumpSource", errors.New("source unavailable after landing"))
 		}
 	}
+	if e.plan.Profile.AbilityName == "NoctHopperJump" {
+		rank := min(zonenpc.EffectiveNPCRank(source.Plan), 3)
+		randomWait := [...]time.Duration{1500 * time.Millisecond, 750 * time.Millisecond, 0}[rank-1]
+		e.plan.Profile.EndAnimationDelay += time.Duration(float64(randomWait) * peerSession.zone.NPCRandom().Float64())
+	}
 	packets := make([][]byte, 0)
 	statDelta := sporenet.PlayerStatDelta{}
 	if isDamageEnabled {
@@ -292,7 +333,7 @@ func (e campaignLeapSchedule) land(
 		presentationPackets = append(presentationPackets, landingPacket)
 	}
 	packets = append(presentationPackets, packets...)
-	nextDelay := max(e.plan.Profile.EndAnimationDelay, e.plan.Profile.Cooldown)
+	nextDelay := e.recoveryDelay()
 	nextSchedule := e
 	nextSchedule.timestamp = timestamp
 	cancel, scheduleErr := scheduleNPCProducers(e.runtime.registry, e.packet,
@@ -319,7 +360,7 @@ func (e campaignLeapSchedule) next() ([][]byte, error) {
 		e.objectID, e.actionGeneration) {
 		return nil, nil
 	}
-	nextDelay := max(e.plan.Profile.EndAnimationDelay, e.plan.Profile.Cooldown)
+	nextDelay := e.recoveryDelay()
 	timestamp := e.timestamp + uint64(nextDelay/time.Millisecond)
 	step := campaignNPCFirstActionStep{
 		runtime: e.runtime, packet: e.packet, sessionKey: e.sessionKey,
@@ -331,6 +372,13 @@ func (e campaignLeapSchedule) next() ([][]byte, error) {
 		return e.fail("enemyLeapNext", err)
 	}
 	return packets, nil
+}
+
+func (e campaignLeapSchedule) recoveryDelay() time.Duration {
+	if e.plan.Profile.AbilityName == "NomadBioSpecialTwoJumpAttack" {
+		return e.plan.Profile.EndAnimationDelay
+	}
+	return max(e.plan.Profile.EndAnimationDelay, e.plan.Profile.Cooldown)
 }
 
 func (r campaignNPCActionRuntime) produceEnemyLeap(
@@ -365,6 +413,9 @@ func (r campaignNPCActionRuntime) produceEnemyLeap(
 	profile, isProfileFound := campaignNPCActionProfile(
 		enemy.Plan, target.Position, target.ActorFootprintRadius,
 	)
+	if profile.AbilityName == "NomadBioSpecialTwoJumpAttack" && r.now().Before(enemy.NomadLeapReadyAt) {
+		profile, isProfileFound = zonenpc.ActionProfileForPlan(enemy.Plan)
+	}
 	r.registry.mutex.RUnlock()
 	if !isEnemyFound || !isTargetFound || !isProfileFound {
 		r.releaseAction(sessionKey, generation, objectID)
@@ -402,7 +453,7 @@ func (r campaignNPCActionRuntime) produceEnemyLeap(
 			surfaceDistance > campaignHopperMaxJumpDistance ||
 			peerSession.zone.NPCs().SilenceRemaining(objectID, r.now()) > 0
 		if surfaceDistance > campaignHopperMaxJumpDistance {
-			resume.hopperDistance = campaignHopperMaxJumpDistance * 0.4
+			resume.hopperDistance = campaignHopperMaxJumpDistance * 0.75
 		} else if !resume.isHopperRetreat {
 			resume.hopperDistance = surfaceDistance - profile.Radius*0.5
 		}
@@ -454,6 +505,9 @@ func (r campaignNPCActionRuntime) produceEnemyLeap(
 	if err != nil {
 		r.releaseAction(sessionKey, generation, objectID)
 		return nil, fmt.Errorf("enemyLeapSchedule: %w", err)
+	}
+	if profile.AbilityName == "NomadBioSpecialTwoJumpAttack" {
+		peerSession.zone.NPCs().PayNomadLeapCooldown(plan, r.now())
 	}
 	return startPackets, nil
 }

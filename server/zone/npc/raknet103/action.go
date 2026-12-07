@@ -109,12 +109,11 @@ func ForcedMovement(
 	plan zonenpc.AttackPlan, destination game.Vec3, timestamp uint64,
 ) ([][]byte, error) {
 	profile := plan.Profile
-	if profile.ModifierName == "NomadShielderBashKnockback" {
-		// The bash inherits nModifier_Knockback_Template's JumpInDirection
-		// arc. A teleport followed by react_knockback never plays that jump.
-		packets, err := ForcedJump(plan, destination, timestamp, [3]float32{2, 2, 4})
+	jump, isNativeJump := profile.NativeForcedJump()
+	if isNativeJump {
+		packets, err := ForcedJump(plan, destination, timestamp, jump.ArcParameters)
 		if err != nil {
-			return nil, fmt.Errorf("bashJump: %w", err)
+			return nil, fmt.Errorf("movementJump: %w", err)
 		}
 		return packets, nil
 	}
@@ -543,6 +542,11 @@ func firstAggro(plan zonenpc.FirstActionPlan, timestamp uint64, cameraDuration t
 			AttackerCount: attackerCount,
 		},
 	)
+	if isDelayedReveal && isRevealPending && plan.Profile.FirstAggroIdleState != 0 {
+		messages = append(messages, raknet.SetAnimationStateMessage{
+			ObjectID: plan.ObjectID, State: plan.Profile.FirstAggroIdleState, Timestamp: timestamp, Scale: 1,
+		})
+	}
 	turn := attackTurn(plan.FirstAggroFacingPlan())
 	if plan.Profile.FirstAggroAnimationName == "shadowboss_onaggro" ||
 		plan.Profile.FirstAggroAnimationName == "ctd_boss_tc_aggro" {
@@ -560,10 +564,7 @@ func firstAggro(plan zonenpc.FirstActionPlan, timestamp uint64, cameraDuration t
 	}
 	if plan.Profile.FirstAggroEffectName != "" &&
 		plan.Profile.FirstAggroEffectDelay <= 0 {
-		messages = append(messages, raknet.PositionedEffectMessage{
-			Asset:    util.HashID(plan.Profile.FirstAggroEffectName),
-			Position: source,
-		})
+		messages = append(messages, firstAggroEffectMessage(plan.Profile.FirstAggroEffectName, source))
 	}
 	return marshalMessages(messages, "firstAggro")
 }
@@ -576,10 +577,18 @@ func FirstAggroEffect(plan zonenpc.FirstActionPlan) ([][]byte, error) {
 	}
 	source := vector(plan.SourcePosition)
 	return marshalMessages([]raknet.ApplicationMessage{
-		raknet.PositionedEffectMessage{
-			Asset: util.HashID(plan.Profile.FirstAggroEffectName), Position: source,
-		},
+		firstAggroEffectMessage(plan.Profile.FirstAggroEffectName, source),
 	}, "firstAggroEffect")
+}
+
+func firstAggroEffectMessage(effectName string, position raknet.Vector3) raknet.ApplicationMessage {
+	effectID := util.HashID(effectName)
+	switch effectName {
+	case "black_hole_effect", "shadow_lob_impact_spawn_creature":
+		return raknet.ServerEventContractMessage{SimpleSwarmEffectID: &effectID, Position: &position}
+	default:
+		return raknet.PositionedEffectMessage{Asset: effectID, Position: position}
+	}
 }
 
 func FirstAggroReveal(plan zonenpc.FirstActionPlan, timestamp uint64) ([][]byte, error) {
@@ -1087,8 +1096,19 @@ func AnimationState(
 	if objectID == 0 || animationName == "" {
 		return nil, errors.New("npc animation state invalid")
 	}
+	packet, err := AnimationStateID(objectID, util.HashID(animationName), timestamp)
+	if err != nil {
+		return nil, fmt.Errorf("animationStateName: %w", err)
+	}
+	return packet, nil
+}
+
+func AnimationStateID(objectID uint32, state uint32, timestamp uint64) ([]byte, error) {
+	if objectID == 0 || state == 0 {
+		return nil, errors.New("npc animation state invalid")
+	}
 	packet, err := raknet.MarshalApplication(raknet.SetAnimationStateMessage{
-		ObjectID: objectID, State: util.HashID(animationName),
+		ObjectID: objectID, State: state,
 		Timestamp: timestamp, Scale: 1,
 	})
 	if err != nil {

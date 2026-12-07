@@ -11,18 +11,15 @@ import (
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
-	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 	zoneprojection "github.com/darkspinnet/darkspin/server/zone/projection"
 )
 
 const (
-	tutorialHordeFirstWaveDelay = 2 * time.Second
-	tutorialHordeNextWaveDelay  = 1500 * time.Millisecond
-	tutorialHordeResultDelay    = 2 * time.Second
-	tutorialHordeRadius         = float32(30)
-	tutorialHordeMarkerSetName  = "tutorial-horde"
+	tutorialHordeNextWaveDelay = 1500 * time.Millisecond
+	tutorialHordeResultDelay   = 2 * time.Second
+	tutorialHordeMarkerSetName = "tutorial-horde"
 )
 
 const (
@@ -30,11 +27,9 @@ const (
 	tutorialHordeDefeatedClientEventID = uint32(0x8047eaf4)
 )
 
-var tutorialHordeDirectorPosition = game.Vec3{
-	X: -350.04453, Y: -223.36415, Z: 10.08803,
-}
-
 type tutorialHordeSession struct {
+	finale          game.TutorialFinale
+	occupiedSince   time.Time
 	waves           [][]zonenpc.SpawnPlan
 	activeObjectIDs map[uint32]struct{}
 	nextWave        int
@@ -46,6 +41,11 @@ type tutorialHordeSession struct {
 func planTutorialHorde(
 	director game.CampaignDirector, firstObjectID uint32, programs Programs,
 ) (*tutorialHordeSession, uint32, error) {
+	finale, err := director.TutorialFinale()
+	if err != nil {
+		return nil, firstObjectID, fmt.Errorf("tutorialFinale: %w", err)
+	}
+	// Keep the established squad order within the authored first-time pool.
 	nouns := [4][4]string{
 		{"TutorialBasicDiseased.Noun", "TutorialBasicRanged.Noun", "TutorialBasicPoison.Noun", "TutorialBasicRanged.Noun"},
 		{"TutorialBasicPoison.Noun", "TutorialSloth.Noun", "TutorialBasicDiseased.Noun", "TutorialBasicRanged.Noun"},
@@ -53,21 +53,24 @@ func planTutorialHorde(
 		{"TutorialSloth.Noun", "TutorialSpecialOne.Noun", "TutorialBasicRanged.Noun", "TutorialBasicPoison.Noun"},
 	}
 	positions := [4]game.Vec3{
-		{X: -355.26929, Y: -207.71077, Z: 10.08800},
-		{X: -345.89496, Y: -239.54680, Z: 10.16637},
+		finale.SpawnPoints[0],
+		finale.SpawnPoints[1],
 		{X: -334.68289, Y: -217.83920, Z: 10.08800},
 		// The client projects the old western point (-365.40617, -228.88910)
 		// 4.15 units inward on creation. Start at that accepted position so
 		// server pursuit and the client entrance share the same origin.
 		{X: -361.32803, Y: -229.66585, Z: 10.08800},
 	}
-	waves := make([][]zonenpc.SpawnPlan, 0, len(nouns))
+	if finale.WaveCount != len(nouns) {
+		return nil, firstObjectID, fmt.Errorf("tutorial finale has %d waves; composition unavailable", finale.WaveCount)
+	}
+	waves := make([][]zonenpc.SpawnPlan, 0, finale.WaveCount)
 	nextObjectID := firstObjectID
 	for waveIndex, waveNouns := range nouns {
 		plans := make([]zonenpc.SpawnPlan, 0, len(waveNouns))
 		for actorIndex, nounName := range waveNouns {
 			nounKey := strings.ToLower(nounName)
-			profile, isFound := director.NPCProfilesByNoun[nounKey]
+			profile, isFound := finale.ProfilesByNoun[nounKey]
 			if !isFound || !profile.IsKnown || profile.HitPoint <= 0 {
 				return nil, firstObjectID, fmt.Errorf(
 					"profile[%s]: missing", nounName,
@@ -100,15 +103,22 @@ func planTutorialHorde(
 		waves = append(waves, plans)
 	}
 	return &tutorialHordeSession{
-		waves: waves, activeObjectIDs: make(map[uint32]struct{}),
+		finale: finale, waves: waves, activeObjectIDs: make(map[uint32]struct{}),
 	}, nextObjectID, nil
 }
 
-func (e *tutorialHordeSession) reserveStart(previous game.Vec3, current game.Vec3) bool {
-	if e == nil || e.isTriggered || e.isComplete ||
-		!zonegeometry.SegmentIntersectsSphere(
-			previous, current, tutorialHordeDirectorPosition, tutorialHordeRadius,
-		) {
+func (e *tutorialHordeSession) reserveStart(position game.Vec3, now time.Time, isEligible bool) bool {
+	if e.isTriggered || e.isComplete {
+		return false
+	}
+	if !isEligible || !e.finale.Contains(position) {
+		e.occupiedSince = time.Time{}
+		return false
+	}
+	if e.occupiedSince.IsZero() {
+		e.occupiedSince = now
+	}
+	if now.Sub(e.occupiedSince) < e.finale.Dwell {
 		return false
 	}
 	e.isTriggered = true
@@ -124,6 +134,12 @@ func (e *tutorialHordeSession) rollbackStart() {
 	e.isTriggered = false
 	e.isWaveScheduled = false
 	e.nextWave = 0
+}
+
+func (e *tutorialHordeSession) observeMovement(position game.Vec3) {
+	if !e.isTriggered && !e.occupiedSince.IsZero() && !e.finale.Contains(position) {
+		e.occupiedSince = time.Time{}
+	}
 }
 
 func (e *tutorialHordeSession) scheduledWave() ([]zonenpc.SpawnPlan, int, bool) {
@@ -162,15 +178,54 @@ func (e *tutorialHordeSession) observeDefeat(objectID uint32) (bool, bool) {
 	return true, false
 }
 
+func (e gameplayPendingRuntime) startTutorialFinale(packet raknet.Packet, peerSession gameplayPeerSession) error {
+	sessionKey := packet.Address.String()
+	alert, err := peerSession.tutorialHorde.marshalAlert(tutorialHordeIncomingClientEventID, peerSession.deployedObjectID)
+	if err != nil {
+		e.rollbackTutorialFinale(sessionKey, peerSession.generation)
+		return fmt.Errorf("tutorialFinaleAlert: %w", err)
+	}
+	step := tutorialHordeWaveStep{
+		registry: e.registry, npc: e.action.movement.campaign.npc, logger: e.logger,
+		packet: packet, sessionKey: sessionKey, generation: peerSession.generation, timestamp: packet.SourceTime,
+		openingAlert: alert,
+	}
+	packets, err := step.produce()
+	if err != nil {
+		e.rollbackTutorialFinale(sessionKey, peerSession.generation)
+		return fmt.Errorf("tutorialFinaleWave: %w", err)
+	}
+	if len(packets) > 0 {
+		e.registry.mutex.Lock()
+		current, isFound := e.registry.sessions[sessionKey]
+		if isFound && current.generation == peerSession.generation {
+			current.queueCampaignPackets(packets)
+			e.registry.sessions[sessionKey] = current
+		}
+		e.registry.mutex.Unlock()
+	}
+	return nil
+}
+
+func (e gameplayPendingRuntime) rollbackTutorialFinale(sessionKey string, generation uint64) {
+	e.registry.mutex.Lock()
+	defer e.registry.mutex.Unlock()
+	peerSession, isFound := e.registry.sessions[sessionKey]
+	if isFound && peerSession.generation == generation && peerSession.tutorialHorde != nil {
+		peerSession.tutorialHorde.rollbackStart()
+	}
+}
+
 type tutorialHordeWaveStep struct {
-	registry   *gameplaySessionRegistry
-	npc        campaignNPCActionRuntime
-	logger     *log.Logger
-	packet     raknet.Packet
-	sessionKey string
-	generation uint64
-	timestamp  uint64
-	delay      time.Duration
+	registry     *gameplaySessionRegistry
+	npc          campaignNPCActionRuntime
+	logger       *log.Logger
+	packet       raknet.Packet
+	sessionKey   string
+	generation   uint64
+	timestamp    uint64
+	delay        time.Duration
+	openingAlert []byte
 }
 
 func (s tutorialHordeWaveStep) produce() ([][]byte, error) {
@@ -200,6 +255,10 @@ func (s tutorialHordeWaveStep) produce() ([][]byte, error) {
 		return nil, fmt.Errorf("tutorialHordeMarshal: %w", errors.Join(err, rollbackErr))
 	}
 	peerSession.tutorialHorde.activate(plans)
+	if len(s.openingAlert) > 0 {
+		peerSession.queueCampaignPackets(append([][]byte{s.openingAlert}, packets...))
+		packets = nil
+	}
 	s.registry.sessions[s.sessionKey] = peerSession
 	s.registry.mutex.Unlock()
 	err = peerSession.zone.PublishNPCSpawn(
@@ -246,10 +305,10 @@ func scheduleTutorialHordeWave(
 	return nil
 }
 
-func marshalTutorialHordeAlert(clientEventID uint32, activeObjectID uint32) ([]byte, error) {
+func (e *tutorialHordeSession) marshalAlert(clientEventID uint32, activeObjectID uint32) ([]byte, error) {
 	packet, err := raknet.MarshalApplication(raknet.ServerEventMessage{
 		ObjectID:      activeObjectID,
-		Position:      raknet.Vector3(tutorialHordeDirectorPosition),
+		Position:      raknet.Vector3(e.finale.Position),
 		ClientEventID: clientEventID,
 	})
 	if err != nil {
@@ -314,7 +373,7 @@ func (r campaignDamageRuntime) scheduleTutorialHordeCompletion(
 	if err != nil {
 		return nil, fmt.Errorf("tutorialHordeMark: %w", err)
 	}
-	alertPacket, err := marshalTutorialHordeAlert(
+	alertPacket, err := peerSession.tutorialHorde.marshalAlert(
 		tutorialHordeDefeatedClientEventID, peerSession.deployedObjectID,
 	)
 	if err != nil {

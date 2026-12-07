@@ -17,41 +17,45 @@ const projectileBurstActorRole sim.Role = "burstActor"
 const projectileBurstTargetRole sim.Role = "burstTarget"
 
 type BurstInput struct {
-	Ability               sim.AbilityDefinition
-	ActorObjectID         uint32
-	TargetObjectID        uint32
-	ProjectileObjectIDs   []uint32
-	ActorPosition         sim.Position
-	ProjectileHeight      float32
-	TargetPosition        sim.Position
-	ActorFacing           sim.Position
-	FootprintRadius       float32
-	Damage                float32
-	TargetHitPoint        float32
-	TargetManaPoint       float32
-	ActorTeam             uint8
-	SourceTime            uint64
-	StartedAt             time.Time
-	IsImpactFacingOmitted bool
+	Ability                sim.AbilityDefinition
+	ActorObjectID          uint32
+	TargetObjectID         uint32
+	ProjectileObjectIDs    []uint32
+	ActorPosition          sim.Position
+	ProjectileHeight       float32
+	TargetPosition         sim.Position
+	ActorFacing            sim.Position
+	FootprintRadius        float32
+	Damage                 float32
+	TargetHitPoint         float32
+	TargetManaPoint        float32
+	ActorTeam              uint8
+	SourceTime             uint64
+	StartedAt              time.Time
+	IsImpactFacingOmitted  bool
+	IsHomingTargetDeferred bool
+	IsCooldownSuppressed   bool
 }
 
 type BurstRun struct {
-	simulator           *sim.Simulator
-	session             *sim.Session
-	behavior            *sim.ProjectileBurstBehavior
-	outbox              *projectileBurstOutbox
-	projectileRoles     []sim.Role
-	projectileObjectIDs []uint32
-	targetObjectIDs     []uint32
-	resolver            projectileBurstRoleResolver
-	ability             sim.AbilityDefinition
-	sourceObjectID      uint32
-	startedAt           time.Time
-	cancel              raknet.CancelSchedule
+	simulator               *sim.Simulator
+	session                 *sim.Session
+	behavior                *sim.ProjectileBurstBehavior
+	outbox                  *projectileBurstOutbox
+	projectileRoles         []sim.Role
+	projectileObjectIDs     []uint32
+	targetObjectIDs         []uint32
+	deferredHomingTargetIDs []uint32
+	resolver                projectileBurstRoleResolver
+	ability                 sim.AbilityDefinition
+	sourceObjectID          uint32
+	startedAt               time.Time
+	cancel                  raknet.CancelSchedule
 }
 
 type projectileBurstOutbox struct {
 	*simraknet103.PacketOutbox
+	deferredHomingObjectsByRole map[sim.Role]uint32
 }
 
 type projectileBurstObjectOutbox struct {
@@ -108,6 +112,14 @@ func NewBurstRun(input BurstInput) (*BurstRun, [][]byte, error) {
 		return nil, nil, fmt.Errorf("outboxCreate: %w", err)
 	}
 	outbox := &projectileBurstOutbox{PacketOutbox: packetOutbox}
+	var deferredHomingTargetIDs []uint32
+	if input.IsHomingTargetDeferred && input.Ability.IsHoming {
+		outbox.deferredHomingObjectsByRole = make(map[sim.Role]uint32, len(projectileRoles))
+		deferredHomingTargetIDs = make([]uint32, len(projectileRoles))
+		for index, role := range projectileRoles {
+			outbox.deferredHomingObjectsByRole[role] = input.ProjectileObjectIDs[index]
+		}
+	}
 	director, err := sim.NewDirector([]sim.PhaseDefinition{{
 		Name: projectileBurstPhase, ActiveRoles: activeRoles,
 	}}, projectileBurstPhase)
@@ -154,6 +166,7 @@ func NewBurstRun(input BurstInput) (*BurstRun, [][]byte, error) {
 		IsHoming: input.Ability.IsHoming, HomingDelay: input.Ability.HomingDelay,
 		TargetHitPoint: input.TargetHitPoint, IsTargetValid: true,
 		IsImpactFacingOmitted: input.IsImpactFacingOmitted,
+		IsCooldownSuppressed:  input.IsCooldownSuppressed,
 		Provenance:            input.Ability.Provenance,
 	})
 	if err != nil {
@@ -169,11 +182,12 @@ func NewBurstRun(input BurstInput) (*BurstRun, [][]byte, error) {
 	}
 	run := &BurstRun{
 		simulator: simulator, session: session, behavior: behavior, outbox: outbox,
-		projectileRoles:     projectileRoles,
-		projectileObjectIDs: append([]uint32(nil), input.ProjectileObjectIDs...),
-		targetObjectIDs:     targetObjectIDs,
-		resolver:            resolver,
-		ability:             input.Ability, sourceObjectID: input.ActorObjectID,
+		projectileRoles:         projectileRoles,
+		projectileObjectIDs:     append([]uint32(nil), input.ProjectileObjectIDs...),
+		targetObjectIDs:         targetObjectIDs,
+		deferredHomingTargetIDs: deferredHomingTargetIDs,
+		resolver:                resolver,
+		ability:                 input.Ability, sourceObjectID: input.ActorObjectID,
 		startedAt: startedAt,
 	}
 	err = session.DispatchPending(context.Background())
@@ -413,12 +427,23 @@ func (o *projectileBurstOutbox) Start(
 func (o *projectileBurstOutbox) Launch(
 	ctx context.Context, meta sim.EventMeta, intent sim.ProjectileLaunchIntent,
 ) error {
+	if o.deferredHomingObjectsByRole[intent.Role] != 0 {
+		intent.IsHoming = true
+	}
 	return o.Encode(ctx, meta, intent)
 }
 
 func (o *projectileBurstOutbox) Move(
 	ctx context.Context, meta sim.EventMeta, intent sim.ProjectileMotionIntent,
 ) error {
+	if objectID := o.deferredHomingObjectsByRole[intent.Role]; objectID != 0 {
+		packet, err := marshalDeferredHomingMotion(objectID, intent)
+		if err != nil {
+			return fmt.Errorf("burstHomingMotion: %w", err)
+		}
+		o.Append(packet)
+		return nil
+	}
 	return o.Encode(ctx, meta, intent)
 }
 

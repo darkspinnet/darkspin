@@ -30,11 +30,13 @@ func (e campaignDamageRuntime) startInvincitronRage(packet raknet.Packet, sessio
 		e.registry.mutex.Unlock()
 		return nil, nil
 	}
-	packets, err := e.registry.cleanseInvincitronLocked(member, ownerObjectID, e.npc.modifierPool)
+	purge, err := e.registry.purgeCampaignNPCDebuffsLocked(member, ownerObjectID, e.npc.modifierPool)
+	packets := purge.packets
 	if err != nil {
 		e.registry.mutex.Unlock()
 		return packets, fmt.Errorf("invincitronCleanse: %w", err)
 	}
+	member = e.registry.sessions[sessionKey]
 	starts, err := member.zone.NPCs().StartInvincitronRage(ownerObjectID, e.npc.now())
 	e.registry.mutex.Unlock()
 	if err != nil {
@@ -75,7 +77,7 @@ func (e campaignDamageRuntime) publishInvincitronRage(packet raknet.Packet, sess
 	}
 	objectID := start.Actor.Plan.ObjectID
 	run.record = zoneeffect.Modifier{InstanceID: run.instanceID, GUID: util.HashID("NomadDroneRage"), SourceObjectID: start.Actor.Plan.OwnerObjectID, TargetObjectID: objectID, Rank: uint32(start.Rank), Duration: start.Duration, ExpiresAt: start.Actor.Plan.InvincitronRage.ExpiresAt, Kind: zoneeffect.ModifierKindBuff}
-	createPacket, err := effectraknet.ModifierCreate(effectraknet.ModifierCreateRequest{SourceObjectID: run.record.SourceObjectID, TargetObjectID: objectID, ModifierID: run.record.GUID, InstanceID: run.instanceID, Duration: start.Duration, Timestamp: timestamp})
+	createPacket, err := effectraknet.ModifierCreate(effectraknet.ModifierCreateRequest{SourceObjectID: run.record.SourceObjectID, TargetObjectID: objectID, ModifierID: run.record.GUID, InstanceID: run.instanceID, Rank: run.record.Rank, Duration: start.Duration, Timestamp: timestamp})
 	if err != nil {
 		isCreated, releaseErr := run.release(e.npc.modifierPool)
 		if isCreated {
@@ -179,65 +181,4 @@ func marshalInvincitronRageAttributes(actor zonenpc.Snapshot) ([]byte, error) {
 		return nil, fmt.Errorf("rageAttributeMarshal: %w", err)
 	}
 	return packet, nil
-}
-
-func (e *gameplaySessionRegistry) cleanseInvincitronLocked(member gameplayPeerSession, objectID uint32, pool *modifierPool) ([][]byte, error) {
-	isFireRetired, fireErr := e.retireFireVulnerabilityLocked(member.zone, objectID)
-	if fireErr != nil {
-		return nil, fmt.Errorf("cleanseFire: %w", fireErr)
-	}
-	if isFireRetired {
-		// Shared modifier deletion was queued before its contribution retired.
-	}
-	packets, err := e.retireFixtureBurnsLocked(member.zone.NPCs(), objectID, pool)
-	if err != nil {
-		return packets, fmt.Errorf("cleanseFixture: %w", err)
-	}
-	cloudPackets, err := e.retireCloudPoisonLocked(member.zone.NPCs(), objectID, pool)
-	if err != nil {
-		return packets, fmt.Errorf("cleanseCloud: %w", err)
-	}
-	packets = append(packets, cloudPackets...)
-	packets = append(packets, e.retireTargetInfectionRootsLocked(member.zone.NPCs(), objectID)...)
-	beastPacket, err := e.retireBeastVulnerabilityLocked(member.zone.NPCs(), member.zone.Effect(), objectID, pool)
-	if err != nil {
-		return packets, fmt.Errorf("cleanseBeast: %w", err)
-	}
-	if beastPacket != nil {
-		packets = append(packets, beastPacket)
-	}
-	basicPackets, err := e.retireTargetBasicModifiersLocked(member, objectID, pool, true)
-	if err != nil {
-		return packets, fmt.Errorf("cleanseBasic: %w", err)
-	}
-	packets = append(packets, basicPackets...)
-	for memberKey, observer := range e.sessions {
-		if observer.zone != member.zone {
-			continue
-		}
-		for _, modifier := range member.zone.Effect().Snapshot() {
-			if modifier.TargetObjectID != objectID || modifier.Kind != zoneeffect.ModifierKindDebuff {
-				continue
-			}
-			run := observer.campaignNPCModifiers[modifier.InstanceID]
-			if run == nil {
-				continue
-			}
-			deletePacket, deleteErr := purgeHeroSpecialDebuff(objectID, run, pool)
-			if deleteErr != nil {
-				return packets, fmt.Errorf("cleanseSpecial: %w", deleteErr)
-			}
-			if run.cancel != nil {
-				run.cancel()
-				run.cancel = nil
-			}
-			observer.untrackCampaignNPCModifier(run)
-			member.zone.Effect().Remove(modifier.InstanceID)
-			if deletePacket != nil {
-				packets = append(packets, deletePacket)
-			}
-		}
-		e.sessions[memberKey] = observer
-	}
-	return packets, nil
 }

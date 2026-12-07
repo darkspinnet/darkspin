@@ -1,6 +1,10 @@
 package npc
 
-import "time"
+import (
+	"time"
+
+	"github.com/darkspinnet/darkspin/server/game"
+)
 
 // CombatIdleSlot keeps the two authored combat cooldowns independent.
 type CombatIdleSlot uint8
@@ -12,12 +16,14 @@ const (
 	CombatIdlePreAggro
 	CombatIdlePassive
 	CombatIdleTargetTooFar
+	CombatIdleWander
 )
 
 type CombatIdleChoice struct {
 	Behavior         string
 	Slot             CombatIdleSlot
 	AuthoredCooldown uint32
+	AnimationState   uint32
 }
 
 type CombatIdleRequest struct {
@@ -39,7 +45,20 @@ type CombatIdleRun struct {
 	LifeGeneration   uint64
 	Serial           uint64
 	Choice           CombatIdleChoice
+	StartedAt        time.Time
 	Deadline         time.Time
+}
+
+func (e CombatIdleRun) IsExpired(now time.Time) bool {
+	return !e.Deadline.IsZero() && !now.Before(e.Deadline)
+}
+
+func (e Snapshot) PassiveIdleAnimation(now time.Time) (uint32, time.Duration) {
+	run := e.combatIdle.run
+	if run.Choice.AnimationState == 0 || !isCombatIdleRunActive(e, run, now) {
+		return 0, 0
+	}
+	return run.Choice.AnimationState, max(time.Duration(0), now.Sub(run.StartedAt))
 }
 
 type combatIdleState struct {
@@ -70,7 +89,7 @@ func (e *Session) SelectCombatIdle(objectID uint32, owner ActionOwner, actionGen
 		!isCombatIdleUnblocked(actor, now) || !isCombatIdleWindowOpen(actor, owner, actionGeneration, now) {
 		return CombatIdleChoice{}, false
 	}
-	if isCombatIdleRunCurrent(actor, actor.combatIdle.run) && now.Before(actor.combatIdle.run.Deadline) {
+	if isCombatIdleRunCurrent(actor, actor.combatIdle.run) && !actor.combatIdle.run.IsExpired(now) {
 		choice := higherPriorityCombatIdle(actor, actor.combatIdle.run, now)
 		if choice.Slot != 0 {
 			return choice, true
@@ -80,9 +99,8 @@ func (e *Session) SelectCombatIdle(objectID uint32, owner ActionOwner, actionGen
 	return selectCombatIdle(actor, now)
 }
 
-// SelectPassiveIdle leaves the pre-aggro/passive phase decision to its caller;
-// the startup secondary choice has already been made once at spawn admission.
-func (e *Session) SelectPassiveIdle(objectID uint32, isPassive bool, now time.Time) (CombatIdleChoice, bool) {
+// SelectPassiveIdle uses the actor's current phase and its retained startup choice.
+func (e *Session) SelectPassiveIdle(objectID uint32, now time.Time) (CombatIdleChoice, bool) {
 	if e == nil || now.IsZero() {
 		return CombatIdleChoice{}, false
 	}
@@ -92,10 +110,10 @@ func (e *Session) SelectPassiveIdle(objectID uint32, isPassive bool, now time.Ti
 	if !isFound || !isCombatIdleActorValid(actor, ActionOwner{}, 0) || !isCombatIdleUnblocked(actor, now) {
 		return CombatIdleChoice{}, false
 	}
-	if isCombatIdleRunCurrent(actor, actor.combatIdle.run) && now.Before(actor.combatIdle.run.Deadline) {
+	if isCombatIdleRunCurrent(actor, actor.combatIdle.run) && !actor.combatIdle.run.IsExpired(now) {
 		return actor.combatIdle.run.Choice, true
 	}
-	return selectPassiveIdle(actor, isPassive)
+	return selectPassiveIdle(actor)
 }
 
 func isCombatIdleActorValid(actor Snapshot, owner ActionOwner, generation uint64) bool {
@@ -117,7 +135,7 @@ func isCombatIdleOwnerValid(actor Snapshot, owner ActionOwner, generation uint64
 func isCombatIdleUnblocked(actor Snapshot, now time.Time) bool {
 	status := actor.status
 	return !now.Before(actor.cinematic.immobilizedUntil) && !now.Before(actor.cinematic.intangibleUntil) &&
-		!actor.cinematic.isPending && !now.Before(status.stunEnd()) && !now.Before(status.sleepEnd()) &&
+		!actor.cinematic.isPending && !actor.IsNashiraSplitActive(now) && !now.Before(status.stunEnd()) && !now.Before(status.sleepEnd()) &&
 		!now.Before(status.rootEnd()) && !now.Before(status.bioEntangleExpiresAt) &&
 		!now.Before(status.supportHealerRootExpiresAt) && !now.Before(status.fearExpiresAt) &&
 		!now.Before(status.banishEnd()) && !now.Before(status.intangibleExpiresAt)
@@ -216,19 +234,44 @@ func selectCombatIdle(actor Snapshot, now time.Time) (CombatIdleChoice, bool) {
 	return CombatIdleChoice{Behavior: "nBehavior_CombatIdle", Slot: CombatIdleFallback}, true
 }
 
-func selectPassiveIdle(actor Snapshot, isPassive bool) (CombatIdleChoice, bool) {
-	graph := actor.Plan.NPCProfile.AIGraph
+func selectPassiveIdle(actor Snapshot) (CombatIdleChoice, bool) {
+	profile := actor.Plan.NPCProfile
+	graph := profile.AIGraph
 	if graph == nil || !graph.IsResolved {
 		return CombatIdleChoice{}, false
 	}
-	choice := CombatIdleChoice{Behavior: graph.PreAggroIdle, Slot: CombatIdlePreAggro}
-	if actor.Plan.IsSecondaryStart {
-		choice.Behavior = graph.PreAggroIdle2
+	// Build 103 A214D0 runs the selected pre-aggro leaf when it is nonempty
+	// and the actor has not aggroed. Otherwise it tries the passive field.
+	if !actor.IsFirstActionStarted {
+		behavior := graph.PreAggroIdle
+		if actor.Plan.IsSecondaryStart {
+			behavior = graph.PreAggroIdle2
+		}
+		if behavior != "" {
+			return passiveIdleChoice(profile, behavior, CombatIdlePreAggro), true
+		}
 	}
-	if isPassive {
-		choice = CombatIdleChoice{Behavior: graph.PassiveIdle, Slot: CombatIdlePassive}
+	if graph.PassiveIdle != "" {
+		return passiveIdleChoice(profile, graph.PassiveIdle, CombatIdlePassive), true
 	}
-	return choice, choice.Behavior != ""
+	// A21610 is the final leaf of the creature tree. Only supported ground
+	// movers can run its authoritative movement here.
+	if profile.NounType == game.NounTypeCreature && profile.NativeNavigationMode == game.NativeNavigationGround &&
+		profile.IdleMovementSpeed > 0 {
+		return CombatIdleChoice{Behavior: "nBehavior_Wander", Slot: CombatIdleWander}, true
+	}
+	return CombatIdleChoice{}, false
+}
+
+func passiveIdleChoice(profile game.CampaignNPCProfile, behavior string, slot CombatIdleSlot) CombatIdleChoice {
+	choice := CombatIdleChoice{Behavior: behavior, Slot: slot}
+	switch behavior {
+	case "nBehavior_PreAggroIdle": // Installed chunk 900.
+		choice.AnimationState = profile.PreAggroIdleState
+	case "nBehavior_IdleWithIntro": // Installed chunk 807.
+		choice.AnimationState = profile.PassiveIdleEntryState
+	}
+	return choice
 }
 
 func combatIdleCondition(actor Snapshot, now time.Time) bool {
@@ -254,7 +297,8 @@ func combatIdleCondition(actor Snapshot, now time.Time) bool {
 // belong to the caller; polling this feature never draws from a random stream.
 // The boolean reports a new entry; an existing lease returns false.
 func (e *Session) BeginCombatIdle(req CombatIdleRequest) (CombatIdleRun, bool) {
-	if e == nil || req.Now.IsZero() || req.Duration <= 0 || req.Cooldown < 0 || req.Jitter < 0 ||
+	isPassiveAnimation := req.ActionGeneration == 0 && req.Choice.AnimationState != 0
+	if e == nil || req.Now.IsZero() || req.Duration < 0 || (req.Duration == 0 && !isPassiveAnimation) || req.Cooldown < 0 || req.Jitter < 0 ||
 		req.Jitter > time.Duration(1<<63-1)-req.Cooldown ||
 		req.Owner.UserID == 0 || req.Owner.PeerGeneration == 0 {
 		return CombatIdleRun{}, false
@@ -279,7 +323,7 @@ func (e *Session) BeginCombatIdle(req CombatIdleRequest) (CombatIdleRun, bool) {
 	var choice CombatIdleChoice
 	var isEligible bool
 	if req.ActionGeneration == 0 {
-		choice, isEligible = selectPassiveIdle(actor, req.Choice.Slot == CombatIdlePassive)
+		choice, isEligible = selectPassiveIdle(actor)
 	} else {
 		choice, isEligible = selectCombatIdle(actor, req.Now)
 	}
@@ -292,7 +336,10 @@ func (e *Session) BeginCombatIdle(req CombatIdleRequest) (CombatIdleRun, bool) {
 	}
 	state.run = CombatIdleRun{ObjectID: req.ObjectID, Owner: req.Owner,
 		ActionGeneration: req.ActionGeneration, LifeGeneration: actor.Mutation.Generation,
-		Serial: state.serial, Choice: choice, Deadline: req.Now.Add(req.Duration)}
+		Serial: state.serial, Choice: choice, StartedAt: req.Now}
+	if !isPassiveAnimation {
+		state.run.Deadline = req.Now.Add(req.Duration)
+	}
 	if req.ActionGeneration != 0 && state.run.Deadline.After(state.windowUntil) {
 		state.run.Deadline = state.windowUntil
 	}
@@ -334,7 +381,7 @@ func higherPriorityCombatIdle(actor Snapshot, run CombatIdleRun, now time.Time) 
 }
 
 func isCombatIdleRunActive(actor Snapshot, run CombatIdleRun, now time.Time) bool {
-	if isTargetTooFarRunning(actor) || !now.Before(run.Deadline) || !isCombatIdleRunCurrent(actor, run) || !isCombatIdleUnblocked(actor, now) ||
+	if isTargetTooFarRunning(actor) || run.IsExpired(now) || !isCombatIdleRunCurrent(actor, run) || !isCombatIdleUnblocked(actor, now) ||
 		(run.ActionGeneration != 0 && !isCombatIdleWindowOpen(actor, run.Owner, run.ActionGeneration, now)) {
 		return false
 	}
@@ -343,7 +390,7 @@ func isCombatIdleRunActive(actor Snapshot, run CombatIdleRun, now time.Time) boo
 }
 
 func (e *Session) IsCombatIdleActive(run CombatIdleRun, now time.Time) bool {
-	if e == nil || now.IsZero() || !now.Before(run.Deadline) {
+	if e == nil || now.IsZero() || run.IsExpired(now) {
 		return false
 	}
 	e.mu.RLock()

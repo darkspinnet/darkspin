@@ -21,14 +21,15 @@ var errChannelAttachmentCapacity = errors.New("channel attachment capacity unava
 // channelEffects owns one channel's exact attachments from allocation through
 // their final recipient commits. Retire is safe while registry.mutex is held.
 type channelEffects struct {
-	mutex           sync.Mutex
-	world           *zone.Zone
-	arenaGameID     uint32
-	pool            *attachedEffectPool
-	slots           []channelEffectSlot
-	creationPackets [][]byte
-	isPublished     bool
-	isRetired       bool
+	mutex               sync.Mutex
+	world               *zone.Zone
+	arenaGameID         uint32
+	pool                *attachedEffectPool
+	slots               []channelEffectSlot
+	creationPackets     [][]byte
+	isPublished         bool
+	isRetired           bool
+	drainerWarningStage uint8
 }
 
 func (e *channelEffects) Retire() {
@@ -195,7 +196,7 @@ func (e *gameplaySessionRegistry) replayChannelEffectsLocked(member *gameplayPee
 			continue
 		}
 		effects.mutex.Lock()
-		if effects.isPublished && !effects.isRetired {
+		if effects.isPublished && !effects.isRetired && !effects.isDrainerWarningObsolete() {
 			member.queueChannelCreation(effects)
 			member.channelRegistry = e
 		}
@@ -258,7 +259,8 @@ func (e *gameplaySessionRegistry) commitChannelRemovalsLocked() {
 	effectsList := e.channelEffects[:0]
 	for _, effects := range e.channelEffects {
 		effects.mutex.Lock()
-		isRetired := effects.isRetired
+		isRetired := effects.isRetired || effects.isDrainerWarningObsolete()
+		effects.isRetired = isRetired
 		isPublished := effects.isPublished
 		effects.mutex.Unlock()
 		if !isRetired && !e.isClosed {

@@ -16,16 +16,17 @@ type ScriptPlan struct {
 }
 
 type ScriptPublication struct {
-	ObjectID           uint32
-	MarkerID           uint32
-	NounName           string
-	Position           game.Vec3
-	Rotation           game.Vec3
-	Scale              float32
-	IsCollisionEnabled bool
-	IsVisible          bool
-	AbilityName        string
-	UseLimit           int32
+	ObjectID             uint32
+	MarkerID             uint32
+	NounName             string
+	Position             game.Vec3
+	Rotation             game.Vec3
+	Scale                float32
+	IsCollisionEnabled   bool
+	IsVisible            bool
+	AbilityName          string
+	UseLimit             int32
+	TreeDeathEventHashes []uint32
 }
 
 type UsePublication struct {
@@ -107,15 +108,16 @@ func PublishScript(plan ScriptPlan) (ScriptPublication, error) {
 		return ScriptPublication{}, errors.New("scriptObject: invalid")
 	}
 	return ScriptPublication{
-		ObjectID:           plan.objectID,
-		MarkerID:           plan.object.MarkerID,
-		NounName:           plan.object.NounName,
-		Position:           plan.object.Position,
-		Rotation:           plan.object.Rotation,
-		Scale:              plan.object.Scale,
-		IsCollisionEnabled: plan.object.IsCollisionEnabled,
-		IsVisible:          plan.object.IsVisible,
-		AbilityName:        plan.object.InteractableAbility,
-		UseLimit:           plan.object.InteractableUseLimit,
+		ObjectID:             plan.objectID,
+		MarkerID:             plan.object.MarkerID,
+		NounName:             plan.object.NounName,
+		Position:             plan.object.Position,
+		Rotation:             plan.object.Rotation,
+		Scale:                plan.object.Scale,
+		IsCollisionEnabled:   plan.object.IsCollisionEnabled,
+		IsVisible:            plan.object.IsVisible,
+		AbilityName:          plan.object.InteractableAbility,
+		UseLimit:             plan.object.InteractableUseLimit,
+		TreeDeathEventHashes: slices.Clone(plan.object.TreeDeathEventHashes),
 	}, nil
 }

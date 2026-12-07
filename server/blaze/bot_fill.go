@@ -82,7 +82,7 @@ func formBotFilledCampaign(
 	instance.Info.Attributes["TeamSize"] = "0"
 	instance.Info.MaxPlayers = pvp.CampaignExpectedPlayerCount
 	instance.Info.ExpectedPlayerCount = uint16(len(players))
-	instance.Info.Capacity = []uint32{uint32(pvp.CampaignExpectedPlayerCount)}
+	applyMatchmakingSetup(&instance.Info, sessions[0], pvp.CampaignExpectedPlayerCount)
 	if warpLevel != "" {
 		instance.Info.Level = warpLevel
 		instance.Info.IsWarped = true
@@ -297,7 +297,7 @@ func formBotFilledArena(
 	instance.Info.MaxPlayers = criteria.ExpectedPlayerCount
 	instance.Info.ExpectedPlayerCount = criteria.ExpectedPlayerCount
 	instance.Info.TeamCapacity = pvp.ArenaTeamCount
-	instance.Info.Capacity = []uint32{uint32(criteria.ExpectedPlayerCount)}
+	applyMatchmakingSetup(&instance.Info, sessions[0], criteria.ExpectedPlayerCount)
 	instance.ReserveAdmission()
 	for teamIndex, members := range teamMembers {
 		for memberIndex, member := range members {

@@ -3,27 +3,21 @@ package gameplay
 import (
 	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/zone"
 	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
-type polarisNextPhase uint8
-
-const (
-	polarisNextPush polarisNextPhase = iota + 1
-	polarisNextMarkSeeker
-	polarisNextGravityOrb
-)
-
 type campaignNPCPolarisState struct {
-	lastBlinkBand      uint8
-	nextBlinkTimestamp uint64
-	nextMarkTimestamp  uint64
+	nextBlinkTimestamp  uint64
+	nextMarkTimestamp   uint64
+	nextPushTimestamp   uint64
+	nextOrbTimestamp    uint64
+	nextSeekerTimestamp uint64
 }
 
 type campaignNPCPolarisBlinkSchedule struct {
@@ -34,7 +28,7 @@ type campaignNPCPolarisBlinkSchedule struct {
 	objectID   uint32
 	timestamp  uint64
 	plan       zonenpc.AttackPlan
-	nextPhase  polarisNextPhase
+	isReleased bool
 }
 
 func (e campaignNPCPolarisBlinkSchedule) fail(
@@ -46,24 +40,29 @@ func (e campaignNPCPolarisBlinkSchedule) fail(
 	return nil, fmt.Errorf("%s: %w", step, err)
 }
 
-func polarisHealthLossBand(hitPoint float32, maximumHitPoint float32) uint8 {
-	if maximumHitPoint <= 0 || hitPoint >= maximumHitPoint {
-		return 0
-	}
-	hitPoint = max(hitPoint, 0)
-	band := int(math.Floor(float64(
-		(maximumHitPoint-hitPoint)*10/maximumHitPoint + 0.000001,
-	)))
-	return uint8(min(band, 10))
-}
-
 func (r campaignNPCActionRuntime) producePolarisPhaseTransition(
 	packet raknet.Packet, sessionKey string, generation uint64,
-	objectID uint32, actionGeneration uint64, timestamp uint64, nextPhase polarisNextPhase,
+	objectID uint32, actionGeneration uint64, timestamp uint64,
 ) ([][]byte, error) {
-	r.registry.mutex.Lock()
+	r.registry.mutex.RLock()
 	peerSession, isFound := r.registry.sessions[sessionKey]
 	isCurrent := isFound && peerSession.isCampaignNPCSourceGenerationActive(generation, objectID, actionGeneration)
+	r.registry.mutex.RUnlock()
+	if !isCurrent {
+		return nil, nil
+	}
+	step := polarisGambitStep{runtime: r, packet: packet, sessionKey: sessionKey,
+		generation: generation, objectID: objectID, actionGeneration: actionGeneration}
+	isDeferred, deferErr := r.pursuit.deferAction(packet, sessionKey, generation, objectID, timestamp, step.resume)
+	if deferErr != nil {
+		return nil, fmt.Errorf("polarisGambitDefer: %w", deferErr)
+	}
+	if isDeferred {
+		return nil, nil
+	}
+	r.registry.mutex.Lock()
+	peerSession, isFound = r.registry.sessions[sessionKey]
+	isCurrent = isFound && peerSession.isCampaignNPCSourceGenerationActive(generation, objectID, actionGeneration)
 	if !isCurrent {
 		r.registry.mutex.Unlock()
 		return nil, nil
@@ -80,12 +79,11 @@ func (r campaignNPCActionRuntime) producePolarisPhaseTransition(
 	}
 	previousState := peerSession.campaignNPCPolarisStates[objectID]
 	state := previousState
-	band := polarisHealthLossBand(npc.HitPoint, npc.Plan.NPCProfile.HitPoint)
-	isBlinkReady := band > state.lastBlinkBand && timestamp >= state.nextBlinkTimestamp
+	isBlinkReady := npc.CanPolarisBlink() && timestamp >= state.nextBlinkTimestamp
 	if !isBlinkReady {
 		r.registry.mutex.Unlock()
-		return r.producePolarisPhase(
-			packet, sessionKey, generation, objectID, timestamp, nextPhase,
+		return r.selectPolarisGambit(
+			packet, sessionKey, generation, objectID, actionGeneration, timestamp,
 		)
 	}
 	target, isTargetFound := peerSession.campaignNPCTarget(
@@ -107,7 +105,6 @@ func (r campaignNPCActionRuntime) producePolarisPhaseTransition(
 	if peerSession.campaignNPCPolarisStates == nil {
 		peerSession.campaignNPCPolarisStates = make(map[uint32]campaignNPCPolarisState)
 	}
-	state.lastBlinkBand = band
 	state.nextBlinkTimestamp = timestamp + uint64(profile.Cooldown/time.Millisecond)
 	peerSession.campaignNPCPolarisStates[objectID] = state
 	r.registry.sessions[sessionKey] = peerSession
@@ -120,10 +117,10 @@ func (r campaignNPCActionRuntime) producePolarisPhaseTransition(
 		)
 		return nil, fmt.Errorf("enemyPolarisBlinkStart: %w", err)
 	}
-	schedule := campaignNPCPolarisBlinkSchedule{
+	schedule := &campaignNPCPolarisBlinkSchedule{
 		runtime: r, packet: packet, sessionKey: sessionKey,
 		generation: generation, objectID: objectID, timestamp: timestamp,
-		plan: plan, nextPhase: nextPhase,
+		plan: plan,
 	}
 	cancel, err := scheduleNPCProducers(r.registry, packet, []raknet.ScheduledPacketProducer{
 		{Delay: profile.HitDelay, Produce: schedule.hit},
@@ -164,7 +161,7 @@ func (r campaignNPCActionRuntime) restoreCampaignNPCPolarisState(
 	r.registry.sessions[sessionKey] = peerSession
 }
 
-func (e campaignNPCPolarisBlinkSchedule) hit() ([][]byte, error) {
+func (e *campaignNPCPolarisBlinkSchedule) hit() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := isFound && peerSession.isCampaignNPCSourceGenerationActive(
@@ -224,24 +221,28 @@ func (e campaignNPCPolarisBlinkSchedule) hit() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return e.fail("enemyPolarisBlinkPosition", err)
 	}
+	e.isReleased = true
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
 	return packets, nil
 }
 
-func (e campaignNPCPolarisBlinkSchedule) next() ([][]byte, error) {
+func (e *campaignNPCPolarisBlinkSchedule) next() ([][]byte, error) {
 	e.runtime.registry.mutex.RLock()
 	current, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := isFound && current.isCampaignNPCSourceGenerationActive(
 		e.generation, e.objectID, e.plan.ActionGeneration,
 	)
+	if isCurrent && e.isReleased {
+		current.zone.NPCs().CompletePolarisBlink(e.objectID, e.plan.ActionGeneration)
+	}
 	e.runtime.registry.mutex.RUnlock()
 	if !isCurrent {
 		return nil, nil
 	}
 	timestamp := e.timestamp + uint64(e.plan.Profile.ReleaseDelay/time.Millisecond)
-	packets, err := e.runtime.producePolarisPhase(
-		e.packet, e.sessionKey, e.generation, e.objectID, timestamp, e.nextPhase,
+	packets, err := e.runtime.producePolarisPhaseTransition(
+		e.packet, e.sessionKey, e.generation, e.objectID, e.plan.ActionGeneration, timestamp,
 	)
 	if err != nil {
 		return e.fail("enemyPolarisBlinkNext", err)
@@ -249,60 +250,11 @@ func (e campaignNPCPolarisBlinkSchedule) next() ([][]byte, error) {
 	return packets, nil
 }
 
-func (r campaignNPCActionRuntime) producePolarisPhase(
-	packet raknet.Packet, sessionKey string, generation uint64,
-	objectID uint32, timestamp uint64, nextPhase polarisNextPhase,
-) ([][]byte, error) {
-	switch nextPhase {
-	case polarisNextPush:
-		return r.produceEnemyCone(packet, sessionKey, generation, objectID, timestamp)
-	case polarisNextMarkSeeker:
-		return r.producePolarisMarkSeeker(
-			packet, sessionKey, generation, objectID, timestamp,
-		)
-	case polarisNextGravityOrb:
-		return r.producePolarisGravityOrb(
-			packet, sessionKey, generation, objectID, timestamp,
-		)
-	default:
-		return nil, errors.New("enemy Polaris phase unavailable")
-	}
-}
-
-func (r campaignNPCActionRuntime) producePolarisMarkSeeker(
-	packet raknet.Packet, sessionKey string, generation uint64,
-	objectID uint32, timestamp uint64,
-) ([][]byte, error) {
-	packets, isHandled, err := r.producePolarisMark(packet, sessionKey, generation, objectID, timestamp)
-	if err != nil {
-		return nil, fmt.Errorf("polarisMark: %w", err)
-	}
-	if isHandled {
-		return packets, nil
-	}
-	return r.producePolarisSeeker(packet, sessionKey, generation, objectID, timestamp)
-}
-
 func (r campaignNPCActionRuntime) producePolarisSeeker(
 	packet raknet.Packet, sessionKey string, generation uint64,
-	objectID uint32, timestamp uint64,
+	npc zonenpc.Snapshot, target zone.NPCTarget, timestamp uint64,
 ) ([][]byte, error) {
-	r.registry.mutex.RLock()
-	peerSession, isFound := r.registry.sessions[sessionKey]
-	isCurrent := isFound && peerSession.isCampaignNPCSourceActive(generation, objectID)
-	if !isCurrent {
-		r.registry.mutex.RUnlock()
-		return nil, nil
-	}
-	npc, isNPCFound := peerSession.zone.NPCs().NPC(objectID)
-	target, isTargetFound := peerSession.campaignNPCTarget(
-		generation, npc.TargetObjectID,
-	)
-	r.registry.mutex.RUnlock()
-	if !isNPCFound || npc.IsDefeated || !isTargetFound {
-		r.releaseAction(sessionKey, generation, objectID)
-		return nil, nil
-	}
+	objectID := npc.Plan.ObjectID
 	profile, isProfileFound := zonenpc.ZelemMarkSeekerProfile(npc.Plan.NounName)
 	if !isProfileFound {
 		r.releaseAction(sessionKey, generation, objectID)

@@ -56,8 +56,7 @@ func (e CampaignDirector) CryosOneFixtures(selectionID uint32) (
 func isCryosOneFixtureNoun(nounName string) bool {
 	switch strings.ToLower(strings.TrimSpace(nounName)) {
 	case "dest_prefab_cryos_acunit_small_animated.noun",
-		"dest_prefab_cryos_acunit_small.noun",
-		"dest_prefab_cryos_ice_crack1.noun":
+		"dest_prefab_cryos_acunit_small.noun":
 		return true
 	default:
 		return false
@@ -113,8 +112,7 @@ func (e CampaignDirector) CryosTwoFixtures(selectionID uint32) (
 func isCryosTwoFixtureNoun(nounName string) bool {
 	switch strings.ToLower(strings.TrimSpace(nounName)) {
 	case "dest_prefab_cryos_acunit_small_animated.noun",
-		"dest_prefab_cryos_acunit_small.noun",
-		"dest_prefab_cryos2_ice_crack1.noun":
+		"dest_prefab_cryos_acunit_small.noun":
 		return true
 	default:
 		return false
@@ -225,6 +223,5 @@ func (e CampaignDirector) CryosCaveFixtures() (
 }
 
 func isCryosCaveFixtureNoun(nounName string) bool {
-	return strings.EqualFold(nounName, CryosFungusNoun) ||
-		strings.EqualFold(nounName, "DEST_prefab_cryos_ice_crack1.Noun")
+	return strings.EqualFold(nounName, CryosFungusNoun)
 }

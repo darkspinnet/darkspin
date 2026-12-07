@@ -25,7 +25,7 @@ func (e *Session) ConfigureNavigation(director game.CampaignDirector, mesh *navi
 		return nil, fmt.Errorf("navigationBoxes: %w", err)
 	}
 	obstacles := make([]navigation.Obstacle, 0)
-	markerIDsByMarkerSet := make(map[string][]uint32, len(sets))
+	barrierMarkerIDs := make([]uint32, 0)
 	markerSetNames := make([]string, 0, len(sets))
 	for markerSetName := range sets {
 		markerSetNames = append(markerSetNames, markerSetName)
@@ -33,65 +33,71 @@ func (e *Session) ConfigureNavigation(director game.CampaignDirector, mesh *navi
 	slices.Sort(markerSetNames)
 	for _, markerSetName := range markerSetNames {
 		boxes := sets[markerSetName]
-		markerIDs := make([]uint32, 0, len(boxes))
 		for _, box := range boxes {
 			obstacles = append(obstacles, navigation.Obstacle{
 				MarkerID: box.MarkerID, Position: navigation.Vec3(box.Position),
 				Minimum: navigation.Vec3(box.Minimum), Maximum: navigation.Vec3(box.Maximum),
 				Yaw: box.Yaw, IsInitiallyDisabled: true,
 			})
-			markerIDs = append(markerIDs, box.MarkerID)
+			barrierMarkerIDs = append(barrierMarkerIDs, box.MarkerID)
 		}
-		markerIDsByMarkerSet[strings.ToLower(markerSetName)] = markerIDs
 	}
 	configured, err := mesh.WithAdditionalObstacles(obstacles)
 	if err != nil {
 		return nil, fmt.Errorf("navigationInstall: %w", err)
 	}
 	links := make([]navigation.TraversalLink, 0)
-	linkMarkerIDsByMarkerSet := make(map[string][]uint32)
+	linkMarkerIDs := make([]uint32, 0)
 	for _, set := range director.MarkerSets {
-		for _, definition := range set.Definitions {
-			link, isFound := selectedGateLink(director, set.Name, definition)
+		for _, marker := range set.Markers {
+			link, isFound := selectedGateLink(director, set.Name, marker)
 			if !isFound {
 				continue
 			}
 			volume := link.Route.TriggerVolume
 			if volume.Shape != uint32(game.TriggerBox) && volume.Shape != uint32(game.TriggerSphere) {
-				return nil, fmt.Errorf("navigationTrigger[%d]: unsupported shape", definition.MarkerID)
+				return nil, fmt.Errorf("navigationTrigger[%d]: unsupported shape", marker.MarkerID)
 			}
 			links = append(links, navigation.TraversalLink{
-				MarkerID: definition.MarkerID, Source: navigation.Vec3(link.Route.Source),
+				MarkerID: marker.MarkerID, Source: navigation.Vec3(link.Route.Source),
 				Destination: navigation.Vec3(link.Route.Destination), Rotation: navigation.Vec3(link.Route.Rotation),
 				Offset: navigation.Vec3(volume.Offset), BoxDimensions: navigation.Vec3(volume.BoxDimensions),
 				SphereRadius: volume.SphereRadius, IsSphere: volume.Shape == uint32(game.TriggerSphere),
+				IsHordeGate: true,
 			})
-			key := strings.ToLower(set.Name)
-			linkMarkerIDsByMarkerSet[key] = append(linkMarkerIDsByMarkerSet[key], definition.MarkerID)
+			linkMarkerIDs = append(linkMarkerIDs, marker.MarkerID)
 		}
 	}
-	configured, err = configured.WithTraversalLinks(links)
+	configured, err = configured.WithAdditionalTraversalLinks(links)
 	if err != nil {
 		return nil, fmt.Errorf("navigationLinks: %w", err)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.navigationMesh = configured
-	e.barrierMarkerIDsByMarkerSet = markerIDsByMarkerSet
-	e.linkMarkerIDsByMarkerSet = linkMarkerIDsByMarkerSet
-	for markerSetName, encounter := range e.encountersByMarkerSet {
-		e.setNavigationEnabled(markerSetName, encounter.isGateActive)
-	}
+	e.barrierMarkerIDs = barrierMarkerIDs
+	e.linkMarkerIDs = linkMarkerIDs
+	e.setNavigationEnabled(e.areGatesActive())
 	return configured, nil
 }
 
-func (e *Session) setNavigationEnabled(markerSetName string, isEnabled bool) {
-	for _, markerID := range e.barrierMarkerIDsByMarkerSet[strings.ToLower(markerSetName)] {
+func (e *Session) setNavigationEnabled(isEnabled bool) {
+	for _, markerID := range e.barrierMarkerIDs {
 		e.navigationMesh.SetObstacleEnabled(markerID, isEnabled)
 	}
-	for _, markerID := range e.linkMarkerIDsByMarkerSet[strings.ToLower(markerSetName)] {
+	for _, markerID := range e.linkMarkerIDs {
 		e.navigationMesh.SetTraversalLinkEnabled(markerID, isEnabled)
 	}
+}
+
+// areGatesActive is read under the encounter lock.
+func (e *Session) areGatesActive() bool {
+	for _, encounter := range e.encountersByMarkerSet {
+		if encounter.isGateActive {
+			return true
+		}
+	}
+	return false
 }
 
 type GateLink struct {
@@ -108,14 +114,13 @@ func (e *Session) GateLinks(director game.CampaignDirector) []GateLink {
 	}
 	e.mu.RLock()
 	defer e.mu.RUnlock()
+	if !e.areGatesActive() {
+		return nil
+	}
 	links := make([]GateLink, 0)
 	for _, set := range director.MarkerSets {
-		encounter := e.encountersByMarkerSet[strings.ToLower(set.Name)]
-		if encounter == nil || !encounter.isGateActive {
-			continue
-		}
-		for _, definition := range set.Definitions {
-			link, isFound := selectedGateLink(director, set.Name, definition)
+		for _, marker := range set.Markers {
+			link, isFound := selectedGateLink(director, set.Name, marker)
 			if !isFound {
 				continue
 			}
@@ -125,8 +130,14 @@ func (e *Session) GateLinks(director game.CampaignDirector) []GateLink {
 	return links
 }
 
-func selectedGateLink(director game.CampaignDirector, markerSetName string, definition game.CampaignMarkerDefinition) (GateLink, bool) {
-	if !strings.EqualFold(definition.NounName, "HordeGateTeleporter.Noun") ||
+func selectedGateLink(director game.CampaignDirector, markerSetName string, marker game.CampaignDirectorMarker) (GateLink, bool) {
+	if !strings.EqualFold(marker.NounName, "HordeGateTeleporter.Noun") ||
+		!marker.EventListener.Handles("horde triggered", "ActivateHordeGateTeleporter") ||
+		!marker.EventListener.Handles("horde complete", "DeactivateHordeGateTeleporter") {
+		return GateLink{}, false
+	}
+	definition, isFound := director.SelectedMarkerDefinition(marker.MarkerID)
+	if !isFound ||
 		definition.Teleporter == nil || definition.Teleporter.TriggerVolume == nil ||
 		definition.Teleporter.TriggerVolume.OnEnterHash != util.HashID("HordeGateTeleporter_OnEnter") {
 		return GateLink{}, false

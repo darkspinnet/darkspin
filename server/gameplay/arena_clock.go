@@ -10,11 +10,16 @@ import (
 	"github.com/darkspinnet/darkspin/server/squad"
 )
 
+// LabsTuning in client build 103 gives each Arena combat round 600 seconds.
+const arenaRoundDuration = 10 * time.Minute
+
 // Arena has no campaign zone. Publish the same active game-state clock used
 // by campaign, with an elapsed epoch owned by the current combat round.
 type arenaRoundClock struct {
 	registry      *gameplaySessionRegistry
 	match         *arenaMatchState
+	modifierPool  *modifierPool
+	squadsBySlot  map[uint16]arenaDeadlineSquad
 	gameID        uint32
 	roundIndex    int
 	startedAt     time.Time
@@ -34,7 +39,9 @@ func (e *arenaRoundClock) scheduleLocked() error {
 	if e.registry.timer == nil {
 		return errors.New("Arena clock timer unavailable")
 	}
-	cancel, err := e.registry.timer.Schedule(time.Second, e.publish)
+	remaining := e.startedAt.Add(arenaRoundDuration).Sub(e.registry.now())
+	delay := min(time.Second, max(time.Duration(0), remaining))
+	cancel, err := e.registry.timer.Schedule(delay, e.publish)
 	if err != nil {
 		return fmt.Errorf("clockSchedule: %w", err)
 	}
@@ -47,12 +54,19 @@ func (e *arenaRoundClock) scheduleLocked() error {
 
 func (e *arenaRoundClock) publish() {
 	e.registry.mutex.Lock()
-	defer e.registry.mutex.Unlock()
+	job := e.publishLocked()
+	e.registry.mutex.Unlock()
+	if job.match != nil {
+		job.schedule()
+	}
+}
+
+func (e *arenaRoundClock) publishLocked() arenaRoundEndJob {
 	match := e.registry.arenaMatches[e.gameID]
 	if e.registry.isClosed || match == nil || match != e.match || match.clock != e ||
 		!match.isCombatActive || match.result.isRoundComplete || match.result.isCompleted ||
 		match.result.roundIndex != e.roundIndex {
-		return
+		return arenaRoundEndJob{}
 	}
 	e.cancel = nil
 	now := e.registry.now()
@@ -65,8 +79,21 @@ func (e *arenaRoundClock) publish() {
 		if e.registry.logger != nil {
 			e.registry.logger.Printf("Arena round clock publication failed game=%d: %v", e.gameID, err)
 		}
-		return
+	} else {
+		e.publishResourcesLocked(now, packet)
 	}
+	if !now.Before(e.startedAt.Add(arenaRoundDuration)) {
+		winnerTeam := e.deadlineWinnerLocked()
+		return e.registry.finishArenaRoundLocked(e.gameID, winnerTeam, e.modifierPool)
+	}
+	err = e.scheduleLocked()
+	if err != nil && e.registry.logger != nil {
+		e.registry.logger.Printf("Arena round clock stopped game=%d: %v", e.gameID, err)
+	}
+	return arenaRoundEndJob{}
+}
+
+func (e *arenaRoundClock) publishResourcesLocked(now time.Time, packet []byte) {
 	if e.regeneratedAt.IsZero() {
 		e.regeneratedAt = e.startedAt
 	}
@@ -80,10 +107,6 @@ func (e *arenaRoundClock) publish() {
 		}
 		member.queuePackets([][]byte{packet})
 		e.registry.sessions[key] = member
-	}
-	err = e.scheduleLocked()
-	if err != nil && e.registry.logger != nil {
-		e.registry.logger.Printf("Arena round clock stopped game=%d: %v", e.gameID, err)
 	}
 }
 

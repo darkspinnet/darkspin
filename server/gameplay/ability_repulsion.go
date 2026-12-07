@@ -21,6 +21,15 @@ const repulsionKnockbackDistance = float32(8)
 const repulsionKnockbackSpeed = float32(20)
 const repulsionKnockbackOutro = time.Second
 
+func knockbackDestination(source, target game.Vec3, displacement float32) game.Vec3 {
+	delta := target.Sub(source)
+	distance := delta.Length()
+	if distance <= 0 {
+		return target
+	}
+	return target.Add(delta.Scale(displacement / distance))
+}
+
 type heroRepulsionSchedule struct {
 	runtime             campaignAbilityCommandRuntime
 	packet              raknet.Packet
@@ -37,6 +46,7 @@ type heroRepulsionSchedule struct {
 	cooldownReservation zoneability.CooldownReservation
 	releaseReservation  zoneaction.ReleaseReservation
 	releasePacket       []byte
+	wave                *repulsionWave
 }
 
 func (e heroRepulsionSchedule) isCurrent(
@@ -46,21 +56,23 @@ func (e heroRepulsionSchedule) isCurrent(
 		peerSession.areaBasicGeneration == e.areaGeneration
 }
 
-func (e heroRepulsionSchedule) hit() ([][]byte, error) {
+func (e heroRepulsionPulse) hit() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
-	if !e.isCurrent(peerSession, isFound) {
+	if !isFound || peerSession.generation != e.generation {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
+	e.wave.isStarted = true
 	if peerSession.binding.Mode == game.ModeArena {
 		return e.hitArenaLocked(peerSession)
 	}
+	if peerSession.zone == nil || peerSession.zone.NPCs() == nil || peerSession.zone.Population() == nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, nil
+	}
 	packets := make([][]byte, 0)
-	projectilePackets, reflectedProjectileCount, err :=
-		reflectHostileProjectilesLocked(
-			&peerSession, e.center, e.definition.Radius, e.runtime.now(),
-		)
+	projectilePackets, err := e.reflectProjectilesLocked(&peerSession)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("heroRepulsionProjectile: %w", err)
@@ -68,28 +80,18 @@ func (e heroRepulsionSchedule) hit() ([][]byte, error) {
 	packets = append(packets, projectilePackets...)
 	targets := make([]zonenpc.Snapshot, 0)
 	for _, target := range peerSession.zone.NPCs().LiveSnapshots() {
-		if target.Faction != zonenpc.FactionNonPlayerAligned || target.Plan.IsFixture ||
-			target.IsTurtleActive {
-			continue
-		}
-		delta := target.Plan.Position.Sub(e.center)
-		distance := delta.Length()
-		contactRadius := e.definition.Radius +
-			max(float32(0), target.Plan.NPCProfile.FootprintRadius)
-		if distance > contactRadius {
+		if !target.IsPublished || target.HitPoint <= 0 || target.Plan.IsFixture || target.Plan.ObjectID == e.sourceObjectID ||
+			(target.Plan.NPCProfile.NounType != 0 && target.Plan.NPCProfile.NounType != game.NounTypeCreature) ||
+			!e.contact(target.Plan.ObjectID, target.Plan.Position, target.Plan.NPCProfile.FootprintRadius) ||
+			target.Faction != zonenpc.FactionNonPlayerAligned || target.IsIntangibleAt(e.runtime.now()) {
 			continue
 		}
 		targets = append(targets, target)
-		if target.IsMutationKnockbackImmune() || target.HasAffixModifier(surefootedNPCAffixModifierName) {
+		if target.IsTurtleActive || peerSession.zone.NPCs().BlocksTemplateKnockback(target.Plan.ObjectID, e.runtime.now(), peerSession.binding.Mode == game.ModeChain) ||
+			target.HasAffixModifier(surefootedNPCAffixModifierName) {
 			continue
 		}
-		if distance <= 0 {
-			delta = game.Vec3{X: 1}
-			distance = 1
-		}
-		desired := target.Plan.Position.Add(
-			delta.Scale(repulsionKnockbackDistance / distance),
-		)
+		desired := knockbackDestination(e.center, target.Plan.Position, repulsionKnockbackDistance)
 		destination, isDestinationFound, err :=
 			zoneaction.NPCDirectMovementDestination(
 				peerSession.zone.Navigation(), target.Plan.Position, desired,
@@ -117,6 +119,7 @@ func (e heroRepulsionSchedule) hit() ([][]byte, error) {
 			SourcePosition: e.center,
 			TargetPosition: target.Plan.Position,
 			Profile: zonenpc.ActionProfile{
+				ModifierName:               "KnockbackModifier",
 				ForcedMovementSpeed:        repulsionKnockbackSpeed,
 				ForcedMovementDistance:     repulsionKnockbackDistance,
 				ForcedMovementReactionName: "react_knockback",
@@ -124,7 +127,7 @@ func (e heroRepulsionSchedule) hit() ([][]byte, error) {
 		}
 		movementPackets, err := npcraknet.ForcedMovement(
 			plan, destination,
-			e.packet.SourceTime+uint64(e.definition.HitDelay/time.Millisecond),
+			e.timestamp(),
 		)
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
@@ -141,9 +144,7 @@ func (e heroRepulsionSchedule) hit() ([][]byte, error) {
 			float64(movementDistance/repulsionKnockbackSpeed) * float64(time.Second),
 		)
 		resetDelay := movementDuration + repulsionKnockbackOutro
-		resetTimestamp := e.packet.SourceTime +
-			uint64(e.definition.HitDelay/time.Millisecond) +
-			uint64(resetDelay/time.Millisecond)
+		resetTimestamp := e.timestamp() + uint64(resetDelay/time.Millisecond)
 		reset := campaignAcceptedHitPushResetStep{
 			runtime: e.runtime.damage, sessionKey: e.sessionKey,
 			generation: e.generation, objectID: target.Plan.ObjectID,
@@ -158,7 +159,7 @@ func (e heroRepulsionSchedule) hit() ([][]byte, error) {
 		}
 		resetPacket, resetErr := npcraknet.ResetAnimation(
 			target.Plan.ObjectID,
-			e.packet.SourceTime+uint64(e.definition.HitDelay/time.Millisecond),
+			e.timestamp(),
 		)
 		if resetErr != nil {
 			e.runtime.registry.mutex.Unlock()
@@ -215,7 +216,7 @@ func (e heroRepulsionSchedule) hit() ([][]byte, error) {
 		}
 		statusPackets, err := e.runtime.applyTargetStatus(
 			e.packet, e.sessionKey, e.generation, e.sourceObjectID,
-			e.packet.SourceTime+uint64(e.definition.HitDelay/time.Millisecond),
+			e.timestamp(),
 			zoneability.AreaPlan{
 				SourceObjectID: e.sourceObjectID,
 				AbilityID:      util.HashID(e.definition.Name), Definition: e.definition,
@@ -230,19 +231,13 @@ func (e heroRepulsionSchedule) hit() ([][]byte, error) {
 	if len(results) > 0 {
 		damagePackets, err := e.runtime.damage.publishAreaResults(
 			e.packet, e.sessionKey, e.generation, e.sourceObjectID,
-			e.packet.SourceTime+uint64(e.definition.HitDelay/time.Millisecond),
+			e.timestamp(),
 			binding, results, transitions, nil, false,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("heroRepulsionPublish: %w", err)
 		}
 		packets = append(packets, damagePackets...)
-	}
-	if reflectedProjectileCount > 0 {
-		e.runtime.logger.Printf(
-			"RakNet hero Repulsion Wave reflected projectiles source=%d count=%d",
-			e.sourceObjectID, reflectedProjectileCount,
-		)
 	}
 	return packets, nil
 }
@@ -262,20 +257,45 @@ func (e heroRepulsionSchedule) fail(scheduleErr error) {
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := e.isCurrent(peerSession, isFound)
-	if isCurrent {
-		_ = peerSession.setCampaignCharacterManaPoints(
+	if isCurrent && !e.wave.isStarted {
+		rollbackErr := peerSession.setCampaignCharacterManaPoints(
 			e.creatureIndex, e.previousManaPoint,
 		)
+		if rollbackErr != nil {
+			scheduleErr = errors.Join(scheduleErr, fmt.Errorf("repulsionManaRestore: %w", rollbackErr))
+		}
 		peerSession.abilityCooldownSession().Rollback(e.cooldownReservation)
 		peerSession.abilityReleaseSession().Rollback(e.releaseReservation)
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 	}
 	e.runtime.registry.mutex.Unlock()
-	if isCurrent {
+	if isCurrent && e.runtime.logger != nil {
 		e.runtime.logger.Printf(
 			"RakNet hero repulsion stopped after schedule failure for %s: %v",
 			e.sessionKey, scheduleErr,
 		)
+	}
+}
+
+func (e heroRepulsionSchedule) arm() {
+	producers := e.runtime.registry.producerGuard.scheduledProducers(e.sessionKey, e.producers())
+	var cancel raknet.CancelSchedule
+	var err error
+	if e.packet.ScheduleGroupResult != nil {
+		cancel, err = e.packet.ScheduleGroupResult(producers, e.fail)
+	} else if e.packet.ScheduleGroup != nil {
+		cancel, err = e.packet.ScheduleGroup(producers)
+	} else {
+		err = errors.New("schedule unavailable")
+	}
+	if err == nil && cancel == nil {
+		err = errors.New("schedule cancellation unavailable")
+	}
+	if err != nil {
+		if cancel != nil {
+			cancel()
+		}
+		e.fail(err)
 	}
 }
 
@@ -285,11 +305,14 @@ func (r campaignAbilityCommandRuntime) handleHeroRepulsion(
 	activeAbilityID uint32, sessionKey string, abilityStartTime time.Time,
 ) ([][]byte, error) {
 	if activeAbilityID == 0 || definition.Kind != sim.AbilityKindRepulsion ||
-		definition.Name != "RepulsionWave" || definition.Radius <= 0 ||
+		definition.Name != "RepulsionWave" || definition.Radius <= definition.Distance ||
+		definition.Distance <= 0 || definition.Speed <= 0 ||
 		definition.AnimationName == "" || definition.HitDelay < 0 ||
 		definition.ReleaseDelay < definition.HitDelay ||
 		math.IsNaN(float64(definition.Radius)) ||
-		math.IsInf(float64(definition.Radius), 0) {
+		math.IsInf(float64(definition.Radius), 0) ||
+		math.IsNaN(float64(definition.Speed)) || math.IsInf(float64(definition.Speed), 0) ||
+		math.IsNaN(float64(definition.Distance)) || math.IsInf(float64(definition.Distance), 0) {
 		r.registry.mutex.Unlock()
 		return req.reject("repulsion definition unavailable")
 	}
@@ -309,6 +332,7 @@ func (r campaignAbilityCommandRuntime) handleHeroRepulsion(
 		projected.MinimumDamage = 10
 		projected.MaximumDamage = 14
 		projected.DamageCoefficient = 0.04
+		projected.ActivationEffectName = "Repulsion_Wave_Circle_Fire.ServerEventDef"
 	}
 	if rank == 7 || rank == 8 {
 		projected.StatusKind = sim.AbilityStatusKindSlow
@@ -316,6 +340,7 @@ func (r campaignAbilityCommandRuntime) handleHeroRepulsion(
 		projected.StatusMovementScale = 0.50
 		projected.StatusAttackScale = 1
 		projected.RootModifierID = util.HashID("RepulsionWave_SlowUpgrade")
+		projected.ActivationEffectName = "Repulsion_Wave_Circle_Slow.ServerEventDef"
 	}
 	damage, err := zoneability.ProjectDamage(
 		creature, projected, projected.MinimumDamage, projected.MaximumDamage,
@@ -371,6 +396,19 @@ func (r campaignAbilityCommandRuntime) handleHeroRepulsion(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("heroRepulsionStart: %w", err)
 	}
+	for _, effectName := range []string{projected.MuzzleEffectName, projected.ActivationEffectName} {
+		if effectName == "" {
+			continue
+		}
+		packet, err := raknet.MarshalApplication(raknet.ServerEventMessage{
+			Asset: util.HashID(effectName), ObjectID: req.command.Common.ObjectID,
+		})
+		if err != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("heroRepulsionEffect: %w", err)
+		}
+		startPackets = append(startPackets, packet)
+	}
 	cooldownReservation, isCooldownReserved :=
 		peerSession.abilityCooldownSession().Reserve(
 			zoneability.HeroAbilityCooldown(activeAbilityID), abilityStartTime, cooldown,
@@ -411,34 +449,16 @@ func (r campaignAbilityCommandRuntime) handleHeroRepulsion(
 		definition: projected, damage: damage,
 		cooldownReservation: cooldownReservation,
 		releaseReservation:  releaseReservation, releasePacket: releasePacket,
+		wave: &repulsionWave{collidedObjects: make(map[uint32]struct{})},
 	}
 	r.registry.sessions[sessionKey] = peerSession
 	r.registry.mutex.Unlock()
-	producers := r.registry.producerGuard.scheduledProducers(
-		sessionKey, []raknet.ScheduledPacketProducer{
-			{Delay: projected.HitDelay, Produce: schedule.hit},
-			{Delay: projected.ReleaseDelay, Produce: schedule.release},
-		},
-	)
-	if req.packet.ScheduleGroupResult != nil {
-		_, err = req.packet.ScheduleGroupResult(producers, schedule.fail)
-	} else if req.packet.ScheduleGroup != nil {
-		_, err = req.packet.ScheduleGroup(producers)
-	} else {
-		err = errors.New("schedule unavailable")
-	}
+	// The first simulation frame can hit. Publish the accepted cast and its
+	// muzzle/ring before any scheduled contact changes reach the client.
+	err = req.packet.AfterResponseCommit(schedule.arm)
 	if err != nil {
 		schedule.fail(err)
 		return nil, fmt.Errorf("heroRepulsionSchedule: %w", err)
-	}
-	if projected.ActivationEffectName != "" {
-		effectPacket, marshalErr := abilityraknet.CursorAreaImpact(
-			projected.ActivationEffectName, peerSession.playerPosition,
-		)
-		if marshalErr != nil {
-			return nil, fmt.Errorf("heroRepulsionEffect: %w", marshalErr)
-		}
-		startPackets = append(startPackets, effectPacket)
 	}
 	return append([][]byte{ackPacket}, startPackets...), nil
 }

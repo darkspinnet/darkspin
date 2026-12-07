@@ -5,7 +5,7 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	actionraknet "github.com/darkspinnet/darkspin/server/zone/action/raknet103"
-	zonecompanion "github.com/darkspinnet/darkspin/server/zone/companion"
+	companionraknet "github.com/darkspinnet/darkspin/server/zone/companion/raknet103"
 )
 
 // teleportOwnedCompanions keeps living player-owned summons on the same side
@@ -80,7 +80,7 @@ func (e *gameplayPeerSession) teleportOwnedCompanions(
 		if companion.ObjectID == e.beastPetObjectID {
 			// Teleport supersedes a charge leg's pose, including its deferred
 			// retirement correction. Restore the owned Beast's ordinary speed here.
-			speedPacket, speedErr := heroChargeSpeedPacket(companion.ObjectID, zonecompanion.CompatibilityMovementSpeed)
+			speedPacket, speedErr := companionraknet.MovementSpeed(companion)
 			if speedErr != nil {
 				return nil, fmt.Errorf("beastTeleportSpeed: %w", speedErr)
 			}

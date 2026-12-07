@@ -57,16 +57,19 @@ type Programs struct {
 	HeroKits                     map[uint32]HeroKit
 	NonPlayerHitPoint            map[uint32]float32
 	NonPlayerDefenses            map[uint32]game.CampaignNPCProfile
+	CompanionMirrorTuning        game.AttributeMirrorTuning
 	NonPlayerAggroRanges         map[uint32]float32
 	NonPlayerCritical            map[uint32]sim.CriticalProfile
 	NounPhysics                  map[string]NounPhysics
 	NounPhysicsByID              map[uint32]NounPhysics
 	NavigationFootprintsByNoun   map[uint32]game.NavigationFootprint
-	OrbitDefinitionsByNoun       map[uint32]OrbitDefinition
+	OrbitDefinitionsByInstance   map[uint32]OrbitDefinition
 	SpawnExtentsByNoun           map[string]game.Vec3
 	NPCDeathAnimations           map[string]string
 	NPCCriticalDeathAnimations   map[string][6]string
+	HeroCriticalDeathStates      map[uint32][6]uint32
 	ProjectileHalfExtent         sim.Position
+	ProjectileDefinitions        map[uint32]ProjectileDefinition
 	QuadraFirstAggro             sim.Program
 	LightningBasic               sim.AbilityDefinition
 	ElectronSphere               sim.AbilityDefinition
@@ -138,6 +141,34 @@ type ArenaSpawn struct {
 // one and two are staging lobbies; groups three and four are combat starts.
 type ArenaLevel struct {
 	SpawnGroups [4][]ArenaSpawn
+	FireVents   []game.CampaignDirectorMarker
+	GeyserSets  []ArenaGeyserSet
+}
+
+type ArenaGeyserSet struct {
+	Markers []game.CampaignDirectorMarker
+	Weight  uint32
+}
+
+// CryosGeyserMarkers draws one published variant per match, so setup and the
+// shared hazard clock agree across peers, rounds and reconnects.
+func (e ArenaLevel) CryosGeyserMarkers(gameID uint32) []game.CampaignDirectorMarker {
+	var totalWeight uint64
+	for _, set := range e.GeyserSets {
+		totalWeight += uint64(set.Weight)
+	}
+	if totalWeight == 0 {
+		return nil
+	}
+	random := sim.NewSimulatorRandom(gameID ^ 0x65122d2f)
+	draw := uint64(random.Float64() * float64(totalWeight))
+	for _, set := range e.GeyserSets {
+		if draw < uint64(set.Weight) {
+			return set.Markers
+		}
+		draw -= uint64(set.Weight)
+	}
+	return nil
 }
 
 // ArenaSpawnGroup returns one authored one-based spawn group.
@@ -169,6 +200,12 @@ type OrbitDefinition struct {
 	Height float32
 	Radius float32
 	Speed  float32
+}
+
+func (e Programs) NounOrbitDefinition(nounName string) (OrbitDefinition, bool) {
+	nounStem := strings.TrimSuffix(strings.ToLower(nounName), ".noun")
+	definition, isFound := e.OrbitDefinitionsByInstance[util.HashID(nounStem)]
+	return definition, isFound
 }
 
 // NPCDeathPhysics overlays animation selection without changing combat geometry.

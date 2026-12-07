@@ -22,7 +22,6 @@ import (
 const spriteFallbackHitPoint = float32(0.1)
 const spriteFallbackFootprint = float32(0.5)
 const spriteFollowDistance = float32(4)
-const spriteHealingFraction = float32(0.03)
 const spriteHealingInterval = 3 * time.Second
 const spriteHealingHitDelay = 333333343 * time.Nanosecond
 const spriteMovementSpeed = float32(12)
@@ -36,8 +35,10 @@ type heroSummonRun struct {
 	objectID      uint32
 	ownerID       uint32
 	hitPoint      float32
+	mirror        zonecompanion.MirroredAttributes
 	definition    sim.AbilityDefinition
 	healUntil     time.Time
+	healTargetID  uint32
 	castStartedAt time.Time
 	cancel        raknet.CancelSchedule
 }
@@ -64,92 +65,55 @@ func (e *heroSummonRun) release(packet []byte) func() ([][]byte, error) {
 
 func (e *heroSummonRun) tick() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
-	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
-	if !e.isCurrent(peerSession, isFound) || peerSession.zone == nil ||
-		peerSession.zone.Companion() == nil || peerSession.squad == nil {
+	source, isFound := e.runtime.registry.sessions[e.sessionKey]
+	at := e.runtime.now()
+	if !e.isCurrent(source, isFound) || source.zone == nil || source.zone.Companion() == nil ||
+		source.deployedObjectID != e.ownerID || source.deployedHitPoint() <= 0 ||
+		e.healTargetID == 0 || !at.Before(e.healUntil) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	companion, isCompanionFound := peerSession.zone.Companion().Snapshot(e.objectID)
-	if !isCompanionFound || companion.HitPoint <= 0 ||
-		peerSession.deployedObjectID != e.ownerID {
+	pets := source.zone.Companion()
+	sprite, isFound := pets.Snapshot(e.objectID)
+	if !isFound || sprite.HitPoint <= 0 {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	if !e.runtime.now().Before(e.healUntil) ||
-		companion.Position.Sub(game.Vec3(peerSession.playerPosition)).Length() > 20 {
+	target, err := e.runtime.registry.spriteHealTargetLocked(source, pets, sprite, at, e.healTargetID)
+	e.healTargetID = 0
+	if err != nil || target.objectID == 0 {
 		e.runtime.registry.mutex.Unlock()
-		return nil, nil
-	}
-	creatureIndex := peerSession.squad.DeployedIndex()
-	character, isCharacterFound := peerSession.squad.Character(creatureIndex)
-	maximumHitPoint := peerSession.characterHitPointMaximum(creatureIndex)
-	healedAmount := float32(0)
-	hitPoint := character.HitPoints
-	if isCharacterFound && character.IsAvailable && character.HitPoints > 0 &&
-		maximumHitPoint > character.HitPoints {
-		healing := maximumHitPoint * spriteHealingFraction
-		healing, err := game.ApplyTargetHealingReduction(
-			healing, peerSession.healingTargetProfile(creatureIndex),
-		)
 		if err != nil {
-			e.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("heroSummonHealingReduction: %w", err)
+			return nil, fmt.Errorf("spriteHealTarget: %w", err)
 		}
-		hitPoint = min(maximumHitPoint, character.HitPoints+healing)
-		healedAmount = hitPoint - character.HitPoints
-		if healedAmount > 0 {
-			_, err = peerSession.setCampaignCharacterHitPoints(creatureIndex, hitPoint)
-			if err != nil {
-				e.runtime.registry.mutex.Unlock()
-				return nil, fmt.Errorf("heroSummonHealingCommit: %w", err)
-			}
-		}
+		return nil, nil
 	}
-	binding := peerSession.binding
-	e.runtime.registry.sessions[e.sessionKey] = peerSession
+	result, err := e.runtime.applySpriteHealingLocked(source, pets, sprite, target)
 	e.runtime.registry.mutex.Unlock()
-
-	packets := make([][]byte, 0)
-	if healedAmount <= 0 {
-		return packets, nil
-	}
-	healingDefinition := e.definition
-	healingDefinition.HealEffectName = ""
-	healingPackets, err := abilityraknet.MarshalTreeOfLifeHealing(
-		healingDefinition, raknet.Vector3(companion.Position),
-		[]abilityraknet.Healing{{
-			SourceObjectID: e.objectID, ObjectID: e.ownerID,
-			HitPoint: hitPoint, Amount: healedAmount,
-		}}, false,
-	)
 	if err != nil {
-		return nil, fmt.Errorf("heroSummonHealingMarshal: %w", err)
-	}
-	packets = append(packets, healingPackets...)
-	impactPacket, err := raknet.MarshalApplication(raknet.ServerEventMessage{
-		Asset: util.HashID("lf_pocketHealer_healHit.ServerEventDef"), ObjectID: e.ownerID,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("spriteHealImpact: %w", err)
-	}
-	packets = append(packets, impactPacket)
-	err = e.runtime.stats.Record(
-		context.Background(), binding,
-		sporenet.PlayerStatDelta{
-			PVEHealing:         float64(healedAmount),
-			PVEHealingReceived: float64(healedAmount),
-		},
-	)
-	if err != nil {
-		return nil, fmt.Errorf("heroSummonHealingStats: %w", err)
+		return nil, fmt.Errorf("spriteHealApply: %w", err)
 	}
 	e.runtime.registry.queuePeerPresentation(
-		gameplayProducerIdentityFromSession(e.sessionKey, peerSession, true), packets,
+		gameplayProducerIdentityFromSession(e.sessionKey, source, true), result.packets,
 	)
-	return packets, nil
+	if e.runtime.stats != nil && result.amount > 0 {
+		delta := sporenet.PlayerStatDelta{PVEHealing: float64(result.amount)}
+		if result.recipient.UserID == source.binding.UserID {
+			delta.PVEHealingReceived = float64(result.amount)
+		} else if result.recipient.UserID != 0 {
+			err = e.runtime.stats.Record(context.Background(), result.recipient,
+				sporenet.PlayerStatDelta{PVEHealingReceived: float64(result.amount)})
+			if err != nil && e.runtime.logger != nil {
+				e.runtime.logger.Printf("Sprite healing received statistics failed: %v", err)
+			}
+		}
+		err = e.runtime.stats.Record(context.Background(), source.binding, delta)
+		if err != nil && e.runtime.logger != nil {
+			e.runtime.logger.Printf("Sprite healing statistics failed: %v", err)
+		}
+	}
+	return result.packets, nil
 }
-
 func (e *heroSummonRun) expire() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
@@ -342,7 +306,8 @@ func (r campaignAbilityCommandRuntime) handleHeroSummon(
 	if hitPoint <= 0 {
 		hitPoint = spriteFallbackHitPoint
 	}
-	hitPoint = peerSession.petHitPoint(hitPoint)
+	mirror := peerSession.mirroredCompanionAttributes(r.program, util.HashID(definition.SpawnNoun), hitPoint)
+	hitPoint = mirror.MaximumHitPoint
 	footprintRadius, footprintErr := r.program.FootprintRadius(definition.SpawnNoun)
 	if footprintErr != nil || footprintRadius <= 0 {
 		footprintRadius = spriteFallbackFootprint
@@ -353,7 +318,9 @@ func (r campaignAbilityCommandRuntime) handleHeroSummon(
 		Noun:     util.HashID(definition.SpawnNoun),
 		Position: position, Facing: game.Vec3(facing), FootprintRadius: footprintRadius,
 		HitPoint: hitPoint, MaximumHitPoint: hitPoint,
-		MovementSpeed: spriteMovementSpeed, FollowDistance: spriteFollowDistance,
+		MirroredAttributes: mirror,
+		MovementSpeedBuff:  mirror.MovementSpeedBuff,
+		MovementSpeed:      spriteMovementSpeed, FollowDistance: spriteFollowDistance,
 		IsTargetable: true, IsCombatant: false, IsFollowManaged: true,
 	})
 	if err != nil {
@@ -367,6 +334,7 @@ func (r campaignAbilityCommandRuntime) handleHeroSummon(
 		runtime: r, packet: req.packet, sessionKey: sessionKey,
 		generation: peerSession.generation, objectID: objectID,
 		ownerID: req.command.Common.ObjectID, hitPoint: hitPoint, definition: definition,
+		mirror:        mirror,
 		castStartedAt: abilityStartTime,
 	}
 	if peerSession.heroSummons == nil {
@@ -465,12 +433,12 @@ func marshalHeroSummonSpawnForTeam(
 		},
 		raknet.AttributeDataUpdateMessage{
 			ObjectID: run.objectID,
-			Value: map[uint8]float32{
+			Value: companionraknet.AttributesWithMirror(map[uint8]float32{
 				4:  run.hitPoint,
 				11: spriteMovementSpeed,
 				12: spriteMovementSpeed,
 				48: 0,
-			},
+			}, run.mirror),
 		},
 		raknet.ServerEventMessage{
 			Asset: util.HashID(run.definition.MuzzleEffectName), ObjectID: run.ownerID,

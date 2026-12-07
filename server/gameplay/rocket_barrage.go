@@ -1,22 +1,92 @@
 package gameplay
 
 import (
+	"fmt"
 	"log"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
+	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/util"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
 )
+
+const rocketBarrageRelaxAnimation = "missiletempest_active_relax"
 
 // The registry lock owns channel state. Projectile lifetime remains with the
 // burst run, so interrupting the channel does not remove rockets in flight.
 type rocketBarrageChannel struct {
-	scenarioCast  *scenarioRideCast
-	run           *abilityraknet.BurstRun
-	startedAt     time.Time
-	sourceTime    uint64
-	objectID      uint32
-	releasePacket []byte
-	isInterrupted bool
+	registry            *gameplaySessionRegistry
+	scenarioCast        *scenarioRideCast
+	run                 *abilityraknet.BurstRun
+	startedAt           time.Time
+	sourceTime          uint64
+	objectID            uint32
+	releasePacket       []byte
+	reticleDeletePacket []byte
+	isInterrupted       bool
+}
+
+func rocketBarrageReticle(objectID uint32, position raknet.Vector3) ([][]byte, []byte, error) {
+	createPacket, err := raknet.MarshalApplication(raknet.ObjectCreateMessage{
+		ObjectID: objectID, Noun: util.HashID("TabulaRasa.Noun"), Scale: 1,
+		PositionX: position.X, PositionY: position.Y, PositionZ: position.Z,
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("reticleCreate: %w", err)
+	}
+	effectPacket, err := raknet.MarshalApplication(raknet.AttachedEffectMessage{
+		Slot: 1, ObjectID: objectID, IsForceAttached: true,
+		Asset: util.HashID("cyber_missileTempest_targetReticle.ServerEventDef"),
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("reticleEffect: %w", err)
+	}
+	deletePacket, err := raknet.MarshalApplication(raknet.ObjectDeleteMessage{ObjectID: []uint32{objectID}})
+	if err != nil {
+		return nil, nil, fmt.Errorf("reticleDelete: %w", err)
+	}
+	return [][]byte{createPacket, effectPacket}, deletePacket, nil
+}
+
+func (e *rocketBarrageChannel) releasePresentation(member *gameplayPeerSession, timestamp uint64) [][]byte {
+	var packets [][]byte
+	if member.deployedObjectID == e.objectID && member.deployedHitPoint() > 0 && !member.isZoneTerminal() {
+		animation, err := abilityraknet.Animation(e.objectID, rocketBarrageRelaxAnimation, timestamp)
+		if err != nil {
+			log.Printf("Rocket Barrage relax animation failed object=%d: %v", e.objectID, err)
+		} else {
+			packets = append(packets, animation)
+		}
+	}
+	if e.reticleDeletePacket != nil {
+		packets = append(packets, e.reticleDeletePacket)
+		e.reticleDeletePacket = nil
+	}
+	return packets
+}
+
+// Forced channel retirement runs with the gameplay registry locked and has no
+// scheduled response whose commit could mirror the reticle deletion.
+func (e *rocketBarrageChannel) queueRetirementPeersLocked(owner *gameplayPeerSession, packets [][]byte) {
+	for key, member := range e.registry.sessions {
+		if member.binding.GameID != owner.binding.GameID || member.binding.IsServerBot ||
+			member.isRejoinPending || member.binding.UserID == owner.binding.UserID && member.generation == owner.generation {
+			continue
+		}
+		if owner.binding.Mode == game.ModeArena {
+			if member.binding.Mode == game.ModeArena && member.stage.IsDungeon() {
+				member.queuePackets(packets)
+				e.registry.sessions[key] = member
+			}
+			continue
+		}
+		if member.zone != owner.zone || !member.isCampaignPresentationAvailable() {
+			continue
+		}
+		member.queueCampaignPackets(packets)
+		e.registry.sessions[key] = member
+	}
 }
 
 func (e *gameplayPeerSession) interruptRocketBarrage(now time.Time) {
@@ -31,11 +101,7 @@ func (e *gameplayPeerSession) interruptRocketBarrage(now time.Time) {
 	channel.run.StopLaunching()
 	e.resetAbilityRelease()
 	timestamp := channel.sourceTime + uint64(max(time.Duration(0), now.Sub(channel.startedAt))/time.Millisecond)
-	animation, err := abilityraknet.AnimationReset(channel.objectID, timestamp)
-	if err != nil {
-		log.Printf("Rocket Barrage animation cleanup failed object=%d: %v", channel.objectID, err)
-		e.queuePackets([][]byte{channel.releasePacket})
-		return
-	}
-	e.queuePackets([][]byte{channel.releasePacket, animation})
+	presentationPackets := channel.releasePresentation(e, timestamp)
+	channel.queueRetirementPeersLocked(e, presentationPackets)
+	e.queuePackets(append([][]byte{channel.releasePacket}, presentationPackets...))
 }

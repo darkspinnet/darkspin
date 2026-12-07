@@ -14,12 +14,13 @@ import (
 
 // Binding resolves one stable simulation role to its build-103 object.
 type Binding struct {
-	ObjectID    uint32
-	Position    sim.Position
-	Rotation    sim.Position
-	Orientation raknet.Quaternion
-	Team        uint8
-	ManaPoints  float32
+	ObjectID           uint32
+	Position           sim.Position
+	Rotation           sim.Position
+	Orientation        raknet.Quaternion
+	Team               uint8
+	ManaPoints         float32
+	AnimationSyncStamp uint8
 }
 
 // RoleResolver is owned by the gameplay session adapter. Implementations must
@@ -33,7 +34,12 @@ type RoleResolver interface {
 type Encoder struct {
 	roleResolver                RoleResolver
 	sourceTimeEpochMilliseconds uint64
-	effectSlots                 map[uint32][16]bool
+	effectSlots                 map[uint32][16]effectSlot
+}
+
+type effectSlot struct {
+	assetID    uint32
+	isOccupied bool
 }
 
 func NewEncoder(roleResolver RoleResolver, sourceTimeEpochMilliseconds uint64) (*Encoder, error) {
@@ -42,7 +48,7 @@ func NewEncoder(roleResolver RoleResolver, sourceTimeEpochMilliseconds uint64) (
 	}
 	return &Encoder{
 		roleResolver: roleResolver, sourceTimeEpochMilliseconds: sourceTimeEpochMilliseconds,
-		effectSlots: make(map[uint32][16]bool),
+		effectSlots: make(map[uint32][16]effectSlot),
 	}, nil
 }
 
@@ -147,7 +153,7 @@ func (e *Encoder) encodeEvent(ctx context.Context, event sim.Event) ([]byte, err
 		}
 		return marshalApplication(raknet.SetAnimationStateMessage{
 			ObjectID: binding.ObjectID, State: util.HashID(intent.AnimationName),
-			Timestamp: timestamp, Scale: 1,
+			Timestamp: timestamp, Scale: 1, SyncStamp: binding.AnimationSyncStamp,
 		})
 	case sim.AnimationResetIntent:
 		binding, err := e.resolveRole(ctx, intent.Role)
@@ -238,6 +244,7 @@ func (e *Encoder) encodeEvent(ctx context.Context, event sim.Event) ([]byte, err
 		if err != nil {
 			return nil, fmt.Errorf("effectRole: %w", err)
 		}
+		assetID := util.HashID(intent.EffectName)
 		if intent.ActorRole != "" {
 			if intent.IsStopped {
 				return nil, errors.New("object effect cannot stop")
@@ -247,13 +254,13 @@ func (e *Encoder) encodeEvent(ctx context.Context, event sim.Event) ([]byte, err
 				return nil, fmt.Errorf("effectActor: %w", actorErr)
 			}
 			return marshalApplication(raknet.ObjectEffectMessage{
-				IsCritical: intent.IsCritical, Asset: util.HashID(intent.EffectName),
+				IsCritical: intent.IsCritical, Asset: assetID,
 				ObjectID: binding.ObjectID, AttackerID: actor.ObjectID,
 				Facing: raknet.Vector3{X: intent.Facing.X, Y: intent.Facing.Y, Z: intent.Facing.Z},
 			})
 		}
 		if intent.IsStopped {
-			slot, isFound := e.releaseEffect(binding.ObjectID, intent.Slot)
+			slot, isFound := e.releaseEffect(binding.ObjectID, intent.Slot, assetID, intent.EffectName != "")
 			if !isFound {
 				return nil, nil
 			}
@@ -261,12 +268,12 @@ func (e *Encoder) encodeEvent(ctx context.Context, event sim.Event) ([]byte, err
 				Slot: slot + 1, IsRemovalRequested: true, ObjectID: binding.ObjectID,
 			})
 		}
-		slot, isAllocated := e.allocateEffect(binding.ObjectID, intent.Slot)
+		slot, isAllocated := e.allocateEffect(binding.ObjectID, intent.Slot, assetID)
 		if !isAllocated {
 			return nil, nil
 		}
 		packet, err := marshalApplication(raknet.AttachedEffectMessage{
-			Slot: slot + 1, IsForceAttached: true, Asset: util.HashID(intent.EffectName),
+			Slot: slot + 1, IsForceAttached: true, Asset: assetID,
 			ObjectID: binding.ObjectID,
 		})
 		if err != nil {
@@ -382,43 +389,46 @@ func (e *Encoder) encodeEvent(ctx context.Context, event sim.Event) ([]byte, err
 	}
 }
 
-func (e *Encoder) allocateEffect(objectID uint32, requestedSlot uint8) (uint8, bool) {
+func (e *Encoder) allocateEffect(objectID uint32, requestedSlot uint8, assetID uint32) (uint8, bool) {
 	slots := e.effectSlots[objectID]
 	if requestedSlot > uint8(len(slots)) {
 		return 0, false
 	}
+	attachment := effectSlot{assetID: assetID, isOccupied: true}
 	if requestedSlot != 0 {
 		slot := requestedSlot - 1
-		slots[slot] = true
+		slots[slot] = attachment
 		e.effectSlots[objectID] = slots
 		return slot, true
 	}
-	for index, isAllocated := range slots {
-		if isAllocated {
+	for index, slot := range slots {
+		if slot.isOccupied {
 			continue
 		}
-		slots[index] = true
+		slots[index] = attachment
 		e.effectSlots[objectID] = slots
 		return uint8(index), true
 	}
 	return 0, false
 }
 
-func (e *Encoder) releaseEffect(objectID uint32, requestedSlot uint8) (uint8, bool) {
+func (e *Encoder) releaseEffect(objectID uint32, requestedSlot uint8, assetID uint32, isNamed bool) (uint8, bool) {
 	slots := e.effectSlots[objectID]
 	if requestedSlot > uint8(len(slots)) {
 		return 0, false
 	}
 	if requestedSlot != 0 {
 		slot := requestedSlot - 1
-		if !slots[slot] {
+		if !slots[slot].isOccupied {
 			return 0, false
 		}
 		e.freeEffect(objectID, slot)
 		return slot, true
 	}
-	for index, isAllocated := range slots {
-		if !isAllocated {
+	// Build 103 RemoveEffect searches the object slots for the requested
+	// asset. RemoveEffectIndex instead selects the explicit slot above.
+	for index, slot := range slots {
+		if !slot.isOccupied || (isNamed && slot.assetID != assetID) {
 			continue
 		}
 		e.freeEffect(objectID, uint8(index))
@@ -429,7 +439,7 @@ func (e *Encoder) releaseEffect(objectID uint32, requestedSlot uint8) (uint8, bo
 
 func (e *Encoder) freeEffect(objectID uint32, slot uint8) {
 	slots := e.effectSlots[objectID]
-	slots[slot] = false
+	slots[slot] = effectSlot{}
 	e.effectSlots[objectID] = slots
 }
 

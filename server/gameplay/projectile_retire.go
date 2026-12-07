@@ -28,6 +28,7 @@ type campaignProjectileRetirement struct {
 	packetBatches        [][][]byte
 	extraPackets         [][]byte
 	controlPacketBatches []timeBubbleControlBatch
+	ghostContacts        ghostFormProjectileContacts
 }
 
 // Called under the registry lock before a switch, death, or failed action

@@ -404,6 +404,7 @@ func (r campaignAbilityCommandRuntime) applyFieldMedicSupportHealthBuff(
 	packets := make([][]byte, 0, 3)
 	isHealthReplacement := false
 	refreshHitPoint := float32(0)
+	refreshMaximum := float32(0)
 	for instanceID, previous := range peerSession.fieldMedicHeroBuffs {
 		if previous == nil || previous.maximumHitPoint <= 0 ||
 			previous.targetObjectID != target.objectID {
@@ -416,6 +417,7 @@ func (r campaignAbilityCommandRuntime) applyFieldMedicSupportHealthBuff(
 			}
 		} else {
 			refreshHitPoint = peerSession.deployedHitPoint()
+			refreshMaximum = peerSession.characterHitPointMaximum(target.creatureIndex)
 		}
 		retiredPackets, err := previous.retire(&peerSession, r.modifierPool)
 		peerSession.queueCampaignPackets(retiredPackets)
@@ -524,11 +526,14 @@ func (r campaignAbilityCommandRuntime) applyFieldMedicSupportHealthBuff(
 	if !target.isCompanion {
 		projectedMaximum = peerSession.characterHitPointMaximum(target.creatureIndex)
 	}
-	hitPoint := min(projectedMaximum, previousHitPoint+max(0, projectedMaximum-baseMaximumHitPoint))
-	if isHealthReplacement {
-		// Retirement may clamp health to the unbuffed maximum. Restore that
-		// temporary loss on refresh without granting the bonus a second time.
-		hitPoint = min(projectedMaximum, max(previousHitPoint, refreshHitPoint))
+	hitPoint := rescaledResource(previousHitPoint, baseMaximumHitPoint, projectedMaximum)
+	if target.isCompanion {
+		hitPoint = min(projectedMaximum, previousHitPoint+max(0, projectedMaximum-baseMaximumHitPoint))
+		if isHealthReplacement {
+			hitPoint = min(projectedMaximum, max(previousHitPoint, refreshHitPoint))
+		}
+	} else if isHealthReplacement {
+		hitPoint = rescaledResource(refreshHitPoint, refreshMaximum, projectedMaximum)
 	}
 	resourcePackets, err := applyFieldMedicSupportResources(&peerSession, run, hitPoint)
 	if err != nil {

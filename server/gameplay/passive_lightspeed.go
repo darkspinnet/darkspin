@@ -124,7 +124,7 @@ func (e *gameplayPeerSession) updateLightspeedPassiveEffect(
 			!e.isEnemyFearActive(now) && !e.isEnemyRootActive(now) && !e.isSleepingCloudActive(now) {
 			movement := e.playerMotion.Snapshot().Movement()
 			increase := max(float32(-0.9), registry.passiveMovementIncrease(*e)+e.enemyMovementSpeedBuff())
-			speed := zonePlayerMoveSpeed * (1 + increase)
+			speed := e.heroMovementSpeed() * (1 + increase)
 			if movement.IsMoving && movement.Speed != speed {
 				err = e.playerMotion.SetSpeed(now, speed)
 				if err != nil {
@@ -183,6 +183,10 @@ func (e gameplayPeerSession) lightspeedPassiveBonuses(creatureIndex uint32, at t
 	}
 	creature := e.binding.Creatures[creatureIndex]
 	if creature.PassiveAbility != util.HashID("LightspeedTempestPassive") {
+		if e.hasSoulLinkPassive(util.HashID("LightspeedTempestPassive"), at) {
+			healthRatio := e.passiveHealthRatio(creatureIndex)
+			return healthRatio * 0.20, healthRatio * 0.25
+		}
 		return 0, 0
 	}
 	if e.isOverdriveActiveAt(at) {

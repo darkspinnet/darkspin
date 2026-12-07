@@ -18,33 +18,38 @@ const campaignNPCBehaviorTick = 100 * time.Millisecond
 // The actor owns selection, cooldowns and the lease. This adapter owns only the
 // movement coroutine and its reliable client presentation.
 type campaignNPCBehaviorRun struct {
-	runtime              campaignNPCActionRuntime
-	packet               raknet.Packet
-	sessionKey           string
-	generation           uint64
-	run                  zonenpc.CombatIdleRun
-	npcSession           *zonenpc.Session
-	timestamp            uint64
-	destination          game.Vec3
-	route                zoneaction.PursuitRoute
-	isMoving             bool
-	isTurnChecked        bool
-	pauseUntil           time.Time
-	movementBuff         float32
-	flee                 *campaignNPCSupportIdle
-	strafe               *sim.LuaStrafeRuntime
-	strafePlan           sim.LuaStrafePlan
-	strafeTargetID       uint32
-	isIdleSpeedPublished bool
-	idleMovementSpeed    float32
-	isWaypointPublished  bool
-	publishedWaypoint    game.Vec3
+	runtime                  campaignNPCActionRuntime
+	packet                   raknet.Packet
+	sessionKey               string
+	generation               uint64
+	run                      zonenpc.CombatIdleRun
+	npcSession               *zonenpc.Session
+	timestamp                uint64
+	destination              game.Vec3
+	route                    zoneaction.PursuitRoute
+	isMoving                 bool
+	isTurnChecked            bool
+	isIdleAnimationPublished bool
+	pauseUntil               time.Time
+	movementBuff             float32
+	flee                     *campaignNPCSupportIdle
+	strafe                   *sim.LuaStrafeRuntime
+	strafePlan               sim.LuaStrafePlan
+	strafeTargetID           uint32
+	followTargetID           uint32
+	isFollowMirrored         bool
+	followStepUntil          time.Time
+	isIdleSpeedPublished     bool
+	idleMovementSpeed        float32
+	isWaypointPublished      bool
+	publishedWaypoint        game.Vec3
 }
 
 func isCommonNPCBehavior(behavior string) bool {
 	switch behavior {
 	case "nBehavior_Idle", "nBehavior_CombatIdle", "nBehavior_Wander", "nBehavior_Stroll",
-		"nBehavior_Strafe", "nBehavior_SmallStrafe", "nBehavior_StrafeOrIdle", "nBehavior_Flee", "nBehavior_FleeFacing":
+		"nBehavior_Strafe", "nBehavior_SmallStrafe", "nBehavior_StrafeOrIdle", "nBehavior_Flee", "nBehavior_FleeFacing",
+		"nBehavior_Follow":
 		return true
 	default:
 		// Patrol needs a caller-supplied waypoint chain, absent from imported
@@ -110,7 +115,7 @@ func (e campaignNPCActionRuntime) startPassiveCombatIdle(packet raknet.Packet, s
 func (e campaignNPCActionRuntime) startNPCBehavior(packet raknet.Packet, sessionKey string,
 	generation uint64, objectID uint32, actionGeneration uint64, choice zonenpc.CombatIdleChoice, timestamp uint64,
 ) ([][]byte, error) {
-	if !isCommonNPCBehavior(choice.Behavior) {
+	if !isCommonNPCBehavior(choice.Behavior) && choice.AnimationState == 0 {
 		return nil, nil
 	}
 	e.registry.mutex.Lock()
@@ -134,7 +139,7 @@ func (e campaignNPCActionRuntime) startNPCBehavior(packet raknet.Packet, session
 			return nil, nil
 		}
 	} else {
-		currentChoice, isSelected := npcSession.SelectPassiveIdle(objectID, choice.Slot == zonenpc.CombatIdlePassive, now)
+		currentChoice, isSelected := npcSession.SelectPassiveIdle(objectID, now)
 		if !isSelected || currentChoice != choice {
 			e.registry.mutex.Unlock()
 			return nil, nil
@@ -255,10 +260,20 @@ func (e *campaignNPCBehaviorRun) produce() ([][]byte, error) {
 	}
 	var packets [][]byte
 	var isFinished bool
+	var isIdleAnimationStarted bool
 	var err error
 	switch e.run.Choice.Behavior {
 	case "nBehavior_Idle":
 		// Authored Idle waits forever until a higher-priority leaf interrupts.
+	case "nBehavior_PreAggroIdle", "nBehavior_IdleWithIntro":
+		if !e.isIdleAnimationPublished {
+			var packet []byte
+			packet, err = npcraknet.AnimationStateID(e.run.ObjectID, e.run.Choice.AnimationState, e.timestamp)
+			if err == nil {
+				packets = append(packets, packet)
+				isIdleAnimationStarted = true
+			}
+		}
 	case "nBehavior_CombatIdle":
 		if !e.isTurnChecked && source.TargetObjectID != 0 {
 			target, isTargetFound := member.campaignNPCTarget(e.generation, source.TargetObjectID)
@@ -271,6 +286,8 @@ func (e *campaignNPCBehaviorRun) produce() ([][]byte, error) {
 			}
 			e.isTurnChecked = true
 		}
+	case "nBehavior_Follow":
+		packets, isFinished, err = e.followLocked(&member, source, now)
 	default:
 		packets, isFinished, err = e.moveLocked(&member, source, now)
 	}
@@ -284,8 +301,15 @@ func (e *campaignNPCBehaviorRun) produce() ([][]byte, error) {
 		return packets, nil
 	}
 	e.runtime.registry.mutex.Unlock()
-	delay := min(campaignNPCBehaviorTick, max(time.Millisecond, e.run.Deadline.Sub(now)))
+	delay := campaignNPCBehaviorTick
+	if !e.run.Deadline.IsZero() {
+		delay = min(delay, max(time.Millisecond, e.run.Deadline.Sub(now)))
+	}
+	animationTimestamp := e.timestamp
 	e.timestamp += uint64(delay / time.Millisecond)
+	if isIdleAnimationStarted {
+		e.isIdleAnimationPublished = true
+	}
 	cancel, scheduleErr := scheduleNPCProducers(e.runtime.registry, e.packet, []raknet.ScheduledPacketProducer{{
 		Delay: delay, Produce: e.produce,
 	}})
@@ -297,6 +321,12 @@ func (e *campaignNPCBehaviorRun) produce() ([][]byte, error) {
 		cleanupPackets, cleanupErr := e.finishLocked(&member)
 		e.runtime.registry.mutex.Unlock()
 		return append(packets, cleanupPackets...), fmt.Errorf("behaviorSchedule: %w", errors.Join(scheduleErr, cleanupErr))
+	}
+	if isIdleAnimationStarted {
+		member.zone.PublishNPCAction(zonenpc.ActionEvent{
+			Kind: zonenpc.ActionEventAnimationState, Plan: zonenpc.FirstActionPlan{ObjectID: e.run.ObjectID},
+			Timestamp: animationTimestamp, AnimationState: e.run.Choice.AnimationState,
+		}, member.binding.UserID, e.generation)
 	}
 	return packets, nil
 }

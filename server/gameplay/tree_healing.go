@@ -2,6 +2,7 @@ package gameplay
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
@@ -12,11 +13,24 @@ import (
 // Called with the registry locked. Resolve each resource through its owning
 // session: global object IDs are not local squad indexes in multiplayer.
 func (e treeOfLifeSchedule) healPartyLocked(
-	caster *gameplayPeerSession, pulse sim.AreaPulseIntent, amount float32,
+	caster *gameplayPeerSession, pulse sim.AreaPulseIntent,
 ) ([]zoneSquadHealing, [][]byte, error) {
+	random, err := e.runtime.registry.abilityRandomLocked(*caster)
+	if err != nil {
+		return nil, nil, fmt.Errorf("treeRandom: %w", err)
+	}
+	roll := heroHealingRoll{random: random, creature: e.creature, definition: e.definition,
+		tuning: e.runtime.program.Critical, difficulty: caster.binding.Difficulty,
+		minimum: pulse.HealingMinimum, maximum: pulse.HealingMaximum}
 	healings := make([]zoneSquadHealing, 0)
 	packets := make([][]byte, 0)
-	for sessionKey, candidate := range e.runtime.registry.sessions {
+	sessionKeys := make([]string, 0, len(e.runtime.registry.sessions))
+	for sessionKey := range e.runtime.registry.sessions {
+		sessionKeys = append(sessionKeys, sessionKey)
+	}
+	slices.Sort(sessionKeys)
+	for _, sessionKey := range sessionKeys {
+		candidate := e.runtime.registry.sessions[sessionKey]
 		if sessionKey == e.sessionKey {
 			candidate = *caster
 		}
@@ -26,7 +40,7 @@ func (e treeOfLifeSchedule) healPartyLocked(
 		memberHealings := make([]zoneSquadHealing, 0)
 		if isInsideZoneTrigger(candidate.playerPosition, raknet.Vector3(pulse.Position), pulse.Radius) {
 			var err error
-			memberHealings, err = candidate.healLivingZoneSquad(amount)
+			memberHealings, err = candidate.healLivingZoneSquadScaled(0, &roll)
 			if err != nil {
 				return nil, nil, fmt.Errorf("treeSquad: %w", err)
 			}
@@ -34,7 +48,7 @@ func (e treeOfLifeSchedule) healPartyLocked(
 		companionHealings := make([]zoneSquadHealing, 0)
 		if candidate.zone != nil {
 			var healErr error
-			companionHealings, healErr = candidate.healLivingZoneCompanions(amount, raknet.Vector3(pulse.Position), pulse.Radius)
+			companionHealings, healErr = candidate.healLivingZoneCompanions(roll, raknet.Vector3(pulse.Position), pulse.Radius)
 			if healErr != nil {
 				return nil, nil, fmt.Errorf("treeCompanions: %w", healErr)
 			}

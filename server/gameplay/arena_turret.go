@@ -51,7 +51,6 @@ func (e *arenaTurretStep) produce() ([][]byte, error) {
 	}
 	presentationPackets, err := abilityraknet.TurretLaser(abilityraknet.TurretLaserRequest{
 		SourceObjectID: e.run.objectID, TargetObjectID: target.Plan.ObjectID,
-		SourceTime: timestamp,
 	})
 	if err != nil {
 		e.run.runtime.registry.mutex.Unlock()

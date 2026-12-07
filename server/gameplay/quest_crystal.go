@@ -15,7 +15,6 @@ import (
 	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	actionraknet "github.com/darkspinnet/darkspin/server/zone/action/raknet103"
 	zonecheckpoint "github.com/darkspinnet/darkspin/server/zone/checkpoint"
-	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 	zonequest "github.com/darkspinnet/darkspin/server/zone/quest"
 )
 
@@ -157,7 +156,7 @@ func (e campaignInteractionRuntime) beginQuestCrystalPickupLocked(packet raknet.
 		step.Cleanup()
 		return e.rejectPickup(command, "quest pickup scheduler unavailable")
 	}
-	accept, err := actionraknet.Accept(command, zonequest.PickupAbility, packet.SourceTime, zonequest.CastTime, zonequest.ReleaseTime)
+	accept, err := actionraknet.AcceptImmediate(command, zonequest.PickupAbility, packet.SourceTime)
 	if err != nil {
 		step.Cleanup()
 		return nil, fmt.Errorf("questAccept: %w", err)
@@ -166,22 +165,17 @@ func (e campaignInteractionRuntime) beginQuestCrystalPickupLocked(packet raknet.
 	if command.Ability != nil {
 		abilityIndex = command.Ability.Index
 	}
-	step.releasePacket, err = abilityraknet.ReleaseResponse(command.Common.Unknown[0], util.HashID(zonequest.PickupAbility), abilityIndex, packet.SourceTime, zonequest.CastTime, zonequest.ReleaseTime)
+	step.releasePacket, err = abilityraknet.ReleaseResponse(command.Common.Unknown[0], util.HashID(zonequest.PickupAbility), abilityIndex, packet.SourceTime, 0, 0)
 	if err != nil {
 		step.Cleanup()
 		return nil, fmt.Errorf("questRelease: %w", err)
-	}
-	animation, err := npcraknet.AnimationState(member.deployedObjectID, "pickup_quest_crystal", packet.SourceTime)
-	if err != nil {
-		step.Cleanup()
-		return nil, fmt.Errorf("questAnimation: %w", err)
 	}
 	movementPackets, err := member.stopCampaignPickup(e.now())
 	if err != nil {
 		step.Cleanup()
 		return nil, fmt.Errorf("questStop: %w", err)
 	}
-	producers := []raknet.ScheduledPacketProducer{{Delay: zonequest.CastTime, Produce: step.produce}, {Delay: zonequest.ReleaseTime, Produce: step.finish}}
+	producers := []raknet.ScheduledPacketProducer{{Produce: step.produce}, {Produce: step.finish}}
 	var cancel raknet.CancelSchedule
 	if packet.ScheduleGroupResult != nil {
 		cancel, err = packet.ScheduleGroupResult(producers, step.failed)
@@ -205,15 +199,5 @@ func (e campaignInteractionRuntime) beginQuestCrystalPickupLocked(packet raknet.
 		return nil, fmt.Errorf("questTrack: %w", err)
 	}
 	e.registry.sessions[sessionKey] = member
-	for key, recipient := range e.registry.sessions {
-		if recipient.zone != member.zone || recipient.isRejoinPending {
-			continue
-		}
-		queueErr := recipient.queueCampaignPresentation([][]byte{animation})
-		if queueErr != nil && e.logger != nil {
-			e.logger.Printf("Quest pickup animation retained: %v", queueErr)
-		}
-		e.registry.sessions[key] = recipient
-	}
 	return append([][]byte{accept}, movementPackets...), nil
 }

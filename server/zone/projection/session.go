@@ -34,6 +34,7 @@ const (
 	EventHeroLeave
 	EventNPCTarget
 	EventNPCSnapshot
+	EventPlacedDoor
 )
 
 type NPCSpawn struct {
@@ -59,6 +60,7 @@ type HeroResource struct {
 type HeroMovement struct {
 	ObjectID           uint32
 	Goal               game.Vec3
+	PartialGoal        *game.Vec3
 	AnimationTimestamp uint64
 	IsDanceStopped     bool
 }
@@ -81,9 +83,10 @@ type HeroDeploy struct {
 }
 
 type HeroLeave struct {
-	ObjectIDs       []uint32
-	PlayerSlot      uint16
-	IsMemberRemoved bool
+	ObjectIDs        []uint32
+	PlayerSlot       uint16
+	IsMemberRemoved  bool
+	IsHumanDeparture bool
 }
 
 type CompanionDamage struct {
@@ -98,6 +101,11 @@ type CompanionResource struct {
 	ObjectID        uint32
 	HitPoint        float32
 	MaximumHitPoint float32
+}
+
+type PlacedDoor struct {
+	State     game.CampaignPlacedDoorState
+	Timestamp uint64
 }
 
 type Event struct {
@@ -118,6 +126,7 @@ type Event struct {
 	HeroLeave         HeroLeave
 	NPCTarget         zonenpc.Snapshot
 	NPCSnapshot       zonenpc.Snapshot
+	PlacedDoor        PlacedDoor
 }
 
 func (e *Session) PublishNPCTargets(
@@ -540,6 +549,19 @@ func (s *Session) PublishNPCActionAll(action zonenpc.ActionEvent) {
 	}
 	for subscriber := range s.eventsBySubscriber {
 		s.enqueueLocked(subscriber, event)
+	}
+}
+
+func (e *Session) PublishPlacedDoor(door PlacedDoor) {
+	if e == nil || door.State.MarkerID == 0 {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.next++
+	event := Event{Sequence: e.next, Kind: EventPlacedDoor, PlacedDoor: door}
+	for subscriber := range e.eventsBySubscriber {
+		e.enqueueLocked(subscriber, event)
 	}
 }
 

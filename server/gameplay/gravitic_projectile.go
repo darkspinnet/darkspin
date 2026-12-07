@@ -6,9 +6,7 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
-	"github.com/darkspinnet/darkspin/server/util"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
-	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
 type graviticProjectile struct {
@@ -18,6 +16,7 @@ type graviticProjectile struct {
 	retirement *campaignProjectileRetirement
 	objectID   uint32
 	instanceID uint32
+	slow       graviticSlow
 }
 
 func (e graviticProjectile) setSpeed(now time.Time, scale float32) bool {
@@ -31,18 +30,9 @@ func (e graviticProjectile) setSpeed(now time.Time, scale float32) bool {
 }
 
 type graviticField struct {
-	objectID uint32
 	position game.Vec3
 	radius   float32
-}
-
-func graviticFieldSource(fields []graviticField, position game.Vec3) uint32 {
-	for _, field := range fields {
-		if field.position.Sub(position).Length() < field.radius {
-			return field.objectID
-		}
-	}
-	return 0
+	slow     graviticSlow
 }
 
 func (e gameplayPendingRuntime) updateGraviticProjectilesLocked(
@@ -76,9 +66,9 @@ func (e gameplayPendingRuntime) updateGraviticProjectilesLocked(
 	}
 	for objectID, lob := range lobs {
 		position, isActive := lob.position(now)
-		sourceID := graviticFieldSource(fields, position)
-		if isActive && sourceID != 0 {
-			projectiles[objectID] = graviticProjectile{lob: lob, objectID: objectID}
+		slow := member.graviticActorContact(fields, objectID, position)
+		if isActive && slow.movement != 0 {
+			projectiles[objectID] = graviticProjectile{lob: lob, objectID: objectID, slow: slow}
 		}
 	}
 	for _, run := range runs {
@@ -91,16 +81,16 @@ func (e gameplayPendingRuntime) updateGraviticProjectilesLocked(
 			// publishes ObjectCreate. The retained wire owner admits contact.
 			continue
 		}
-		sourceID := graviticFieldSource(fields, game.Vec3(snapshot.Position))
-		if snapshot.IsActive && sourceID != 0 {
-			projectiles[snapshot.ObjectID] = graviticProjectile{run: run, objectID: snapshot.ObjectID, retirement: retirement}
+		slow := member.graviticActorContact(fields, snapshot.ObjectID, game.Vec3(snapshot.Position))
+		if snapshot.IsActive && slow.movement != 0 {
+			projectiles[snapshot.ObjectID] = graviticProjectile{run: run, objectID: snapshot.ObjectID, retirement: retirement, slow: slow}
 		}
 	}
 	for _, run := range member.heroBurstAttacks {
 		for _, snapshot := range run.Snapshots(now) {
-			sourceID := graviticFieldSource(fields, game.Vec3(snapshot.Position))
-			if snapshot.IsActive && sourceID != 0 {
-				projectiles[snapshot.ObjectID] = graviticProjectile{burst: run, objectID: snapshot.ObjectID}
+			slow := member.graviticActorContact(fields, snapshot.ObjectID, game.Vec3(snapshot.Position))
+			if snapshot.IsActive && slow.movement != 0 {
+				projectiles[snapshot.ObjectID] = graviticProjectile{burst: run, objectID: snapshot.ObjectID, slow: slow}
 			}
 		}
 	}
@@ -110,7 +100,8 @@ func (e gameplayPendingRuntime) updateGraviticProjectilesLocked(
 	packets := make([][]byte, 0)
 	for objectID, tracked := range member.graviticProjectiles {
 		current, isInside := projectiles[objectID]
-		if isInside && tracked.run == current.run && tracked.burst == current.burst && tracked.lob == current.lob {
+		if isInside && tracked.run == current.run && tracked.burst == current.burst && tracked.lob == current.lob &&
+			tracked.slow == current.slow {
 			continue
 		}
 		tracked.setSpeed(now, 1)
@@ -133,7 +124,7 @@ func (e gameplayPendingRuntime) updateGraviticProjectilesLocked(
 		if err != nil {
 			return nil, fmt.Errorf("graviticModifierAllocate: %w", err)
 		}
-		if !projectile.setSpeed(now, 1+zonenpc.GraviticMovementSpeedBuff) {
+		if !projectile.setSpeed(now, 1+projectile.slow.movement) {
 			err = e.modifierPool.Release(instanceID)
 			if err != nil {
 				return nil, fmt.Errorf("graviticExpiredRelease: %w", err)
@@ -143,7 +134,7 @@ func (e gameplayPendingRuntime) updateGraviticProjectilesLocked(
 		projectile.instanceID = instanceID
 		member.graviticProjectiles[objectID] = projectile
 		packets, err = e.publishGraviticProjectileLocked(member, projectile, raknet.ModifierCreatedMessage{
-			TargetID: objectID, ModifierGUID: util.HashID("ZelemSlow"),
+			TargetID: objectID, ModifierGUID: projectile.slow.modifierGUID(),
 			// Build 103's legacy SourceID slot is an NPC affix asset, not the
 			// fixture's object ID. Ordinary field slows have no affix association.
 			InstanceID: instanceID, StackCount: 1,

@@ -22,7 +22,7 @@ func (e *Session) NashiraDuplicateObjectIDs(objectID uint32) []uint32 {
 	}
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	objectIDs := make([]uint32, 0, 2)
+	objectIDs := make([]uint32, 0, 3)
 	for _, childObjectID := range e.objectIDs {
 		child := e.npcs[childObjectID]
 		if child.Plan.OwnerObjectID == objectID && IsNashiraNoun(child.Plan.NounName) {
@@ -42,7 +42,6 @@ func NashiraCloneProfile(profile ActionProfile) ActionProfile {
 	profile.FirstAggroCinematicDuration = 0
 	profile.FirstAggroCinematicRadius = 0
 	profile.IsFirstAggroDurationKnown = true
-	profile.PassiveEffectName = "shadow_boss_duplicate_shader_effect.ServerEventDef"
 	return profile
 }
 
@@ -55,7 +54,7 @@ func NashiraShadowTossProfile(nounName string) (ActionProfile, bool) {
 	ranges := [...]float32{16, 18, 20}
 	minimumDamages := [...]float32{18, 24, 30}
 	maximumDamages := [...]float32{24, 30, 36}
-	projectileSpeeds := [...]float32{4, 6, 8}
+	projectileSpeeds := [...]float32{3, 6, 8}
 	index := rank - 1
 	return ActionProfile{
 		Family: ActionProjectile, AbilityName: "ShadowToss",
@@ -77,7 +76,7 @@ func NashiraShadowTossProfile(nounName string) (ActionProfile, bool) {
 		NonCombatMovementSpeed:        nashiraNonCombatSpeed,
 		MinimumDamage:                 minimumDamages[index],
 		MaximumDamage:                 maximumDamages[index],
-		DescriptorMask:                8320,
+		DescriptorMask:                1<<3 | 1<<7,
 		DamageType:                    4,
 		DamageSource:                  1,
 		ProjectileNoun:                "Ability_Epic_Fireball.Noun",
@@ -87,13 +86,15 @@ func NashiraShadowTossProfile(nounName string) (ActionProfile, bool) {
 		ProjectileHeight:              12,
 		ProjectileCloseRange:          8,
 		ProjectileCloseHeight:         12,
-		ProjectileCloseSpeed:          projectileSpeeds[index],
+		ProjectileCloseSpeed:          3,
 		Radius:                        1,
-		ProjectileOffset:              game.Vec3{X: 3, Y: 5, Z: 3},
-		ProjectileCloseOffset:         game.Vec3{X: -5, Y: 3, Z: 3},
+		ProjectileOffset:              game.Vec3{X: 3, Y: 5, Z: -2},
+		ProjectileCloseOffset:         game.Vec3{X: -5, Y: 3, Z: 2},
 		IsDamageProfileKnown:          true,
 		IsFirstAggroDurationKnown:     true,
 		IsProjectileCloseOffsetXFound: true,
+		IsProjectileCloseOffsetYFound: true,
+		IsProjectileCloseOffsetZFound: true,
 	}, true
 }
 
@@ -117,11 +118,13 @@ func NashiraSwipeProfile(nounName string) (ActionProfile, bool) {
 		HitDelay:                    1167 * time.Millisecond,
 		ReleaseDelay:                3100 * time.Millisecond,
 		Cooldown:                    cooldowns[index],
-		Range:                       6,
+		Range:                       4,
+		Radius:                      6,
 		MovementSpeed:               nashiraMovementSpeed,
 		NonCombatMovementSpeed:      nashiraNonCombatSpeed,
 		MinimumDamage:               12,
 		MaximumDamage:               24,
+		DamageCoefficient:           0.05,
 		DescriptorMask:              67,
 		DamageType:                  4,
 		DamageSource:                0,
@@ -131,30 +134,42 @@ func NashiraSwipeProfile(nounName string) (ActionProfile, bool) {
 	}, true
 }
 
-func NashiraSwipeAnimation(actionIndex uint64) string {
+func NashiraSwipeVariant(profile ActionProfile, animationRoll float64) ActionProfile {
 	animations := [...]string{
 		"shadow_boss_swipe_a",
 		"shadow_boss_swipe_b",
 		"shadow_boss_swipe_c",
 		"shadow_boss_swipe_d",
 	}
-	return animations[actionIndex%uint64(len(animations))]
+	index := int(animationRoll * float64(len(animations)))
+	profile.AnimationName = animations[index]
+	if index >= 2 {
+		// Preserve attack-speed adjustments that may already be on the profile.
+		profile.HitDelay = time.Duration(float64(profile.HitDelay) * 0.833 / 1.167)
+		profile.ReleaseDelay = time.Duration(float64(profile.ReleaseDelay) * 2.33 / 3.1)
+	}
+	return profile
 }
 
 func NashiraPanicProfile(nounName string) (ActionProfile, bool) {
-	if shadowBossRank(nounName) == 0 {
+	rank := shadowBossRank(nounName)
+	if rank == 0 {
 		return ActionProfile{}, false
 	}
+	cooldowns := [...]time.Duration{20 * time.Second, 16 * time.Second, 12 * time.Second}
+	ranges := [...]float32{20, 25, 30}
+	minimumRanges := [...]float32{5, 10, 10}
+	durations := [...]time.Duration{2 * time.Second, 2500 * time.Millisecond, 3 * time.Second}
 	return ActionProfile{
-		Family: ActionRetainedArea, AbilityName: "ShadowPanic",
+		Family: ActionRetainedArea, AbilityName: "CastShadowPanic",
 		AnimationName:             "cast_shadow_panic",
-		HitDelay:                  400 * time.Millisecond,
-		ReleaseDelay:              2533 * time.Millisecond,
-		Cooldown:                  15 * time.Second,
-		Range:                     12,
-		Radius:                    12,
-		ModifierName:              "FearNova",
-		ModifierDuration:          3 * time.Second,
+		HitDelay:                  366666675 * time.Nanosecond,
+		ReleaseDelay:              1633332968 * time.Nanosecond,
+		Cooldown:                  cooldowns[rank-1],
+		Range:                     ranges[rank-1],
+		MinimumRange:              minimumRanges[rank-1],
+		ModifierName:              "ShadowPanic",
+		ModifierDuration:          durations[rank-1],
 		MovementSpeed:             nashiraMovementSpeed,
 		NonCombatMovementSpeed:    nashiraNonCombatSpeed,
 		IsDamageProfileKnown:      true,
@@ -188,14 +203,10 @@ func NashiraFiendProfile(nounName string) (ActionProfile, bool) {
 		return ActionProfile{}, false
 	}
 	profile := shooterPoisonSpitProfile(
-		4*time.Second, 18, 5+float32(rank), 5+float32(rank), 4, false,
+		3500*time.Millisecond, 14, 6, 5+float32(rank), 4, false,
 	)
-	profile.AbilityName = "ShadowBossMinionBolt"
-	profile.AnimationName = "nct_minn_su_x3_attack1"
 	profile.FirstAggroAnimationName = "gen_aggro_su_voidzone"
 	profile.FirstAggroEffectName = "shadow_lob_impact_spawn_creature"
-	profile.MinimumDamage = 3 + float32(rank)
-	profile.MaximumDamage = 6 + float32(rank*2)
 	return profile, true
 }
 
@@ -211,6 +222,40 @@ func IsTossActionProfile(profile ActionProfile) bool {
 
 func IsNashiraNoun(nounName string) bool {
 	return shadowBossRank(nounName) != 0
+}
+
+func (e Snapshot) NashiraTossReady(at time.Time) bool {
+	return !at.Before(e.nashiraTossReadyAt)
+}
+
+func (e Snapshot) NashiraSwipeReady(at time.Time) bool {
+	return !at.Before(e.nashiraSwipeReadyAt)
+}
+
+func (e *Session) PayNashiraCooldown(plan AttackPlan, at time.Time) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	actor, isFound := e.npcs[plan.SourceObjectID]
+	if !isFound || actor.IsDefeated || !actor.IsActionStarted || actor.ActionGeneration != plan.ActionGeneration ||
+		actor.Plan.OwnerObjectID != 0 || !IsNashiraNoun(actor.Plan.NounName) {
+		return false
+	}
+	switch plan.Profile.AbilityName {
+	case "ShadowToss":
+		if !actor.NashiraTossReady(at) {
+			return false
+		}
+		actor.nashiraTossReadyAt = at.Add(plan.Profile.Cooldown)
+	case "ShadowBossSwipe":
+		if !actor.NashiraSwipeReady(at) {
+			return false
+		}
+		actor.nashiraSwipeReadyAt = at.Add(plan.Profile.Cooldown)
+	default:
+		return false
+	}
+	e.npcs[plan.SourceObjectID] = actor
+	return true
 }
 
 func shadowBossRank(nounName string) int {

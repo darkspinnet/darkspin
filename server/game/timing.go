@@ -31,13 +31,14 @@ type ModifierTiming struct {
 	IsCrowdControl bool
 }
 
-// ModifierTimingProfile contains the recipient's own duration attributes
-// applied before the client's separate diminishing-return stage.
+// ModifierTimingProfile contains the recipient duration attributes and the
+// initiator debuff-duration bonus.
 type ModifierTimingProfile struct {
 	BuffDurationIncrease      float32
 	DebuffDurationReduction   float32
 	DamageOverTimeReduction   float32
 	CrowdControlTimeReduction float32
+	DebuffDurationIncrease    float32
 }
 
 // ResolveProjectileSpeed implements the build-103 WaitForProjectile path.
@@ -78,11 +79,13 @@ func ResolveAbilityDuration(ability AbilityTiming, profile TimingProfile) (time.
 		return ability.Duration, nil
 	}
 	seconds := float64(ability.Duration) / float64(time.Second)
+	// Build 103's final attribute caps apply after summing equipment,
+	// catalysts and temporary modifiers (LabsTuning 0xd5ef1d1f).
 	if ability.Descriptor&2 != 0 {
-		attackSpeed := max(profile.AttackSpeed, -0.9)
+		attackSpeed := min(max(profile.AttackSpeed, -0.9), MaximumAttackSpeed)
 		seconds /= float64(1 + attackSpeed)
 	} else {
-		seconds *= float64(1 - profile.CooldownReduction)
+		seconds *= float64(1 - min(profile.CooldownReduction, MaximumCooldownReduction))
 	}
 	seconds = max(0, seconds)
 	return time.Duration(seconds * float64(time.Second)), nil
@@ -99,7 +102,7 @@ func ResolveChannelDuration(duration time.Duration, profile TimingProfile) (time
 		return 0, errors.New("invalid channel timing profile")
 	}
 	seconds := float64(duration) / float64(time.Second)
-	seconds *= float64(1 - profile.ChannelTimeDecrease)
+	seconds *= float64(1 - min(profile.ChannelTimeDecrease, MaximumChannelReduction))
 	seconds = max(0, seconds)
 	return time.Duration(seconds * float64(time.Second)), nil
 }
@@ -116,6 +119,16 @@ func ResolveAreaDurationCount(count uint32, increase float32) (uint32, error) {
 		return 0, errors.New("invalid area duration count")
 	}
 	return max(uint32(1), uint32(projected)), nil
+}
+
+// ResolveTargetedAreaTickCount projects the authored damageTicks loop bound.
+func ResolveTargetedAreaTickCount(count uint32, increase float32) (uint32, error) {
+	// Build 103 uses float Lua numbers and a zero-based while counter.
+	limit := math.Ceil(float64(float32(count) * (1 + increase)))
+	if count == 0 || math.IsNaN(limit) || math.IsInf(limit, 0) || limit > math.MaxUint32 {
+		return 0, errors.New("invalid targeted area tick count")
+	}
+	return uint32(max(0, limit)), nil
 }
 
 // ResolveAreaDuration reproduces recovered continuous AoE lifetime scaling.
@@ -176,6 +189,7 @@ func ResolveModifierAttributeDuration(modifier ModifierTiming, profile ModifierT
 		profile.DebuffDurationReduction,
 		profile.DamageOverTimeReduction,
 		profile.CrowdControlTimeReduction,
+		profile.DebuffDurationIncrease,
 	}
 	for _, number := range profileNumbers {
 		if math.IsNaN(float64(number)) || math.IsInf(float64(number), 0) {
@@ -192,6 +206,9 @@ func ResolveModifierAttributeDuration(modifier ModifierTiming, profile ModifierT
 		seconds *= float64(1 - profile.DamageOverTimeReduction)
 	} else if modifier.IsDebuff {
 		seconds *= float64(1 - profile.CrowdControlTimeReduction)
+	}
+	if modifier.IsDebuff {
+		seconds *= float64(1 + profile.DebuffDurationIncrease)
 	}
 	// Native 9DE3D9 floors to .001 seconds, then 9DE3F8 multiplies by1000
 	// and truncates to whole milliseconds. Fully reduced timed modifiers still

@@ -10,17 +10,17 @@ import (
 )
 
 type AreaBasicStartRequest struct {
-	SyncStamp        uint8
-	SourceID         uint32
-	AbilityID        uint32
-	AbilityIndex     uint32
-	SourceTime       uint64
-	AnimationName    string
-	MuzzleEffectName string
-	HitDelay         time.Duration
-	ReleaseDelay     time.Duration
-	Cooldown         time.Duration
-	ChannelDuration  time.Duration
+	SyncStamp         uint8
+	SourceID          uint32
+	AbilityID         uint32
+	AbilityIndex      uint32
+	SourceTime        uint64
+	AnimationName     string
+	MuzzleEffectName  string
+	HitDelay          time.Duration
+	ReleaseDelay      time.Duration
+	Cooldown          time.Duration
+	IsPaymentDeferred bool
 }
 
 type AreaBasicStart struct {
@@ -40,15 +40,12 @@ type PointBlankImpactRequest struct {
 
 func StartAreaBasic(req AreaBasicStartRequest) (AreaBasicStart, error) {
 	startTime := req.SourceTime
-	// Build 103 uses payload +24 for action release, not damage contact.
+	// Build 103 presents the channel from activation through script release.
 	commitTime := req.SourceTime + uint64(req.ReleaseDelay/time.Millisecond)
 	endTime := req.SourceTime + uint64(req.Cooldown/time.Millisecond)
-	if req.ChannelDuration > 0 {
-		// Build 103 reads offsets 16/24 as channel start/end, just as for
-		// Lifeforce Siphon. First-hit timing alone instantly expires the bar.
-		startTime = req.SourceTime + uint64(req.HitDelay/time.Millisecond)
-		commitTime = startTime + uint64(req.ChannelDuration/time.Millisecond)
-		endTime = startTime + uint64(req.Cooldown/time.Millisecond)
+	if req.IsPaymentDeferred {
+		// Build 103 acknowledges Manual cooldowns with the activation timestamp.
+		endTime = req.SourceTime
 	}
 	acknowledge, err := raknet.MarshalApplication(raknet.ActionCommandResponseMessage{
 		SyncStamp: req.SyncStamp, ResponseType: raknet.ActionResponseAccepted,
@@ -73,11 +70,13 @@ func StartAreaBasic(req AreaBasicStartRequest) (AreaBasicStart, error) {
 			ObjectID: req.SourceID, State: util.HashID(req.AnimationName),
 			Timestamp: req.SourceTime, Scale: 1,
 		},
-		raknet.CooldownUpdateMessage{
+	}
+	if !req.IsPaymentDeferred {
+		presentationMessage = append(presentationMessage, raknet.CooldownUpdateMessage{
 			ObjectID: req.SourceID, AbilityKey: uint64(req.AbilityID),
 			DurationMilliseconds:    req.Cooldown.Milliseconds(),
 			SourceStartMilliseconds: int64(startTime),
-		},
+		})
 	}
 	if req.MuzzleEffectName != "" {
 		presentationMessage = append(presentationMessage, raknet.ObjectEffectMessage{

@@ -1,6 +1,15 @@
 package gameplay
 
-import "maps"
+import (
+	"maps"
+	"time"
+
+	"github.com/darkspinnet/darkspin/server/game"
+)
+
+func (e *heroModifierRun) bodyScale(bonus float32) float32 {
+	return min(e.bodyScaleBase+bonus, game.MaximumBodyScaleBonus)
+}
 
 // Self modifiers replace only another instance of the same modifier on the
 // same actor. Each run owns its grants, presentation, and expiry independently.
@@ -37,13 +46,18 @@ func (e *gameplayPeerSession) forgetHeroModifier(run *heroModifierRun) {
 	delete(e.heroModifierRuns, run.key())
 }
 
-func (e gameplayPeerSession) shadowStealthModifier() *heroModifierRun {
+func (e gameplayPeerSession) shadowCloakModifier() *heroModifierRun {
 	for _, run := range e.heroModifierRuns {
-		if run.objectID == e.deployedObjectID && run.isShadowStealth {
+		if run.objectID == e.deployedObjectID && run.shadowCloak != nil {
 			return run
 		}
 	}
 	return nil
+}
+
+func (e gameplayPeerSession) isShadowCloaked() bool {
+	cloak := e.shadowCloakModifier()
+	return cloak != nil && cloak.isShadowStealth
 }
 
 func (e gameplayPeerSession) quantumStateModifier() *heroModifierRun {
@@ -73,9 +87,9 @@ func (e gameplayPeerSession) hasSoulLinkModifier() bool {
 	return false
 }
 
-func (e gameplayPeerSession) hasHeroDamageImmunity() bool {
+func (e gameplayPeerSession) hasHeroDamageImmunity(at time.Time) bool {
 	for _, run := range e.heroModifierRuns {
-		if run.objectID == e.deployedObjectID && run.IsDamageImmune() {
+		if run.objectID == e.deployedObjectID && run.IsDamageImmune(at) {
 			return true
 		}
 	}

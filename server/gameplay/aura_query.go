@@ -43,7 +43,8 @@ func (e heroAuraWorld) Object(role sim.Role) (sim.LuaObjectInput, error) {
 		return sim.LuaObjectInput{
 			Role: role, Position: sim.Position(e.member.playerPosition),
 			Team: int(abilityActorTeam(*e.member)), IsPlayerControlled: true,
-			IsAlive: e.member.deployedObjectID == e.schedule.sourceObjectID && e.member.deployedHitPoint() > 0,
+			IsAlive:      e.member.deployedObjectID == e.schedule.sourceObjectID && e.member.deployedHitPoint() > 0,
+			IsIntangible: e.member.isHeroIntangible(e.schedule.runtime.now()),
 		}, nil
 	}
 	objectID, err := auraNPCObjectID(role)
@@ -57,6 +58,7 @@ func (e heroAuraWorld) Object(role sim.Role) (sim.LuaObjectInput, error) {
 	return sim.LuaObjectInput{
 		Role: role, Position: sim.Position(actor.Plan.Position),
 		Team: int(actor.Faction), IsAlive: !actor.IsDefeated && actor.HitPoint > 0,
+		IsIntangible: actor.IsIntangibleAt(e.schedule.runtime.now()),
 	}, nil
 }
 
@@ -66,6 +68,7 @@ func (e heroAuraWorld) ObjectsInRadius(req sim.LuaRadiusQuery) ([]sim.LuaObjectI
 		return nil, errors.New("invalid aura query")
 	}
 	objects := make([]sim.LuaObjectInput, 0)
+	at := e.schedule.runtime.now()
 	for _, actor := range e.run.npc.LiveSnapshots() {
 		// Keep the production aura's center-distance policy. Native trigger
 		// collider overlap has not been recovered for this family.
@@ -76,7 +79,8 @@ func (e heroAuraWorld) ObjectsInRadius(req sim.LuaRadiusQuery) ([]sim.LuaObjectI
 		objects = append(objects, sim.LuaObjectInput{
 			Role:     sim.Role(strconv.FormatUint(uint64(actor.Plan.ObjectID), 10)),
 			Position: sim.Position(actor.Plan.Position), Team: int(actor.Faction),
-			IsAlive: !actor.IsDefeated && actor.HitPoint > 0,
+			IsAlive:      !actor.IsDefeated && actor.HitPoint > 0,
+			IsIntangible: actor.IsIntangibleAt(at),
 		})
 	}
 	return objects, nil

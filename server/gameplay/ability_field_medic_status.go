@@ -16,7 +16,7 @@ import (
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
-// Build-103 SleepModifier ends on every TookDamage event, including DoT.
+// Build-103 SleepModifier and Exhausted end on TookDamage, including DoT.
 // SleepingCloud_SleepModifier has its own authored descriptor filter instead.
 func (e *gameplaySessionRegistry) wakeTransferredSleepLocked(
 	originalZone *zone.Zone, objectID uint32, pool *modifierPool,
@@ -42,7 +42,8 @@ func (e *gameplaySessionRegistry) wakeTransferredSleepLocked(
 	packets := make([][]byte, 0)
 	for instanceID, run := range runsByIDs {
 		if run == nil || run.record.TargetObjectID != objectID ||
-			run.record.GUID != util.HashID("SleepModifier") || !run.isActive() {
+			run.record.GUID != util.HashID("SleepModifier") && run.record.GUID != exhaustedModifierID ||
+			!run.isActive() {
 			continue
 		}
 		packet, err := effectraknet.ModifierDelete(objectID, instanceID)
@@ -63,7 +64,9 @@ func (e *gameplaySessionRegistry) wakeTransferredSleepLocked(
 	}
 	var wakeErr error
 	for _, run := range runs {
-		originalZone.NPCs().ClearSleepModifier(objectID, run.instanceID)
+		if run.record.GUID == util.HashID("SleepModifier") {
+			originalZone.NPCs().ClearSleepModifier(objectID, run.instanceID)
+		}
 		originalZone.Effect().Remove(run.instanceID)
 		if run.cancel != nil {
 			run.cancel()
@@ -149,6 +152,8 @@ func clearFieldMedicHeroStatus(
 func isFieldMedicStatusSupported(guid uint32) bool {
 	return guid == util.HashID("SleepModifier") ||
 		guid == util.HashID("StalkerShock") ||
+		guid == util.HashID("CitadelSpecialTwo_StunModifier") ||
+		guid == util.HashID("CitadelSpecialTwo_Snare") ||
 		guid == util.HashID("SilenceModifier") ||
 		guid == util.HashID("CitadelSpecialTwo_SilenceModifier") ||
 		guid == util.HashID("EntangleModifier") ||
@@ -172,7 +177,7 @@ func applyFieldMedicNPCStatus(
 			return false, fmt.Errorf("fieldMedicRoot: %w", err)
 		}
 		return isAdmitted, nil
-	case util.HashID("NomadSnipe_SlowDebuff"):
+	case util.HashID("NomadSnipe_SlowDebuff"), util.HashID("CitadelSpecialTwo_Snare"):
 		err := npc.ApplySlowModifier(objectID, instanceID, expiresAt,
 			max(float32(0.05), 1+modifier.MovementSpeedBuff),
 			max(float32(0.05), 1+modifier.AttackSpeed))
@@ -194,19 +199,19 @@ func clearFieldMedicNPCStatus(
 	switch guid {
 	case util.HashID("SleepModifier"):
 		npc.ClearSleepModifier(objectID, instanceID)
-	case util.HashID("StalkerShock"):
+	case util.HashID("StalkerShock"), util.HashID("CitadelSpecialTwo_StunModifier"):
 		npc.ClearStunModifier(objectID, instanceID)
 	case util.HashID("SilenceModifier"), util.HashID("CitadelSpecialTwo_SilenceModifier"):
 		npc.ClearSilenceModifier(objectID, instanceID)
 	case util.HashID("EntangleModifier"), util.HashID("VerdanthBasicRootmobModifier"):
 		npc.ClearRootModifier(objectID, instanceID)
-	case util.HashID("NomadSnipe_SlowDebuff"):
+	case util.HashID("NomadSnipe_SlowDebuff"), util.HashID("CitadelSpecialTwo_Snare"):
 		npc.ClearSlowModifier(objectID, instanceID)
 	}
 }
 
 func fieldMedicSlowAttributes(peerSession gameplayPeerSession, modifier zoneeffect.Modifier, at time.Time) ([]byte, error) {
-	if modifier.GUID != util.HashID("NomadSnipe_SlowDebuff") {
+	if modifier.GUID != util.HashID("NomadSnipe_SlowDebuff") && modifier.GUID != util.HashID("CitadelSpecialTwo_Snare") {
 		return nil, nil
 	}
 	movementScale, attackScale := peerSession.zone.NPCs().SlowProfile(modifier.TargetObjectID, at)

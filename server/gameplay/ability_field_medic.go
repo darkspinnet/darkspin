@@ -302,7 +302,7 @@ func (e fieldMedicActiveSchedule) transferDebuffLocked(
 	reaction := laserModifierReaction{}
 	isAdmitted := true
 	switch modifier.GUID {
-	case util.HashID("StalkerShock"):
+	case util.HashID("StalkerShock"), util.HashID("CitadelSpecialTwo_StunModifier"):
 		reaction, isAdmitted, err = e.runtime.registry.admitLaserControlModifierLocked(
 			peerSession, targetObjectID, run.instanceID, sim.AbilityStatusKindStun, e.runtime.now(), expiresAt)
 	case util.HashID("SilenceModifier"), util.HashID("CitadelSpecialTwo_SilenceModifier"):

@@ -64,7 +64,7 @@ func NewTransfer(req TransferRequest) (*Transfer, [][]byte, error) {
 	created, err := raknet.MarshalApplication(raknet.ModifierCreatedMessage{
 		TargetID: req.ObjectID, ModifierGUID: zoneteleport.ModifierGUIDID,
 		InstanceID: instanceID, DurationMilliseconds: 0,
-		Overdrive: 1, StackCount: 1,
+		Rank: 1, StackCount: 1,
 		StartMilliseconds: req.SourceTime, NPCAffixAssetID: 0, IsBound: true,
 	})
 	if err != nil {

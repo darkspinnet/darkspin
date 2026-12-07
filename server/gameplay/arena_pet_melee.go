@@ -65,6 +65,30 @@ func (e *arenaCombatPetRun) startMelee() ([][]byte, error) {
 		return nil, nil
 	}
 	e.cycleCancel = nil
+	at := e.runtime.now()
+	timestamp := advanceHeroArrivalTimestamp(e.packet.SourceTime, e.startedAt, at)
+	if e.kind == arenaCombatPetPlasma && e.plasmaOwner != nil && e.plasmaIndex >= 0 && e.plasmaIndex < len(e.plasmaOwner.pets) {
+		match := e.runtime.registry.arenaMatches[e.gameID]
+		pet := &e.plasmaOwner.pets[e.plasmaIndex]
+		packets, _, recallErr := pet.recall(e.world.companion, match.navigation, match.random,
+			actor, plasmaPetOwnerPosition(owner, at), arenaPlasmaPetOwnerOrientation(owner, e.plasmaOwner.orientation),
+			at, timestamp)
+		if len(packets) != 0 {
+			e.runtime.registry.queueArenaForcePulsePacketsLocked(e.gameID, packets)
+		}
+		if recallErr != nil || at.Before(pet.recallReleaseAt) {
+			delay := max(arenaPetTargetPoll, pet.recallReleaseAt.Sub(at))
+			e.runtime.registry.mutex.Unlock()
+			err := e.scheduleMeleePoll(delay)
+			if err != nil {
+				return nil, fmt.Errorf("arenaPainHoundRecallRelease: %w", errors.Join(recallErr, err))
+			}
+			if recallErr != nil && e.runtime.logger != nil {
+				e.runtime.logger.Printf("Arena Pain Hound recall failed object=%d: %v", e.objectID, recallErr)
+			}
+			return nil, nil
+		}
+	}
 	ability := e.attackAbility
 	damageProfile := game.DamageProfile{}
 	if e.kind == arenaCombatPetBeast {
@@ -93,7 +117,6 @@ func (e *arenaCombatPetRun) startMelee() ([][]byte, error) {
 	}
 	ability.MinimumDamage = damageRange.Minimum * (1 + e.damageBuff)
 	ability.MaximumDamage = damageRange.Maximum * (1 + e.damageBuff)
-	timestamp := e.packet.SourceTime + uint64(max(time.Duration(0), e.runtime.now().Sub(e.startedAt))/time.Millisecond)
 	targets := e.runtime.registry.abilityTargetsLocked(e.runtime, owner, ability, timestamp).(*arenaAbilityTargets)
 	snapshots := targets.LiveSnapshots()
 	plan, isPlanFound, err := e.world.companion.ReserveActorAttack(e.objectID, snapshots,
@@ -237,6 +260,10 @@ func (e arenaPetMeleeStep) hit() ([][]byte, error) {
 			nounName = "PlasmaSentinelPet"
 		}
 		profile, isProfileFound := e.pet.runtime.program.NonPlayerCritical[util.HashID(nounName)]
+		if actor.MirroredAttributes.IsMirrored {
+			profile.Rating = actor.MirroredAttributes.CriticalRating
+			isProfileFound = true
+		}
 		if isProfileFound || e.pet.runtime.program.Critical.DamageBonus == 0 {
 			critical, criticalErr := resolveZoneNonPlayerCritical(random, profile,
 				e.pet.runtime.program.Critical, damage)
@@ -268,7 +295,7 @@ func (e arenaPetMeleeStep) hit() ([][]byte, error) {
 	if isHitValid {
 		result, hitErr := targets.Hit(zonenpc.HitRequest{
 			SourceObjectID: e.pet.objectID, TargetObjectID: target.Plan.ObjectID,
-			Damage: damage, SourcePosition: &actor.Position,
+			Damage: damage, IsCritical: isCritical, SourcePosition: &actor.Position,
 			Metadata: zoneability.NPCDamageMetadata(e.ability),
 		})
 		if hitErr != nil {

@@ -9,7 +9,6 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
-	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 )
 
 const arenaSporogenesisHot sim.AbilityStatusKind = "sporogenesis_hot"
@@ -171,23 +170,14 @@ func (e heroHealingTicksSchedule) healArenaSporogenesisLocked(status *arenaHitSt
 		match == nil || !match.isCombatActive || match.random == nil {
 		return nil
 	}
-	healing := float32(e.definition.MinimumHealingPerTick)
-	if e.definition.MaximumHealingPerTick != e.definition.MinimumHealingPerTick {
-		healing += (e.definition.MaximumHealingPerTick - healing) * float32(match.random.Float64())
-	}
-	projected, err := zoneability.ProjectHealing(e.creature, e.definition, healing)
+	roll := heroHealingRoll{random: match.random, creature: e.creature, definition: e.definition,
+		tuning: e.runtime.program.Critical, difficulty: e.binding.Difficulty,
+		minimum: e.definition.MinimumHealingPerTick, maximum: e.definition.MaximumHealingPerTick}
+	critical, err := roll.resolve()
 	if err != nil {
-		return fmt.Errorf("arenaSporoProject: %w", err)
+		return fmt.Errorf("arenaSporoRoll: %w", err)
 	}
-	isCritical, err := sim.RollCritical(match.random, e.creature.CriticalRating,
-		e.creature.AutoCrit, e.binding.Difficulty, e.runtime.program.Critical.RatingConversions)
-	if err != nil {
-		return fmt.Errorf("arenaSporoCritical: %w", err)
-	}
-	if isCritical {
-		projected *= e.runtime.program.Critical.DamageBonus
-	}
-	healing, err = game.ApplyTargetHealingReduction(projected, member.healingTargetProfile(status.index))
+	healing, err := game.ApplyTargetHealingReduction(critical.Damage, member.healingTargetProfile(status.index))
 	if err != nil {
 		return fmt.Errorf("arenaSporoReduction: %w", err)
 	}
@@ -198,7 +188,7 @@ func (e heroHealingTicksSchedule) healArenaSporogenesisLocked(status *arenaHitSt
 	}
 	hitPoint := min(maximum, before+healing)
 	amount := hitPoint - before
-	packets, err := supportHealerHealingPackets(e.sourceObjectID, status.objectID, before, hitPoint, healing, isCritical)
+	packets, err := supportHealerHealingPackets(e.sourceObjectID, status.objectID, before, hitPoint, healing, critical.IsCritical)
 	if err != nil {
 		return fmt.Errorf("arenaSporoFeedback: %w", err)
 	}
@@ -206,18 +196,16 @@ func (e heroHealingTicksSchedule) healArenaSporogenesisLocked(status *arenaHitSt
 	if err != nil {
 		return fmt.Errorf("arenaSporoResource: %w", err)
 	}
+	overflowPackets, err := member.commitHeroHealing(status.index, before, hitPoint, healing)
+	if err != nil {
+		return fmt.Errorf("arenaSporoCommit: %w", err)
+	}
 	if amount > 0 {
-		isGameOver, commitErr := member.setCampaignCharacterHitPoints(status.index, hitPoint)
-		if commitErr != nil {
-			return fmt.Errorf("arenaSporoCommit: %w", commitErr)
-		}
-		if isGameOver {
-			return errors.New("Arena Sporogenesis ended squad")
-		}
 		match.result.recordHealing(e.binding.UserID, member.binding.UserID, amount)
 	}
 	e.runtime.registry.sessions[status.targetKey] = member
 	packets = append(packets, resourcePacket)
+	packets = append(packets, overflowPackets...)
 	e.runtime.registry.queueArenaForcePulsePacketsLocked(status.gameID, packets)
 	return nil
 }

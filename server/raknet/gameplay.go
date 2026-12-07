@@ -46,7 +46,8 @@ type ActionAbilityData struct {
 	TargetID                       uint32
 	CursorPosition, TargetPosition Vector3
 	Index                          uint32
-	Rank                           int32
+	QueueMode                      uint32
+	Rank                           int32 // Assigned by gameplay after decoding.
 	Unknown, UserData              uint32
 }
 type ActionCommandData struct {
@@ -120,7 +121,12 @@ func DecodeActionCommand(data []byte) (ActionCommandData, error) {
 	case ActionMovement:
 		command.Movement = &ActionMovementData{Unknown: binary.LittleEndian.Uint32(payload[0:4]), GoalPosition: littleVector3(payload[4:16]), GoalFlags: binary.LittleEndian.Uint32(payload[16:20]), Unknown2: binary.LittleEndian.Uint32(payload[20:24])}
 	case ActionUseCharacterAbility, ActionUseSquadAbility:
-		command.Ability = &ActionAbilityData{TargetID: binary.LittleEndian.Uint32(payload[0:4]), CursorPosition: littleVector3(payload[4:16]), TargetPosition: littleVector3(payload[16:28]), Index: binary.LittleEndian.Uint32(payload[28:32]), Rank: int32(binary.LittleEndian.Uint32(payload[32:36])), Unknown: binary.LittleEndian.Uint32(payload[36:40]), UserData: binary.LittleEndian.Uint32(payload[40:44])}
+		command.Ability = &ActionAbilityData{
+			TargetID:       binary.LittleEndian.Uint32(payload[0:4]),
+			CursorPosition: littleVector3(payload[4:16]), TargetPosition: littleVector3(payload[16:28]),
+			Index: binary.LittleEndian.Uint32(payload[28:32]), QueueMode: binary.LittleEndian.Uint32(payload[32:36]),
+			Unknown: binary.LittleEndian.Uint32(payload[36:40]), UserData: binary.LittleEndian.Uint32(payload[40:44]),
+		}
 	case ActionCatalystPickup:
 		command.Catalyst = &ActionCatalystData{
 			TargetObjectID: binary.LittleEndian.Uint32(payload[0:4]),

@@ -22,6 +22,7 @@ func PlanSnipeSlow(
 		profile.ModifierName == "" || profile.ModifierDuration <= 0 {
 		return AttackPlan{}, errors.New("npc slow unsupported")
 	}
+	profile = ApplyAffixTiming(profile, npc.Plan)
 	if npc.IsDefeated || npc.HitPoint <= 0 || targetObjectID == 0 ||
 		npc.TargetObjectID != targetObjectID {
 		return AttackPlan{}, errors.New("npc slow target unavailable")

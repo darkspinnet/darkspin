@@ -22,6 +22,7 @@ type HitRequest struct {
 	Damage         float32
 	SourcePosition *game.Vec3
 	Metadata       DamageMetadata
+	IsCritical     bool
 	IsArea         bool
 	IsPeriodic     bool
 }

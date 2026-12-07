@@ -17,6 +17,13 @@ const damageOftenID = uint32(0xac4273f3)
 const defeatAllMonstersID = uint32(0xa28485cc)
 const hugeDamageID = uint32(0x0478facb)
 const CompatibilityInitialStatus = uint8(1)
+const build103ObjectiveLimit = 5
+
+var build103CompatibilityObjectiveIDs = [...]uint32{
+	finishLevelQuicklyID, damageOftenID, ObeliskID,
+	defeatAllMonstersID, hugeDamageID,
+	stayAliveID, healthObeliskID, LootCrystalsID,
+}
 
 // Selection is one ordered objective chosen for a zone. Input contains the
 // immutable packaged Lua definition plus census operands resolved while the
@@ -138,13 +145,12 @@ func NewLevel(
 // Build103CompatibilitySelection names the current server-authority fallback
 // explicitly. No recovered level binding proves this ordered draw; it remains
 // a compatibility policy until content-backed pool selection is available.
-// The appended families are supported ordinary Default pool members, not
-// a reconstruction of the native chooser's count, random draw or ordering.
+// The HUD and results screen can show five objectives. Give the quest crystal
+// objective one slot so the visible goal accompanies its authored drops.
 func Build103CompatibilitySelection(
 	inputs []sim.LuaObjectiveInput, objects []game.CampaignScriptObject,
 ) ([]Selection, error) {
 	interactableCount := LootInteractableCount(objects)
-	healthInteractableCount := HealthInteractableCount(objects)
 	inputsByID := make(map[uint32]sim.LuaObjectiveInput, len(inputs))
 	for index := range inputs {
 		objectiveID := inputs[index].ObjectiveID
@@ -155,17 +161,12 @@ func Build103CompatibilitySelection(
 		}
 		inputsByID[objectiveID] = inputs[index]
 	}
-	objectiveIDs := []uint32{
-		finishLevelQuicklyID, damageOftenID, ObeliskID,
-		defeatAllMonstersID, hugeDamageID,
-		stayAliveID, healthObeliskID, LootCrystalsID,
-	}
-	selection := make([]Selection, 0, len(objectiveIDs))
-	for _, objectiveID := range objectiveIDs {
-		if objectiveID == ObeliskID && interactableCount == 0 {
+	selection := make([]Selection, 0, build103ObjectiveLimit)
+	for _, objectiveID := range build103CompatibilityObjectiveIDs {
+		if len(selection) == build103ObjectiveLimit-1 && objectiveID != LootCrystalsID {
 			continue
 		}
-		if objectiveID == healthObeliskID && healthInteractableCount == 0 {
+		if objectiveID == ObeliskID && interactableCount == 0 {
 			continue
 		}
 		selected, isFound := inputsByID[objectiveID]
@@ -176,9 +177,6 @@ func Build103CompatibilitySelection(
 		}
 		if objectiveID == ObeliskID {
 			selected.InteractableCount = interactableCount
-		}
-		if objectiveID == healthObeliskID {
-			selected.HealthInteractableCount = healthInteractableCount
 		}
 		selection = append(selection, Selection{
 			Input: selected, InitialStatus: CompatibilityInitialStatus,
@@ -198,6 +196,9 @@ func NewSelected(
 	}
 	if len(selection) == 0 {
 		return nil, nil, nil
+	}
+	if len(selection) > build103ObjectiveLimit {
+		return nil, nil, fmt.Errorf("campaign objective count: %d", len(selection))
 	}
 	seed := make([]sim.ObjectiveSeed, 0, len(selection))
 	runtime := make(map[uint32]*sim.LuaObjectiveRuntime, len(selection))
@@ -268,50 +269,61 @@ func InitializationPublication(
 	if playerIndex >= 4 {
 		return nil, fmt.Errorf("campaign objective player: %d", playerIndex)
 	}
-	snapshot := state.Snapshot()
-	if len(snapshot) == 0 || len(snapshot) > 255 {
-		return nil, errors.New("campaign objective snapshot invalid")
-	}
 	records, err := SnapshotRecords(state)
 	if err != nil {
 		return nil, fmt.Errorf("campaignObjectiveRecords: %w", err)
 	}
-	objective := snapshot[0]
-	token := [3]uint32{}
-	for tokenIndex, integer := range objective.Token[playerIndex] {
-		token[tokenIndex] = uint32(integer)
+	if len(records) == 0 || len(records) > 255 {
+		return nil, errors.New("campaign objective snapshot invalid")
+	}
+	projectGroupObjectives(records)
+	objective := records[0]
+	updateIndex := playerIndex
+	if IsGroupObjective(objective.ObjectiveID) {
+		updateIndex = sim.ObjectiveAllPlayers
 	}
 	return &Initialization{
 		Records: records,
 		Update: UpdatePublication{
-			ObjectiveID: objective.ObjectiveID, PlayerIndex: playerIndex,
-			Medal: objective.State[playerIndex], Token: token,
+			ObjectiveID: objective.ObjectiveID, PlayerIndex: updateIndex,
+			Medal: objective.State[playerIndex], Token: objective.Token[playerIndex],
 		},
 	}, nil
 }
 
 func CompletionPublication(state *sim.ObjectiveState) ([]Record, error) {
-	if state != nil {
-		snapshot := state.Snapshot()
-		if len(snapshot) > 255 {
-			return nil, fmt.Errorf("campaign objective count: %d", len(snapshot))
-		}
-		records := make([]Record, 0, len(snapshot))
-		for _, objective := range snapshot {
-			objectiveRecord := Record{
-				ObjectiveID: objective.ObjectiveID,
-				State:       objective.State,
-			}
-			for playerIndex := range objective.Token {
-				for tokenIndex, integer := range objective.Token[playerIndex] {
-					objectiveRecord.Token[playerIndex][tokenIndex] = uint32(integer)
-				}
-			}
-			records = append(records, objectiveRecord)
-		}
-		return records, nil
+	if state == nil {
+		return nil, nil
 	}
-	return nil, nil
+	records, err := SnapshotRecords(state)
+	if err != nil {
+		return nil, fmt.Errorf("completeSnapshot: %w", err)
+	}
+	if len(records) > 255 {
+		return nil, fmt.Errorf("campaign objective count: %d", len(records))
+	}
+	projectGroupObjectives(records)
+	return records, nil
+}
+
+func projectGroupObjectives(records []Record) {
+	for recordIndex := range records {
+		record := &records[recordIndex]
+		if !IsGroupObjective(record.ObjectiveID) {
+			continue
+		}
+		for playerIndex, medal := range record.State {
+			if medal == 0 {
+				continue
+			}
+			token := record.Token[playerIndex]
+			for targetIndex := range record.State {
+				record.State[targetIndex] = medal
+				record.Token[targetIndex] = token
+			}
+			break
+		}
+	}
 }
 
 func LootInteractableCount(objects []game.CampaignScriptObject) int {

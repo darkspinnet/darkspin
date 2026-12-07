@@ -143,7 +143,7 @@ func (e heroDrainSchedule) refreshWebTransfusionEffects(targets []zonenpc.Snapsh
 func (e heroDrainSchedule) tickWebTransfusion(deadline time.Duration) ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
-	if !e.isCurrent(peerSession, isFound) {
+	if !e.isCurrent(peerSession, isFound) || e.payment != nil && !e.run.cast.isActivated {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -229,15 +229,12 @@ func (e heroDrainSchedule) healWebTransfusion(peerSession *gameplayPeerSession, 
 	previousHitPoint := peerSession.deployedHitPoint()
 	hitPoint := min(maximumHitPoint, previousHitPoint+healing)
 	healedAmount := hitPoint - previousHitPoint
-	if healedAmount <= 0 {
-		return nil, nil
-	}
-	isGameOver, err := peerSession.setDeployedHitPoints(hitPoint)
+	overflowPackets, err := peerSession.commitHeroHealing(peerSession.deployedCreatureIndex, previousHitPoint, hitPoint, healing)
 	if err != nil {
 		return nil, fmt.Errorf("webHealCommit: %w", err)
 	}
-	if isGameOver {
-		return nil, errors.New("web healing recipient defeated")
+	if healedAmount <= 0 {
+		return overflowPackets, nil
 	}
 	packets, err := abilityraknet.ChannelDrainHealing(e.sourceObjectID, hitPoint, healedAmount)
 	if err != nil {
@@ -247,7 +244,8 @@ func (e heroDrainSchedule) healWebTransfusion(peerSession *gameplayPeerSession, 
 	if err != nil {
 		return nil, fmt.Errorf("webHealResource: %w", err)
 	}
-	return append(packets, resourcePacket), nil
+	packets = append(packets, resourcePacket)
+	return append(packets, overflowPackets...), nil
 }
 
 func (e heroDrainSchedule) failWebTransfusionLocked() {
@@ -297,19 +295,19 @@ func (e campaignAbilityCommandRuntime) handleWebTransfusion(
 		e.registry.mutex.Unlock()
 		return req.reject("power unavailable")
 	}
-	remainingManaPoint := peerSession.deployedManaPoint() - manaCost
-	channelStart := req.packet.SourceTime + uint64(projected.HitDelay/time.Millisecond)
-	channelEnd := channelStart + uint64(projected.Duration/time.Millisecond)
-	// Build 103's response handler (0x4D64D0) copies wire offsets 16 and 24
-	// into the channel HUD's start/end timestamps. Sending the first-hit time
-	// at offset 24 expires both the bar and native key-release handling at 0.3s.
+	channelStart := req.packet.SourceTime
+	channelEnd := channelStart + uint64(projected.ReleaseDelay/time.Millisecond)
+	payment := newManualDrainPayment(activeAbilityID, projected.Cooldown, manaCost, abilityStartTime, channelStart)
+	if !peerSession.abilityCooldownSession().IsReady(payment.key, abilityStartTime) {
+		e.registry.mutex.Unlock()
+		return req.reject("channel drain cooldown unavailable")
+	}
 	ackPacket, err := abilityraknet.Acknowledge(abilityraknet.AcknowledgeRequest{
 		SyncStamp: req.command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 		ObjectID: activeAbilityID, AbilityIndex: req.command.Ability.Index,
 		SourceStartMilliseconds:  channelStart,
 		SourceCommitMilliseconds: channelEnd,
-		SourceEndMilliseconds: channelStart +
-			uint64(projected.Cooldown/time.Millisecond),
+		SourceEndMilliseconds:    channelStart,
 	})
 	if err != nil {
 		e.registry.mutex.Unlock()
@@ -324,47 +322,16 @@ func (e campaignAbilityCommandRuntime) handleWebTransfusion(
 		e.registry.mutex.Unlock()
 		return nil, fmt.Errorf("heroDrainRelease: %w", err)
 	}
-	messages := []raknet.ApplicationMessage{
-		raknet.SetAnimationStateMessage{
-			ObjectID:  req.command.Common.ObjectID,
-			State:     util.HashID(projected.AnimationName),
-			Timestamp: req.packet.SourceTime, Scale: 1,
-		},
-		raknet.CooldownUpdateMessage{
-			ObjectID: req.command.Common.ObjectID, AbilityKey: uint64(activeAbilityID),
-			DurationMilliseconds: projected.Cooldown.Milliseconds(),
-			SourceStartMilliseconds: int64(req.packet.SourceTime) +
-				projected.HitDelay.Milliseconds(),
-		},
-		raknet.CombatantDataDeltaMessage{
-			ObjectID: req.command.Common.ObjectID, ManaPoints: remainingManaPoint,
-			IsManaPointChanged: true,
-		},
-	}
-	startPackets := make([][]byte, 0, len(messages)+1)
-	for index, message := range messages {
-		packet, marshalErr := raknet.MarshalApplication(message)
-		if marshalErr != nil {
-			e.registry.mutex.Unlock()
-			return nil, fmt.Errorf("heroDrainStart[%d]: %w", index, marshalErr)
-		}
-		startPackets = append(startPackets, packet)
-	}
-	cooldownReservation, isCooldownReserved :=
-		peerSession.abilityCooldownSession().Reserve(
-			zoneability.HeroAbilityCooldown(activeAbilityID),
-			abilityStartTime, projected.HitDelay+projected.Cooldown,
-		)
-	if !isCooldownReserved {
+	animation, err := abilityraknet.Animation(req.command.Common.ObjectID, projected.AnimationName, channelStart)
+	if err != nil {
 		e.registry.mutex.Unlock()
-		return req.reject("channel drain cooldown unavailable")
+		return nil, fmt.Errorf("webTransfusionAnimation: %w", err)
 	}
 	releaseReservation, isReleaseReserved :=
 		peerSession.abilityReleaseSession().Reserve(
 			abilityStartTime, projected.ReleaseDelay,
 		)
 	if !isReleaseReserved {
-		peerSession.abilityCooldownSession().Rollback(cooldownReservation)
 		e.registry.mutex.Unlock()
 		return req.reject("channel drain release unavailable")
 	}
@@ -372,30 +339,16 @@ func (e campaignAbilityCommandRuntime) handleWebTransfusion(
 		req.command.Common.ObjectID,
 	)
 	if !isSourceEffectAllocated {
-		peerSession.abilityCooldownSession().Rollback(cooldownReservation)
 		peerSession.abilityReleaseSession().Rollback(releaseReservation)
 		e.registry.mutex.Unlock()
 		return req.reject("channel drain effect unavailable")
 	}
-	cast := e.registry.reserveChannelCastLocked(peerSession, req.command.Common.ObjectID, cooldownReservation, releaseReservation)
+	cast := e.registry.reserveChannelCastLocked(peerSession, req.command.Common.ObjectID, zoneability.CooldownReservation{}, releaseReservation)
 	err = peerSession.stopPlayerMovement(abilityStartTime)
-	if err == nil {
-		err = cast.debitLocked(&peerSession, manaCost)
-	}
 	if err != nil {
 		e.effectPool.Release(req.command.Common.ObjectID, sourceEffectSlot)
-		refundPacket, refundErr := cast.failLocked(&peerSession, true, cast.revision)
-		if len(refundPacket) != 0 {
-			if peerSession.binding.Mode == game.ModeArena {
-				peerSession.queuePackets([][]byte{refundPacket})
-			} else {
-				e.registry.queueChannelPresentationLocked(peerSession.zone, [][]byte{refundPacket})
-			}
-		}
+		peerSession.abilityReleaseSession().Rollback(releaseReservation)
 		e.registry.sessions[sessionKey] = peerSession
-		if refundErr != nil {
-			e.logger.Printf("RakNet channel drain admission refund failed: %v", refundErr)
-		}
 		e.registry.mutex.Unlock()
 		return nil, fmt.Errorf("heroDrainCommit: %w", err)
 	}
@@ -420,8 +373,9 @@ func (e campaignAbilityCommandRuntime) handleWebTransfusion(
 		generation: generation, sourceObjectID: req.command.Common.ObjectID,
 		creature:   creature,
 		definition: projected, binding: binding, run: run,
+		payment: payment,
 	}
-	producers := make([]raknet.ScheduledPacketProducer, 0, projected.NumberOfTicks+1)
+	producers := schedule.appendPaymentProducer(make([]raknet.ScheduledPacketProducer, 0, projected.NumberOfTicks+2))
 	for tick := uint32(0); tick < projected.NumberOfTicks; tick++ {
 		deadline := projected.HitDelay + time.Duration(tick)*projected.TickDuration
 		step := webTransfusionTickStep{schedule: schedule, deadline: deadline}
@@ -450,16 +404,10 @@ func (e campaignAbilityCommandRuntime) handleWebTransfusion(
 		return nil, fmt.Errorf("heroDrainSchedule: %w", err)
 	}
 	run.setCancel(cancel)
-	admission := channelDrainAdmission{run: run, revision: cast.revision}
-	err = req.packet.AfterResponseCommit(admission.commit)
-	if err != nil {
-		schedule.fail(err)
-		return nil, fmt.Errorf("drainAdmissionCommit: %w", err)
-	}
 	e.logger.Printf(
 		"RakNet hero channel drain accepted ability=%s source=%d ticks=%d channel=%s",
 		projected.Name, req.command.Common.ObjectID,
 		projected.NumberOfTicks, projected.Duration,
 	)
-	return append([][]byte{ackPacket}, startPackets...), nil
+	return [][]byte{ackPacket, animation}, nil
 }

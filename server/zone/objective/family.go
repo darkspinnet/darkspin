@@ -37,6 +37,17 @@ func isPlayerObjective(objectiveID uint32) bool {
 	}
 }
 
+// IsGroupObjective identifies the installed definitions read from player slot
+// zero by the build-103 group results UI.
+func IsGroupObjective(objectiveID uint32) bool {
+	switch objectiveID {
+	case finishLevelQuicklyID, defeatAllMonstersID, ObeliskID, healthObeliskID, LootCrystalsID:
+		return true
+	default:
+		return false
+	}
+}
+
 // resetSameTypePlayer keeps the authored per-slot child table present. Lua849
 // indexes it without a nil guard and records both the current run and its best.
 func resetSameTypePlayer(snapshot sim.LuaObjectiveSnapshot, playerIndex uint8) (sim.LuaObjectiveSnapshot, error) {

@@ -7,8 +7,20 @@ import "github.com/darkspinnet/darkspin/server/sporenet"
 // This is the equipment baseline; temporary combat modifiers apply afterward.
 func limitHeroStat(amount float32, template *sporenet.TemplateCreature, name string, unlockRank uint32) float32 {
 	amount = max(float32(0), amount)
-	if template == nil {
+	classLimit := classHeroStatLimit(template, name)
+	if classLimit <= 0 {
 		return amount
+	}
+	scale := float32(1)
+	if uint64(unlockRank) < uint64(len(template.StatCapScales)) {
+		scale = template.StatCapScales[unlockRank]
+	}
+	return min(amount, classLimit*scale)
+}
+
+func classHeroStatLimit(template *sporenet.TemplateCreature, name string) float32 {
+	if template == nil {
+		return 0
 	}
 	index := -1
 	switch name {
@@ -29,14 +41,25 @@ func limitHeroStat(amount float32, template *sporenet.TemplateCreature, name str
 	case "CRTR":
 		index = 7
 	}
-	if index < 0 || template.StatCaps[index] <= 0 {
+	if index < 0 {
+		return 0
+	}
+	return template.StatCaps[index]
+}
+
+func limitArenaHeroStat(amount float32, template *sporenet.TemplateCreature, name string) float32 {
+	// Build 103 9E2800 applies the account-rank limit before this Arena
+	// projection. 9E2330 transforms the class limit in the same health units.
+	bonus := float32(0)
+	if name == "HLTH" {
+		bonus = 1000 // LabsTuning 0xAFA405AA, with multiplier 0x6CC66A1F = 1.
+	}
+	amount += bonus
+	classLimit := classHeroStatLimit(template, name)
+	if classLimit <= 0 {
 		return amount
 	}
-	scale := float32(1)
-	if uint64(unlockRank) < uint64(len(template.StatCapScales)) {
-		scale = template.StatCapScales[unlockRank]
-	}
-	return min(amount, template.StatCaps[index]*scale)
+	return min(amount, classLimit*5+bonus) // LabsTuning 0x0F3AF2AB.
 }
 
 func cappedHeroStats(stats []sporenet.Stat, template *sporenet.TemplateCreature, unlockRank uint32) []sporenet.Stat {

@@ -164,7 +164,7 @@ func Teleport(req TeleportRequest) ([][]byte, error) {
 			PositionZ: destination.Z, IsVisible: true,
 		},
 		raknet.PositionedEffectMessage{
-			Asset:    util.HashID("character_teleport_beam_in_red.ServerEventDef"),
+			Asset:    util.HashID("character_teleport_beam_in.ServerEventDef"),
 			Position: destination,
 		},
 		raknet.SetAnimationStateMessage{

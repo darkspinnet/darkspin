@@ -8,30 +8,16 @@ import (
 	zonebarrier "github.com/darkspinnet/darkspin/server/zone/barrier"
 )
 
-func Create(plans []zonebarrier.Plan) ([][]byte, error) {
-	packets, err := create(plans, true)
-	if err != nil {
-		return nil, fmt.Errorf("closedCreate: %w", err)
-	}
-	return packets, nil
-}
-
-// CreateOpened restores a completed horde's retained doors without collision.
-func CreateOpened(plans []zonebarrier.Plan) ([][]byte, error) {
-	packets, err := create(plans, false)
-	if err != nil {
-		return nil, fmt.Errorf("openedCreate: %w", err)
-	}
-	return packets, nil
-}
-
-func create(plans []zonebarrier.Plan, isClosed bool) ([][]byte, error) {
+// Create restores the settled state for a new reader of the world. Live
+// Close and Open updates carry their actual animation timestamps separately.
+func Create(plans []zonebarrier.Plan, state zonebarrier.State) ([][]byte, error) {
 	publication, err := zonebarrier.CreatePublication(plans)
 	if err != nil {
 		return nil, fmt.Errorf("createPublication: %w", err)
 	}
-	packets := make([][]byte, 0, len(publication)*2)
+	packets := make([][]byte, 0, len(publication)*3)
 	for index, object := range publication {
+		isCollidable := state == zonebarrier.StateClosed || state == zonebarrier.StateInitial && object.IsCollisionEnabled
 		createPacket, err := raknet.MarshalApplication(
 			raknet.EnemyObjectCreateMessage{
 				ObjectID: object.ObjectID, Noun: util.HashID(object.NounName),
@@ -43,7 +29,7 @@ func create(plans []zonebarrier.Plan, isClosed bool) ([][]byte, error) {
 					X: object.Rotation.X, Y: object.Rotation.Y,
 					Z: object.Rotation.Z,
 				},
-				Scale: object.Scale, IsCollidable: isClosed && object.IsCollisionEnabled,
+				Scale: object.Scale, IsCollidable: isCollidable,
 			},
 		)
 		if err != nil {
@@ -60,12 +46,19 @@ func create(plans []zonebarrier.Plan, isClosed bool) ([][]byte, error) {
 			return nil, fmt.Errorf("updateMarshal[%d]: %w", index, err)
 		}
 		packets = append(packets, createPacket, updatePacket)
-		state := "door opened"
-		if isClosed {
-			state = "door closed"
+		graphicsState := object.DefaultGraphicsState
+		switch state {
+		case zonebarrier.StateClosed:
+			graphicsState = util.HashID("door closed")
+		case zonebarrier.StateOpened:
+			graphicsState = util.HashID("door opened")
+		default:
+			if graphicsState == 0 {
+				graphicsState = util.HashID("default opened")
+			}
 		}
 		statePacket, stateErr := raknet.MarshalApplication(raknet.SetObjectGFXStateMessage{
-			ObjectID: object.ObjectID, State: util.HashID(state), Timestamp: 1,
+			ObjectID: object.ObjectID, State: graphicsState, Timestamp: 1,
 		})
 		if stateErr != nil {
 			return nil, fmt.Errorf("stateMarshal[%d]: %w", index, stateErr)
@@ -79,25 +72,55 @@ func create(plans []zonebarrier.Plan, isClosed bool) ([][]byte, error) {
 // the authored "door opened" graphics state. Deleting the object skips its
 // retraction animation entirely; the open placement remains until zone teardown.
 func Open(plans []zonebarrier.Plan, timestamp uint64) ([][]byte, error) {
+	packets, err := setClosed(plans, timestamp, false)
+	if err != nil {
+		return nil, fmt.Errorf("openBarrier: %w", err)
+	}
+	return packets, nil
+}
+
+func Close(plans []zonebarrier.Plan, timestamp uint64) ([][]byte, error) {
+	packets, err := setClosed(plans, timestamp, true)
+	if err != nil {
+		return nil, fmt.Errorf("closeBarrier: %w", err)
+	}
+	return packets, nil
+}
+
+func setClosed(plans []zonebarrier.Plan, timestamp uint64, isClosed bool) ([][]byte, error) {
 	objectIDs, err := zonebarrier.OpenPublication(plans)
 	if err != nil {
-		return nil, fmt.Errorf("openPublication: %w", err)
+		return nil, fmt.Errorf("barrierPublication: %w", err)
 	}
-	packets := make([][]byte, 0)
+	packets := make([][]byte, 0, len(objectIDs)*2)
 	for index, objectID := range objectIDs {
-		messages := []raknet.ApplicationMessage{
-			raknet.ObjectCollisionUpdateMessage{ObjectID: objectID},
-			raknet.SetObjectGFXStateMessage{
-				ObjectID: objectID, State: util.HashID("door opened"), Timestamp: timestamp,
-			},
+		doorPackets, marshalErr := SetDoorState(objectID, isClosed, timestamp)
+		if marshalErr != nil {
+			return nil, fmt.Errorf("barrierMarshal[%d]: %w", index, marshalErr)
 		}
-		for messageIndex, message := range messages {
-			packet, marshalErr := raknet.MarshalApplication(message)
-			if marshalErr != nil {
-				return nil, fmt.Errorf("openMarshal[%d][%d]: %w", index, messageIndex, marshalErr)
-			}
-			packets = append(packets, packet)
+		packets = append(packets, doorPackets...)
+	}
+	return packets, nil
+}
+
+func SetDoorState(objectID uint32, isClosed bool, timestamp uint64) ([][]byte, error) {
+	state := "door opened"
+	if isClosed {
+		state = "door closed"
+	}
+	messages := []raknet.ApplicationMessage{
+		raknet.ObjectCollisionUpdateMessage{ObjectID: objectID, IsCollisionEnabled: isClosed},
+		raknet.SetObjectGFXStateMessage{
+			ObjectID: objectID, State: util.HashID(state), Timestamp: timestamp,
+		},
+	}
+	packets := make([][]byte, 0, len(messages))
+	for index, message := range messages {
+		packet, err := raknet.MarshalApplication(message)
+		if err != nil {
+			return nil, fmt.Errorf("doorMarshal[%d]: %w", index, err)
 		}
+		packets = append(packets, packet)
 	}
 	return packets, nil
 }

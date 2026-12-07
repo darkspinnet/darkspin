@@ -53,6 +53,53 @@ func (e *Session) AdmitSleepModifier(objectID, instanceID uint32, at, expiresAt 
 	return isAdmitted, nil
 }
 
+// Exhausted checks sleep immunity, then applies its own immobilize and
+// silence contributions. The sleeping action guard prevents new casts.
+func (e *Session) AdmitExhaustionModifier(objectID, instanceID uint32, at, expiresAt time.Time) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	actor, isFound := e.npcs[objectID]
+	if !isFound || actor.IsDefeated || actor.ControlImmunity(at).Sleep > 0 {
+		return false
+	}
+	actor.status.sleepModifiers = updateExhaustionContribution(actor.status.sleepModifiers, instanceID, expiresAt)
+	actor.status.rootModifiers = updateExhaustionContribution(actor.status.rootModifiers, instanceID, expiresAt)
+	actor.status.silenceModifiers = updateExhaustionContribution(actor.status.silenceModifiers, instanceID, expiresAt)
+	endDirectionalShield(&actor)
+	e.npcs[objectID] = actor
+	return true
+}
+
+func (e *Session) ClearExhaustionModifier(objectID, instanceID uint32) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	actor, isFound := e.npcs[objectID]
+	if !isFound {
+		return
+	}
+	actor.status.sleepModifiers = updateExhaustionContribution(actor.status.sleepModifiers, instanceID, time.Time{})
+	actor.status.rootModifiers = updateExhaustionContribution(actor.status.rootModifiers, instanceID, time.Time{})
+	actor.status.silenceModifiers = updateExhaustionContribution(actor.status.silenceModifiers, instanceID, time.Time{})
+	e.npcs[objectID] = actor
+}
+
+func updateExhaustionContribution(contributions map[uint32]time.Time, instanceID uint32, expiresAt time.Time) map[uint32]time.Time {
+	if expiresAt.IsZero() {
+		if _, isFound := contributions[instanceID]; !isFound {
+			return contributions
+		}
+		contributions = maps.Clone(contributions)
+		delete(contributions, instanceID)
+		return contributions
+	}
+	contributions = maps.Clone(contributions)
+	if contributions == nil {
+		contributions = make(map[uint32]time.Time)
+	}
+	contributions[instanceID] = expiresAt
+	return contributions
+}
+
 func (e *Session) AdmitRootModifier(objectID, instanceID uint32, at, expiresAt time.Time) (bool, error) {
 	isAdmitted, err := e.admitControlModifier(objectID, instanceID, at, expiresAt, "root")
 	if err != nil {
@@ -175,7 +222,14 @@ func controlEnd(expiresAt time.Time, contributions map[uint32]time.Time) time.Ti
 }
 
 func (e status) stunEnd() time.Time {
-	return controlEnd(e.stunExpiresAt, e.stunModifiers)
+	expiresAt := controlEnd(e.stunExpiresAt, e.stunModifiers)
+	if expiresAt.Before(e.forcedJumpExpiresAt) {
+		expiresAt = e.forcedJumpExpiresAt
+	}
+	if expiresAt.Before(e.binaryDisplacementExpiresAt) {
+		expiresAt = e.binaryDisplacementExpiresAt
+	}
+	return expiresAt
 }
 
 func (e status) banishEnd() time.Time {

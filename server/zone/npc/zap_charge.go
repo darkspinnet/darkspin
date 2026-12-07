@@ -2,6 +2,46 @@ package npc
 
 import "time"
 
+const VoltroidChargeDuration = 15 * time.Second
+
+type voltroidChargeCounter struct {
+	count     uint32
+	expiresAt time.Time
+}
+
+func (e Snapshot) VoltroidChargeCount(at time.Time) uint32 {
+	if e.IsDefeated || e.HitPoint <= 0 || !at.Before(e.voltroidCharge.expiresAt) {
+		return 0
+	}
+	return e.voltroidCharge.count
+}
+
+func (e *Session) ConsumeVoltroidCharge(objectID uint32, at time.Time) uint32 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	actor, isFound := e.npcs[objectID]
+	if !isFound {
+		return 0
+	}
+	count := actor.VoltroidChargeCount(at)
+	actor.voltroidCharge = voltroidChargeCounter{}
+	e.npcs[objectID] = actor
+	return count
+}
+
+func (e *Session) AddVoltroidCharge(objectID uint32, count uint32, at time.Time) uint32 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	actor, isFound := e.npcs[objectID]
+	if !isFound || actor.IsDefeated || actor.HitPoint <= 0 || count == 0 {
+		return 0
+	}
+	count = min(actor.VoltroidChargeCount(at)+count, 20)
+	actor.voltroidCharge = voltroidChargeCounter{count: count, expiresAt: at.Add(VoltroidChargeDuration)}
+	e.npcs[objectID] = actor
+	return count
+}
+
 // CitadelZapCharging is a target-owned UniqueIrreplaceable child. All reads
 // and writes of its state occur under the owning NPC session mutex.
 type zapChargeState struct {

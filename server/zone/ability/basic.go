@@ -242,9 +242,7 @@ func CommitBasic(
 	if err != nil {
 		return BasicResult{}, fmt.Errorf("commitValidate: %w", err)
 	}
-	selectedDamage, err := sim.SelectRankDamage(random, sim.DamageRange{
-		Minimum: plan.Damage.Minimum, Maximum: plan.Damage.Maximum,
-	})
+	selectedDamage, err := plan.Damage.Select(random, 1)
 	if err != nil {
 		return BasicResult{}, fmt.Errorf("commitSelect: %w", err)
 	}
@@ -266,6 +264,7 @@ func CommitBasic(
 		return BasicResult{}, fmt.Errorf("commitCritical: %w", err)
 	}
 	damage, err := enemies.Hit(zonenpc.HitRequest{
+		IsCritical:     critical.IsCritical,
 		SourceObjectID: plan.SourceObjectID, TargetObjectID: plan.TargetObjectID, Damage: critical.Damage,
 		SourcePosition: &plan.SourcePosition, Metadata: NPCDamageMetadata(plan.Definition),
 	})

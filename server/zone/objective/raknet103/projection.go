@@ -54,19 +54,30 @@ func ApplySessionPackets(
 
 func UpdatePackets(update []zoneobjective.Update) ([][]byte, error) {
 	packet := make([][]byte, 0, len(update))
+	groupUpdates := make(map[uint32]zoneobjective.Update)
 	for index, current := range update {
 		voiceover := uint32(0)
 		if current.IsObeliskAccessed {
 			voiceover = util.HashID(obeliskAccessedVoiceName)
+		} else if zoneobjective.IsGroupObjective(current.ObjectiveID) {
+			current.PlayerIndex = sim.ObjectiveAllPlayers
+			if previous, isFound := groupUpdates[current.ObjectiveID]; isFound && previous == current {
+				continue
+			}
+			groupUpdates[current.ObjectiveID] = current
 		}
 		// Build 103's handler at 0x536DA0 gates notification and voice playback
 		// on IsShown; a voice ID alone only updates the objective's state.
+		medal := current.Medal
+		if !current.IsFinal {
+			medal = activeMedal(medal)
+		}
 		encoded, err := raknet.MarshalApplication(raknet.ObjectiveUpdatedMessage{
 			ObjectiveID: current.ObjectiveID,
 			PlayerIndex: current.PlayerIndex,
-			Medal:       current.Medal,
+			Medal:       medal,
 			Voiceover:   voiceover,
-			IsShown:     current.IsObeliskAccessed,
+			IsShown:     current.IsObeliskAccessed || current.IsProgressShown,
 			Token:       current.Token,
 		})
 		if err != nil {
@@ -101,6 +112,9 @@ func Messages(
 ) []raknet.ApplicationMessage {
 	record := make([]raknet.ObjectiveRecord, len(initialization.Records))
 	for index, current := range initialization.Records {
+		for playerIndex, medal := range current.State {
+			current.State[playerIndex] = activeMedal(medal)
+		}
 		record[index] = raknet.ObjectiveRecord{
 			ObjectiveID: current.ObjectiveID,
 			State:       current.State,
@@ -112,8 +126,17 @@ func Messages(
 		raknet.ObjectiveUpdatedMessage{
 			ObjectiveID: initialization.Update.ObjectiveID,
 			PlayerIndex: initialization.Update.PlayerIndex,
-			Medal:       initialization.Update.Medal,
+			Medal:       activeMedal(initialization.Update.Medal),
 			Token:       initialization.Update.Token,
 		},
 	)
+}
+
+// The server uses a nonzero initial state to identify participating slots.
+// Build 103 displays that slot as in progress until a medal is earned.
+func activeMedal(medal uint8) uint8 {
+	if medal == zoneobjective.CompatibilityInitialStatus {
+		return 0
+	}
+	return medal
 }

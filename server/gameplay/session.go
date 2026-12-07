@@ -49,10 +49,11 @@ type summonCompanionActivation = companionraknet.Activation
 type summonCompanionAttackInput = companionraknet.MeleeInput
 type summonCompanionAttackStart = companionraknet.MeleeStart
 
-const zonePlayerMoveSpeed = float32(8.25)
 const zonePlayerPoseCorrectionRange = float32(12)
-const arenaCreatureSwapCooldown = 5 * time.Second
-const campaignCreatureSwapCooldown = 5 * time.Second
+
+// Build 103 normalizes the deck wipe against LabsTuning.deployCooldown.
+const campaignCreatureSwapCooldown = 15 * time.Second
+const arenaCreatureSwapCooldown = campaignCreatureSwapCooldown
 const campaignCreatureWarpOutDelay = 500 * time.Millisecond
 
 // campaignHeroDeathSelectionDelay is derived from the longest playable death
@@ -102,9 +103,9 @@ func summonPassiveSpawnPosition(
 
 func marshalSummonPassiveWorldRequest(
 	req summonPassiveWorldRequest,
-	position raknet.Vector3,
+	position, ownerPosition raknet.Vector3,
 ) ([][]byte, *summonCompanionActivation, error) {
-	packets, activation, err := companionraknet.PassiveRequest(req, position)
+	packets, activation, err := companionraknet.PassiveRequest(req, position, ownerPosition)
 	if err != nil {
 		return nil, nil, fmt.Errorf("passiveMarshal: %w", err)
 	}
@@ -172,6 +173,11 @@ type zoneEffectPresentation struct {
 	heroHitPoisons                      map[heroHitPoisonKey]*heroHitPoisonRun
 	heroTimeRavagerSlows                map[uint32]*heroTimeRavagerSlowRun
 	passiveFieldEffects                 map[passiveFieldKey]*channelEffects
+	passiveAuraRecipients               map[passiveAuraRecipient]passiveAuraStatus
+	passiveAuraArenaRound               int
+	targetLockGlow                      *channelEffects
+	rampantGrowthAura                   *channelEffects
+	fireRavagerGlow                     *channelEffects
 	isPassiveFieldCapacityBlocked       bool
 	heroEnergyVulnerabilities           map[uint32]*heroEnergyVulnerabilityRun
 	heroHealingReductions               map[heroHealingReductionKey]*heroHealingReductionRun
@@ -202,9 +208,7 @@ type zoneEffectPresentation struct {
 	campaignNPCDopplerFakeObjectIDs     map[uint32]uint32
 	campaignNPCMaserCleanseReadiness    map[uint32]uint64
 	campaignNPCChargeups                map[uint32]campaignNPCChargeupState
-	campaignNPCVoltroidCharges          map[uint32]uint32
-	campaignNPCVoltroidChargeExpires    map[uint32]uint64
-	campaignNPCVoltroidChargeReadiness  map[uint32]uint64
+	campaignNPCVoltroidChargeExpires    map[uint32]time.Time
 	campaignNPCVoltroidEffectSlots      map[uint32]uint8
 	campaignNPCVoltroidBeams            map[uint32]campaignVoltroidActiveBeam
 	campaignAcceptedHitPushEffects      map[uint32]*channelEffects
@@ -221,7 +225,6 @@ type zoneEffectPresentation struct {
 	interactablePursuit                 *campaignInteractablePursuit
 	campaignCorruptorStates             map[uint32]campaignCorruptorState
 	campaignNPCRuptionNextMagmas        map[uint32]uint64
-	campaignNPCDragSlowShieldReadiness  map[uint32]uint64
 	campaignNPCDragShields              map[uint32]nomadDragShield
 	campaignNPCShielderNextGrenades     map[uint32]uint64
 	campaignNPCNextSleepMushrooms       map[uint32]uint64
@@ -267,6 +270,8 @@ type zonePresentationRuntime struct {
 	tutorialTeleporterModifier              *sim.LuaModifierRuntime
 	teleporterContact                       sim.SphereContactState
 	teleporterSample                        teleporterContactSample
+	missionBeamOutModifier                  *campaignNPCModifierRun
+	hordeGateContactMarkerID                uint32
 	pickupContact                           pickupContactState
 	isTutorialTeleporterActive              bool
 	isTutorialTeleporterUsed                bool
@@ -288,6 +293,7 @@ type chainPeerRuntime struct {
 	chainResult           *zoneresult.Session
 	chainPlanetsCompleted uint8
 	chainMedalCounts      [4]zoneresult.MedalCount
+	chainStats            [4]zoneresult.PlayerStat
 }
 
 type zoneMembership struct {
@@ -301,6 +307,7 @@ type controlledHeroState struct {
 	scenarioAbility               scenarioAbilityState
 	squad                         *squad.Session
 	abilityCooldown               *zoneability.CooldownSession
+	globalCooldowns               [3]heroGlobalCooldown
 	abilityRelease                *zoneaction.ReleaseSession
 	attackPose                    retainedAttackPose
 	campaignPlayerPursuit         *zoneaction.Pursuit
@@ -309,6 +316,7 @@ type controlledHeroState struct {
 	isBasicHeldAbilitySet         bool
 	playerPosition                raknet.Vector3
 	playerMovementGoal            raknet.Vector3
+	remoteHeroPositions           map[uint32]remoteHeroPosition
 	playerMotion                  *zoneaction.Motion
 	companionOwnerFollow          *campaignCompanionOwnerFollow
 	followTargetUserID            uint64
@@ -321,6 +329,9 @@ type controlledHeroState struct {
 	deployedObjectID              uint32
 	heroInputLockedObjectID       uint32
 	heroInputLockedUntil          time.Time
+	heroDeployShield              *heroDeployShieldRun
+	heroDeployBonusStartsAt       time.Time
+	heroDeployBonusEndsAt         time.Time
 	campaignEntryPendingObjectID  uint32
 	maximumHitPoints              [squad.Size]float32
 	scenarioHitPointMaximums      [squad.Size]float32
@@ -329,6 +340,8 @@ type controlledHeroState struct {
 	isHeroSelectionPending        bool
 	isHeroSelectionScheduled      bool
 	heroSelectionReadyAt          time.Time
+	heroDeathStateObjectID        uint32
+	heroDeathState                uint32
 	physicsByNoun                 map[string]zoneNounPhysics
 	wraithActiveGeneration        uint64
 	areaBasicGeneration           uint64
@@ -341,7 +354,6 @@ type controlledHeroState struct {
 	enemyStunTargetObjectID       uint32
 	operativeCage                 *campaignNPCModifierRun
 	operativeChannels             map[uint32]*operativeCageState
-	agentBlinkReadiness           map[uint32]uint64
 	agentBlinkStates              map[uint32]*spacetimeBlinkStep
 	agentSupports                 map[uint32]*agentSupportState
 	droneFollows                  map[uint32]*campaignDroneFollowStep
@@ -352,18 +364,23 @@ type controlledHeroState struct {
 	enemyRootExpiresAt            time.Time
 	enemyRootTargetObjectID       uint32
 	enemyControlPresentedObjectID uint32
+	enemyMindControlObjectID      uint32
+	enemyTauntAttackInstanceID    uint32
 	enemyFrozenPresentedObjectID  uint32
 	heroKnockbackLanding          heroKnockbackLanding
 	enemyFearExpiresAt            time.Time
+	enemyFearSpeedExpiresAt       time.Time
 	enemyFearTargetObjectID       uint32
 	enemyFearMovementPose         heroFearMovementPose
 	graviticSlowObjectID          uint32
+	graviticSlow                  graviticSlow
 	sinkholeWind                  sinkholeWind
-	sinkholeMovementBuff          float32
 	graviticEffectSlot            uint8
 	graviticModifierID            uint32
 	isGraviticEffectAttached      bool
 	graviticProjectiles           map[uint32]graviticProjectile
+	nomadDragContacts             map[uint32]nomadDragContact
+	nomadDragPoll                 uint64
 	isGraviticSpeedPresented      bool
 	campaignLavaWarningKey        uint64
 	campaignLavaSpoutKey          uint64
@@ -556,6 +573,7 @@ type controlledHeroPresentation struct {
 	enrageRuns                   map[uint32]enrageTargetRun
 	ghostFormRun                 *abilityraknet.GhostFormRun
 	heroModifierRuns             map[heroModifierKey]*heroModifierRun
+	equipmentShock               *equipmentShockResponse
 	omniShields                  map[uint32]*omniShieldRun
 	omniShieldRegistry           *gameplaySessionRegistry
 	missileFlakRun               *missileFlakRun
@@ -586,6 +604,7 @@ type controlledHeroPresentation struct {
 	arenaSphereSlows             map[uint32]uint32
 	heroProjectileRuns           map[uint32]*heroProjectileStatusRun
 	heroCharge                   *heroChargeRun
+	chargeMovement               *heroChargeMovement
 	chargeRuns                   map[*heroChargeRun]struct{}
 	beastChargeRuns              map[*heroChargeRun]struct{}
 	roarReductionObjectID        uint32
@@ -636,61 +655,57 @@ type gameplayPeerSession struct {
 	controlledHeroState
 	controlledHeroPresentation
 	zoneMembership
-	binding                              game.GameplayBinding
-	campaignBots                         map[uint16]*campaignBotRun
-	stage                                zonemember.Stage
-	lastPlayerStatus                     raknet.PlayerStatus
-	isPlayerStatusKnown                  bool
-	isCampaignPlayerInitialized          bool
-	isGodModeEnabled                     bool
-	dungeonSetup                         zonemember.Setup
-	transportGeneration                  uint64
-	schedulePackets                      func(time.Duration, [][]byte) error
-	schedulePacket                       raknet.Packet
-	pendingPacketBatches                 []pendingPeerPacketBatch
-	pendingPacketResponseID              uint64
-	mutationBaselineRevision             uint64
-	isMutationBaselineRequired           bool
-	mutationResetObjectIDs               []uint32
-	nextPendingPacketID                  uint64
-	isPendingPacketOverflow              bool
-	pendingStatDeltas                    []sporenet.PlayerStatDelta
-	knownPlayerMask                      uint32
-	heroCombatPresentation               *heroCombatPresentation
-	isPartyMerged                        bool
-	isArenaLobbyTransitionSent           bool
-	isArenaLobbyEntered                  bool
-	isArenaSquadAccepted                 bool
-	isArenaPreparationSent               bool
-	isArenaPreparationAcknowledged       bool
-	isArenaCombatActive                  bool
-	isArenaResultReady                   bool
-	arenaWinningTeam                     uint32
-	arenaLobbyTransitionAt               time.Time
-	arenaLobbyTransitionCount            uint32
-	isRejoinPending                      bool
-	campaignClock                        *campaignClockRun
-	isNPCRecoveryPending                 bool
-	isTutorialCapsuleDropUnlocked        bool
-	fullOrbContactObjectIDs              map[uint32]struct{}
-	tutorialCapsulePlans                 []tutorialCapsulePlan
-	tutorialHorde                        *tutorialHordeSession
-	crystalInventory                     sim.CrystalInventory
-	campaignPartSlotBag                  game.CampaignPartSlotBag
-	campaignWeaponSubjectBag             campaignWeaponSubjectBag
-	campaignEquipmentDropBag             campaignEquipmentDropBag
-	campaignPartRarityBag                game.CampaignPartRarityBag
-	campaignEquipmentWinnerBag           campaignEquipmentWinnerBag
-	campaignCrystalDropBag               campaignCrystalDropBag
-	campaignCrystalSelectionBag          campaignCrystalSelectionBag
-	campaignNashiraSplitObjectIDs        map[uint32][]uint32
-	campaignNashiraSplitPendingObjectIDs map[uint32]uint32
-	campaignNashiraPanicReadiness        map[uint32]uint64
-	campaignNashiraCurseReadiness        map[uint32]uint64
-	campaignNPCSupportReadiness          map[campaignNPCSupportKey]uint64
-	campaignMerakStormReadiness          map[uint32]uint64
-	campaignMerakStormRuns               map[uint32]*campaignMerakStormRun
-	campaignMerakPassiveStates           map[uint32]campaignMerakPassiveState
+	binding                        game.GameplayBinding
+	campaignBots                   map[uint16]*campaignBotRun
+	stage                          zonemember.Stage
+	lastPlayerStatus               raknet.PlayerStatus
+	isPlayerStatusKnown            bool
+	isCampaignPlayerInitialized    bool
+	isGodModeEnabled               bool
+	dungeonSetup                   zonemember.Setup
+	transportGeneration            uint64
+	schedulePackets                func(time.Duration, [][]byte) error
+	schedulePacket                 raknet.Packet
+	pendingPacketBatches           []pendingPeerPacketBatch
+	pendingPacketResponseID        uint64
+	mutationBaselineRevision       uint64
+	isMutationBaselineRequired     bool
+	mutationResetObjectIDs         []uint32
+	nextPendingPacketID            uint64
+	isPendingPacketOverflow        bool
+	pendingStatDeltas              []sporenet.PlayerStatDelta
+	knownPlayerMask                uint32
+	heroCombatPresentation         *heroCombatPresentation
+	isPartyMerged                  bool
+	isArenaLobbyTransitionSent     bool
+	isArenaLobbyEntered            bool
+	isArenaSquadAccepted           bool
+	isArenaPreparationSent         bool
+	isArenaPreparationAcknowledged bool
+	isArenaCombatActive            bool
+	isArenaResultReady             bool
+	arenaWinningTeam               uint32
+	arenaLobbyTransitionAt         time.Time
+	arenaLobbyTransitionCount      uint32
+	isRejoinPending                bool
+	campaignClock                  *campaignClockRun
+	isNPCRecoveryPending           bool
+	fullOrbContactObjectIDs        map[uint32]struct{}
+	tutorialHorde                  *tutorialHordeSession
+	crystalInventory               sim.CrystalInventory
+	campaignPartSlotBag            game.CampaignPartSlotBag
+	campaignWeaponSubjectBag       campaignWeaponSubjectBag
+	campaignEquipmentDropBag       campaignEquipmentDropBag
+	campaignPartRarityBag          game.CampaignPartRarityBag
+	campaignEquipmentWinnerBag     campaignEquipmentWinnerBag
+	campaignCrystalDropBag         campaignCrystalDropBag
+	campaignCrystalSelectionBag    campaignCrystalSelectionBag
+	campaignNashiraPanicReadiness  map[uint32]uint64
+	campaignNashiraCurseReadiness  map[uint32]uint64
+	campaignNPCSupportReadiness    map[campaignNPCSupportKey]uint64
+	campaignMerakStormReadiness    map[uint32]uint64
+	campaignMerakStormRuns         map[uint32]*campaignMerakStormRun
+	campaignMerakPassiveStates     map[uint32]campaignMerakPassiveState
 }
 
 func (s *gameplayPeerSession) publishPackets(packets [][]byte) error {
@@ -785,20 +800,21 @@ type pendingActionTerminal struct {
 }
 
 type pendingPeerPacketBatch struct {
-	mutationFeedback       *mutationDamageFeedback
-	mutationEvent          *mutationPendingEvent
-	mutationElite          *mutationEliteFrame
-	questFrame             *questPendingFrame
-	overdriveFrame         *overdrivePendingFrame
-	wreathRemoval          *plasmaWreathDelivery
-	omniRemoval            *omniShieldDelivery
-	channelRemoval         *channelDelivery
-	channelCreation        *channelEffects
-	actionTerminal         *pendingActionTerminal
-	id                     uint64
-	packets                [][]byte
-	cinematics             map[int]pendingCinematic
-	isCampaignPresentation bool
+	mutationFeedback          *mutationDamageFeedback
+	mutationEvent             *mutationPendingEvent
+	mutationElite             *mutationEliteFrame
+	questFrame                *questPendingFrame
+	overdriveFrame            *overdrivePendingFrame
+	wreathRemoval             *plasmaWreathDelivery
+	omniRemoval               *omniShieldDelivery
+	channelRemoval            *channelDelivery
+	channelCreation           *channelEffects
+	actionTerminal            *pendingActionTerminal
+	id                        uint64
+	packets                   [][]byte
+	cinematics                map[int]pendingCinematic
+	isCampaignPresentation    bool
+	isPassiveAuraPresentation bool
 }
 
 func (s *gameplayPeerSession) queuePackets(packets [][]byte) {
@@ -817,7 +833,7 @@ func (s *gameplayPeerSession) queuePackets(packets [][]byte) {
 		batch.cinematics = capturePendingCinematics(batch.packets, time.Now())
 		retainedBatches := make([]pendingPeerPacketBatch, 0, len(s.pendingPacketBatches)+1)
 		for _, pendingBatch := range s.pendingPacketBatches {
-			if pendingBatch.wreathRemoval != nil || pendingBatch.omniRemoval != nil || pendingBatch.channelRemoval != nil || pendingBatch.channelCreation != nil || pendingBatch.actionTerminal != nil || pendingBatch.questFrame != nil || pendingBatch.mutationElite != nil || pendingBatch.mutationEvent != nil {
+			if pendingBatch.wreathRemoval != nil || pendingBatch.omniRemoval != nil || pendingBatch.channelRemoval != nil || pendingBatch.channelCreation != nil || pendingBatch.actionTerminal != nil || pendingBatch.questFrame != nil || pendingBatch.mutationElite != nil || pendingBatch.mutationEvent != nil || pendingBatch.isPassiveAuraPresentation {
 				retainedBatches = append(retainedBatches, pendingBatch)
 			}
 		}
@@ -885,7 +901,7 @@ func retainPendingPackets(packets [][]byte, limit int) [][]byte {
 
 func oldestDroppablePendingBatch(batches []pendingPeerPacketBatch) int {
 	for index, batch := range batches {
-		if batch.wreathRemoval != nil || batch.omniRemoval != nil || batch.channelRemoval != nil || batch.channelCreation != nil || batch.actionTerminal != nil || batch.questFrame != nil || batch.mutationElite != nil || batch.mutationEvent != nil {
+		if batch.wreathRemoval != nil || batch.omniRemoval != nil || batch.channelRemoval != nil || batch.channelCreation != nil || batch.actionTerminal != nil || batch.questFrame != nil || batch.mutationElite != nil || batch.mutationEvent != nil || batch.isPassiveAuraPresentation {
 			continue
 		}
 		isCritical := false
@@ -900,7 +916,7 @@ func oldestDroppablePendingBatch(batches []pendingPeerPacketBatch) int {
 		}
 	}
 	for index, batch := range batches {
-		if batch.wreathRemoval == nil && batch.omniRemoval == nil && batch.channelRemoval == nil && batch.channelCreation == nil && batch.actionTerminal == nil && batch.questFrame == nil && batch.mutationElite == nil && batch.mutationEvent == nil {
+		if batch.wreathRemoval == nil && batch.omniRemoval == nil && batch.channelRemoval == nil && batch.channelCreation == nil && batch.actionTerminal == nil && batch.questFrame == nil && batch.mutationElite == nil && batch.mutationEvent == nil && !batch.isPassiveAuraPresentation {
 			return index
 		}
 	}
@@ -1028,7 +1044,8 @@ func (e gameplayPeerSession) heroInputLockRemaining(at time.Time) time.Duration 
 }
 
 type campaignEnrageState struct {
-	session *gameplayPeerSession
+	session    *gameplayPeerSession
+	companions *zonecompanion.Session
 }
 
 func (e campaignEnrageState) EnrageTarget(
@@ -1039,10 +1056,11 @@ func (e campaignEnrageState) EnrageTarget(
 		return abilityraknet.EnrageTarget{}, false
 	}
 	if isCompanion {
-		if e.session.zone == nil || e.session.zone.Companion() == nil {
+		companion := e.companionSession()
+		if companion == nil {
 			return abilityraknet.EnrageTarget{}, false
 		}
-		actor, isFound := e.session.zone.Companion().Snapshot(targetObjectID)
+		actor, isFound := companion.Snapshot(targetObjectID)
 		if !isFound || actor.UserID != e.session.binding.UserID ||
 			actor.PeerGeneration != e.session.generation || actor.HitPoint <= 0 {
 			return abilityraknet.EnrageTarget{}, false
@@ -1050,8 +1068,19 @@ func (e campaignEnrageState) EnrageTarget(
 		creature := e.session.binding.Creatures[creatureIndex]
 		creature.HitPoint = actor.MaximumHitPoint
 		creature.MaximumHitPoint = actor.MaximumHitPoint
-		creature.DamageProfile.PrimaryAttribute = creature.PetDamage
+		// Build-103 GetPrimaryAttributeValue (A04220) returns zero when the
+		// target lacks a PlayerClass handle. Mirrored NPC pets still have
+		// NonPlayerClass, so their displayed stats do not select this value.
+		creature.DamageProfile.PrimaryAttribute = 0
 		creature.DamageProfile.IsPrimaryAttributeFound = true
+		for _, bot := range e.session.campaignBots {
+			if bot != nil && bot.objectID == targetObjectID {
+				// The campaign bot shares companion transport but wears a hero
+				// noun with its own PlayerClass.
+				creature.DamageProfile.PrimaryAttribute = bot.creature.DamageProfile.PrimaryAttribute
+				break
+			}
+		}
 		return abilityraknet.EnrageTarget{
 			Creature: creature,
 			Character: squad.Character{
@@ -1083,20 +1112,18 @@ func (e campaignEnrageState) ApplyEnrage(
 		return errors.New("campaign Enrage target unavailable")
 	}
 	if isCompanion {
-		if e.session.zone == nil || e.session.zone.Companion() == nil {
+		companion := e.companionSession()
+		if companion == nil {
 			return errors.New("campaign Enrage companion unavailable")
 		}
-		err := e.session.zone.Companion().AddBuff(
-			targetObjectID, zonecompanion.Buff{DamageBuff: damageBonus},
-		)
+		buff := zonecompanion.Buff{DirectAttackDamage: damageBonus}
+		err := companion.AddBuff(targetObjectID, buff)
 		if err != nil {
 			return fmt.Errorf("enrageCompanionBuff: %w", err)
 		}
-		_, _, err = e.session.zone.Companion().SetHitPoint(targetObjectID, hitPoint)
+		_, _, err = companion.SetHitPoint(targetObjectID, hitPoint)
 		if err != nil {
-			e.session.zone.Companion().RemoveBuff(
-				targetObjectID, zonecompanion.Buff{DamageBuff: damageBonus},
-			)
+			companion.RemoveBuff(targetObjectID, buff)
 			return fmt.Errorf("enrageCompanionHitPoint: %w", err)
 		}
 		return nil
@@ -1121,9 +1148,10 @@ func (e campaignEnrageState) RemoveEnrage(
 		return errors.New("campaign Enrage target unavailable")
 	}
 	if isCompanion {
-		if e.session.zone != nil && e.session.zone.Companion() != nil {
-			e.session.zone.Companion().RemoveBuff(
-				targetObjectID, zonecompanion.Buff{DamageBuff: damageBonus},
+		companion := e.companionSession()
+		if companion != nil {
+			companion.RemoveBuff(
+				targetObjectID, zonecompanion.Buff{DirectAttackDamage: damageBonus},
 			)
 		}
 		return nil
@@ -1211,8 +1239,12 @@ func (s *gameplayPeerSession) campaignNPCTarget(
 }
 
 func (s *gameplayPeerSession) isHeroDebuffImmune(targetObjectID uint32) bool {
-	return s != nil && targetObjectID == s.deployedObjectID &&
-		(s.isHeroArrivalProtected(time.Now()) || s.hasHeroDebuffImmunity() || s.hasOmniShieldAt(targetObjectID, time.Now()) || s.isArenaBanished(time.Now()))
+	if s == nil || targetObjectID != s.deployedObjectID {
+		return false
+	}
+	now := time.Now()
+	return s.isHeroArrivalProtected(now) || s.hasHeroDeployBonus(now) || s.hasHeroDebuffImmunity() ||
+		s.hasOmniShieldAt(targetObjectID, now) || s.isArenaBanished(now)
 }
 
 func (s *gameplayPeerSession) trackCampaignNPCProjectile(
@@ -1279,7 +1311,6 @@ func (s *gameplayPeerSession) stopCampaignNPCProjectiles() {
 	clear(s.campaignNPCEnergyBuffReadiness)
 	clear(s.campaignNPCDiseaseImmunityEnds)
 	clear(s.campaignNPCFleeDeathCounts)
-	clear(s.campaignNPCDragSlowShieldReadiness)
 	clear(s.campaignNPCDragShields)
 	clear(s.campaignNPCPullReadiness)
 	clear(s.campaignNPCSinkholeReadiness)
@@ -1299,9 +1330,7 @@ func (s *gameplayPeerSession) stopCampaignNPCProjectiles() {
 	clear(s.campaignNPCMaserCleanseReadiness)
 	clear(s.campaignNPCDeathMines)
 	clear(s.campaignNPCChargeups)
-	clear(s.campaignNPCVoltroidCharges)
 	clear(s.campaignNPCVoltroidChargeExpires)
-	clear(s.campaignNPCVoltroidChargeReadiness)
 	clear(s.campaignNPCVoltroidEffectSlots)
 	clear(s.campaignNPCVoltroidBeams)
 	for objectID, effects := range s.campaignAcceptedHitPushEffects {
@@ -1330,14 +1359,11 @@ func (s *gameplayPeerSession) stopCampaignNPCProjectiles() {
 	clear(s.campaignNPCNextSleepMushrooms)
 	clear(s.campaignNPCNextHomingStuns)
 	clear(s.campaignNPCShielderShieldSetups)
-	clear(s.campaignNashiraSplitObjectIDs)
-	clear(s.campaignNashiraSplitPendingObjectIDs)
 	clear(s.campaignNashiraPanicReadiness)
 	clear(s.campaignNashiraCurseReadiness)
 	clear(s.campaignNPCSupportReadiness)
 	clear(s.campaignMerakStormReadiness)
 	s.stopCampaignMerakStorms(0)
-	clear(s.agentBlinkReadiness)
 	clear(s.agentSupports)
 	clear(s.droneFollows)
 	s.clearNPCSupportIdles(0)
@@ -1458,7 +1484,7 @@ func (e *gameplayPeerSession) advancePlayerMovementMode(
 			errors.New("movement goal non-finite")
 	}
 	correctionRange := zonePlayerPoseCorrectionRange
-	moveSpeed := zonePlayerMoveSpeed
+	moveSpeed := e.heroMovementSpeed()
 	if e.deployedCreatureIndex < uint32(len(e.binding.Creatures)) {
 		increase := max(
 			float32(-0.9), movementIncrease+e.enemyMovementSpeedBuff(),
@@ -1577,7 +1603,7 @@ func (e *gameplayPeerSession) startEnemyFearMovement(
 		e.playerMotion = motion
 	}
 	e.playerMotion.SetActorNavigation(e.zone.Navigation(), e.deployedCampaignNavigationRadius(), e.deployedObjectID, uint8(e.binding.Mode))
-	moveSpeed := zonePlayerMoveSpeed * (1 + max(float32(-0.9), movementIncrease+e.enemyMovementSpeedBuff()))
+	moveSpeed := e.heroMovementSpeed() * (1 + max(float32(-0.9), movementIncrease+e.enemyMovementSpeedBuff()))
 	previous, position, err := e.playerMotion.Advance(
 		now, toSimPosition(e.playerPosition), toSimPosition(destination),
 		false, false, zonePlayerPoseCorrectionRange, moveSpeed,
@@ -1747,6 +1773,7 @@ func (s *gameplayPeerSession) clearEnemyHeroStatuses() {
 	s.enemyRootExpiresAt = time.Time{}
 	s.enemyRootTargetObjectID = 0
 	s.enemyFearExpiresAt = time.Time{}
+	s.enemyFearSpeedExpiresAt = time.Time{}
 	s.enemyFearTargetObjectID = 0
 	s.enemyFearMovementPose = heroFearMovementPose{}
 }
@@ -1759,6 +1786,8 @@ func (s *gameplayPeerSession) resetRetainedTransportState() {
 	if s == nil {
 		return
 	}
+	s.passiveAuraRecipients = nil
+	s.nomadDragContacts = nil
 	if s.tutorialTeleporterModifier != nil {
 		s.tutorialTeleporterModifier.Stop()
 		s.tutorialTeleporterModifier = nil
@@ -1805,6 +1834,7 @@ func (s *gameplayPeerSession) resetRetainedTransportState() {
 	s.enemyRootExpiresAt = time.Time{}
 	s.enemyRootTargetObjectID = 0
 	s.enemyFearExpiresAt = time.Time{}
+	s.enemyFearSpeedExpiresAt = time.Time{}
 	s.enemyFearTargetObjectID = 0
 	s.enemyFearMovementPose = heroFearMovementPose{}
 	s.isHeroSelectionScheduled = false
@@ -1953,7 +1983,6 @@ func (s *gameplayPeerSession) resetInterruptibleActionAdmission() *abilityraknet
 	if s == nil {
 		return nil
 	}
-	s.interruptRocketBarrage(time.Now())
 	s.retireChannelsLocked()
 	run := s.resetSharedActionAdmission()
 	if s.heroDrain != nil {
@@ -1983,6 +2012,7 @@ func (s *gameplayPeerSession) resetAbilityAdmissionForSwitch() *abilityraknet.Me
 	if s == nil {
 		return nil
 	}
+	s.equipmentShock = nil
 	run := s.resetInterruptibleActionAdmission()
 	s.retireChargeRunsLocked()
 	s.retireBeastChargePets(time.Time{})
@@ -2039,6 +2069,7 @@ func (e *gameplayPeerSession) resetRejectedActionAdmission(
 	summons := e.heroSummons
 	timedArea := e.heroTimedArea
 	ghostForm := e.ghostFormRun
+	shock := e.equipmentShock
 	retainedSlots := make([]uint8, 0, 2)
 	if ghostForm != nil {
 		retainedSlots = append(retainedSlots, ghostForm.EffectSlot())
@@ -2076,6 +2107,7 @@ func (e *gameplayPeerSession) resetRejectedActionAdmission(
 	e.heroSummons = summons
 	e.heroTimedArea = timedArea
 	e.ghostFormRun = ghostForm
+	e.equipmentShock = shock
 	e.heroModifierRuns = modifierRuns
 	return run
 }
@@ -2177,6 +2209,7 @@ func (e *gameplayPeerSession) resetFailedActionAdmission(
 		delete(e.enrageRuns, objectID)
 	}
 	e.retireGhostForm(modifierInstancePool)
+	isEquipmentHastePresent := e.heroModifier(util.HashID(equipmentHasteModifier)) != nil
 	for _, modifierRun := range e.heroModifierRuns {
 		modifierRun.Cancel()
 		if modifierRun.isShadowStealth {
@@ -2202,6 +2235,14 @@ func (e *gameplayPeerSession) resetFailedActionAdmission(
 		}
 	}
 	e.heroModifierRuns = nil
+	if isEquipmentHastePresent {
+		attributePacket, err := e.marshalHeroSlowAttributes(e.deployedObjectID, e.enemyAttackSpeed(), e.enemyMovementSpeedBuff())
+		if err != nil {
+			log.Printf("RakNet equipment haste reset failed for object=%d: %v", e.deployedObjectID, err)
+		} else {
+			e.queueCampaignPackets([][]byte{attributePacket})
+		}
+	}
 	_, _ = stopMissileFlak(e, modifierInstancePool)
 	_, _ = stopPoisonNovaCooldown(e, modifierInstancePool)
 	e.rollbackPendingPlasmaWreath()
@@ -2244,6 +2285,9 @@ type gameplaySessionRegistry struct {
 	mutationDamageWorks      map[mutationDamageKey]*mutationDamageRun
 	plasmaWreathPublications []plasmaWreathPublication
 	omniShieldRemovals       []*omniShieldRemoval
+	heroDeployShields        map[heroDeployShieldKey]*heroDeployShieldRun
+	deployModifierPool       *modifierPool
+	deployEffectPool         *attachedEffectPool
 	channelEffects           []*channelEffects
 	channelRemovals          []*channelRemoval
 	fixturePublications      map[*campaignFixturePublication]struct{}
@@ -2260,6 +2304,7 @@ type gameplaySessionRegistry struct {
 	voodooCharms             voodooCharmWorld
 	beastPetVulnerabilities  map[*zonenpc.Session]map[uint32]*beastPetVulnerabilityRun
 	basicHitModifiers        map[*zonenpc.Session]map[basicHitModifierKey]*basicHitModifierRun
+	ragetuskEnrageRuns       map[ragetuskEnrageKey]*ragetuskEnrageRun
 	cloudPoisons             map[*zonenpc.Session]*campaignCloudPoisonWorld
 	hordeFollowups           map[campaignHordeFollowupKey]*campaignHordeFollowup
 	supportHealerRoots       map[*zonenpc.Session]map[uint32]*supportHealerRootRun
@@ -3710,11 +3755,13 @@ func (e campaignActionAuthority) admitPursuit(
 }
 
 type zoneSquadHealing struct {
-	creatureIndex uint32
-	objectID      uint32
-	hitPoint      float32
-	amount        float32
-	isCompanion   bool
+	creatureIndex   uint32
+	objectID        uint32
+	hitPoint        float32
+	amount          float32
+	requestedAmount float32
+	isCompanion     bool
+	isCritical      bool
 }
 
 type zoneSquadManaRestoration struct {
@@ -3881,6 +3928,7 @@ func (s *gameplayPeerSession) setDeployedHitPoints(hitPoints float32) (bool, err
 	}
 	if previousHitPoint > 0 && hitPoints <= 0 {
 		s.voodooDeathRevision++
+		s.equipmentShock = nil
 	}
 	return isGameOver, nil
 }
@@ -3930,12 +3978,16 @@ func (s *gameplayPeerSession) applyDamageHitPoints(hitPoints float32, timestamp 
 }
 
 func (s *gameplayPeerSession) applyArenaDamageHitPoints(
-	hitPoints float32, timestamp uint64,
+	hitPoints float32, timestamp uint64, deathStates ...uint32,
 ) ([][]byte, error) {
 	if s == nil || s.squad == nil {
 		return nil, errors.New("arena damage squad unavailable")
 	}
 	creatureIndex, objectID := s.deployedCreatureIndex, s.deployedObjectID
+	deathState := uint32(0)
+	if len(deathStates) != 0 {
+		deathState = deathStates[0]
+	}
 	isLethal := s.deployedHitPoint() > 0 && hitPoints <= 0
 	deathPackets := make([][]byte, 0)
 	if isLethal {
@@ -3950,7 +4002,7 @@ func (s *gameplayPeerSession) applyArenaDamageHitPoints(
 			return nil, fmt.Errorf("arenaDeathStop: %w", err)
 		}
 		deathPacket, err := raknet.MarshalApplication(raknet.SetAnimationStateMessage{
-			ObjectID: objectID, State: util.HashID("gen_player_death"),
+			ObjectID: objectID, State: heroDeathAnimationState(deathState),
 			Timestamp: timestamp, Scale: 1,
 		})
 		if err != nil {
@@ -3973,6 +4025,7 @@ func (s *gameplayPeerSession) applyArenaDamageHitPoints(
 		return nil, fmt.Errorf("arenaHealth: %w", err)
 	}
 	if isLethal {
+		s.heroDeathStateObjectID, s.heroDeathState = objectID, deathState
 		packets = append(packets, s.retireArenaKillPassive(creatureIndex, objectID)...)
 	}
 	return append(deathPackets, packets...), nil
@@ -4045,6 +4098,9 @@ func (s *gameplayPeerSession) applyDamageHitPointsWithOutcome(
 	if err != nil {
 		return nil, fmt.Errorf("damageHealth: %w", err)
 	}
+	if hitPoints < previousHitPoint {
+		transitionPackets = append(s.breakShadowCloakOnDamage(timestamp), transitionPackets...)
+	}
 	if isLethal && s.binding.Mode == game.ModeArena {
 		s.clearScenarioHeroAbilityRank()
 		if s.missileFlakRun != nil {
@@ -4068,7 +4124,7 @@ func (s *gameplayPeerSession) applyDamageHitPointsWithOutcome(
 		return nil, nil
 	}
 	if hitPoints > 0 {
-		return nil, nil
+		return transitionPackets, nil
 	}
 	if s.squad.IsResurrectionPending() {
 		return transitionPackets, nil
@@ -4135,14 +4191,10 @@ func (s *gameplayPeerSession) deployZoneCharacter(
 	return nil
 }
 
-func (s *gameplayPeerSession) healLivingZoneSquad(amount float32) ([]zoneSquadHealing, error) {
-	return s.healLivingZoneSquadScaled(amount, 0)
-}
-
 func (s *gameplayPeerSession) healLivingZoneCompanions(
-	amount float32, position raknet.Vector3, radius float32,
+	roll heroHealingRoll, position raknet.Vector3, radius float32,
 ) ([]zoneSquadHealing, error) {
-	if s == nil || s.zone == nil || amount <= 0 {
+	if s == nil || s.zone == nil {
 		return nil, errors.New("invalid zone companion healing")
 	}
 	type pendingHealing struct {
@@ -4154,16 +4206,23 @@ func (s *gameplayPeerSession) healLivingZoneCompanions(
 		if !isPartyCompanionOwner(companion, *s) ||
 			!isInsideZoneTrigger(raknet.Vector3(companion.Position), position, radius) ||
 			companion.PeerGeneration != s.generation ||
-			!companion.IsTargetable || companion.HitPoint <= 0 ||
-			companion.HitPoint >= companion.MaximumHitPoint {
+			!companion.IsTargetable || companion.HitPoint <= 0 {
 			continue
 		}
-		hitPoint := min(companion.MaximumHitPoint, companion.HitPoint+amount)
+		critical, err := roll.resolve()
+		if err != nil {
+			return nil, fmt.Errorf("healCompanionRoll: %w", err)
+		}
+		hitPoint := min(companion.MaximumHitPoint, companion.HitPoint+critical.Damage)
+		if hitPoint <= companion.HitPoint {
+			continue
+		}
 		pending = append(pending, pendingHealing{
 			previous: companion.HitPoint,
 			result: zoneSquadHealing{
 				objectID: companion.ObjectID, hitPoint: hitPoint,
 				amount: hitPoint - companion.HitPoint, isCompanion: true,
+				requestedAmount: critical.Damage, isCritical: critical.IsCritical,
 			},
 		})
 	}
@@ -4197,36 +4256,39 @@ func (s *gameplayPeerSession) healLivingZoneSquadByMaximum(
 	if maximumFraction <= 0 || maximumFraction > 1 {
 		return nil, errors.New("invalid zone squad healing fraction")
 	}
-	return s.healLivingZoneSquadScaled(0, maximumFraction)
+	return s.healLivingZoneSquadScaled(maximumFraction, nil)
 }
 
 func (s *gameplayPeerSession) healLivingZoneSquadScaled(
-	amount float32, maximumFraction float32,
+	maximumFraction float32, roll *heroHealingRoll,
 ) ([]zoneSquadHealing, error) {
-	if s == nil || s.squad == nil || (amount <= 0 && maximumFraction <= 0) {
+	if s == nil || s.squad == nil || (roll == nil && maximumFraction <= 0) {
 		return nil, errors.New("invalid zone squad healing")
 	}
 	if s.squad.IsGameOver() {
 		return nil, nil
 	}
-	type pendingHealing struct {
-		index  uint32
-		result zoneSquadHealing
-	}
-	pending := make([]pendingHealing, 0, squad.Size)
+	healing := make([]zoneSquadHealing, 0, squad.Size)
+	overflow := float32(0)
 	for index := uint32(0); index < squad.Size; index++ {
 		character, isFound := s.squad.Character(index)
 		maximumHitPoint := s.characterHitPointMaximum(index)
 		if !isFound || !character.IsAvailable || character.HitPoints <= 0 ||
-			character.HitPoints >= maximumHitPoint {
+			(character.HitPoints >= maximumHitPoint && (roll == nil || index != s.deployedCreatureIndex)) {
 			continue
 		}
 		if index >= uint32(len(s.binding.Creatures)) {
 			return nil, fmt.Errorf("healProfile[%d]: missing", index)
 		}
-		restoreAmount := amount
-		if maximumFraction > 0 {
-			restoreAmount = maximumHitPoint * maximumFraction
+		restoreAmount := maximumHitPoint * maximumFraction
+		isCritical := false
+		if roll != nil {
+			critical, err := roll.resolve()
+			if err != nil {
+				return nil, fmt.Errorf("healSquadRoll[%d]: %w", index, err)
+			}
+			restoreAmount = critical.Damage
+			isCritical = critical.IsCritical
 		}
 		receivedAmount, err := game.ApplyTargetHealingReduction(
 			restoreAmount, s.healingTargetProfile(index),
@@ -4242,33 +4304,77 @@ func (s *gameplayPeerSession) healLivingZoneSquadScaled(
 		if objectID == 0 {
 			return nil, fmt.Errorf("healObject[%d]: missing", index)
 		}
-		pending = append(pending, pendingHealing{
-			index: index, result: zoneSquadHealing{
-				creatureIndex: index, objectID: objectID,
-				hitPoint: hitPoint, amount: hitPoint - character.HitPoints,
-			},
+		healing = append(healing, zoneSquadHealing{
+			creatureIndex: index, objectID: objectID,
+			hitPoint: hitPoint, amount: hitPoint - character.HitPoints,
+			requestedAmount: receivedAmount, isCritical: isCritical,
 		})
-	}
-	healing := make([]zoneSquadHealing, 0, len(pending))
-	for _, mutation := range pending {
-		_, err := s.squad.SetHitPoints(mutation.index, mutation.result.hitPoint)
-		if err != nil {
-			s.rollbackZoneSquadHealing(healing)
-			return nil, fmt.Errorf("healCharacter[%d]: %w", mutation.index, err)
+		if roll != nil && index == s.deployedCreatureIndex {
+			overflow = receivedAmount - max(float32(0), maximumHitPoint-character.HitPoints)
 		}
-		healing = append(healing, mutation.result)
 	}
-	err := s.syncZoneHero()
+	healing = s.addSquadHealOverflow(healing, overflow)
+	err := s.commitZoneSquadHealing(healing)
+	if err != nil {
+		return nil, fmt.Errorf("healSquadCommit: %w", err)
+	}
+	return healing, nil
+}
+
+func (s *gameplayPeerSession) commitZoneSquadHealing(healing []zoneSquadHealing) error {
+	for index, mutation := range healing {
+		if mutation.amount <= 0 {
+			continue
+		}
+		isGameOver, err := s.squad.SetHitPoints(mutation.creatureIndex, mutation.hitPoint)
+		if err != nil {
+			s.rollbackZoneSquadHealing(healing[:index])
+			return fmt.Errorf("healCharacter[%d]: %w", mutation.creatureIndex, err)
+		}
+		if isGameOver {
+			s.rollbackZoneSquadHealing(healing[:index+1])
+			return errors.New("healed squad became terminal")
+		}
+	}
+	err := s.syncZoneHealingResources()
 	if err != nil {
 		s.rollbackZoneSquadHealing(healing)
-		return nil, fmt.Errorf("healHeroSync: %w", err)
+		return fmt.Errorf("healHeroSync: %w", err)
 	}
 	err = s.syncZoneSquadCheckpoint()
 	if err != nil {
 		s.rollbackZoneSquadHealing(healing)
-		return nil, fmt.Errorf("healCheckpoint: %w", err)
+		return fmt.Errorf("healCheckpoint: %w", err)
 	}
-	return healing, nil
+	return nil
+}
+
+func (s *gameplayPeerSession) syncZoneHealingResources() error {
+	if s.zone == nil || s.deployedObjectID == 0 || s.isScenarioHeroRetired() {
+		return nil
+	}
+	current, isFound := s.zone.Hero().Snapshot(s.binding.UserID, s.generation)
+	if !isFound {
+		err := s.syncZoneHero()
+		if err != nil {
+			return fmt.Errorf("healZoneActor: %w", err)
+		}
+		return nil
+	}
+	hitPoint := s.deployedHitPoint()
+	manaPoint := s.deployedManaPoint()
+	if current.HitPoint == hitPoint && current.ManaPoint == manaPoint && current.ObjectID == s.deployedObjectID {
+		return nil
+	}
+	previous, err := s.zone.SetHeroResources(s.binding.UserID, s.generation, s.deployedObjectID,
+		hitPoint, manaPoint)
+	if err != nil {
+		return fmt.Errorf("healZoneResources: %w", err)
+	}
+	if previous.ObjectID != s.deployedObjectID {
+		return errors.New("updated healing resources for wrong hero")
+	}
+	return nil
 }
 
 func (s *gameplayPeerSession) restoreLivingZoneSquadManaByMaximum(
@@ -4406,6 +4512,7 @@ func (s *gameplaySwitchArrivalStep) produce() ([][]byte, error) {
 				return nil, fmt.Errorf("switchArrivalControl: %w", controlErr)
 			}
 			s.runtime.registry.sessions[s.sessionKey] = peerSession
+			s.runtime.registry.scheduleHeroDeployShieldLocked(peerSession, s.timestamp+uint64(heroArrivalLockDuration/time.Millisecond))
 		}
 		s.runtime.registry.mutex.Unlock()
 	}
@@ -4535,7 +4642,7 @@ func (s gameplaySwitchPassiveSchedule) produce() ([][]byte, error) {
 			return nil, fmt.Errorf("%s[%d]: %w", s.positionTag(), index, placementErr)
 		}
 		spawnPackets, companionActivation, marshalErr :=
-			marshalSummonPassiveWorldRequest(request, position)
+			marshalSummonPassiveWorldRequest(request, position, peerSession.playerPosition)
 		if marshalErr != nil {
 			s.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("%s[%d]: %w", s.spawnTag(), index, marshalErr)
@@ -4547,7 +4654,8 @@ func (s gameplaySwitchPassiveSchedule) produce() ([][]byte, error) {
 	}
 	if s.isCampaign {
 		hitPoint := s.runtime.program.NonPlayerHitPoint[util.HashID("HelperMelee")]
-		hitPoint = peerSession.petHitPoint(hitPoint)
+		mirror := peerSession.mirroredCompanionAttributes(s.runtime.program, util.HashID("HelperMelee.Noun"), hitPoint)
+		hitPoint = mirror.MaximumHitPoint
 		footprintRadius, footprintErr :=
 			s.runtime.program.FootprintRadius("HelperMelee.Noun")
 		if hitPoint <= 0 || footprintErr != nil || footprintRadius <= 0 {
@@ -4555,6 +4663,15 @@ func (s gameplaySwitchPassiveSchedule) produce() ([][]byte, error) {
 			return nil, fmt.Errorf("%s: companion profile unavailable", s.spawnTag())
 		}
 		for _, companion := range activation {
+			mirrorPackets, marshalErr := companionraknet.MirroredSpawnPackets(companion.ObjectID, hitPoint, mirror)
+			if marshalErr != nil {
+				for objectID := range activation {
+					peerSession.zone.Companion().Remove(objectID)
+				}
+				s.runtime.registry.mutex.Unlock()
+				return nil, fmt.Errorf("sageAttributes: %w", marshalErr)
+			}
+			packets = append(packets, mirrorPackets...)
 			err = peerSession.zone.Companion().Put(zonecompanion.Actor{
 				UserID:         peerSession.binding.UserID,
 				PeerGeneration: peerSession.generation,
@@ -4567,7 +4684,9 @@ func (s gameplaySwitchPassiveSchedule) produce() ([][]byte, error) {
 				FootprintRadius: footprintRadius,
 				AggroRadius:     s.runtime.program.SupportHealerPetAggroRange,
 				HitPoint:        hitPoint, MaximumHitPoint: hitPoint,
-				IsTargetable: true, IsCombatant: true,
+				MirroredAttributes: mirror,
+				MovementSpeedBuff:  mirror.MovementSpeedBuff,
+				IsTargetable:       true, IsCombatant: true,
 			})
 			if err != nil {
 				for objectID := range activation {
@@ -5028,7 +5147,7 @@ func (r gameplaySwitchRuntime) handle(
 			attributePacket, attributeErr := raknet.MarshalApplication(
 				raknet.AttributeDataUpdateMessage{
 					ObjectID: stoppedHeroModifierRun.objectID,
-					Value:    map[uint8]float32{113: 0},
+					Value:    map[uint8]float32{uint8(game.AttributeBodyScale): stoppedHeroModifierRun.bodyScale(0)},
 				},
 			)
 			if attributeErr == nil {
@@ -5608,27 +5727,27 @@ func (s *gameplayPeerSession) setCampaignCharacterManaPoints(
 }
 
 func (s *gameplayPeerSession) applyCampaignDamageHitPackets(
-	hitPackets [][]byte, sourceObjectID uint32, hitPoint float32,
+	hitPackets [][]byte, hitPoint float32,
 	timestamp uint64, now time.Time,
 ) ([][]byte, sporenet.PlayerStatDelta, error) {
 	return s.applyCampaignDamageHitPacketsWithCommit(
-		hitPackets, sourceObjectID, hitPoint, 0, timestamp, now, false,
+		hitPackets, hitPoint, 0, 0, timestamp, now, false,
 	)
 }
 
 func (s *gameplayPeerSession) applyCampaignCommittedDamageHitPackets(
 	hitPackets [][]byte, previousHitPoint float32, hitPoint float32,
-	timestamp uint64, now time.Time,
+	deathState uint32, timestamp uint64, now time.Time,
 	receipts ...*enemyDamageReceipt,
 ) ([][]byte, sporenet.PlayerStatDelta, error) {
 	return s.applyCampaignDamageHitPacketsWithCommit(
-		hitPackets, 0, hitPoint, previousHitPoint, timestamp, now, true, receipts...,
+		hitPackets, hitPoint, previousHitPoint, deathState, timestamp, now, true, receipts...,
 	)
 }
 
 func (s *gameplayPeerSession) applyCampaignDamageHitPacketsWithCommit(
-	hitPackets [][]byte, sourceObjectID uint32, hitPoint float32,
-	committedPreviousHitPoint float32, timestamp uint64, now time.Time,
+	hitPackets [][]byte, hitPoint float32,
+	committedPreviousHitPoint float32, deathState uint32, timestamp uint64, now time.Time,
 	isSharedCommitted bool,
 	receipts ...*enemyDamageReceipt,
 ) ([][]byte, sporenet.PlayerStatDelta, error) {
@@ -5645,24 +5764,6 @@ func (s *gameplayPeerSession) applyCampaignDamageHitPacketsWithCommit(
 	if s == nil || s.squad == nil ||
 		(s.binding.Mode != game.ModeChain && s.binding.Mode != game.ModeTutorial) {
 		return nil, sporenet.PlayerStatDelta{}, errors.New("campaign squad unavailable")
-	}
-	if s.ghostFormRun != nil && s.ghostFormRun.IsActive(
-		s.deployedCreatureIndex, s.deployedHitPoint() > 0,
-	) {
-		if isSharedCommitted {
-			return nil, sporenet.PlayerStatDelta{},
-				errors.New("campaign committed damage entered Ghost Form")
-		}
-		dodgePackets, err := abilityraknet.GhostFormDodgePackets(
-			s.deployedObjectID, sourceObjectID,
-			zoneability.GhostFormPassthroughEffect,
-		)
-		if err != nil {
-			return nil, sporenet.PlayerStatDelta{}, fmt.Errorf("campaignGhostDodge: %w", err)
-		}
-		return s.finishCampaignDamage(
-			dodgePackets, sporenet.PlayerStatDelta{},
-		)
 	}
 	previousHitPoint := s.deployedHitPoint()
 	if isSharedCommitted {
@@ -5724,7 +5825,7 @@ func (s *gameplayPeerSession) applyCampaignDamageHitPacketsWithCommit(
 		deathPacket, marshalErr := raknet.MarshalApplication(
 			raknet.SetAnimationStateMessage{
 				ObjectID: s.deployedObjectID,
-				State:    util.HashID("gen_player_death"), Timestamp: timestamp, Scale: 1,
+				State:    heroDeathAnimationState(deathState), Timestamp: timestamp, Scale: 1,
 			},
 		)
 		err = marshalErr
@@ -5752,6 +5853,9 @@ func (s *gameplayPeerSession) applyCampaignDamageHitPacketsWithCommit(
 	}
 	if err != nil {
 		return nil, sporenet.PlayerStatDelta{}, fmt.Errorf("campaignHealth: %w", err)
+	}
+	if isLethal {
+		s.heroDeathStateObjectID, s.heroDeathState = s.deployedObjectID, deathState
 	}
 	if isSharedCommitted {
 		err = s.syncZoneSquadCheckpoint()
@@ -5794,6 +5898,7 @@ func (s *gameplayPeerSession) applyCampaignDamageHitPacketsWithCommit(
 		}
 		hitPackets = append(hitPackets, resourcePacket)
 		if hitPoint < previousHitPoint {
+			hitPackets = append(hitPackets, s.breakShadowCloakOnDamage(timestamp)...)
 			stealthPackets, stealthErr := s.breakTrapperStealth()
 			if stealthErr == nil {
 				hitPackets = append(hitPackets, stealthPackets...)
@@ -5806,6 +5911,10 @@ func (s *gameplayPeerSession) applyCampaignDamageHitPacketsWithCommit(
 	if isLethal {
 		if receipt == nil || !receipt.IsHeroInitialCleanupDone {
 			s.retireOmniShieldsLocked(s.deployedObjectID)
+			if s.heroDeployShield != nil && s.heroDeployShield.key.objectID == s.deployedObjectID {
+				s.heroDeployShield.retireLocked(s)
+				s.heroDeployShield = nil
+			}
 			hitPackets = append(hitPackets, s.takeHeroInfections()...)
 			interruptedBasic := s.resetAbilityAdmissionForSwitch()
 			if interruptedBasic != nil {
@@ -6030,7 +6139,7 @@ func (s *gameplayPeerSession) stopCampaignSagePassive() ([][]byte, error) {
 	}
 	packets := make([][]byte, 0, len(requests))
 	for index, request := range requests {
-		requestPackets, _, marshalErr := marshalSummonPassiveWorldRequest(request, raknet.Vector3{})
+		requestPackets, _, marshalErr := marshalSummonPassiveWorldRequest(request, raknet.Vector3{}, raknet.Vector3{})
 		if marshalErr != nil {
 			return nil, fmt.Errorf("passiveDelete[%d]: %w", index, marshalErr)
 		}

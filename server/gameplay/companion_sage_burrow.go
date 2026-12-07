@@ -86,7 +86,7 @@ func (e sageBurrowStep) execute() {
 		return
 	}
 	request := summonPassiveWorldRequest{ObjectID: actor.ObjectID, OwnerObjectID: actor.OwnerObjectID, IsDespawn: true}
-	packets, activation, err := marshalSummonPassiveWorldRequest(request, raknet.Vector3{})
+	packets, activation, err := marshalSummonPassiveWorldRequest(request, raknet.Vector3{}, raknet.Vector3{})
 	if err != nil {
 		e.runtime.logger.Printf("RakNet Sage burrow deletion failed object=%d: %v", actor.ObjectID, err)
 		return

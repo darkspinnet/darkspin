@@ -57,13 +57,7 @@ func (e *graviticLob) position(now time.Time) (game.Vec3, bool) {
 	e.mutex.Lock()
 	defer e.mutex.Unlock()
 	e.advance(now)
-	seconds := float32(e.elapsed.Seconds())
-	distance := e.lob.PlaneDirectionVelocity * seconds
-	return game.Vec3{
-		X: e.origin.X + e.lob.PlaneDirection.X*distance,
-		Y: e.origin.Y + e.lob.PlaneDirection.Y*distance,
-		Z: e.origin.Z + e.lob.UpLinearParameter*distance + e.lob.UpQuadraticParameter*distance*distance,
-	}, e.elapsed < e.lob.Duration
+	return game.Vec3(sim.LobPositionAt(e.origin, e.lob, e.elapsed)), e.elapsed < e.lob.Duration
 }
 
 func (e *graviticLob) remaining(now time.Time, groundDelay time.Duration) time.Duration {

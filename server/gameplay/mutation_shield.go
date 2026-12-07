@@ -46,11 +46,7 @@ func (e *gameplayPeerSession) absorbMutationShield(damage float32, at time.Time,
 				receipt.Phase = 7
 				return receipt.Result, nil
 			}
-			base := tcShieldBaseStrength
-			if e.isOverdriveActiveAt(at) {
-				base = 30
-			}
-			strength := base + (e.binding.Creatures[index].EnergyDefense-tcShieldDefenseOffset)*tcShieldDefenseScale
+			strength := e.tcShieldStrength(index, at)
 			if strength <= 0 {
 				e.tcShieldReadyAt[index] = at.Add(e.tcShieldRechargeDurationAt(at))
 				receipt.Phase = 7

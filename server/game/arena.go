@@ -2,23 +2,23 @@ package game
 
 import "math/rand/v2"
 
-var arenaLevelNames = [...]string{
-	"cryos_2_PVP",
+// Build 103 Arena rotation, in the order authored by asset 4ce665b0.
+var arenaRotationLevelNames = [...]string{
 	"infinity_1_PVP",
+	"zelems_2_PVP",
 	"nocturna_2_PVP",
 	"scaldron_1_PVP",
-	"verdanth_3_PVP",
-	"zelems_2_PVP",
+	"cryos_2_PVP",
 }
 
-// RandomArenaLevel returns one of the six Arena levels shipped by build 103.
+// RandomArenaLevel returns a level from the build-103 Arena rotation.
 func RandomArenaLevel() string {
-	return arenaLevelNames[rand.IntN(len(arenaLevelNames))]
+	return arenaRotationLevelNames[rand.IntN(len(arenaRotationLevelNames))]
 }
 
-// ArenaLevelNames returns the immutable shipped Arena pool in authored-name order.
+// ArenaLevelNames returns the levels available to load, including explicit Verdanth sessions.
 func ArenaLevelNames() []string {
-	levels := make([]string, len(arenaLevelNames))
-	copy(levels, arenaLevelNames[:])
-	return levels
+	levelNames := make([]string, 0, len(arenaRotationLevelNames)+1)
+	levelNames = append(levelNames, arenaRotationLevelNames[:]...)
+	return append(levelNames, "verdanth_3_PVP")
 }

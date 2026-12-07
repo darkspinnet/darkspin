@@ -53,15 +53,15 @@ func composeCampaignRoster(
 	}
 	// Existing composition mixes secondary, tertiary and
 	// quaternary sources; the planet represents the primary source.
-	secondaryName, err := campaignScienceConfig(director.SecondaryType, director.Difficulty >= 25)
+	secondaryName, err := campaignScienceConfig(director.SecondaryType)
 	if err != nil {
 		return CampaignDirector{}, fmt.Errorf("rosterSecondary: %w", err)
 	}
-	tertiaryName, err := campaignScienceConfig(director.TertiaryType, director.Difficulty >= 49)
+	tertiaryName, err := campaignScienceConfig(director.TertiaryType)
 	if err != nil {
 		return CampaignDirector{}, fmt.Errorf("rosterTertiary: %w", err)
 	}
-	quaternaryName, err := campaignScienceConfig(director.QuaternaryType, false)
+	quaternaryName, err := campaignScienceConfig(director.QuaternaryType)
 	if err != nil {
 		return CampaignDirector{}, fmt.Errorf("rosterQuaternary: %w", err)
 	}
@@ -149,14 +149,12 @@ type campaignRosterDraw struct {
 	isExternal        bool
 }
 
-func campaignScienceConfig(scienceType uint32, isPlanet bool) (string, error) {
+// The build-103 science lookup (9FA7F0) is independent of stage. The
+// mission's own planet config is supplied separately by the Level asset.
+func campaignScienceConfig(scienceType uint32) (string, error) {
 	scienceNames := [...]string{"Cyber", "Chrono", "Bio", "Plasma", "Necro", "Generic"}
-	planetNames := [...]string{"Sentios", "Zelem", "Verdanth", "Cryos", "Nocturna", "Scaldron"}
 	if scienceType >= uint32(len(scienceNames)) {
 		return "", errors.New("invalid science type")
-	}
-	if isPlanet {
-		return planetNames[scienceType] + ".LevelConfig", nil
 	}
 	return scienceNames[scienceType] + ".LevelConfig", nil
 }
@@ -188,16 +186,7 @@ func drawCampaignRoster(
 			if director.Difficulty < candidate.MinimumDifficulty || director.Difficulty > candidate.MaximumDifficulty {
 				continue
 			}
-			isDuplicate := false
-			for _, entry := range entries {
-				if strings.EqualFold(entry.NounName, candidate.NounName) {
-					isDuplicate = true
-					break
-				}
-			}
-			if !isDuplicate {
-				entries = append(entries, candidate)
-			}
+			entries = append(entries, candidate)
 		}
 		break
 	}

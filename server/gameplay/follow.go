@@ -127,11 +127,13 @@ func (e *gameplaySessionRegistry) updatePlayerFollowersLocked(
 		}
 		follower.queuePackets(packets)
 		e.sessions[sessionKey] = follower
+		partialGoal := game.Vec3(follower.playerPosition)
 		publications = append(publications, playerFollowPublication{
 			zone: follower.zone,
 			movement: zoneprojection.HeroMovement{
 				ObjectID:           follower.deployedObjectID,
 				Goal:               game.Vec3{X: goal.X, Y: goal.Y, Z: goal.Z},
+				PartialGoal:        &partialGoal,
 				AnimationTimestamp: timestamp,
 			},
 			userID: follower.binding.UserID, generation: follower.generation,
@@ -229,11 +231,13 @@ func (r gameplayPendingRuntime) activatePlayerFollow(
 		r.registry.mutex.Unlock()
 		return nil, false, fmt.Errorf("followMarshal: %w", err)
 	}
+	partialGoal := game.Vec3(follower.playerPosition)
 	publication := playerFollowPublication{
 		zone: follower.zone,
 		movement: zoneprojection.HeroMovement{
 			ObjectID:           follower.deployedObjectID,
 			Goal:               game.Vec3{X: goal.X, Y: goal.Y, Z: goal.Z},
+			PartialGoal:        &partialGoal,
 			AnimationTimestamp: packet.SourceTime,
 		},
 		userID: follower.binding.UserID, generation: follower.generation,

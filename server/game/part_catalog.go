@@ -137,6 +137,8 @@ type PartTuning struct {
 	LastMinorLevelBonus    uint32
 	RarityLevelMultiplier  uint32
 	SidekickProgressionGap int32
+	SidekickGearScoreBonus int32
+	SidekickGearRanges     []SidekickGearRange
 	IsSidekickingForced    bool
 	HandMinimumLevel       uint32
 	FootMinimumLevel       uint32
@@ -156,12 +158,14 @@ type CriticalAttributes struct {
 
 // PartCatalog indexes immutable base-item definitions by rigblock ID.
 type PartCatalog struct {
-	rigblocks       []PartDefinition
-	partsByRigblock map[uint16]PartDefinition
-	affixesByName   map[string]PartAffixDefinition
-	affixesByKind   map[string][]PartAffixDefinition
-	tuning          *PartTuning
-	isArena         bool
+	rigblocks          []PartDefinition
+	partsByRigblock    map[uint16]PartDefinition
+	affixesByName      map[string]PartAffixDefinition
+	affixesByKind      map[string][]PartAffixDefinition
+	tuning             *PartTuning
+	isArena            bool
+	sidekickLevel      int64
+	isSidekickLevelSet bool
 }
 
 func NewPartCatalog(definitions []PartDefinition) (*PartCatalog, error) {
@@ -851,38 +855,10 @@ func campaignAffixRarity(rarity sporenet.PartRarity) sporenet.PartRarity {
 }
 
 func (e *PartCatalog) partCost(level uint16) uint32 {
-	if e == nil || e.tuning == nil || e.tuning.PriceBase <= 0 ||
-		e.tuning.PriceCurve <= 0 || e.tuning.PriceIncrement == 0 {
+	if e == nil || e.tuning == nil {
 		return sporenet.FallbackPartCost(level)
 	}
-	if level == 0 {
-		level = 1
-	}
-	// sub_9CD3D0 (103) and sub_9D0180 store pow to float32 before MULSS,
-	// then truncate the float32 product to signed int32 with CVTTSS2SI.
-	factor := float32(math.Pow(float64(e.tuning.PriceCurve), float64(level)))
-	rawPrice := float32(e.tuning.PriceBase * factor)
-	if math.IsNaN(float64(rawPrice)) || rawPrice < 0 {
-		return sporenet.FallbackPartCost(level)
-	}
-	// Saturate rather than reproducing the native signed conversion overflow.
-	if math.IsInf(float64(rawPrice), 0) || float64(rawPrice) >= float64(math.MaxInt32)+1 {
-		return ^uint32(0)
-	}
-	// Widen after signed truncation so malformed large increments cannot wrap
-	// the remainder or rounding addition into a negative price.
-	price := int64(int32(rawPrice))
-	priceIncrement := int64(e.tuning.PriceIncrement)
-	remainder := price % priceIncrement
-	price -= remainder
-	threshold := int64(float32(e.tuning.PriceIncrement) * 0.5)
-	if remainder >= threshold {
-		if price > int64(^uint32(0))-priceIncrement {
-			return ^uint32(0)
-		}
-		price += priceIncrement
-	}
-	return uint32(max(price, priceIncrement))
+	return sporenet.LevelPartCost(level, e.tuning.PriceBase, e.tuning.PriceCurve, e.tuning.PriceIncrement)
 }
 
 // PartCost returns the authored build-103 full price for one item level.
@@ -960,7 +936,7 @@ func (c *PartCatalog) attributes(part *sporenet.Part) ([partAttributeCount]float
 	if isAffixResolved && modifierCount == 0 {
 		return [partAttributeCount]float32{}, false
 	}
-	levelScale := c.levelScale(uint32(part.Level))
+	levelScale := c.levelScale(c.effectiveItemLevel(uint32(part.Level), part.Rarity))
 	pointScale := levelScale * ((float32(modifierCount)*c.tuning.ExtraStatBonusFactor + 1) * c.tuning.BasePoint)
 	rarity := int(part.Rarity)
 	if rarity >= 4 && rarity <= 6 {
@@ -1046,7 +1022,7 @@ func (c *PartCatalog) WeaponDamageModifier(part *sporenet.Part) float32 {
 	if !c.isPartAffixValid(part) {
 		return 0
 	}
-	return c.weaponDamageModifier(uint32(part.Level))
+	return c.weaponDamageModifier(c.effectiveItemLevel(uint32(part.Level), part.Rarity))
 }
 
 func (c *PartCatalog) weaponDamageModifier(level uint32) float32 {
@@ -1108,7 +1084,7 @@ func (c *PartCatalog) copyAffixModifiers(target *[partAttributeCount]float32, ki
 }
 
 func (c *PartCatalog) standardModifiers(modifiers *[partAttributeCount]float32, definition PartDefinition, level uint32, rarity sporenet.PartRarity) {
-	levelScale := float32(level)
+	levelScale := float32(c.effectiveItemLevel(level, rarity))
 	if levelScale < 1 {
 		levelScale = 1
 	}
@@ -1126,15 +1102,7 @@ func (c *PartCatalog) standardModifiers(modifiers *[partAttributeCount]float32, 
 	case "utility":
 		modifiers[5] = c.tuning.UtilityFlat
 	case "weapon":
-		if c.isArena {
-			c.arenaWeaponModifiers(modifiers, definition, level, rarity)
-			return
-		}
-		rarityOffset := int64(rarity) - 1
-		if rarity >= 4 {
-			rarityOffset = int64(rarity) - 4
-		}
-		rarityAdjustment := int64(c.tuning.RarityLevelStep) * rarityOffset
+		rarityAdjustment := c.rarityLevelAdjustment(rarity)
 		// Signed integer division truncates toward zero, as in sub_9CB150.
 		// Keep negative stages signed; only the stat magnitude clamps level.
 		major := (int64(level) - rarityAdjustment) / int64(c.tuning.MajorLevelMultiplier)
@@ -1149,9 +1117,7 @@ func (c *PartCatalog) standardModifiers(modifiers *[partAttributeCount]float32, 
 	}
 }
 
-// forGameplayMode retains Arena's weapon-stat behavior without changing the
-// shared catalog. Match-wide unranked item-level caps are applied to detached
-// roster data before this catalog projects combat stats.
+// forGameplayMode projects Arena item stats without changing the shared catalog.
 func (e *PartCatalog) forGameplayMode(mode Mode) *PartCatalog {
 	if e == nil || mode != ModeArena {
 		return e
@@ -1161,23 +1127,21 @@ func (e *PartCatalog) forGameplayMode(mode Mode) *PartCatalog {
 	return &catalog
 }
 
-func (e *PartCatalog) arenaWeaponModifiers(modifiers *[partAttributeCount]float32, definition PartDefinition, level uint32, rarity sporenet.PartRarity) {
-	if e.tuning.RarityLevelStep == 0 {
-		return
+func (e *PartCatalog) rarityLevelAdjustment(rarity sporenet.PartRarity) int64 {
+	offset := int64(rarity) - 1
+	if rarity >= 4 {
+		offset = int64(rarity) - 4
 	}
-	rarityIndex := int64(rarity)
-	if rarityIndex >= 4 && rarityIndex <= 6 {
-		rarityIndex -= 3
+	return int64(e.tuning.RarityLevelStep) * offset
+}
+
+func (e *PartCatalog) effectiveItemLevel(level uint32, rarity sporenet.PartRarity) uint32 {
+	if e == nil || e.tuning == nil || !e.isArena {
+		return level
 	}
-	normalizedLevel := max(int64(1), (int64(level)-int64(e.tuning.RarityLevelStep)*rarityIndex)/int64(e.tuning.RarityLevelStep))
-	levelScale := float32(max(uint32(1), level))
-	if definition.WeaponSlotType == "grasper" && normalizedLevel >= int64(e.tuning.HandMinimumLevel) {
-		modifiers[26] = levelScale * e.tuning.HandLevelScale
-		return
-	}
-	if definition.WeaponSlotType == "foot" && normalizedLevel >= int64(e.tuning.FootMinimumLevel) {
-		modifiers[48] = levelScale * e.tuning.FootLevelScale
-	}
+	// Build 103 9C9B30 uses the LabsTuning 0x44c53391 Arena level and
+	// signed truncation. Weapon slot eligibility still uses the stored level.
+	return uint32(max(int64(1), 64+2*(e.rarityLevelAdjustment(rarity)/5)))
 }
 
 func (c *PartCatalog) levelScale(level uint32) float32 {

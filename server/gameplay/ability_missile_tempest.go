@@ -84,7 +84,7 @@ func (e *missileFlakRun) queue(member *gameplayPeerSession, packets [][]byte) {
 func (e *missileFlakRun) attributes(member gameplayPeerSession) ([]byte, error) {
 	creature := e.runtime.registry.projectPassiveCreature(member, member.deployedCreatureIndex, e.runtime.now())
 	packet, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
-		ObjectID: e.objectID, Value: map[uint8]float32{23: creature.TimingProfile.AttackSpeed + member.enemyAttackSpeed() - member.arenaSphereAttackSpeed()},
+		ObjectID: e.objectID, Value: map[uint8]float32{23: min(creature.TimingProfile.AttackSpeed+member.enemyAttackSpeed()-member.arenaSphereAttackSpeed(), game.MaximumAttackSpeed)},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("flakAttribute: %w", err)
