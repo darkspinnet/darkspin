@@ -2,6 +2,7 @@
 
 ### 2026-12-06
 
+- Keep ally nameplates friendly after a hero replacement in Campaign scenarios.
 - #242 Keep projected Polaris and Corruptor gravity-orb fallback positions inside the authored cone and distance range.
 - #242 Let Arena Syndrome Shift transfer Curse of Weakness at the highest captured rank.
 - #242 Apply poison immunity and duration reductions to lingering poison from Stagnant Nova, Cryos Poison Melee, and Nomad Frog.

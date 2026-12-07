@@ -336,7 +336,7 @@ func scenarioHeroResetPackets(member gameplayPeerSession, hitPoint, manaPoint fl
 		messages = append(messages, raknet.ObjectCreateMessage{
 			ObjectID: objectID, Noun: creature.Noun, AssetID: zonehero.AppearanceAsset(creature),
 			PositionX: member.playerPosition.X, PositionY: member.playerPosition.Y, PositionZ: member.playerPosition.Z,
-			Scale: 1, Team: uint8(member.binding.Team), PlayerIndex: uint8(member.binding.Slot),
+			Scale: 1, Team: abilityActorTeam(member), PlayerIndex: uint8(member.binding.Slot),
 			IsCollisionEnabled: true, IsPlayerControlled: true,
 		})
 		messages = append(messages, campaignHeroResourceStateMessages(objectID, creature)...)
