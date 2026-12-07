@@ -29,6 +29,7 @@ type heroChargeModifier struct {
 	expiresAt      time.Time
 	isPublished    bool
 	cancel         func()
+	tauntThreat    heroTauntThreat
 }
 
 type heroChargeRun struct {
@@ -772,6 +773,7 @@ func (e heroChargeSchedule) impactRoar(
 			e.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("roarTauntCommit: %w", commitErr)
 		}
+		e.commitRoarTauntThreatLocked(peerSession, npc, instanceID, now)
 	}
 	buffInstanceID, err := e.runtime.modifierPool.Allocate()
 	if err != nil {

@@ -97,8 +97,8 @@ func (r campaignDamageRuntime) startFireTempestPetAttack(
 	if ability.ReleaseDelay < ability.HitDelay {
 		ability.ReleaseDelay = ability.HitDelay
 	}
-	plan, isPlanFound, err := peerSession.zone.Companion().ReserveActorAttack(
-		ownerRun.petObjectID, peerSession.zone.NPCs().LiveSnapshots(),
+	plan, isPlanFound, err := r.registry.reserveCompanionAttackWithAuraLocked(
+		peerSession, peerSession.zone.Companion(), ownerRun.petObjectID, peerSession.zone.NPCs().LiveSnapshots(),
 		ability.Range, r.npc.now(), ability.Cooldown,
 	)
 	if err != nil {

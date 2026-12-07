@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
@@ -26,6 +27,7 @@ type heroQuantumBlinkRun struct {
 	mutex           sync.Mutex
 	cancel          raknet.CancelSchedule
 	isStopped       bool
+	isImmune        atomic.Bool
 	returnPosition  raknet.Vector3
 	orientation     game.Quaternion
 	sourceObjectID  uint32
@@ -45,6 +47,7 @@ func (e *heroQuantumBlinkRun) Stop() {
 		return
 	}
 	e.isStopped = true
+	e.isImmune.Store(false)
 	cancel := e.cancel
 	e.cancel = nil
 	e.mutex.Unlock()
@@ -54,29 +57,27 @@ func (e *heroQuantumBlinkRun) Stop() {
 }
 
 type heroQuantumBlinkSchedule struct {
-	runtime             campaignAbilityCommandRuntime
-	packet              raknet.Packet
-	sessionKey          string
-	generation          uint64
-	sourceObjectID      uint32
-	creatureIndex       uint32
-	previousManaPoint   float32
-	returnPosition      raknet.Vector3
-	initialDestination  raknet.Vector3
-	targetObjectIDs     []uint32
-	initialTargetIndex  int
-	creature            game.GameplayCreature
-	definition          sim.AbilityDefinition
-	damage              game.DamageRange
-	binding             game.GameplayBinding
-	run                 *heroQuantumBlinkRun
-	cooldownReservation zoneability.CooldownReservation
-	releaseReservation  zoneaction.ReleaseReservation
-	syncStamp           uint8
-	activeAbilityID     uint32
-	abilityIndex        uint32
-	slideDelay          time.Duration
-	releaseDelay        time.Duration
+	runtime            campaignAbilityCommandRuntime
+	packet             raknet.Packet
+	sessionKey         string
+	generation         uint64
+	sourceObjectID     uint32
+	returnPosition     raknet.Vector3
+	initialDestination raknet.Vector3
+	targetObjectIDs    []uint32
+	initialTargetIndex int
+	creature           game.GameplayCreature
+	definition         sim.AbilityDefinition
+	damage             game.DamageRange
+	binding            game.GameplayBinding
+	run                *heroQuantumBlinkRun
+	payment            manualAbilityPayment
+	releaseReservation zoneaction.ReleaseReservation
+	syncStamp          uint8
+	activeAbilityID    uint32
+	abilityIndex       uint32
+	slideDelay         time.Duration
+	releaseDelay       time.Duration
 }
 
 type heroQuantumBlinkStrike struct {
@@ -146,7 +147,7 @@ func (e heroQuantumBlinkSchedule) animate(
 ) ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
-	if !e.isCurrent(peerSession, isFound) {
+	if !e.isCurrent(peerSession, isFound) || peerSession.deployedHitPoint() <= 0 {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -158,13 +159,19 @@ func (e heroQuantumBlinkSchedule) animate(
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("quantumBlinkAnimate: %w", err)
 	}
+	packets, err := e.payment.pay(&peerSession, e.runtime.now())
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("quantumBlinkPay: %w", err)
+	}
+	e.run.isImmune.Store(true)
 	err = e.runtime.registry.queueQuantumBlinkPoseLocked(&peerSession, [][]byte{packet})
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("quantumBlinkAnimateQueue: %w", err)
 	}
-	return nil, nil
+	return packets, nil
 }
 
 func (e heroQuantumBlinkSchedule) strike(
@@ -401,6 +408,7 @@ func (e heroQuantumBlinkSchedule) finishLocked(peerSession gameplayPeerSession, 
 	e.run.mutex.Lock()
 	e.run.cancel = nil
 	e.run.isStopped = true
+	e.run.isImmune.Store(false)
 	e.run.mutex.Unlock()
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	return nil, nil
@@ -415,13 +423,6 @@ func (e heroQuantumBlinkSchedule) fail(scheduleErr error) {
 		if cleanupErr != nil {
 			e.runtime.logger.Printf("RakNet Quantum Blink failure cleanup user=%d: %v", peerSession.binding.UserID, cleanupErr)
 		}
-		manaErr := peerSession.setCampaignCharacterManaPoints(
-			e.creatureIndex, e.previousManaPoint,
-		)
-		if manaErr != nil {
-			e.runtime.logger.Printf("RakNet Quantum Blink mana rollback user=%d: %v", peerSession.binding.UserID, manaErr)
-		}
-		peerSession.abilityCooldownSession().Rollback(e.cooldownReservation)
 		peerSession.abilityReleaseSession().Rollback(e.releaseReservation)
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 	}
@@ -470,16 +471,16 @@ func (r campaignAbilityCommandRuntime) handleHeroQuantumBlink(
 	}
 	targetObjectIDs := make([]uint32, 0)
 	initialTargetIndex := -1
-	selectedDistance := definition.Radius
+	var selectedDistance float32
 	for _, target := range peerSession.zone.NPCs().LiveSnapshots() {
-		if target.Faction != zonenpc.FactionNonPlayerAligned ||
-			target.Plan.IsFixture ||
-			zonegeometry.Distance(game.Vec3(cursor), target.Plan.Position) >
-				definition.Radius {
+		if target.Faction != zonenpc.FactionNonPlayerAligned || target.Plan.IsFixture {
+			continue
+		}
+		distance := zonegeometry.Distance(game.Vec3(cursor), target.Plan.Position)
+		if distance >= definition.Radius+target.Plan.SpatialRadius() {
 			continue
 		}
 		targetObjectIDs = append(targetObjectIDs, target.Plan.ObjectID)
-		distance := zonegeometry.Distance(game.Vec3(cursor), target.Plan.Position)
 		if initialTargetIndex < 0 || distance < selectedDistance {
 			initialTargetIndex = len(targetObjectIDs) - 1
 			selectedDistance = distance
@@ -493,8 +494,8 @@ func (r campaignAbilityCommandRuntime) handleHeroQuantumBlink(
 		if isFound {
 			initialDestination = quantumBlinkSlideDestination(
 				peerSession.playerPosition, raknet.Vector3(target.Plan.Position),
-				peerSession.deployedCampaignFootprintRadius(),
-				target.Plan.NPCProfile.FootprintRadius,
+				peerSession.deployedCampaignActorFootprintRadius(),
+				target.Plan.ActorFootprintRadius(),
 			)
 		}
 	}
@@ -542,45 +543,29 @@ func (r campaignAbilityCommandRuntime) handleHeroQuantumBlink(
 		ObjectID: activeAbilityID, AbilityIndex: req.command.Ability.Index,
 		SourceStartMilliseconds:  req.packet.SourceTime,
 		SourceCommitMilliseconds: req.packet.SourceTime + uint64(releaseDelay/time.Millisecond),
-		SourceEndMilliseconds:    req.packet.SourceTime + uint64(cooldown/time.Millisecond),
+		SourceEndMilliseconds:    req.packet.SourceTime,
 	})
 	if err != nil {
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("quantumBlinkAck: %w", err)
 	}
-	remainingManaPoint := peerSession.deployedManaPoint() - manaCost
-	startPackets, err := abilityraknet.StartSpendPresentation(
-		req.command.Common.ObjectID, activeAbilityID, definition.AnimationName,
-		cooldown, req.packet.SourceTime, remainingManaPoint,
+	startPacket, err := npcraknet.AnimationState(
+		req.command.Common.ObjectID, definition.AnimationName, req.packet.SourceTime,
 	)
 	if err != nil {
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("quantumBlinkStart: %w", err)
-	}
-	cooldownReservation, isCooldownReserved :=
-		peerSession.abilityCooldownSession().Reserve(
-			zoneability.HeroAbilityCooldown(activeAbilityID), abilityStartTime, cooldown,
-		)
-	if !isCooldownReserved {
-		r.registry.mutex.Unlock()
-		return req.reject("Quantum Blink cooldown unavailable")
 	}
 	releaseReservation, isReleaseReserved :=
 		peerSession.abilityReleaseSession().Reserve(
 			abilityStartTime, releaseDelay,
 		)
 	if !isReleaseReserved {
-		peerSession.abilityCooldownSession().Rollback(cooldownReservation)
 		r.registry.mutex.Unlock()
 		return req.reject("Quantum Blink release unavailable")
 	}
-	previousManaPoint := peerSession.deployedManaPoint()
 	err = peerSession.stopPlayerMovement(abilityStartTime)
-	if err == nil {
-		err = peerSession.setDeployedManaPoints(remainingManaPoint)
-	}
 	if err != nil {
-		peerSession.abilityCooldownSession().Rollback(cooldownReservation)
 		peerSession.abilityReleaseSession().Rollback(releaseReservation)
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("quantumBlinkCommit: %w", err)
@@ -593,18 +578,18 @@ func (r campaignAbilityCommandRuntime) handleHeroQuantumBlink(
 	}
 	peerSession.heroQuantumBlink = run
 	generation := peerSession.generation
-	creatureIndex := peerSession.deployedCreatureIndex
 	binding := peerSession.binding
 	r.registry.sessions[sessionKey] = peerSession
 	r.registry.mutex.Unlock()
 	schedule := heroQuantumBlinkSchedule{
 		runtime: r, packet: req.packet, sessionKey: sessionKey,
 		generation: generation, sourceObjectID: req.command.Common.ObjectID,
-		creatureIndex: creatureIndex, previousManaPoint: previousManaPoint,
 		returnPosition: initialDestination, initialDestination: initialDestination,
 		targetObjectIDs: targetObjectIDs, initialTargetIndex: initialTargetIndex,
 		creature: creature, definition: definition, damage: damage, binding: binding,
-		run: run, cooldownReservation: cooldownReservation,
+		run: run, payment: manualAbilityPayment{abilityID: activeAbilityID, key: zoneability.HeroAbilityCooldown(activeAbilityID),
+			manaCost: manaCost, duration: cooldown, activation: abilityStartTime, sourceStart: req.packet.SourceTime,
+			isManaClamped: true, isGlobalCooldownExempt: definition.GlobalCooldown.IsExempt},
 		releaseReservation: releaseReservation,
 		syncStamp:          req.command.Common.Unknown[0], activeAbilityID: activeAbilityID,
 		abilityIndex: req.command.Ability.Index, slideDelay: slideDelay,
@@ -660,7 +645,7 @@ func (r campaignAbilityCommandRuntime) handleHeroQuantumBlink(
 		req.command.Common.ObjectID, len(targetObjectIDs),
 		initialDestination.X, initialDestination.Y, initialDestination.Z,
 	)
-	return append([][]byte{ackPacket}, startPackets...), nil
+	return [][]byte{ackPacket, startPacket}, nil
 }
 
 func quantumBlinkSlideDestination(

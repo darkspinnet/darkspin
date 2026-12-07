@@ -77,13 +77,12 @@ func (e heroBurstStep) produceHomingImpactLocked(peerSession gameplayPeerSession
 			Minimum: geometry.TargetMinimum, Maximum: geometry.TargetMaximum,
 		})
 	}
-	if peerSession.zone != nil {
-		volume := schedule.runtime.program.ProjectileDefinition(schedule.definition.ProjectileNoun, 0).OtherVolume
-		segments, err = clipProjectileObstacles(peerSession.zone.Navigation(), segments, volume)
-		if err != nil {
-			schedule.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("burstHomingObstacles: %w", err)
-		}
+	mesh := schedule.runtime.registry.abilityNavigationLocked(peerSession)
+	volume := schedule.runtime.program.ProjectileDefinition(schedule.definition.ProjectileNoun, 0).OtherVolume
+	segments, err = clipProjectileObstacles(mesh, segments, volume)
+	if err != nil {
+		schedule.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("burstHomingObstacles: %w", err)
 	}
 	result, err := flight.AdvanceMotion(now.Sub(schedule.startedAt)-schedule.definition.HitDelays[e.index],
 		segments, snapshot.RemainingDistance <= 0, targets)

@@ -16,6 +16,14 @@ func Death(actor zonecompanion.Actor, profile zonecompanion.DeathProfile, timest
 		raknet.SetAnimationStateMessage{ObjectID: actor.ObjectID, State: util.HashID(profile.AnimationName), Timestamp: timestamp, Scale: 1},
 		raknet.CombatantDataDeltaMessage{ObjectID: actor.ObjectID, HitPoints: 0, IsHitPointChanged: true},
 	}
+	if actor.Noun == util.HashID("PlasmaSentinelPet.Noun") {
+		// PlasmaSentinelPetSpawn.Deactivate reveals the actor even when death
+		// interrupts its entrance before its normal visibility transition.
+		isVisible := true
+		messages = append([]raknet.ApplicationMessage{raknet.ObjectUpdateContractMessage{
+			ObjectID: actor.ObjectID, Object: raknet.ObjectReflection{IsVisible: &isVisible},
+		}}, messages...)
+	}
 	packets := make([][]byte, 0, len(messages))
 	for index, message := range messages {
 		packet, err := raknet.MarshalApplication(message)

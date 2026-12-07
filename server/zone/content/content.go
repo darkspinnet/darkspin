@@ -141,6 +141,7 @@ type ArenaSpawn struct {
 // one and two are staging lobbies; groups three and four are combat starts.
 type ArenaLevel struct {
 	SpawnGroups [4][]ArenaSpawn
+	Scenery     []game.CampaignDirectorMarker
 	FireVents   []game.CampaignDirectorMarker
 	GeyserSets  []ArenaGeyserSet
 }

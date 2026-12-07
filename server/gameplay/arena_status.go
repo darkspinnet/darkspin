@@ -58,6 +58,8 @@ type arenaHitStatus struct {
 	periodic            *arenaBasicBurnRun
 	affliction          *arenaAfflictionRun
 	duration            time.Duration
+	baseDuration        time.Duration
+	durationIncrease    float32
 	expiresAt           time.Time
 	revision            uint64
 	cancel              func()
@@ -221,7 +223,8 @@ func (e campaignAbilityCommandRuntime) applyArenaTargetStatusLocked(sessionKey s
 		definition.StatusKind != sim.AbilityStatusKindSilence && definition.StatusKind != sim.AbilityStatusKindBanish &&
 		definition.StatusKind != sim.AbilityStatusKindPhysicalVulnerability &&
 		(definition.StatusKind != sim.AbilityStatusKindTaunt ||
-			(definition.Name != "TechRandom3" && definition.Name != "TCShieldedSentinelActive" && definition.Name != "BioRandom2")) &&
+			(definition.Name != "TechRandom3" && definition.Name != "TCShieldedSentinelActive" && definition.Name != "BioRandom2" &&
+				definition.Name != beastPetRoarTauntName)) &&
 		(definition.StatusKind != arenaChargeRoot ||
 			(definition.Name != "EntanglingRush" && definition.Name != supportHealerName && definition.Name != "RootingPlague" && definition.Name != "Terrify")) &&
 		(definition.StatusKind != sim.AbilityStatusKindCurse || definition.Name != "VoodooTempestSupport") {
@@ -248,13 +251,32 @@ func (e campaignAbilityCommandRuntime) applyArenaTargetStatusLocked(sessionKey s
 	}
 	source, isFound := e.registry.sessions[sessionKey]
 	match := e.registry.arenaMatches[source.binding.GameID]
-	if e.registry.isClosed || !isFound || source.binding.Mode != game.ModeArena || source.generation != generation || source.deployedObjectID != sourceObjectID ||
+	if e.registry.isClosed || !isFound || source.binding.Mode != game.ModeArena || source.generation != generation ||
 		source.deployedHitPoint() <= 0 || !source.isArenaCombatActive || match == nil || !match.isCombatActive {
+		return nil, nil
+	}
+	isBeastTaunt := definition.Name == beastPetRoarTauntName && definition.RootModifierID == util.HashID(beastPetRoarTauntName)
+	if isBeastTaunt {
+		if match.abilityWorld == nil {
+			return nil, nil
+		}
+		pet := match.abilityWorld.combatPets[sourceObjectID]
+		if pet == nil || pet.kind != arenaCombatPetBeast || pet.sessionKey != sessionKey || pet.generation != generation {
+			return nil, nil
+		}
+	} else if source.deployedObjectID != sourceObjectID {
 		return nil, nil
 	}
 	targets := arenaAbilityTargets{runtime: e, source: source}
 	controlBucket, isControl := arenaControlCategory(definition, duration)
 	isNativeDuration := isArenaNativeModifierDuration(definition, duration)
+	initiatorDurationIncrease := source.deployedEquipmentAttribute(equipmentDebuffDurationIncrease)
+	if isBeastTaunt {
+		// The native modifier snapshots the beast itself.
+		initiatorDurationIncrease = 0
+	} else if plan.InitiatorDebuffDurationIncrease != nil {
+		initiatorDurationIncrease = *plan.InitiatorDebuffDurationIncrease
+	}
 	for _, objectID := range targetObjectIDs {
 		key, member, isTargetFound := targets.member(objectID)
 		now := e.now()
@@ -288,9 +310,13 @@ func (e campaignAbilityCommandRuntime) applyArenaTargetStatusLocked(sessionKey s
 				return nil, errors.New("arena duration recipient unavailable")
 			}
 			var err error
-			targetDuration, err = projectRecipientModifierDuration(targetDuration, 32,
+			descriptors := uint32(1 << 5)
+			if definition.RootModifierID == util.HashID("TerrifyFreezeDebuff") {
+				descriptors |= 1<<2 | 1<<7
+			}
+			targetDuration, err = projectRecipientModifierDuration(targetDuration, descriptors,
 				member.binding.Creatures[member.deployedCreatureIndex],
-				source.deployedEquipmentAttribute(equipmentDebuffDurationIncrease))
+				initiatorDurationIncrease)
 			if err != nil {
 				return nil, fmt.Errorf("arenaModifierDuration: %w", err)
 			}
@@ -315,6 +341,7 @@ func (e campaignAbilityCommandRuntime) applyArenaTargetStatusLocked(sessionKey s
 			noun:           member.binding.Creatures[member.deployedCreatureIndex].Noun,
 			sourceObjectID: sourceObjectID,
 			modifierID:     definition.RootModifierID, kind: definition.StatusKind,
+			rank:          plan.StatusRank,
 			movementScale: definition.StatusMovementScale, attackScale: definition.StatusAttackScale,
 			physicalIncrease: definition.StatusPhysicalIncrease,
 			physicalFlat:     definition.StatusPhysicalFlat,
@@ -322,6 +349,10 @@ func (e campaignAbilityCommandRuntime) applyArenaTargetStatusLocked(sessionKey s
 			isCasterUnique: (definition.Name == "TCShieldedSentinelSupport" || definition.Name == "MissileTempestSupport") && definition.StatusKind == sim.AbilityStatusKindSlow,
 			duration:       targetDuration, revision: 1,
 			expiresAt: now.Add(targetDuration)}
+		if isNativeDuration && fieldMedicArenaDebuffSource(status.modifierID) != "" {
+			status.baseDuration = duration
+			status.durationIncrease = initiatorDurationIncrease
+		}
 		if definition.Name == "VoodooTempestSupport" {
 			status.kind = arenaVoodooCurse
 		}
@@ -332,7 +363,7 @@ func (e campaignAbilityCommandRuntime) applyArenaTargetStatusLocked(sessionKey s
 		status.instanceID = instanceID
 		createPacket, err := raknet.MarshalApplication(raknet.ModifierCreatedMessage{
 			TargetID: objectID, ModifierGUID: status.modifierID, InstanceID: instanceID,
-			DurationMilliseconds: uint32(targetDuration.Milliseconds()), StackCount: 1,
+			DurationMilliseconds: uint32(targetDuration.Milliseconds()), Rank: status.rank, StackCount: 1,
 			StartMilliseconds: timestamp, NPCAffixAssetID: 0,
 			IsBound: status.kind == sim.AbilityStatusKindStun})
 		if err != nil {

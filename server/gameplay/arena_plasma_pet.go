@@ -134,7 +134,7 @@ func (r campaignNPCActionRuntime) spawnArenaPlasmaSentinelPet(
 		ObjectID: objectID, Noun: util.HashID("PlasmaSentinelPet.Noun"),
 		PositionX: position.X, PositionY: position.Y, PositionZ: position.Z,
 		Scale: 1, Team: uint8(peerSession.binding.Team), OwnerID: run.ownerObjectID,
-		IsCollisionEnabled: true,
+		IsCollisionEnabled: true, IsInitiallyHidden: true,
 	})
 	if err != nil {
 		r.releaseArenaPlasmaModifier(instanceID)
@@ -144,7 +144,7 @@ func (r campaignNPCActionRuntime) spawnArenaPlasmaSentinelPet(
 		ObjectID: objectID, Value: companionraknet.AttributesWithMirror(map[uint8]float32{
 			4:  hitPoint,
 			11: zonecompanion.CompatibilityMovementSpeed,
-			12: zonecompanion.CompatibilityMovementSpeed, 48: 0,
+			12: zonecompanion.CompatibilityMovementSpeed, 48: 0, enemyImmobilizedAttribute: 1,
 		}, mirror),
 	})
 	if err != nil {
@@ -158,13 +158,10 @@ func (r campaignNPCActionRuntime) spawnArenaPlasmaSentinelPet(
 		r.releaseArenaPlasmaModifier(instanceID)
 		return nil, fmt.Errorf("arenaPlasmaHealth: %w", err)
 	}
-	spawnPacket, err := raknet.MarshalApplication(raknet.ServerEventMessage{
-		Asset: util.HashID("plasmasentinel_pet_land.ServerEventDef"), ObjectID: objectID,
-		Position: raknet.Vector3{X: position.X, Y: position.Y, Z: position.Z},
-	})
+	breakoffPacket, err := plasmaPetBreakoff(run.ownerObjectID, objectID)
 	if err != nil {
 		r.releaseArenaPlasmaModifier(instanceID)
-		return nil, fmt.Errorf("arenaPlasmaSpawnPacket: %w", err)
+		return nil, fmt.Errorf("arenaPlasmaBreakoff: %w", err)
 	}
 	deletePacket, err := companionraknet.Defeat(objectID)
 	if err != nil {
@@ -180,6 +177,8 @@ func (r campaignNPCActionRuntime) spawnArenaPlasmaSentinelPet(
 		MovementSpeedBuff:  mirror.MovementSpeedBuff,
 		AggroRadius:        r.program.NonPlayerAggroRanges[util.HashID("PlasmaSentinelPet.Noun")],
 		IsTargetable:       true, IsCombatant: true,
+		IsAbilityControlled: true, AbilityAnimation: plasmaPetSpawnAnimation,
+		EntrancePhase: zonecompanion.EntranceHidden,
 	})
 	if err != nil {
 		r.releaseArenaPlasmaModifier(instanceID)
@@ -215,22 +214,16 @@ func (r campaignNPCActionRuntime) spawnArenaPlasmaSentinelPet(
 		return nil, fmt.Errorf("arenaPlasmaExpiry: %w", err)
 	}
 	pet.lifetimeCancel = cancelExpiry
-	producer := raknet.ScheduledPacketProducer{Delay: arenaPetTargetPoll, Produce: pet.startMelee}
-	// This reactive spawn runs inside the registry write lock. The producer
-	// guard takes a read lock, so let the pet's own match/generation fence
-	// validate the callback instead of deadlocking the hit continuation.
-	cancelPoll, err := run.packet.Autonomous().ScheduleProducers([]raknet.ScheduledPacketProducer{producer})
-	if err == nil && cancelPoll == nil {
-		err = errors.New("Arena Plasma attack cancellation unavailable")
-	}
+	entrance := plasmaPetEntrance{run: run, packet: run.packet.Autonomous(), objectID: objectID, timestamp: timestamp}
+	cancelEntrance, err := entrance.schedule()
 	if err != nil {
 		pet.isPublished = false
 		pet.retireLocked()
-		return nil, fmt.Errorf("arenaPlasmaAttack: %w", err)
+		return nil, fmt.Errorf("arenaPlasmaEntrance: %w", err)
 	}
-	pet.cycleCancel = cancelPoll
+	pet.cycleCancel = cancelEntrance
 	packets := append([][]byte{modifierPacket}, createPackets...)
-	return append(packets, attributePacket, healthPacket, spawnPacket), nil
+	return append(packets, attributePacket, healthPacket, breakoffPacket), nil
 }
 
 func (r campaignNPCActionRuntime) releaseArenaPlasmaModifier(instanceID uint32) {

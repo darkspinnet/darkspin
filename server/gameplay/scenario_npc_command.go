@@ -56,7 +56,7 @@ func (e gameplayPendingRuntime) consumeScenarioNPCControl(ctx context.Context, p
 		err = e.registry.validateFixtureRetirementLocked(peer, req.Identity.ObjectID)
 	}
 	if err == nil && req.Operation == "ability" {
-		selectedAbility, selectedErr := scenarioSelectedNPCAbility(peer, req.Identity.ObjectID, req.TargetObjectID, packet.SourceTime, e.damage.npc.now())
+		selectedAbility, selectedErr := e.registry.scenarioSelectedNPCAbility(peer, req.Identity.ObjectID, req.TargetObjectID, packet.SourceTime, e.damage.npc.now())
 		if selectedErr != nil {
 			err = selectedErr
 		} else if selectedAbility != req.AbilityName {
@@ -226,7 +226,7 @@ func (e gameplayPendingRuntime) consumeScenarioNPCControl(ctx context.Context, p
 	return packets, true, nil
 }
 
-func scenarioSelectedNPCAbility(peer gameplayPeerSession, objectID uint32, targetObjectID uint32, timestamp uint64, at time.Time) (string, error) {
+func (e *gameplaySessionRegistry) scenarioSelectedNPCAbility(peer gameplayPeerSession, objectID uint32, targetObjectID uint32, timestamp uint64, at time.Time) (string, error) {
 	actor, isActorFound := peer.zone.NPCs().NPC(objectID)
 	target, isTargetFound := peer.campaignNPCTarget(peer.generation, targetObjectID)
 	if !isActorFound || !isTargetFound {
@@ -275,24 +275,86 @@ func scenarioSelectedNPCAbility(peer gameplayPeerSession, objectID uint32, targe
 		!peer.zone.NPCs().HasLivingAlly(objectID, 20) {
 		return "ZelemBasicPackMeleeCower", nil
 	}
-	if profile.AbilityName == "SleepMushroom" &&
-		(distance <= 10 || timestamp < peer.campaignNPCNextSleepMushrooms[objectID]) {
-		return "RezMelee", nil
-	}
-	if profile.AbilityName == "Puller" {
-		swipe, isSwipeFound := zonenpc.VerdanthSpecialThreeFastSwipeProfile(actor.Plan.NounName)
-		if isSwipeFound {
-			surfaceDistance := distance - actor.Plan.ActorFootprintRadius() - target.FootprintRadius
-			if surfaceDistance <= swipe.Range || peer.campaignNPCPullReadiness[objectID] > timestamp {
-				return "FastSwipe", nil
-			}
+	if profile.AbilityName == "SleepMushroom" {
+		liveTarget, err := e.sampleNPCTargetLocked(peer.zone, target, at)
+		if err != nil {
+			return "", fmt.Errorf("sleepMushroomTargetSample: %w", err)
+		}
+		if !isSleepMushroomGambitReady(peer, actor, liveTarget, timestamp, at) {
+			return "RezMelee", nil
 		}
 	}
-	if profile.AbilityName == "CryosBasicCharge" &&
-		(peer.campaignNPCChargeReadiness[objectID] > timestamp || zonenpc.ShouldCryosBasicChargeHeadbutt(
-			campaignNPCSurfaceDistance(actor.Plan, target.Position, target.ActorFootprintRadius),
-		)) {
-		return "CryosBasicChargeHeadbutt", nil
+	if profile.AbilityName == "NomadSnipe_Slow" {
+		liveTarget, err := e.sampleNPCTargetLocked(peer.zone, target, at)
+		if err != nil {
+			return "", fmt.Errorf("snipeTargetSample: %w", err)
+		}
+		slowPlan, isSlowSelected := e.nomadSnipeSlowPlanLocked(&peer, actor, liveTarget, at)
+		if isSlowSelected {
+			return slowPlan.Profile.AbilityName, nil
+		}
+		return "NomadSnipe_Melee", nil
+	}
+	if profile.AbilityName == "CastZelemHasteBuff" {
+		ally, isAllyFound := hasterBuffTarget(peer.zone.NPCs(), actor, at)
+		if isAllyFound && ally.Plan.ObjectID != 0 {
+			return profile.AbilityName, nil
+		}
+		if at.Before(actor.HasterShotReadyAt()) {
+			return "", errors.New("manual NPC Haster has no eligible ready ability")
+		}
+		return "ZelemHasterAttack", nil
+	}
+	if profile.AbilityName == "CitadelSpecialTwo_HomingStun" || profile.AbilityName == "CitadelSpecialTwo_Melee" {
+		liveTarget, err := e.sampleNPCTargetLocked(peer.zone, target, at)
+		if err != nil {
+			return "", fmt.Errorf("citadelHomingTargetSample: %w", err)
+		}
+		selectedProfile, isSelected := campaignNPCActionProfile(actor.Plan, liveTarget.Position, liveTarget.ActorFootprintRadius)
+		if isSelected && selectedProfile.AbilityName == "CitadelSpecialTwo_HomingStun" && actor.IsCitadelHomingStunReady(at) {
+			return selectedProfile.AbilityName, nil
+		}
+		if !actor.IsCitadelMeleeReady(at) {
+			return "", errors.New("manual NPC Homing Stun and melee are unavailable")
+		}
+		return "CitadelSpecialTwo_Melee", nil
+	}
+	if profile.AbilityName == "ZelemBasicHybridProjectile" || profile.AbilityName == "ZelemBasicHybridMelee" {
+		liveTarget, err := e.sampleNPCTargetLocked(peer.zone, target, at)
+		if err != nil {
+			return "", fmt.Errorf("cannonatorTargetSample: %w", err)
+		}
+		selectedProfile, isSelected := campaignNPCActionProfile(actor.Plan, liveTarget.Position, liveTarget.ActorFootprintRadius)
+		if isSelected && (selectedProfile.AbilityName == "ZelemBasicHybridMelee" || isCannonatorMeleeFallback(actor, liveTarget, at)) {
+			if at.Before(actor.CannonatorMeleeReadyAt()) {
+				return "", errors.New("manual NPC Cannonator melee is cooling down and its projectile gambit is unavailable")
+			}
+			return "ZelemBasicHybridMelee", nil
+		}
+		if at.Before(actor.CannonatorShotReadyAt()) {
+			return "", errors.New("manual NPC Cannonator projectile is cooling down and its target is outside melee gambit range")
+		}
+		return "ZelemBasicHybridProjectile", nil
+	}
+	if profile.AbilityName == "Puller" && (peer.campaignNPCPullReadiness[objectID] > timestamp ||
+		peer.zone.NPCs().SilenceRemaining(objectID, at) > 0) {
+		if at.Before(actor.FastSwipeReadyAt()) {
+			return "", errors.New("manual NPC Puller and Fast Swipe are unavailable")
+		}
+		return "FastSwipe", nil
+	}
+	if profile.AbilityName == "CryosBasicCharge" {
+		liveTarget, err := e.sampleNPCTargetLocked(peer.zone, target, at)
+		if err != nil {
+			return "", fmt.Errorf("grendelTargetSample: %w", err)
+		}
+		surfaceDistance := campaignNPCSurfaceDistance(actor.Plan, liveTarget.Position, liveTarget.ActorFootprintRadius)
+		if peer.campaignNPCChargeReadiness[objectID] > timestamp || zonenpc.ShouldCryosBasicChargeHeadbutt(surfaceDistance) {
+			if at.Before(actor.GrendelHeadbuttReadyAt()) {
+				return "", errors.New("manual NPC Grendel has no eligible ready ability")
+			}
+			return "CryosBasicChargeHeadbutt", nil
+		}
 	}
 	if profile.AbilityName == "VerdanthBasicPicky" {
 		surfaceDistance := max(float32(0), distance-actor.Plan.ActorFootprintRadius()-target.FootprintRadius)

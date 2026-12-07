@@ -60,7 +60,7 @@ func (e *Zone) PrimePopulation(
 		}
 		e.isPopulationPrimed = true
 	}
-	targets := e.livePlayerAlignedTargets()
+	targets := e.playerAlignedTargets(true)
 	published, err := e.info.NPCs.PublishInTargetRange(targets)
 	if err != nil {
 		return PopulationTransition{}, fmt.Errorf("openingPublish: %w", err)
@@ -114,7 +114,7 @@ func (e *Zone) AdvancePopulation(
 	if err != nil {
 		return PopulationTransition{}, fmt.Errorf("populationPlan: %w", err)
 	}
-	targets := e.livePlayerAlignedTargets()
+	targets := e.playerAlignedTargets(true)
 	published, err := e.info.NPCs.PublishInTargetRange(targets)
 	if err != nil {
 		return PopulationTransition{}, fmt.Errorf("populationPublish: %w", err)

@@ -8,6 +8,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
 	interactraknet "github.com/darkspinnet/darkspin/server/zone/interact/raknet103"
+	lootraknet "github.com/darkspinnet/darkspin/server/zone/loot/raknet103"
 	"github.com/darkspinnet/darkspin/server/zone/quest"
 )
 
@@ -26,7 +27,11 @@ func SpawnAt(crystal quest.Crystal, at time.Time, sourceTime uint64) ([][]byte, 
 	if err != nil {
 		return nil, fmt.Errorf("questInteractable: %w", err)
 	}
-	packets := [][]byte{create, interact}
+	effect, err := lootraknet.MarshalLootContainerEffect(crystal.ObjectID)
+	if err != nil {
+		return nil, fmt.Errorf("questIdleEffect: %w", err)
+	}
+	packets := [][]byte{create, interact, effect}
 	if crystal.Flight.MovementType == 4 {
 		lobPlan := crystal.Flight.Lob
 		elapsed := uint64(crystal.FlightElapsed / time.Millisecond)

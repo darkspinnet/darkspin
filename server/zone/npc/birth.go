@@ -42,21 +42,38 @@ func (e *Session) AdmitPendingBirth(plans []SpawnPlan, targetObjectID uint32) ([
 
 // The original carrier reserves initial action admission when releasing the
 // birth gate. Ordinary target polling cannot steal the brief admission window.
-func (e *Session) CommitBirth(plans []SpawnPlan, owner ActionOwner) {
+// The result contains the objects whose birth gate this call released.
+func (e *Session) CommitBirth(plans []SpawnPlan, owner ActionOwner) []uint32 {
 	if e == nil {
-		return
+		return nil
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	committedObjectIDs := make([]uint32, 0, len(plans))
 	for _, plan := range plans {
 		actor, isFound := e.npcs[plan.ObjectID]
 		if !isFound || actor.IsDefeated || !actor.IsBirthPending {
 			continue
 		}
 		actor.IsBirthPending = false
-		actor.stalkerResurrection = startStalkerResurrection(actor.Plan, time.Now())
+		actor.startBirthPassives(time.Now())
 		actor.birthOwner = owner
 		e.npcs[plan.ObjectID] = actor
+		committedObjectIDs = append(committedObjectIDs, actor.Plan.ObjectID)
+	}
+	return committedObjectIDs
+}
+
+func (e *Snapshot) startBirthPassives(at time.Time) {
+	e.stalkerResurrection = startStalkerResurrection(e.Plan, at)
+	e.armPersistentResurrection(at)
+}
+
+func (e *Snapshot) armPersistentResurrection(at time.Time) {
+	if e.HasAffixModifier("Persistent_NPCAffixModifier") && canReceiveResurrection(e.Plan) {
+		// Build 103's rezzing child waits before attaching the status and
+		// starts monitoring for a lethal hit only while its agent is alive.
+		e.status.persistentResurrectReadyAt = at.Add(500 * time.Millisecond)
 	}
 }
 

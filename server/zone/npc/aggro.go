@@ -96,8 +96,9 @@ func authoredFirstAggroReaction(plan SpawnPlan, profile ActionProfile) ActionPro
 		if plan.NPCProfile.FirstAggroAnimation.Name == "" {
 			return profile
 		}
-	case "FirstAggro_ActivateRobot": // Build-103 chunk 71.
+	case "FirstAggro_ActivateRobot", "FirstAggro_VerdanthBasicHealer":
 		preAggroAnimationName = profile.PreAggroAnimationName
+	case "FirstAggro_Lowblow": // Build-103 chunk 326.
 	default:
 		return profile
 	}
@@ -124,6 +125,16 @@ func authoredFirstAggroReaction(plan SpawnPlan, profile ActionProfile) ActionPro
 		profile.FirstAggroAnimationName = "zlm_minn_tc_2_aggro"
 		profile.FirstAggroDelay = 1299999952 * time.Nanosecond
 		profile.IsFirstAggroFacingSuppressed = true
+	}
+	if *ability == "FirstAggro_VerdanthBasicHealer" {
+		// Build-103 chunk 744 uses the ordinary first-aggro template wait.
+		profile.FirstAggroAnimationName = "ver_minn_lf_05_unroot"
+		profile.FirstAggroDelay = time.Second
+		profile.IsFirstAggroFacingSuppressed = true
+	}
+	if *ability == "FirstAggro_Lowblow" {
+		profile.FirstAggroAnimationName = "ctd_minn_tc_x2_aggro"
+		profile.FirstAggroDelay = 1460000038 * time.Nanosecond
 	}
 	return profile
 }

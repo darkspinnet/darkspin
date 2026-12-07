@@ -65,6 +65,7 @@ func (e gameplayPendingRuntime) playModEmote(
 	// Reuse the dance interruption path: movement and abilities restore their
 	// normal animation instead of leaving the expression pinned on the hero.
 	session.isDancing = true
+	session.isNativeDanceActive = false
 	e.registry.sessions[sessionKey] = session
 	e.registry.mutex.Unlock()
 	packets := [][]byte{animationPacket}

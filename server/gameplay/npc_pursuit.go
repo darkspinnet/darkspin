@@ -382,8 +382,8 @@ func (r campaignNPCPursuitRuntime) produceStep(
 			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("enemyPursuitTargetPose: %w", poseErr)
 		}
-		target, isCampaignTargetFound := peerSession.campaignNPCTarget(
-			generation, resolvedTargetObjectID,
+		target, isCampaignTargetFound := peerSession.campaignNPCAttackTarget(
+			generation, objectID, resolvedTargetObjectID,
 		)
 		isTargetFound = isCampaignTargetFound && target.HitPoint > 0
 		if isPickyGambit && !enemy.IsGambitTargetAllowed(resolvedTargetObjectID, advancedAt) {

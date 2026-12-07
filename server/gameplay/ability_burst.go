@@ -54,7 +54,6 @@ type heroBurstSchedule struct {
 	releaseReservation         zoneaction.ReleaseReservation
 	releaseResponse            []byte
 	hitCounts                  map[uint32]uint32
-	webbedStatusTargets        map[uint32]bool
 	shotTargetObjectIDs        map[int]uint32
 	shotSourcePositions        map[int]game.Vec3
 	shotTargetPositions        map[int]raknet.Vector3
@@ -561,160 +560,65 @@ func (e heroBurstSchedule) selectRetargetShot(
 	}, nil
 }
 
-func (e heroBurstStep) produceRetargetImpact(
-	peerSession gameplayPeerSession,
-) ([][]byte, error) {
+func (e heroBurstStep) produceRetargetImpact(member gameplayPeerSession) ([][]byte, error) {
 	schedule := e.schedule
 	targetObjectID := schedule.shotTargetObjectIDs[e.index]
-	impactPosition := schedule.shotTargetPositions[e.index]
-	if targetObjectID == 0 {
-		packets, err := schedule.run.ResolveCollision(
-			context.Background(), e.index, e.deadline, true, false, 0,
-			schedule.plan.Damage.Maximum, false, sim.Position(impactPosition),
-			sim.Position{Z: -1},
-		)
-		schedule.runtime.registry.mutex.Unlock()
-		if err != nil {
-			return nil, fmt.Errorf("heroBurstRetargetMiss[%d]: %w", e.index, err)
-		}
-		if peerSession.binding.Mode == game.ModeArena && schedule.runtime.logger != nil {
-			schedule.runtime.logger.Printf("Arena targeted burst miss ability=%s shot=%d source=%d deadline_ms=%d",
-				schedule.definition.Name, e.index, schedule.sourceObjectID, e.deadline.Milliseconds())
-		}
-		return packets, nil
-	}
-	enemies := schedule.runtime.registry.abilityTargetsLocked(schedule.runtime, peerSession, schedule.definition,
-		schedule.packet.SourceTime+uint64(e.deadline/time.Millisecond))
-	liveNPC, isFound := enemies.NPC(targetObjectID)
-	if !isFound || liveNPC.IsDefeated || liveNPC.HitPoint <= 0 || liveNPC.IsIntangibleAt(schedule.runtime.now()) {
-		packets, err := schedule.run.ResolveCollision(
-			context.Background(), e.index, e.deadline, false, false, 0,
-			schedule.plan.Damage.Maximum, false, sim.Position(impactPosition),
-			sim.Position{Z: -1},
-		)
-		schedule.runtime.registry.mutex.Unlock()
-		if err != nil {
-			return nil, fmt.Errorf("heroBurstRetargetLost[%d]: %w", e.index, err)
-		}
-		return packets, nil
-	}
-	shotSourcePosition := schedule.shotSourcePositions[e.index]
-	shotGeometry := schedule.shotGeometries[e.index]
-	shotGeometry.ProjectileVolume = schedule.runtime.program.ProjectileDefinition(schedule.definition.ProjectileNoun, 0).CreatureVolumeFor(false)
-	launchPosition := campaignProjectileLaunchPosition(
-		shotSourcePosition, game.Vec3(impactPosition),
-		peerSession.deployedCampaignFootprintRadius(),
-	)
-	collision, err := zonenpc.ResolveProjectileCollision(
-		launchPosition, game.Vec3(impactPosition), liveNPC.Plan.Position,
-		schedule.shotTravelDistances[e.index], shotGeometry,
-	)
-	if err != nil {
-		schedule.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("heroBurstRetargetCollision[%d]: %w", e.index, err)
-	}
-	if arenaTargets, isArena := enemies.(*arenaAbilityTargets); isArena && collision.IsDirectHit && arenaTargets.isGhostFormTarget(targetObjectID) {
-		effectPacket, err := ghostFormPassthroughPacket(targetObjectID)
+	position := sim.Position(schedule.shotTargetPositions[e.index])
+	timestamp := schedule.packet.SourceTime + uint64(e.deadline/time.Millisecond)
+	enemies := schedule.runtime.registry.abilityTargetsLocked(schedule.runtime, member, schedule.definition, timestamp)
+	var passthroughPacket []byte
+	if targetObjectID != 0 {
+		var err error
+		position, passthroughPacket, err = e.retargetBurstContact(member, enemies, targetObjectID, position)
 		if err != nil {
 			schedule.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("burstRetargetPassthrough: %w", err)
+			return nil, fmt.Errorf("retargetContact: %w", err)
 		}
-		packets, err := schedule.run.ResolveCollision(context.Background(), e.index, e.deadline,
-			false, false, 0, 0, false, collision.Position, sim.Position{Z: -1})
-		schedule.runtime.registry.mutex.Unlock()
+	}
+
+	// The tracking callback queries the blast even at an endpoint with no
+	// creature contact. The aimed creature only helps determine the origin.
+	packets, err := e.finishBurstAreaImpactLocked(member, enemies, position, sim.Position{Z: -1}, timestamp)
+	if err != nil {
+		return nil, fmt.Errorf("retargetBlast: %w", err)
+	}
+	if len(passthroughPacket) != 0 {
+		packets = append(packets, passthroughPacket)
+	}
+	return packets, nil
+}
+
+func (e heroBurstStep) retargetBurstContact(member gameplayPeerSession, enemies zoneability.DamageTargets,
+	targetObjectID uint32, endpoint sim.Position,
+) (sim.Position, []byte, error) {
+	schedule := e.schedule
+	at := schedule.runtime.now()
+	target, isFound := enemies.NPC(targetObjectID)
+	arenaTargets, isArena := enemies.(*arenaAbilityTargets)
+	if !isFound || !zoneability.IsHostileTarget(target) || target.IsIntangibleAt(at) ||
+		(isArena && arenaTargets.isIntangible(targetObjectID, at)) {
+		return endpoint, nil, nil
+	}
+	shotGeometry := schedule.shotGeometries[e.index]
+	shotGeometry.ProjectileVolume = schedule.runtime.program.ProjectileDefinition(
+		schedule.definition.ProjectileNoun, 0).CreatureVolumeFor(false)
+	launchPosition := campaignProjectileLaunchPosition(
+		schedule.shotSourcePositions[e.index], game.Vec3(endpoint), member.deployedCampaignFootprintRadius(),
+	)
+	collision, err := zonenpc.ResolveProjectileCollision(
+		launchPosition, game.Vec3(endpoint), target.Plan.Position, schedule.shotTravelDistances[e.index], shotGeometry,
+	)
+	if err != nil {
+		return sim.Position{}, nil, fmt.Errorf("retargetCollision: %w", err)
+	}
+	if isArena && collision.IsDirectHit && arenaTargets.isGhostFormTarget(targetObjectID) {
+		packet, err := ghostFormPassthroughPacket(targetObjectID)
 		if err != nil {
-			return nil, fmt.Errorf("burstRetargetPassthroughResolve: %w", err)
+			return sim.Position{}, nil, fmt.Errorf("retargetGhost: %w", err)
 		}
-		return append(packets, effectPacket), nil
+		return endpoint, packet, nil
 	}
-	if !collision.IsDirectHit {
-		packets, resolveErr := schedule.run.ResolveCollision(
-			context.Background(), e.index, e.deadline, false, false, 0,
-			schedule.plan.Damage.Maximum, false, collision.Position,
-			sim.Position{Z: -1},
-		)
-		schedule.runtime.registry.mutex.Unlock()
-		if resolveErr != nil {
-			return nil, fmt.Errorf("heroBurstRetargetDodge[%d]: %w", e.index, resolveErr)
-		}
-		schedule.runtime.logger.Printf(
-			"RakNet projectile trajectory resolved kind=hero-burst projectile=%d source=%d target=%d ability=%q shot=%d outcome=miss aim=(%.3f,%.3f,%.3f) target_now=(%.3f,%.3f,%.3f) endpoint=(%.3f,%.3f,%.3f)",
-			schedule.firstProjectileObjectID+uint32(e.index),
-			schedule.sourceObjectID, targetObjectID, schedule.definition.Name,
-			e.index, impactPosition.X, impactPosition.Y, impactPosition.Z,
-			liveNPC.Plan.Position.X, liveNPC.Plan.Position.Y,
-			liveNPC.Plan.Position.Z, collision.Position.X,
-			collision.Position.Y, collision.Position.Z,
-		)
-		return packets, nil
-	}
-	livePlan, err := zoneability.PlanBasic(zoneability.BasicCommand{
-		NPCs: enemies, SourceObjectID: schedule.sourceObjectID,
-		TargetObjectID: targetObjectID, AbilityID: schedule.plan.AbilityID,
-		SourcePosition: schedule.sourcePosition, MaximumRange: schedule.admissionRange,
-		Definition: schedule.definition, Damage: schedule.plan.Damage,
-	})
-	if err != nil {
-		schedule.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("heroBurstRetargetPlan[%d]: %w", e.index, err)
-	}
-	random, randomErr := schedule.runtime.registry.abilityRandomLocked(peerSession)
-	if randomErr != nil {
-		schedule.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("retargetRandom: %w", randomErr)
-	}
-	result, err := zoneability.CommitBasic(
-		random, enemies, livePlan,
-		schedule.creature, peerSession.binding.Difficulty,
-		schedule.runtime.program.Critical,
-	)
-	if err != nil {
-		schedule.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("heroBurstRetargetCommit[%d]: %w", e.index, err)
-	}
-	if targets, isArena := enemies.(*arenaAbilityTargets); isArena {
-		return e.finishArenaTargetedBurstLocked(peerSession, targets, liveNPC, result, collision.Position, sim.Position{Z: -1})
-	}
-	transition, err := peerSession.applyCampaignDamageTransition(result.Damage)
-	if err != nil {
-		schedule.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("heroBurstRetargetTransition[%d]: %w", e.index, err)
-	}
-	impactPosition = raknet.Vector3(collision.Position)
-	packets, err := schedule.run.ResolveCollision(
-		context.Background(), e.index, e.deadline, true, true,
-		result.Damage.PreviousHealth, result.Damage.Damage, result.IsCritical,
-		sim.Position(impactPosition), sim.Position{Z: -1},
-	)
-	schedule.runtime.registry.sessions[schedule.sessionKey] = peerSession
-	schedule.runtime.registry.mutex.Unlock()
-	if err != nil {
-		return nil, fmt.Errorf("heroBurstRetargetHit[%d]: %w", e.index, err)
-	}
-	schedule.runtime.logger.Printf(
-		"RakNet projectile trajectory resolved kind=hero-burst projectile=%d source=%d target=%d ability=%q shot=%d outcome=hit aim=(%.3f,%.3f,%.3f) target_now=(%.3f,%.3f,%.3f) contact=(%.3f,%.3f,%.3f)",
-		schedule.firstProjectileObjectID+uint32(e.index),
-		schedule.sourceObjectID, targetObjectID, schedule.definition.Name,
-		e.index, schedule.shotTargetPositions[e.index].X,
-		schedule.shotTargetPositions[e.index].Y,
-		schedule.shotTargetPositions[e.index].Z, liveNPC.Plan.Position.X,
-		liveNPC.Plan.Position.Y, liveNPC.Plan.Position.Z,
-		impactPosition.X, impactPosition.Y, impactPosition.Z,
-	)
-	packets = filterProjectileCombatPackets(packets)
-	timestamp := schedule.packet.SourceTime + uint64(e.deadline/time.Millisecond)
-	resultPackets, err := schedule.runtime.damage.publishAreaResults(
-		schedule.packet, schedule.sessionKey, schedule.generation,
-		schedule.sourceObjectID, timestamp, schedule.binding,
-		[]zoneability.AreaResult{{
-			Snapshot: liveNPC, Damage: result.Damage, IsCritical: result.IsCritical,
-			Definition: schedule.definition,
-		}}, []campaignDamageTransition{transition}, nil, false,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("heroBurstRetargetPublish[%d]: %w", e.index, err)
-	}
-	return append(packets, resultPackets...), nil
+	return collision.Position, nil, nil
 }
 
 func (e heroBurstSchedule) planTargetPosition(
@@ -812,56 +716,59 @@ func (e heroBurstSchedule) planArcTarget(
 	}
 }
 
-func (e heroBurstSchedule) webbedTargetObjectIDs(
-	peerSession gameplayPeerSession,
-) []uint32 {
-	if e.definition.Name != "PlasmaRandom_WebbedLightning" {
-		return nil
-	}
-	targetObjectIDs := make([]uint32, 0, len(e.webbedStatusTargets))
-	if peerSession.binding.Mode == game.ModeArena {
-		enemies := e.runtime.registry.abilityTargetsLocked(e.runtime, peerSession, e.definition, e.packet.SourceTime)
-		for targetObjectID := range e.webbedStatusTargets {
-			target, isFound := enemies.NPC(targetObjectID)
-			if isFound && !target.IsDefeated && target.HitPoint > 0 {
-				targetObjectIDs = append(targetObjectIDs, targetObjectID)
-			}
-		}
-		return targetObjectIDs
-	}
-	for targetObjectID := range e.webbedStatusTargets {
-		npc, isFound := peerSession.zone.NPCs().NPC(targetObjectID)
-		if !isFound || npc.IsDefeated || npc.HitPoint <= 0 {
-			continue
-		}
-		targetObjectIDs = append(targetObjectIDs, targetObjectID)
-	}
-	return targetObjectIDs
+func (e heroBurstSchedule) hasSpentWebbedHit(targetObjectID uint32) bool {
+	// Build 103 chunk 840 shares a one-hit budget across the entire cast.
+	return e.definition.Name == "PlasmaRandom_WebbedLightning" && e.hitCounts[targetObjectID] != 0
 }
 
-func (e heroBurstStep) applyWebbedStatus(
-	targetObjectIDs []uint32,
-) ([][]byte, error) {
-	if e.index+1 != len(e.schedule.definition.HitDelays) ||
-		len(targetObjectIDs) == 0 {
-		return nil, nil
-	}
+// Build-103 StandardDamage (chunk 38) requests the modifier during each
+// successful Webbed Lightning contact (chunk 840).
+func (e heroBurstStep) webbedStatusPackets(damage zonenpc.DamageResult) [][]byte {
 	schedule := e.schedule
-	plan := zoneability.AreaPlan{
-		SourceObjectID: schedule.sourceObjectID,
-		AbilityID:      schedule.plan.AbilityID,
-		Definition:     schedule.definition,
+	if schedule.definition.Name != "PlasmaRandom_WebbedLightning" ||
+		schedule.definition.RootModifierID == 0 || schedule.definition.StatusDuration <= 0 ||
+		damage.IsDamageImmune || damage.IsDefeated || damage.Damage <= 0 {
+		return nil
 	}
-	packets, err := schedule.runtime.applyTargetStatus(
-		schedule.packet, schedule.sessionKey, schedule.generation,
-		schedule.sourceObjectID,
-		schedule.packet.SourceTime+uint64(e.deadline/time.Millisecond),
-		plan, targetObjectIDs,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("heroBurstWebbedStatus: %w", err)
+	timestamp := schedule.packet.SourceTime + uint64(e.deadline/time.Millisecond)
+	var packets [][]byte
+	var err error
+	initiatorDurationIncrease := schedule.creature.PartAttribute[equipmentDebuffDurationIncrease]
+	if schedule.binding.Mode == game.ModeArena {
+		plan := zoneability.AreaPlan{
+			SourceObjectID:                  schedule.sourceObjectID,
+			AbilityID:                       schedule.plan.AbilityID,
+			Definition:                      schedule.definition,
+			InitiatorDebuffDurationIncrease: &initiatorDurationIncrease,
+		}
+		packets, err = schedule.runtime.applyArenaTargetStatus(
+			schedule.sessionKey, schedule.generation, schedule.sourceObjectID,
+			timestamp, plan, []uint32{damage.ObjectID},
+		)
+	} else {
+		duration, durationErr := projectRecipientModifierDuration(schedule.definition.StatusDuration, 1<<5,
+			game.GameplayCreature{}, initiatorDurationIncrease)
+		if durationErr != nil {
+			if schedule.runtime.logger != nil {
+				schedule.runtime.logger.Printf("Webbed Lightning shock duration failed source=%d target=%d: %v",
+					schedule.sourceObjectID, damage.ObjectID, durationErr)
+			}
+			return nil
+		}
+		var packet []byte
+		packet, err = schedule.runtime.damage.admitNPCStun(
+			schedule.packet, schedule.sessionKey, schedule.generation, schedule.sourceObjectID,
+			timestamp, damage.ObjectID, schedule.definition.RootModifierID, duration,
+		)
+		if len(packet) != 0 {
+			packets = append(packets, packet)
+		}
 	}
-	return packets, nil
+	if err != nil && schedule.runtime.logger != nil {
+		schedule.runtime.logger.Printf("Webbed Lightning shock failed source=%d target=%d: %v",
+			schedule.sourceObjectID, damage.ObjectID, err)
+	}
+	return packets
 }
 
 func (e heroBurstStep) produceRadialImpact(
@@ -914,8 +821,7 @@ func (e heroBurstStep) produceRadialImpact(
 	}
 	liveNPC, isLiveFound := peerSession.zone.NPCs().NPC(targetObjectID)
 	if targetObjectID == 0 || !isLiveFound || liveNPC.IsDefeated || !liveNPC.IsPublished ||
-		liveNPC.HitPoint <= 0 {
-		webbedTargetObjectIDs := schedule.webbedTargetObjectIDs(peerSession)
+		liveNPC.HitPoint <= 0 || schedule.hasSpentWebbedHit(targetObjectID) {
 		isGroundImpact := schedule.definition.BurstTargeting ==
 			sim.ProjectileBurstTargetingCursorArea ||
 			schedule.definition.BurstTargeting == sim.ProjectileBurstTargetingRadial
@@ -929,11 +835,7 @@ func (e heroBurstStep) produceRadialImpact(
 		if err != nil {
 			return nil, fmt.Errorf("heroBurstRadialMiss[%d]: %w", e.index, err)
 		}
-		statusPackets, err := e.applyWebbedStatus(webbedTargetObjectIDs)
-		if err != nil {
-			return nil, err
-		}
-		return append(packets, statusPackets...), nil
+		return packets, nil
 	}
 	maximumRange := schedule.admissionRange
 	if schedule.definition.BurstTargeting == sim.ProjectileBurstTargetingArc {
@@ -961,18 +863,12 @@ func (e heroBurstStep) produceRadialImpact(
 		schedule.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("heroBurstRadialCommit[%d]: %w", e.index, err)
 	}
+	schedule.hitCounts[targetObjectID]++
 	transition, err := peerSession.applyCampaignDamageTransition(result.Damage)
 	if err != nil {
 		schedule.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("heroBurstRadialTransition[%d]: %w", e.index, err)
 	}
-	schedule.hitCounts[targetObjectID]++
-	if schedule.definition.Name == "PlasmaRandom_WebbedLightning" &&
-		!result.Damage.IsDamageImmune && !result.Damage.IsDefeated &&
-		result.Damage.Damage > 0 {
-		schedule.webbedStatusTargets[targetObjectID] = true
-	}
-	webbedTargetObjectIDs := schedule.webbedTargetObjectIDs(peerSession)
 	impactPosition = raknet.Vector3(liveNPC.Plan.Position)
 	facing := zoneability.ProjectileDirection(peerSession.playerPosition, impactPosition)
 	packets, err := schedule.run.ResolveCollision(
@@ -998,12 +894,8 @@ func (e heroBurstStep) produceRadialImpact(
 	if err != nil {
 		return nil, fmt.Errorf("heroBurstRadialPublish[%d]: %w", e.index, err)
 	}
-	statusPackets, err := e.applyWebbedStatus(webbedTargetObjectIDs)
-	if err != nil {
-		return nil, err
-	}
 	packets = append(packets, resultPackets...)
-	return append(packets, statusPackets...), nil
+	return append(packets, e.webbedStatusPackets(result.Damage)...), nil
 }
 
 const webbedLightningCastDelay = 800 * time.Millisecond
@@ -1585,7 +1477,6 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileBurst(
 		payment:            payment,
 		releaseReservation: releaseReservation, releaseResponse: releaseResponse,
 		hitCounts:           make(map[uint32]uint32),
-		webbedStatusTargets: make(map[uint32]bool),
 		shotTargetObjectIDs: make(map[int]uint32),
 		shotSourcePositions: make(map[int]game.Vec3),
 		shotTargetPositions: make(map[int]raknet.Vector3),

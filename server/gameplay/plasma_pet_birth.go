@@ -63,7 +63,29 @@ func (e *plasmaPetBirthStep) commit() {
 	poll := campaignPlasmaPetRecallPoll{run: e.run, objectID: e.objectID,
 		startedAt: e.run.runtime.now(), timestamp: e.timestamp}
 	poll.schedule()
-	e.scheduleAttack()
+	entrance := plasmaPetEntrance{run: e.run, packet: e.packet, objectID: e.objectID, timestamp: e.timestamp}
+	registry := e.run.runtime.registry
+	registry.mutex.Lock()
+	_, _, isCurrent := entrance.currentLocked()
+	if !isCurrent {
+		registry.mutex.Unlock()
+		return
+	}
+	cancel, err := entrance.schedule()
+	if err == nil {
+		index, isFound := e.run.petIndex(e.objectID)
+		if isFound {
+			e.run.pets[index].cancelEntrance = cancel
+		} else {
+			cancel()
+		}
+	}
+	registry.mutex.Unlock()
+	if err != nil {
+		entrance.logError(err)
+		entrance.reveal()
+		entrance.release()
+	}
 }
 
 func (e *plasmaPetBirthStep) scheduleAttack() {

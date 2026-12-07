@@ -15,6 +15,10 @@ type heroGlobalCooldown struct {
 	sourceEnd uint64
 }
 
+func isManualPlacementTrap(name string) bool {
+	return name == "ClaymoreTrap" || name == "TurretTrap"
+}
+
 func (e gameplayPeerSession) globalCooldown(at time.Time) heroGlobalCooldown {
 	if e.deployedCreatureIndex < uint32(len(e.globalCooldowns)) {
 		cooldown := e.globalCooldowns[e.deployedCreatureIndex]
@@ -66,6 +70,11 @@ func (e gameplayActionRuntime) globalCooldownAbility(peer gameplayPeerSession, c
 	ability, isFound := e.ability.program.HeroAbility(peer.binding.Creatures[index].Noun, slot)
 	if !isFound {
 		return zonecontent.HeroAbility{}
+	}
+	if isManualPlacementTrap(ability.AssetName) {
+		// The installed trap template pays after its placement windup.
+		ability.Definition.GlobalCooldown.IsKnown = true
+		ability.Definition.GlobalCooldown.IsManual = true
 	}
 	return ability
 }

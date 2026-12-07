@@ -145,6 +145,7 @@ func (e campaignConeSchedule) hit() ([][]byte, error) {
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isOrcusGroundSlam := e.plan.Profile.AbilityName == "VerdanthBoss_GroundSlam"
 	isOrcusDisease := e.plan.Profile.AbilityName == "VerdanthBossDiseaseCone"
+	isPolarisPush := e.plan.Profile.AbilityName == "ZelemBossPush"
 	isCurrent := isFound && peerSession.isCampaignNPCSourceGenerationActive(e.generation, e.objectID, e.actionGeneration) &&
 		peerSession.isCampaignNPCActionActiveAt(e.generation, e.objectID, e.runtime.now())
 	if !isCurrent {
@@ -152,15 +153,15 @@ func (e campaignConeSchedule) hit() ([][]byte, error) {
 		return nil, nil
 	}
 	source, isSourceFound := peerSession.zone.NPCs().NPC(e.objectID)
-	if isSourceFound && e.plan.Profile.AbilityName == "ZelemBossPush" {
+	if isSourceFound && isPolarisPush {
 		peerSession.payPolarisCooldown(e.objectID, e.plan.Profile.AbilityName,
-			e.timestamp+uint64(e.plan.Profile.HitDelay/time.Millisecond), e.plan.Profile.Cooldown)
+			e.timestamp, e.plan.Profile.Cooldown)
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 	}
-	primary, isPrimaryFound := peerSession.campaignNPCTarget(
-		e.generation, e.plan.TargetObjectID,
+	primary, isPrimaryFound := peerSession.campaignNPCAttackTarget(
+		e.generation, e.plan.SourceObjectID, e.plan.TargetObjectID,
 	)
-	if !isSourceFound || !isOrcusGroundSlam && !isOrcusDisease && (!isPrimaryFound || primary.HitPoint <= 0) {
+	if !isSourceFound || !isOrcusGroundSlam && !isOrcusDisease && !isPolarisPush && (!isPrimaryFound || primary.HitPoint <= 0) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -309,6 +310,26 @@ func (e campaignConeSchedule) hit() ([][]byte, error) {
 	timedModifierPlans := make([]zonenpc.AttackPlan, 0)
 	statDelta := sporenet.PlayerStatDelta{}
 	targets := peerSession.zone.LiveNPCTargets()
+	var pushArc polarisPushArc
+	if isPolarisPush {
+		pushArc = newPolarisPushArc(source, e.plan.Profile)
+		at := e.runtime.now()
+		var sampleErr error
+		targets, sampleErr = e.runtime.registry.sampleNPCTargetsLocked(peerSession.zone, targets, at)
+		if sampleErr != nil {
+			e.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("polarisPushTargetSample: %w", sampleErr)
+		}
+		for index, target := range targets {
+			if target.IsHero {
+				continue
+			}
+			companion, isCompanionFound := peerSession.zone.Companion().Snapshot(target.ObjectID)
+			if isCompanionFound {
+				targets[index].Position = companion.PositionAt(at)
+			}
+		}
+	}
 	if e.plan.Profile.MaximumTargetCount > 0 {
 		for index, target := range targets {
 			if target.ObjectID != primary.ObjectID {
@@ -329,10 +350,15 @@ func (e campaignConeSchedule) hit() ([][]byte, error) {
 			selectedTargetCount >= e.plan.Profile.MaximumTargetCount {
 			break
 		}
-		isTargeted := isCampaignConeTarget(
-			areaOrigin, facing, target,
-			e.plan.Profile.Radius, e.plan.Profile.Angle,
-		)
+		var isTargeted bool
+		if isPolarisPush {
+			isTargeted = pushArc.contains(target, peerSession.zone.NPCTargetSpatialRadius(target))
+		} else {
+			isTargeted = isCampaignConeTarget(
+				areaOrigin, facing, target,
+				e.plan.Profile.Radius, e.plan.Profile.Angle,
+			)
+		}
 		if (e.plan.Profile.AbilityName == "NomadBioSpecialTwoSwipe" ||
 			e.plan.Profile.AbilityName == "NocturnaSpecialMunchMelee") &&
 			target.ObjectID == primary.ObjectID {
@@ -397,10 +423,15 @@ func (e campaignConeSchedule) hit() ([][]byte, error) {
 			continue
 		}
 		selectedTargetCount++
-		damagePercent := campaignConeDamagePercent(
-			source.Plan.Position, target.Position, e.plan.Profile.Radius,
-			e.plan.Profile.MinimumDamagePercent,
-		)
+		var damagePercent float32
+		if isPolarisPush {
+			damagePercent = pushArc.damagePercent(target.Position, e.plan.Profile.MinimumDamagePercent)
+		} else {
+			damagePercent = campaignConeDamagePercent(
+				source.Plan.Position, target.Position, e.plan.Profile.Radius,
+				e.plan.Profile.MinimumDamagePercent,
+			)
+		}
 		plan.Profile.MinimumDamage *= damagePercent
 		plan.Profile.MaximumDamage *= damagePercent
 		if plan.Profile.ImpactEffectName != "" {
@@ -686,7 +717,7 @@ func (r campaignNPCActionRuntime) produceEnemyConeAttack(
 	if isEnemyFound && polarisTargetID != 0 {
 		enemy.TargetObjectID = polarisTargetID
 	}
-	target, isTargetFound := peerSession.campaignNPCTarget(generation, enemy.TargetObjectID)
+	target, isTargetFound := peerSession.campaignNPCAttackTarget(generation, objectID, enemy.TargetObjectID)
 	if isTargetFound {
 		// Commands retain their start pose until the next owner update. Cone
 		// admission must use current motion before deciding to attack or pursue.

@@ -104,19 +104,28 @@ func (s *CooldownSession) IsReady(key CooldownKey, now time.Time) bool {
 func (s *CooldownSession) Reserve(
 	key CooldownKey, now time.Time, duration time.Duration,
 ) (CooldownReservation, bool) {
-	if s == nil || key == 0 || now.IsZero() || duration < 0 {
+	if duration < 0 {
 		return CooldownReservation{}, false
 	}
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	current := s.entries[key]
+	return s.ReserveUntil(key, now, now.Add(duration))
+}
+
+// ReserveUntil checks readiness at payment and stores the supplied end, which
+// may already have passed for a cast that paid after its cooldown elapsed.
+func (e *CooldownSession) ReserveUntil(key CooldownKey, now, end time.Time) (CooldownReservation, bool) {
+	if e == nil || key == 0 || now.IsZero() || end.IsZero() {
+		return CooldownReservation{}, false
+	}
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
+	current := e.entries[key]
 	if now.Before(current.end) {
 		return CooldownReservation{}, false
 	}
 	next := cooldownEntry{
-		end: now.Add(duration), revision: current.revision + 1,
+		end: end, revision: current.revision + 1,
 	}
-	s.entries[key] = next
+	e.entries[key] = next
 	return CooldownReservation{
 		key: key, previousEnd: current.end,
 		currentEnd: next.end, currentRevision: next.revision,

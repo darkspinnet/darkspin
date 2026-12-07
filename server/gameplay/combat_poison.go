@@ -85,6 +85,7 @@ type campaignNPCPoisonRun struct {
 	disease                *campaignNPCDiseaseRun
 	stackingExpiryRevision uint64
 	stackingExpiryCancel   raknet.CancelSchedule
+	stackingExpiresAt      time.Time
 	stackingTickAt         time.Time
 	stackingTickTimestamp  uint64
 }
@@ -138,7 +139,8 @@ func (e campaignNPCPoisonStep) produce() ([][]byte, error) {
 		return [][]byte{packet}, nil
 	}
 	profile := e.run.plan.Profile
-	if isCadencedNPCPoison(profile.ModifierName) && e.run.stackingTickAt != e.stackingTickAt {
+	if isCadencedNPCPoison(profile.ModifierName) &&
+		(e.run.stackingTickAt != e.stackingTickAt || e.stackingTickAt.After(e.run.stackingExpiresAt)) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -352,15 +354,12 @@ func (r campaignNPCActionRuntime) applyCampaignNPCDisease(
 			return nil, nil
 		}
 	}
-	if target.IsHero && (profile.ModifierName == "RuptionBurn" || profile.ModifierName == "NoctFlyerPoison") {
+	if target.IsHero && hasNativeNPCPoisonDuration(profile.ModifierName) {
 		recipient, recipientKey := r.heroTargetSession(&peerSession, target)
 		if recipient == nil || recipient.deployedCreatureIndex >= uint32(len(recipient.binding.Creatures)) {
 			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("poisonRecipient: unavailable target=%d session=%s", plan.TargetObjectID, recipientKey)
 		}
-		// Build-103 modifiers809/677 own native durations and both carry
-		// IsDebuff|IsDoT. Their shared template149 waits indefinitely;
-		// recipient attributes shorten the lifetime, not the tick interval.
 		duration, err := projectRecipientModifierDuration(profile.ModifierDuration, 36,
 			recipient.binding.Creatures[recipient.deployedCreatureIndex], 0)
 		if err != nil {
@@ -474,8 +473,10 @@ func (r campaignNPCActionRuntime) applyCampaignNPCDisease(
 	run.revision++
 	run.stackCount = min(profile.ModifierMaximumStack, run.stackCount+1)
 	if isCadencedNPCPoison(profile.ModifierName) {
-		run.stackingTickAt = r.now().Add(profile.ModifierTickDuration)
+		startedAt := r.now()
+		run.stackingTickAt = startedAt.Add(profile.ModifierTickDuration)
 		run.stackingTickTimestamp = timestamp + uint64(profile.ModifierTickDuration/time.Millisecond)
+		run.stackingExpiresAt = startedAt.Add(profile.ModifierDuration)
 	}
 	revision := run.revision
 	stackCount := run.stackCount
@@ -514,8 +515,10 @@ func (r campaignNPCActionRuntime) applyCampaignNPCDisease(
 	producers := make([]raknet.ScheduledPacketProducer, 0, tickCount)
 	for tickIndex := uint32(1); tickIndex <= tickCount; tickIndex++ {
 		delay := time.Duration(tickIndex) * profile.ModifierTickDuration
-		isExpiry := delay > profile.ModifierDuration
-		delay = min(delay, profile.ModifierDuration)
+		isExpiry := !isCadencedNPCPoison(profile.ModifierName) && delay > profile.ModifierDuration
+		if isExpiry {
+			delay = profile.ModifierDuration
+		}
 		step := campaignNPCPoisonStep{
 			isExpiry: isExpiry,
 			runtime:  r, sessionKey: sessionKey, generation: generation,
@@ -566,7 +569,12 @@ func (r campaignNPCActionRuntime) applyCampaignNPCDisease(
 	}
 	if isCadencedNPCPoison(profile.ModifierName) {
 		r.registry.mutex.Lock()
-		refreshErr := r.scheduleStackingBurnExpiryLocked(packet, sessionKey, generation, run, timestamp)
+		latest, isLatestFound := r.registry.sessions[sessionKey]
+		var refreshErr error
+		if isLatestFound && latest.generation == generation && latest.campaignNPCPoisons[key] == run &&
+			run.stackingExpiryRevision == 0 {
+			refreshErr = r.scheduleStackingBurnExpiryLocked(packet, sessionKey, generation, run, timestamp)
+		}
 		r.registry.mutex.Unlock()
 		if refreshErr != nil {
 			cancel()

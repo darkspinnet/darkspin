@@ -71,6 +71,13 @@ func PackflyBoostEffectName(helperCount uint32) string {
 	}
 }
 
+func (e Snapshot) PackflyBoostEffectName() string {
+	if !e.IsPublished || e.IsBirthPending || e.IsDefeated || e.HitPoint <= 0 {
+		return ""
+	}
+	return PackflyBoostEffectName(e.Plan.PackflyHelperCount)
+}
+
 // CrowdControlDuration applies CaptainModifier's recipient duration decrease.
 // Callers use the result for both authoritative expiry and modifier packets.
 func CrowdControlDuration(plan SpawnPlan, duration time.Duration) time.Duration {

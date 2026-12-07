@@ -35,6 +35,7 @@ func newHeroBurstPayment(definition sim.AbilityDefinition, abilityID uint32, key
 	return &heroBurstPayment{delay: delay, manualAbilityPayment: manualAbilityPayment{
 		abilityID: abilityID, key: key, manaCost: manaCost, duration: definition.Cooldown,
 		activation: activation, sourceStart: sourceStart, isManaClamped: true,
+		isGlobalCooldownExempt: definition.GlobalCooldown.IsExempt,
 	}}
 }
 

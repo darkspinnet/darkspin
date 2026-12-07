@@ -21,11 +21,12 @@ const (
 )
 
 type campaignNashiraSplitPlan struct {
-	world      *zone.Zone
-	objectID   uint32
-	targetID   uint32
-	clone      zonenpc.SpawnPlan
-	cloneCount int
+	world          *zone.Zone
+	objectID       uint32
+	targetID       uint32
+	isThreatTarget bool
+	clone          zonenpc.SpawnPlan
+	cloneCount     int
 }
 
 type campaignNashiraSplitRun struct {
@@ -111,8 +112,10 @@ func (s *gameplayPeerSession) planCampaignNashiraSplit(result zonenpc.DamageResu
 	if !npcSession.BeginNashiraSplit(result.ObjectID, objectID, now) {
 		return nil, nil
 	}
+	// The installed split captures GetBestTarget before the windup.
+	targetID, isThreatTarget := campaignNPCSplitTarget(s.zone, nashira)
 	return &campaignNashiraSplitPlan{
-		world: s.zone, objectID: result.ObjectID, targetID: nashira.TargetObjectID,
+		world: s.zone, objectID: result.ObjectID, targetID: targetID, isThreatTarget: isThreatTarget,
 		clone: clone, cloneCount: cloneCount,
 	}, nil
 }
@@ -186,7 +189,7 @@ func (e *campaignNashiraSplitRun) publishSplit() error {
 		plans = append(plans, clone)
 	}
 	now := e.runtime.now()
-	target, isTargetFound := world.NPCTarget(e.plan.targetID)
+	target, isTargetFound := world.NPCTargetForNPC(boss.Plan.ObjectID, e.plan.targetID)
 	targetID := uint32(0)
 	direction := boss.Facing
 	if isTargetFound && target.HitPoint > 0 {
@@ -208,6 +211,17 @@ func (e *campaignNashiraSplitRun) publishSplit() error {
 	e.slides = append(e.slides, campaignNashiraSlide{objectID: e.plan.objectID, source: boss.Plan.Position})
 	for _, plan := range plans {
 		e.slides = append(e.slides, campaignNashiraSlide{objectID: plan.ObjectID, source: plan.Position})
+	}
+	if targetID != 0 && e.plan.isThreatTarget {
+		for _, plan := range plans {
+			// AlertObject owns the native aggro-mode gate and the first-alert
+			// flag. Clone admission already suppressed the first aggro action.
+			_, _, alertErr := npcSession.AlertObject(plan.ObjectID, targetID)
+			if alertErr != nil {
+				rollbackErr := npcSession.RollbackAdd(plans)
+				return fmt.Errorf("splitCloneAlert[%d]: %w", plan.ObjectID, errors.Join(alertErr, rollbackErr))
+			}
+		}
 	}
 	err = world.PublishNPCSpawn(zoneprojection.NPCSpawn{Plans: plans, TargetObjectID: targetID, IsDormant: targetID == 0}, 0, 0)
 	if err != nil {
@@ -255,6 +269,8 @@ func (e *campaignNashiraSplitRun) publishSplit() error {
 		}
 		packets = append(packets, animation)
 	}
+	// Transfer clone births and split animations into the recipient FIFO
+	// before any slide can queue its attached shader.
 	r.queueChannelPresentationLocked(world, packets)
 	err = e.updateSlidesLocked(now)
 	if err != nil {
@@ -313,11 +329,10 @@ func (e *campaignNashiraSplitRun) updateSlidesLocked(now time.Time) error {
 				continue
 			}
 			slide.isStarted = true
-			shader, err := npcraknet.NashiraSplitShader(slide.objectID, false)
-			if err != nil {
-				return fmt.Errorf("splitShader: %w", err)
+			shaderErr := e.publishShaderLocked(slide.objectID)
+			if shaderErr != nil && e.runtime.logger != nil {
+				e.runtime.logger.Printf("Nashira split shader failed object=%d: %v", slide.objectID, shaderErr)
 			}
-			packets = append(packets, shader)
 			if actor.Plan.Position != slide.destination {
 				jump, jumpErr := actionraknet.ChargeSlide(slide.objectID, actor.Plan.Position, slide.destination, zonenpc.NashiraSplitSpeed)
 				if jumpErr != nil {
@@ -359,6 +374,7 @@ func (e *campaignNashiraSplitRun) updateSlidesLocked(now time.Time) error {
 
 func (e *campaignNashiraSplitRun) finishLocked() error {
 	npcSession := e.plan.world.NPCs()
+	defer e.runtime.registry.commitChannelRemovalsLocked()
 	if len(e.slides) == 0 {
 		npcSession.FinishNashiraSplitActor(e.plan.objectID, e.plan.clone.ObjectID)
 		return nil
@@ -371,14 +387,6 @@ func (e *campaignNashiraSplitRun) finishLocked() error {
 		actor, isFinished := npcSession.FinishNashiraSplitActor(slide.objectID, e.plan.clone.ObjectID)
 		if !isFinished {
 			continue
-		}
-		if slide.isStarted {
-			shader, err := npcraknet.NashiraSplitShader(slide.objectID, true)
-			if err != nil {
-				retireErr = errors.Join(retireErr, fmt.Errorf("splitRemoveShader: %w", err))
-			} else {
-				packets = append(packets, shader)
-			}
 		}
 		if actor.IsDefeated || actor.IsActionStarted {
 			continue
@@ -403,6 +411,35 @@ func (e *campaignNashiraSplitRun) finishLocked() error {
 		return fmt.Errorf("splitRetire: %w", retireErr)
 	}
 	return nil
+}
+
+func (e *campaignNashiraSplitRun) publishShaderLocked(objectID uint32) error {
+	registry := e.runtime.registry
+	effects, err := registry.allocateNPCPresentationLocked(e.plan.world, e.runtime.effectPool, objectID)
+	if err != nil {
+		return fmt.Errorf("splitShaderSlot: %w", err)
+	}
+	effects.nashiraSplitToken = e.plan.clone.ObjectID
+	packet, err := npcraknet.NashiraSplitShader(objectID, effects.slots[0].slot+1)
+	if err == nil {
+		err = registry.publishChannelEffectsLocked(effects, [][]byte{packet})
+	}
+	if err != nil {
+		effects.Retire()
+		return fmt.Errorf("splitShaderPublish: %w", err)
+	}
+	return nil
+}
+
+func (e *channelEffects) isNashiraSplitShaderObsolete() bool {
+	if e.nashiraSplitToken == 0 {
+		return false
+	}
+	if !e.world.IsActive() {
+		return true
+	}
+	actor, isFound := e.world.NPCs().LiveNPC(e.slots[0].objectID)
+	return !isFound || !actor.IsNashiraSplitShaderOwned(e.nashiraSplitToken, time.Now())
 }
 
 func (e *campaignNashiraSplitRun) abort(cause error) {

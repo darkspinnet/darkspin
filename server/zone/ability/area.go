@@ -12,16 +12,18 @@ import (
 )
 
 type AreaPlan struct {
-	SourceObjectID uint32
-	AbilityID      uint32
-	Definition     sim.AbilityDefinition
-	Damage         game.DamageRange
-	Center         game.Vec3
-	Facing         game.Vec3
-	Target         []zonenpc.Snapshot
-	DamageScale    map[uint32]float32
-	TargetDamage   map[uint32]game.DamageRange
-	TargetEffects  map[uint32]string
+	SourceObjectID                  uint32
+	AbilityID                       uint32
+	Definition                      sim.AbilityDefinition
+	Damage                          game.DamageRange
+	Center                          game.Vec3
+	Facing                          game.Vec3
+	Target                          []zonenpc.Snapshot
+	DamageScale                     map[uint32]float32
+	TargetDamage                    map[uint32]game.DamageRange
+	TargetEffects                   map[uint32]string
+	StatusRank                      uint32
+	InitiatorDebuffDurationIncrease *float32
 	// Single-target secondary hits can share damage selection and publication
 	// without inheriting area mitigation from this executor.
 	IsSingleTarget bool

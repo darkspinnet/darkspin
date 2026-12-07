@@ -613,6 +613,7 @@ func (e campaignActionAuthority) interruptMovement(
 		basicSyncStamp:  peerSession.basicAttackSyncStamp,
 	}
 	peerSession.isDancing = false
+	peerSession.isNativeDanceActive = false
 	interruption.basicAttack = peerSession.interruptBasicForMovement()
 	e.registry.sessions[sessionKey] = peerSession
 	return interruption

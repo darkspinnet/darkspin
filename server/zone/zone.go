@@ -665,7 +665,7 @@ func (e *Zone) Disconnect(
 		}
 	}
 	acquired, err := e.info.NPCs.AcquireTargets(
-		e.livePlayerAlignedTargets(), true,
+		e.playerAlignedTargets(true), true,
 	)
 	if err != nil {
 		// Disconnect is already committed; reacquiring replacement targets is
@@ -846,7 +846,7 @@ func (e *Zone) leave(userID uint64, peerGeneration uint64, isPlayerDeparted bool
 	})
 	releasedTarget = append(releasedTarget, releasedAction...)
 	acquired, err := e.info.NPCs.AcquireTargets(
-		e.livePlayerAlignedTargets(), true,
+		e.playerAlignedTargets(true), true,
 	)
 	if err != nil {
 		// Leave is already committed; reacquiring replacement targets is
@@ -1181,7 +1181,7 @@ func (e *Zone) ReleaseHeroTarget(
 		e.mu.Unlock()
 		return nil, fmt.Errorf("instanceHeroTargetRelease: %w", err)
 	}
-	acquired, err := e.info.NPCs.AcquireTargets(e.livePlayerAlignedTargets(), false)
+	acquired, err := e.info.NPCs.AcquireTargets(e.playerAlignedTargets(true), false)
 	if err != nil {
 		e.mu.Unlock()
 		return nil, fmt.Errorf("instanceHeroTargetAcquire: %w", err)
@@ -1223,7 +1223,7 @@ func (e *Zone) SwitchHeroTarget(
 		e.mu.Unlock()
 		return nil, nil, fmt.Errorf("instanceHeroTargetRelease: %w", err)
 	}
-	acquired, err := e.info.NPCs.AcquireTargets(e.livePlayerAlignedTargets(), true)
+	acquired, err := e.info.NPCs.AcquireTargets(e.playerAlignedTargets(true), true)
 	if err != nil {
 		e.mu.Unlock()
 		return nil, nil, fmt.Errorf("instanceHeroTargetAcquire: %w", err)
@@ -1260,7 +1260,7 @@ func (e *Zone) RefreshNPCTargets() ([]zonenpc.Snapshot, error) {
 		return nil, errors.New("campaign zone not active")
 	}
 	acquired, err := e.info.NPCs.AcquireTargets(
-		e.livePlayerAlignedTargets(), true,
+		e.playerAlignedTargets(true), true,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("instanceNPCTargetAcquire: %w", err)
@@ -1274,6 +1274,10 @@ func (e *Zone) RefreshNPCTargets() ([]zonenpc.Snapshot, error) {
 }
 
 func (e *Zone) livePlayerAlignedTargets() []zonenpc.Target {
+	return e.playerAlignedTargets(false)
+}
+
+func (e *Zone) playerAlignedTargets(isStealthIncluded bool) []zonenpc.Target {
 	actor := e.info.Hero.Snapshots()
 	companion := e.info.Companion.Snapshots()
 	target := make([]zonenpc.Target, 0, len(actor)+len(companion))
@@ -1283,7 +1287,7 @@ func (e *Zone) livePlayerAlignedTargets() []zonenpc.Target {
 			member.PeerGeneration != current.PeerGeneration {
 			continue
 		}
-		if current.IsStealthed {
+		if current.IsStealthed && !isStealthIncluded {
 			continue
 		}
 		target = append(target, zonenpc.Target{
@@ -1293,7 +1297,7 @@ func (e *Zone) livePlayerAlignedTargets() []zonenpc.Target {
 			Owner: zonenpc.ActionOwner{
 				UserID: current.UserID, PeerGeneration: current.PeerGeneration,
 			},
-			IsAlive: current.HitPoint > 0,
+			IsAlive: current.HitPoint > 0, IsStealthed: current.IsStealthed,
 		})
 	}
 	for _, current := range companion {
@@ -1390,11 +1394,20 @@ func (e *Zone) ReleaseHeroActions(
 }
 
 func (e *Zone) NPCTarget(objectID uint32) (NPCTarget, bool) {
+	return e.NPCTargetForNPC(0, objectID)
+}
+
+// NPCTargetForNPC applies the visibility check for an identified attacking NPC.
+// A zero source keeps the ordinary source-independent visibility filter.
+func (e *Zone) NPCTargetForNPC(sourceObjectID uint32, objectID uint32) (NPCTarget, bool) {
 	if e == nil || objectID == 0 {
 		return NPCTarget{}, false
 	}
 	hero, isHeroFound := e.info.Hero.SnapshotByObjectID(objectID)
-	if isHeroFound && hero.HitPoint > 0 && !hero.IsStealthed {
+	if isHeroFound && hero.HitPoint > 0 {
+		if hero.IsStealthed && !e.info.NPCs.CanDetectStealth(sourceObjectID) {
+			return NPCTarget{}, false
+		}
 		return NPCTarget{
 			ActorFootprintRadius: e.CreatureActorFootprintRadius(hero.UserID, hero.PeerGeneration, hero.CreatureIndex),
 			UserID:               hero.UserID, PeerGeneration: hero.PeerGeneration,
@@ -1443,7 +1456,7 @@ func (e *Zone) SetHeroStealthed(
 	}
 	released := make([]zonenpc.Snapshot, 0)
 	if isStealthed {
-		released, err = e.info.NPCs.ReleaseTarget(objectID)
+		released, err = e.info.NPCs.ReleaseConcealedTarget(objectID)
 		if err != nil {
 			e.mu.Unlock()
 			return nil, fmt.Errorf("instanceStealthTargetRelease: %w", err)
@@ -1453,7 +1466,7 @@ func (e *Zone) SetHeroStealthed(
 		}
 	}
 	acquired, err := e.info.NPCs.AcquireTargets(
-		e.livePlayerAlignedTargets(), true,
+		e.playerAlignedTargets(true), true,
 	)
 	if err != nil {
 		e.mu.Unlock()
@@ -1473,13 +1486,35 @@ func (e *Zone) SetHeroStealthed(
 }
 
 func (e *Zone) LiveNPCTargets() []NPCTarget {
+	return e.LiveNPCTargetsForAttack(0, 0)
+}
+
+// LiveNPCTargetsForAttack adds the attack's selected target when the source
+// sees it through stealth. Other contacts use ordinary visibility.
+func (e *Zone) LiveNPCTargetsForAttack(sourceObjectID uint32, targetObjectID uint32) []NPCTarget {
+	return e.npcTargetCandidates(sourceObjectID, targetObjectID, false)
+}
+
+// LiveNPCTargetsForNPC applies an identified NPC's visibility to every
+// candidate in its authored target search.
+func (e *Zone) LiveNPCTargetsForNPC(sourceObjectID uint32) []NPCTarget {
+	return e.npcTargetCandidates(sourceObjectID, 0, true)
+}
+
+func (e *Zone) npcTargetCandidates(sourceObjectID uint32, targetObjectID uint32, isSourceSearch bool) []NPCTarget {
 	if e == nil {
 		return nil
 	}
-	target := e.livePlayerAlignedTargets()
-	result := make([]NPCTarget, 0, len(target))
-	for _, current := range target {
-		resolved, isFound := e.NPCTarget(current.ObjectID)
+	targets := e.playerAlignedTargets(sourceObjectID != 0 && (targetObjectID != 0 || isSourceSearch))
+	result := make([]NPCTarget, 0, len(targets))
+	for _, current := range targets {
+		var targetSourceID uint32
+		if isSourceSearch || current.ObjectID == targetObjectID {
+			targetSourceID = sourceObjectID
+		} else if current.IsStealthed {
+			continue
+		}
+		resolved, isFound := e.NPCTargetForNPC(targetSourceID, current.ObjectID)
 		if isFound {
 			result = append(result, resolved)
 		}
@@ -1670,7 +1705,7 @@ func (e *Zone) ExpireHeroTaunt(
 		e.mu.Unlock()
 		return nil, false, nil
 	}
-	acquired, err := e.info.NPCs.AcquireTargets(e.livePlayerAlignedTargets(), false)
+	acquired, err := e.info.NPCs.AcquireTargets(e.playerAlignedTargets(true), false)
 	if err != nil {
 		e.mu.Unlock()
 		return nil, false, fmt.Errorf("instanceTauntReacquire: %w", err)
@@ -1919,7 +1954,7 @@ func (e *Zone) applyNPCCompanionDamageState(
 	}
 	if current.HitPoint == 0 {
 		released, releaseErr := e.info.NPCs.ReplaceTarget(
-			targetObjectID, e.livePlayerAlignedTargets(),
+			targetObjectID, e.playerAlignedTargets(true),
 		)
 		if releaseErr != nil {
 			return NPCTargetDamage{PreviousHitPoint: previous.HitPoint, HitPoint: current.HitPoint, IsDefeated: current.HitPoint == 0}, true,

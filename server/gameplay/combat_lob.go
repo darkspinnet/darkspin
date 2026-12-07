@@ -27,6 +27,17 @@ type campaignNPCLobRun struct {
 	cancel     raknet.CancelSchedule
 }
 
+func isSleepMushroomGambitReady(peer gameplayPeerSession, enemy zonenpc.Snapshot,
+	target zone.NPCTarget, timestamp uint64, at time.Time,
+) bool {
+	objectID := enemy.Plan.ObjectID
+	// CryosSpecialThree.Phase checks Distance with GreaterThan enabled.
+	// The build-103 condition accepts equality and measures the gap between footprints.
+	return timestamp >= peer.campaignNPCNextSleepMushrooms[objectID] &&
+		peer.zone.NPCs().SilenceRemaining(objectID, at) == 0 &&
+		campaignNPCSurfaceDistance(enemy.Plan, target.Position, target.ActorFootprintRadius) >= 10
+}
+
 type campaignNPCLobSchedule struct {
 	runtime            campaignNPCActionRuntime
 	packet             raknet.Packet
@@ -79,15 +90,17 @@ func (r campaignNPCActionRuntime) isNomadShielderGrenadeReady(
 		return false
 	}
 	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(objectID)
-	if !isEnemyFound || enemy.IsDefeated {
+	if !isEnemyFound || enemy.IsDefeated || !enemy.IsShieldActive {
 		return false
 	}
-	_, isFamilyFound := zonenpc.NomadShielderGrenadeProfile(enemy.Plan.NounName)
+	profile, isFamilyFound := zonenpc.NomadShielderGrenadeProfile(enemy.Plan.NounName)
 	target, isTargetFound := peerSession.campaignNPCTarget(generation, enemy.TargetObjectID)
-	if isTargetFound && isNomadShielderBashTarget(enemy, target) {
+	if !isFamilyFound || !isTargetFound || target.HitPoint <= 0 || isNomadShielderBashTarget(enemy, target) {
 		return false
 	}
-	return isFamilyFound && timestamp >= peerSession.campaignNPCShielderNextGrenades[objectID]
+	return timestamp >= peerSession.campaignNPCShielderNextGrenades[objectID] &&
+		campaignNPCSurfaceDistance(enemy.Plan, target.Position, target.ActorFootprintRadius) >= 3 &&
+		campaignNPCWithinStopDistance(enemy.Plan, target.Position, target.ActorFootprintRadius, profile)
 }
 
 func (e campaignNPCLobSchedule) resume(timestamp uint64) ([][]byte, error) {
@@ -827,10 +840,15 @@ func (r campaignNPCActionRuntime) produceEnemyLob(
 		return nil, nil
 	}
 	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(objectID)
-	target, isTargetFound := peerSession.campaignNPCTarget(
-		generation, enemy.TargetObjectID,
-	)
 	profile, isProfileFound := zonenpc.ActionProfileForPlan(enemy.Plan)
+	isSleepMushroom := profile.AbilityName == "SleepMushroom"
+	targetSourceObjectID := uint32(0)
+	if isSleepMushroom {
+		targetSourceObjectID = objectID
+	}
+	target, isTargetFound := peerSession.campaignNPCAttackTarget(
+		generation, targetSourceObjectID, enemy.TargetObjectID,
+	)
 	magmaProfile, isMagmaFamily := zonenpc.NomadRuptionHurlMagmaProfile(
 		enemy.Plan.NounName,
 	)
@@ -849,17 +867,24 @@ func (r campaignNPCActionRuntime) produceEnemyLob(
 		r.releaseAction(sessionKey, generation, objectID)
 		return nil, nil
 	}
-	isSleepMushroom := profile.AbilityName == "SleepMushroom"
 	isGrenade := profile.AbilityName == "CitadelGrenadeRoll"
 	isMagma := profile.AbilityName == "HurlMagma"
 	isNashiraToss := profile.AbilityName == "ShadowToss" && enemy.Plan.OwnerObjectID == 0 && enemy.IsScenarioAIEnabled()
 	castAt := r.now()
-	if isNashiraToss {
+	if isNashiraToss || isSleepMushroom {
 		target, err = r.registry.sampleNPCTargetLocked(peerSession.zone, target, castAt)
 		if err != nil {
 			r.registry.mutex.Unlock()
-			return nil, fmt.Errorf("nashiraLobTarget: %w", err)
+			return nil, fmt.Errorf("enemyLobTargetSample: %w", err)
 		}
+	}
+	if isSleepMushroom && !isSleepMushroomGambitReady(peerSession, enemy, target, timestamp, castAt) {
+		r.registry.mutex.Unlock()
+		packets, meleeErr := r.produceCryosRezMelee(packet, sessionKey, generation, objectID, timestamp)
+		if meleeErr != nil {
+			return nil, fmt.Errorf("sleepMushroomMelee: %w", meleeErr)
+		}
+		return packets, nil
 	}
 	isShielderGrenade := profile.AbilityName == "NomadShielderGrenade"
 	var magmaTargets []zonehero.Actor

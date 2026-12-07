@@ -418,15 +418,13 @@ func (s gameplayPeerSession) passiveDamageReduction(now time.Time) float32 {
 	if s.deployedCreatureIndex >= uint32(len(s.binding.Creatures)) ||
 		s.deployedCreatureIndex >= uint32(len(s.passiveReductionStack)) ||
 		now.IsZero() ||
-		s.binding.Creatures[s.deployedCreatureIndex].PassiveAbility !=
-			util.HashID("PlasmaSentinelPassive") ||
 		!now.Before(s.passiveReductionExpiresAt[s.deployedCreatureIndex]) {
 		return reduction
 	}
 	// Modifiers/0x0A09D13C.lua ranks 1-2 use 4%; overdrive ranks
 	// 3-4 use 10%. Both retain the five-stack cap.
 	damageReductionPerStack := float32(0.04)
-	if s.isOverdriveActiveAt(now) {
+	if s.passiveReductionRank[s.deployedCreatureIndex] >= 3 {
 		damageReductionPerStack = 0.10
 	}
 	return reduction +
@@ -436,19 +434,27 @@ func (s gameplayPeerSession) passiveDamageReduction(now time.Time) float32 {
 func (s *gameplayPeerSession) applyPassiveDamageTaken(now time.Time) {
 	if s == nil || now.IsZero() ||
 		s.deployedCreatureIndex >= uint32(len(s.binding.Creatures)) ||
-		s.deployedCreatureIndex >= uint32(len(s.passiveReductionStack)) ||
-		s.binding.Creatures[s.deployedCreatureIndex].PassiveAbility !=
-			util.HashID("PlasmaSentinelPassive") {
+		s.deployedCreatureIndex >= uint32(len(s.passiveReductionStack)) {
 		return
 	}
 	index := s.deployedCreatureIndex
-	if !now.Before(s.passiveReductionExpiresAt[index]) {
+	if s.passiveReductionStack[index] == 0 || !now.Before(s.passiveReductionExpiresAt[index]) {
+		// The parent requests the child only if missing. Once admitted, the
+		// child listens for TookDamage and refreshes itself independently.
+		passiveID := util.HashID("PlasmaSentinelPassive")
+		rank := uint32(1)
+		if s.binding.Creatures[index].PassiveAbility == passiveID {
+			rank = s.deployedPassiveModifierRank(now)
+		} else if !s.hasSoulLinkPassive(passiveID, now) {
+			return
+		}
 		s.passiveReductionStack[index] = 0
+		s.passiveReductionRank[index] = rank
 	}
 	s.passiveReductionStack[index] = min(
 		uint32(5), s.passiveReductionStack[index]+1,
 	)
-	s.passiveReductionExpiresAt[index] = now.Add(6 * time.Second)
+	s.passiveReductionExpiresAt[index] = now.Add(hardenedMantleDuration)
 }
 
 func (s *gameplayPeerSession) resetPassiveDamageReduction(creatureIndex uint32) {
@@ -456,6 +462,7 @@ func (s *gameplayPeerSession) resetPassiveDamageReduction(creatureIndex uint32) 
 		return
 	}
 	s.passiveReductionStack[creatureIndex] = 0
+	s.passiveReductionRank[creatureIndex] = 0
 	s.passiveReductionExpiresAt[creatureIndex] = time.Time{}
 	s.stopHardenedMantle()
 }
@@ -572,7 +579,8 @@ func (e *gameplaySessionRegistry) projectPassiveCreature(
 	isRampantGrowthActive := creature.PassiveAbility == rampantGrowthID || peerSession.hasSoulLinkPassive(rampantGrowthID, now)
 	isGravityActive := creature.PassiveAbility == gravityID || peerSession.hasSoulLinkPassive(gravityID, now)
 	isTimeRavagerActive := creature.PassiveAbility == timeRavagerID || peerSession.hasSoulLinkPassive(timeRavagerID, now)
-	if creature.PassiveAbility == util.HashID("LightningTempest_Passive") {
+	chargeFieldID := util.HashID("LightningTempest_Passive")
+	if creature.PassiveAbility == chargeFieldID || peerSession.hasSoulLinkPassive(chargeFieldID, now) {
 		selfCriticalRatingIncrease = chargeFieldCriticalIncrease(
 			peerSession.binding.Creatures[creatureIndex].CriticalRating,
 			peerSession.isOverdriveActiveAt(now),
@@ -597,6 +605,11 @@ func (e *gameplaySessionRegistry) projectPassiveCreature(
 		}
 		if !isTimeRavagerActive && distance <= soulLinkTimeRavagerRadius && candidate.hasSoulLinkPassive(timeRavagerID, now) {
 			attackSpeedIncrease = timeRavagerAttackSpeedBonus
+		}
+		if distance <= soulLinkChargeFieldRadius && candidate.hasSoulLinkPassive(chargeFieldID, now) {
+			sourceRating := candidate.binding.Creatures[candidate.deployedCreatureIndex].CriticalRating
+			criticalRatingIncrease = max(criticalRatingIncrease,
+				chargeFieldCriticalIncrease(sourceRating, false)-selfCriticalRatingIncrease)
 		}
 		aura := candidate.projectPassiveCreature(candidate.deployedCreatureIndex, now)
 		if aura.PassiveAuraRadius <= 0 || distance > aura.PassiveAuraRadius {
@@ -628,7 +641,7 @@ func (e *gameplaySessionRegistry) projectPassiveCreature(
 			if !isTimeRavagerActive {
 				attackSpeedIncrease = timeRavagerAttackSpeedBonus
 			}
-		case util.HashID("LightningTempest_Passive"):
+		case chargeFieldID:
 			// Both modifiers use kAddBest on the initiator's rating. A Lumin
 			// recipient can receive a stronger allied field than its own.
 			criticalRatingIncrease = max(
@@ -656,38 +669,10 @@ func chargeFieldCriticalIncrease(criticalRating float32, isOverdrive bool) float
 	return criticalRating * 0.50
 }
 
-func (e *gameplaySessionRegistry) passiveMovementIncrease(
+func (*gameplaySessionRegistry) passiveMovementIncrease(
 	peerSession gameplayPeerSession,
 ) float32 {
-	increase := peerSession.passiveMovementIncrease()
-	if e == nil || (peerSession.zone == nil && peerSession.binding.Mode != game.ModeArena) ||
-		peerSession.deployedCreatureIndex >= uint32(len(peerSession.binding.Creatures)) {
-		return increase
-	}
-	creature := peerSession.binding.Creatures[peerSession.deployedCreatureIndex]
-	if creature.PassiveAbility == util.HashID("TimeRavagerPassiveModifier") {
-		return increase
-	}
-	allyIncrease := float32(0)
-	for _, candidate := range e.sessions {
-		if !isPassiveAuraRecipient(candidate, peerSession) ||
-			candidate.deployedObjectID == peerSession.deployedObjectID ||
-			candidate.deployedHitPoint() <= 0 ||
-			candidate.deployedCreatureIndex >=
-				uint32(len(candidate.binding.Creatures)) {
-			continue
-		}
-		aura := candidate.projectPassiveCreature(candidate.deployedCreatureIndex, time.Now())
-		if aura.PassiveAbility != util.HashID("TimeRavagerPassiveModifier") ||
-			aura.PassiveAuraRadius <= 0 ||
-			game.Vec3(candidate.playerPosition).Sub(
-				game.Vec3(peerSession.playerPosition),
-			).Length() > aura.PassiveAuraRadius {
-			continue
-		}
-		allyIncrease = max(allyIncrease, aura.PassiveMovementIncrease)
-	}
-	return increase + allyIncrease
+	return peerSession.passiveMovementIncrease()
 }
 
 func isPassiveAuraRecipient(candidate, source gameplayPeerSession) bool {

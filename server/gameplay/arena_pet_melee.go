@@ -24,6 +24,7 @@ type arenaPetMeleeStep struct {
 	ability    sim.AbilityDefinition
 	start      summonCompanionAttackStart
 	sourceTime uint64
+	revision   uint64
 }
 
 type arenaPetPursuitStep struct {
@@ -59,7 +60,8 @@ func (e *arenaCombatPetRun) scheduleMeleePoll(delay time.Duration) error {
 func (e *arenaCombatPetRun) startMelee() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	owner, actor, isCurrent := e.currentLocked()
-	if !isCurrent || !e.isPublished || e.attackAbility.Kind != sim.AbilityKindMelee ||
+	if !isCurrent || !e.isPublished || e.activeAttack != nil || e.attackAbility.Kind != sim.AbilityKindMelee ||
+		actor.AbilityAnimation == plasmaPetSpawnAnimation ||
 		(e.kind != arenaCombatPetBeast && e.kind != arenaCombatPetPlasma && e.kind != arenaCombatPetSage) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
@@ -119,8 +121,8 @@ func (e *arenaCombatPetRun) startMelee() ([][]byte, error) {
 	ability.MaximumDamage = damageRange.Maximum * (1 + e.damageBuff)
 	targets := e.runtime.registry.abilityTargetsLocked(e.runtime, owner, ability, timestamp).(*arenaAbilityTargets)
 	snapshots := targets.LiveSnapshots()
-	plan, isPlanFound, err := e.world.companion.ReserveActorAttack(e.objectID, snapshots,
-		ability.Range, e.runtime.now(), ability.HitDelay+ability.Cooldown)
+	plan, isPlanFound, err := e.runtime.registry.reserveCompanionAttackWithAuraLocked(
+		owner, e.world.companion, e.objectID, snapshots, ability.Range, at, ability.HitDelay+ability.Cooldown)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("arenaPetReserve: %w", err)
@@ -168,11 +170,12 @@ func (e *arenaCombatPetRun) startMelee() ([][]byte, error) {
 		return packets, nil
 	}
 	ability = applyCompanionAttackBuff(ability, plan)
+	startedAt := e.runtime.now()
 	start, err := newSummonCompanionAttack(summonCompanionAttackInput{
 		Ability: ability, CompanionID: plan.ObjectID, TargetID: plan.TargetObjectID,
 		Companion: sim.Position(plan.Position), Target: sim.Position(plan.TargetPosition),
 		TargetHitPoint: plan.TargetHitPoint, Damage: ability.MinimumDamage,
-		SourceTime: timestamp, CenterRange: plan.CenterRange, StartedAt: e.runtime.now(),
+		SourceTime: timestamp, CenterRange: plan.CenterRange, StartedAt: startedAt,
 		ActorTeam: uint8(owner.binding.Team),
 	})
 	if err != nil {
@@ -180,10 +183,19 @@ func (e *arenaCombatPetRun) startMelee() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("arenaPetMeleeStart: %w", err)
 	}
+	isReleaseSet := e.world.companion.SetAttackReleaseEnd(plan.ObjectID, plan.TargetObjectID, startedAt.Add(ability.ReleaseDelay))
+	if !isReleaseSet {
+		start.Run.Stop()
+		e.world.companion.ReleaseAttack(plan.ObjectID, plan.TargetObjectID)
+		e.runtime.registry.mutex.Unlock()
+		return nil, errors.New("arena pet release unavailable")
+	}
+	e.attackRevision++
+	revision := e.attackRevision
 	e.activeAttack = start.Run
 	e.runtime.registry.mutex.Unlock()
 	step := arenaPetMeleeStep{pet: e, plan: plan, ability: ability,
-		start: start, sourceTime: timestamp}
+		start: start, sourceTime: timestamp, revision: revision}
 	repeatDelay := max(ability.ReleaseDelay, ability.HitDelay+ability.Cooldown)
 	producers := []raknet.ScheduledPacketProducer{
 		{Delay: ability.HitDelay, Produce: step.hit},
@@ -341,13 +353,12 @@ func (e arenaPetMeleeStep) release() ([][]byte, error) {
 func (e arenaPetMeleeStep) repeat() ([][]byte, error) {
 	e.pet.runtime.registry.mutex.Lock()
 	_, _, isCurrent := e.pet.currentLocked()
-	if isCurrent {
-		e.pet.attackCancel = nil
-	}
-	e.pet.runtime.registry.mutex.Unlock()
-	if !isCurrent {
+	if !isCurrent || e.pet.attackRevision != e.revision {
+		e.pet.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
+	e.pet.attackCancel = nil
+	e.pet.runtime.registry.mutex.Unlock()
 	return e.pet.startMelee()
 }
 

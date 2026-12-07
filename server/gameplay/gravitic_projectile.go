@@ -30,9 +30,10 @@ func (e graviticProjectile) setSpeed(now time.Time, scale float32) bool {
 }
 
 type graviticField struct {
-	position game.Vec3
-	radius   float32
-	slow     graviticSlow
+	position           game.Vec3
+	radius             float32
+	slow               graviticSlow
+	stabilizerObjectID uint32
 }
 
 func (e gameplayPendingRuntime) updateGraviticProjectilesLocked(

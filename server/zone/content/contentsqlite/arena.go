@@ -73,6 +73,15 @@ func loadArenaLevels(
 		previousOrdinal = marker.SetOrdinal
 	}
 	levels["cryos_2_PVP"] = level
+	trees, err := store.ArenaVerdanthTreeMarkers(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("verdanthTreeLoad: %w", err)
+	}
+	level = levels["verdanth_3_PVP"]
+	for _, marker := range trees {
+		level.Scenery = append(level.Scenery, arenaHazardMarker(marker))
+	}
+	levels["verdanth_3_PVP"] = level
 	return levels, nil
 }
 

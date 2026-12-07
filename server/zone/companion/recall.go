@@ -42,6 +42,7 @@ func (e *Session) ReleaseRecall(objectID uint32, animation string) bool {
 	}
 	actor.IsAbilityControlled = false
 	actor.AbilityAnimation = ""
+	actor.EntrancePhase = EntranceInactive
 	actor.followHoldUntil = time.Time{}
 	actor.FollowRevision = e.nextFollowRevision()
 	e.actors[objectID] = actor

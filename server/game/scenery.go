@@ -87,12 +87,16 @@ func (e CampaignDirector) placedObstacle(
 	if !isFound {
 		return CampaignSceneryObstacle{}, fmt.Errorf("sceneryBounds[%d]: noun unavailable", markerID)
 	}
-	minimum, maximum := footprint.Minimum, footprint.Maximum
-	if footprint.SizeClass == 0 {
+	return footprint.PlacedSceneryObstacle(markerID, position, rotation, scale), nil
+}
+
+func (e NavigationFootprint) PlacedSceneryObstacle(markerID uint32, position, rotation Vec3, scale float32) CampaignSceneryObstacle {
+	minimum, maximum := e.Minimum, e.Maximum
+	if e.SizeClass == 0 {
 		minimum, maximum = minimum.Scale(scale), maximum.Scale(scale)
 	} else {
 		// Native preset ObjectExtents are full, unscaled dimensions.
-		minimum, maximum = footprint.Extents.Scale(-0.5), footprint.Extents.Scale(0.5)
+		minimum, maximum = e.Extents.Scale(-0.5), e.Extents.Scale(0.5)
 	}
 	// Build 103 9D88A0 adds the scaled bounds center in world space. The
 	// obstacle uses only the planar rotation of the object's quaternion.
@@ -101,7 +105,7 @@ func (e CampaignDirector) placedObstacle(
 	return CampaignSceneryObstacle{
 		MarkerID: markerID, Position: position.Add(center),
 		Minimum: halfSize.Scale(-1), Maximum: halfSize, Yaw: campaignSceneryYaw(rotation),
-	}, nil
+	}
 }
 
 // Build 103 5389B0 constructs Rz*Ry*Rx; navigation keeps only Z/W,

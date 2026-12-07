@@ -149,7 +149,7 @@ func (e arenaCryosGeyser) eruptLocked(runtime campaignAbilityCommandRuntime, ran
 	isSquadDefeated := false
 	for _, target := range targets.LiveSnapshots() {
 		objectID := target.Plan.ObjectID
-		if _, isTurret := targets.turret(objectID); isTurret ||
+		if _, isTrap := targets.damageableTrap(objectID); isTrap ||
 			target.Plan.Position.Sub(e.marker.Position).Length() >= 0.1+target.Plan.ActorFootprintRadius() {
 			continue
 		}

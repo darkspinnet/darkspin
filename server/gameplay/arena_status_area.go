@@ -73,7 +73,8 @@ func (e heroStatusAreaSchedule) applyArenaVoodooLocked(source gameplayPeerSessio
 		}
 	}
 	plan := zoneability.AreaPlan{SourceObjectID: e.sourceObjectID, AbilityID: e.abilityID,
-		Definition: e.definition, Center: game.Vec3(e.center)}
+		Definition: e.definition, Center: game.Vec3(e.center), StatusRank: e.statusRank,
+		InitiatorDebuffDurationIncrease: &e.durationIncrease}
 	_, err = e.runtime.applyArenaTargetStatusLocked(e.sessionKey, e.generation,
 		e.sourceObjectID, timestamp, plan, objectIDs)
 	if err != nil {

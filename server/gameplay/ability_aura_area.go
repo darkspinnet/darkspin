@@ -39,6 +39,7 @@ type heroAuraAreaRun struct {
 	silenceAdmission  *sim.LuaPsistormModifier
 	isLuaAura         bool
 	cast              *channelCast
+	payment           *manualAbilityPayment
 	npc               *zonenpc.Session
 	modifierPool      *modifierPool
 	targets           map[uint32]heroAuraAreaTarget
@@ -221,6 +222,39 @@ func (e heroAuraAreaSchedule) tick(
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
+	var paymentPackets [][]byte
+	if index == 0 && e.run.payment != nil {
+		now := e.runtime.now()
+		cast := e.run.cast
+		if peerSession.deployedObjectID != e.sourceObjectID || peerSession.deployedCreatureIndex != cast.creatureIndex ||
+			peerSession.deployedHitPoint() <= 0 || peerSession.isZoneTerminal() || !cast.release.IsCurrent(cast.releaseReservation) ||
+			peerSession.isEnemyStunActive(now) || peerSession.isEnemySleepActive(now) || peerSession.isEnemyFearActive(now) {
+			e.runtime.registry.mutex.Unlock()
+			e.fail(errors.New("aura cast interrupted before payment"))
+			return nil, nil
+		}
+		var muzzlePacket []byte
+		var err error
+		if e.run.isTimeBubble && e.definition.MuzzleEffectName != "" {
+			muzzlePacket, err = raknet.MarshalApplication(raknet.ServerEventMessage{
+				Asset: util.HashID(e.definition.MuzzleEffectName), ObjectID: e.sourceObjectID,
+			})
+			if err != nil {
+				e.runtime.registry.mutex.Unlock()
+				return nil, fmt.Errorf("bubbleMuzzle: %w", err)
+			}
+		}
+		paymentPackets, err = e.run.payment.pay(&peerSession, now)
+		if err != nil {
+			e.runtime.registry.mutex.Unlock()
+			e.fail(fmt.Errorf("auraAreaPayment: %w", err))
+			return nil, nil
+		}
+		if len(muzzlePacket) != 0 {
+			paymentPackets = append(paymentPackets, muzzlePacket)
+		}
+		e.runtime.registry.sessions[e.sessionKey] = peerSession
+	}
 	// A scan can commit field presentation, statuses or damage before a later
 	// encoding/publication failure. Its paid activation is no longer rollbackable.
 	e.run.cast.activateLocked(e.run.cast.revision)
@@ -262,8 +296,13 @@ func (e heroAuraAreaSchedule) tick(
 	statusPackets, err := e.reconcile(&peerSession, deadline)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
+		if len(paymentPackets) > 0 {
+			e.fail(fmt.Errorf("auraAreaReconcile: %w", err))
+			return paymentPackets, nil
+		}
 		return nil, fmt.Errorf("auraAreaReconcile: %w", err)
 	}
+	statusPackets = append(paymentPackets, statusPackets...)
 	if peerSession.binding.Mode == game.ModeArena && e.definition.Name == "Psistorm" {
 		return e.tickArenaPsistormLocked(peerSession, deadline, index, isFinal, statusPackets)
 	}
@@ -649,6 +688,11 @@ func (r campaignAbilityCommandRuntime) handleHeroAuraArea(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("auraAreaTiming: %w", err)
 	}
+	isTimeBubble := definition.Name == timeBubbleAbilityName
+	if isTimeBubble {
+		// The native windup calls WaitForXSeconds without a cast snapshot.
+		projected.HitDelay = definition.HitDelay
+	}
 	if projected.IsAreaDurationScaled {
 		if projected.Name == "Psistorm" {
 			projected.NumberOfTicks, err = psistormTickCount(
@@ -692,6 +736,8 @@ func (r campaignAbilityCommandRuntime) handleHeroAuraArea(
 		}
 	}
 	isSleepingCloud := projected.Name == "SleepingCloud"
+	var payment *manualAbilityPayment
+	cooldownKey := zoneability.HeroAbilityCooldown(activeAbilityID)
 	startHitDelay := projected.HitDelay
 	if isSleepingCloud {
 		// Packaged Lua waits until timetoendanimation from activation, not
@@ -699,30 +745,45 @@ func (r campaignAbilityCommandRuntime) handleHeroAuraArea(
 		startHitDelay = 0
 		projected.Duration = projected.ReleaseDelay - projected.HitDelay
 	}
+	if isSleepingCloud || isTimeBubble {
+		if !peerSession.abilityCooldownSession().IsReady(cooldownKey, abilityStartTime) {
+			r.registry.mutex.Unlock()
+			return req.reject("aura area cooldown unavailable")
+		}
+		payment = &manualAbilityPayment{abilityID: activeAbilityID, key: cooldownKey, manaCost: manaCost,
+			duration: projected.Cooldown, activation: abilityStartTime, sourceStart: req.packet.SourceTime,
+			isManaClamped: true, isGlobalCooldownExempt: projected.GlobalCooldown.IsExempt}
+	}
+	muzzleEffectName := projected.MuzzleEffectName
+	if isTimeBubble {
+		muzzleEffectName = ""
+	}
 	start, err := abilityraknet.StartAreaBasic(abilityraknet.AreaBasicStartRequest{
 		SyncStamp: req.command.Common.Unknown[0], SourceID: req.command.Common.ObjectID,
 		AbilityID: activeAbilityID, AbilityIndex: req.command.Ability.Index,
 		SourceTime: req.packet.SourceTime, AnimationName: projected.AnimationName,
-		MuzzleEffectName: projected.MuzzleEffectName,
+		MuzzleEffectName: muzzleEffectName,
 		HitDelay:         startHitDelay, ReleaseDelay: projected.ReleaseDelay,
-		Cooldown: projected.Cooldown,
+		Cooldown: projected.Cooldown, IsPaymentDeferred: payment != nil,
 	})
 	if err != nil {
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("auraAreaStart: %w", err)
 	}
-	manaPacket, err := abilityraknet.Mana(req.command.Common.ObjectID, remainingManaPoint)
-	if err != nil {
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("auraAreaManaPacket: %w", err)
-	}
-	cooldownReservation, isCooldownReserved := peerSession.abilityCooldownSession().Reserve(
-		zoneability.HeroAbilityCooldown(activeAbilityID), abilityStartTime,
-		projected.Cooldown,
-	)
-	if !isCooldownReserved {
-		r.registry.mutex.Unlock()
-		return req.reject("aura area cooldown unavailable")
+	var manaPacket []byte
+	var cooldownReservation zoneability.CooldownReservation
+	if payment == nil {
+		manaPacket, err = abilityraknet.Mana(req.command.Common.ObjectID, remainingManaPoint)
+		if err != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("auraAreaManaPacket: %w", err)
+		}
+		var isReserved bool
+		cooldownReservation, isReserved = peerSession.abilityCooldownSession().Reserve(cooldownKey, abilityStartTime, projected.Cooldown)
+		if !isReserved {
+			r.registry.mutex.Unlock()
+			return req.reject("aura area cooldown unavailable")
+		}
 	}
 	releaseReservation, isReleaseReserved := peerSession.abilityReleaseSession().Reserve(
 		abilityStartTime, projected.ReleaseDelay,
@@ -749,7 +810,7 @@ func (r campaignAbilityCommandRuntime) handleHeroAuraArea(
 			}
 		}
 	}
-	if err == nil {
+	if err == nil && payment == nil {
 		err = cast.debitLocked(&peerSession, manaCost)
 	}
 	if err != nil {
@@ -769,11 +830,12 @@ func (r campaignAbilityCommandRuntime) handleHeroAuraArea(
 	}
 	run := &heroAuraAreaRun{
 		cast:            cast,
+		payment:         payment,
 		cloudAction:     cloudAction,
 		cloudReply:      cloudActionReply{syncStamp: req.command.Common.Unknown[0], abilityID: activeAbilityID, abilityIndex: req.command.Ability.Index},
 		isSleepingCloud: isSleepingCloud, expiresAt: abilityStartTime.Add(projected.ReleaseDelay),
 		runtime: r, originalZone: peerSession.zone,
-		isTimeBubble: definition.Name == timeBubbleAbilityName,
+		isTimeBubble: isTimeBubble,
 		arenaGameID:  arenaAbilityGameID(peerSession), modifierPool: r.modifierPool,
 		targets: make(map[uint32]heroAuraAreaTarget), statusKind: projected.StatusKind,
 		projectiles: make(map[uint32]heroAuraAreaProjectile), objectID: objectID,
@@ -865,7 +927,11 @@ func (r campaignAbilityCommandRuntime) handleHeroAuraArea(
 		projected.Name, req.command.Common.ObjectID, objectID, projected.SpawnNoun,
 		projected.ActivationEffectName, center.X, center.Y, center.Z,
 	)
-	packets := append([][]byte{start.Acknowledge, manaPacket}, movementPackets...)
+	packets := [][]byte{start.Acknowledge}
+	if len(manaPacket) != 0 {
+		packets = append(packets, manaPacket)
+	}
+	packets = append(packets, movementPackets...)
 	packets = append(packets, start.Presentation...)
 	return packets, nil
 }

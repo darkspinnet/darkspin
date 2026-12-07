@@ -31,6 +31,15 @@ func ProjectDirector(
 	}
 	director.DifficultyHealthMultiplier = healthMultiplier
 	director.DifficultyParticipantCount = participantCount
+	soloDamageMultiplier, err := sim.ProjectNonPlayerDamage(1, difficulty, 0, tuning)
+	if err != nil {
+		return game.CampaignDirector{}, fmt.Errorf("soloDamageScale: %w", err)
+	}
+	damagePartyMultiplier := sim.NonPlayerDamagePartyMultiplier(uint32(participantCount))
+	damageMultiplier, err := sim.ProjectNonPlayerDamage(damagePartyMultiplier, difficulty, 0, tuning)
+	if err != nil {
+		return game.CampaignDirector{}, fmt.Errorf("partyDamageScale: %w", err)
+	}
 	partyCoefficient := float32(participantCount - 1)
 	rawProfilesByNoun := director.NPCProfilesByNoun
 	director.OwnedSummonProfilesByNoun = make(map[string]game.CampaignNPCProfile, len(rawProfilesByNoun))
@@ -62,17 +71,11 @@ func ProjectDirector(
 					"difficultyHealth[%d:%d]: %w", poolIndex, entryIndex, err,
 				)
 			}
-			damageMultiplier, err := sim.ProjectNonPlayerDamageForParty(
-				1, difficulty, 0, uint32(participantCount), tuning,
-			)
-			if err != nil {
-				return game.CampaignDirector{}, fmt.Errorf(
-					"difficultyDamage[%d:%d]: %w", poolIndex, entryIndex, err,
-				)
-			}
 			profile.HitPoint = hitPoint
 			profile.BaseHitPoint = hitPoint
 			profile.DifficultyDamageMultiplier = damageMultiplier
+			profile.SoloDamageMultiplier = soloDamageMultiplier
+			profile.DamagePartyMultiplier = damagePartyMultiplier
 			director.Pools[poolIndex].Entries[entryIndex].NPCProfile = profile
 		}
 	}
@@ -90,17 +93,11 @@ func ProjectDirector(
 				"difficultyBossHealth[%d]: %w", entryIndex, err,
 			)
 		}
-		damageMultiplier, err := sim.ProjectNonPlayerDamageForParty(
-			1, difficulty, 0, uint32(participantCount), tuning,
-		)
-		if err != nil {
-			return game.CampaignDirector{}, fmt.Errorf(
-				"difficultyBossDamage[%d]: %w", entryIndex, err,
-			)
-		}
 		profile.HitPoint = hitPoint
 		profile.BaseHitPoint = hitPoint
 		profile.DifficultyDamageMultiplier = damageMultiplier
+		profile.SoloDamageMultiplier = soloDamageMultiplier
+		profile.DamagePartyMultiplier = damagePartyMultiplier
 		director.StandaloneBossEntries[entryIndex].NPCProfile = profile
 	}
 	for nounName, profile := range director.NPCProfilesByNoun {
@@ -116,17 +113,11 @@ func ProjectDirector(
 				"difficultyProfileHealth[%s]: %w", nounName, err,
 			)
 		}
-		damageMultiplier, err := sim.ProjectNonPlayerDamageForParty(
-			1, difficulty, 0, uint32(participantCount), tuning,
-		)
-		if err != nil {
-			return game.CampaignDirector{}, fmt.Errorf(
-				"difficultyProfileDamage[%s]: %w", nounName, err,
-			)
-		}
 		profile.HitPoint = hitPoint
 		profile.BaseHitPoint = hitPoint
 		profile.DifficultyDamageMultiplier = damageMultiplier
+		profile.SoloDamageMultiplier = soloDamageMultiplier
+		profile.DamagePartyMultiplier = damagePartyMultiplier
 		director.NPCProfilesByNoun[nounName] = profile
 	}
 	for nounName, rawProfile := range rawProfilesByNoun {

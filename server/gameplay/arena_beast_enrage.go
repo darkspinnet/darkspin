@@ -9,8 +9,10 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
+	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	zonecompanion "github.com/darkspinnet/darkspin/server/zone/companion"
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
+	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 )
 
 func (e *beastPetEnrageRun) activateArena() ([][]byte, error) {
@@ -71,8 +73,40 @@ func (e *beastPetEnrageRun) activateArena() ([][]byte, error) {
 		return nil, fmt.Errorf("arenaBeastRageBody: %w", err)
 	}
 	e.runtime.registry.sessions[e.sessionKey] = member
+	if creature.PassiveAbility == util.HashID("BeastSentinelPassive") {
+		_, actor, isPetCurrent := pet.currentLocked()
+		if isPetCurrent && actor.IsTargetable && !actor.IsIntangible {
+			err = e.tauntArenaHeroesLocked(member, actor)
+			if err != nil && e.runtime.logger != nil {
+				e.runtime.logger.Printf("Arena Beast taunt failed object=%d: %v", e.objectID, err)
+			}
+		}
+	}
 	e.runtime.registry.mutex.Unlock()
 	return append([][]byte{modifierPacket, effectPacket, attributePacket}, healPackets...), nil
+}
+
+func (e *beastPetEnrageRun) tauntArenaHeroesLocked(member gameplayPeerSession, actor zonecompanion.Actor) error {
+	targets := arenaAbilityTargets{runtime: e.runtime, source: member}
+	var objectIDs []uint32
+	for _, target := range targets.LiveSnapshots() {
+		objectID := target.Plan.ObjectID
+		_, _, isHero := targets.member(objectID)
+		if isHero && !targets.isIntangible(objectID, e.runtime.now()) &&
+			zonegeometry.ContainsSphereStrict(target.Plan.Position, actor.Position,
+				beastPetRoarTauntRadius+target.Plan.SpatialRadius()) {
+			objectIDs = append(objectIDs, objectID)
+		}
+	}
+	plan := zoneability.AreaPlan{SourceObjectID: actor.ObjectID, Definition: sim.AbilityDefinition{
+		Name: beastPetRoarTauntName, RootModifierID: util.HashID(beastPetRoarTauntName),
+		StatusKind: sim.AbilityStatusKindTaunt, StatusDuration: beastPetRoarTauntDuration,
+	}}
+	_, err := e.runtime.applyArenaTargetStatusLocked(e.sessionKey, e.generation, actor.ObjectID, e.timestamp, plan, objectIDs)
+	if err != nil {
+		return fmt.Errorf("arenaBeastTaunt: %w", err)
+	}
+	return nil
 }
 
 func (e *beastPetEnrageRun) healArena() ([][]byte, error) {

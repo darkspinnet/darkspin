@@ -31,17 +31,28 @@ func projectHeroAbilityRank(
 		definition.DamageHealingFraction = 0.10
 	case "FieldMedicActive":
 		definition.Cooldown = 16 * time.Second
+	case "VoodooTempestSupport":
+		// Weaken's two-entry modifier tables clamp above rank one.
+		definition.Duration = 6 * time.Second
+		definition.StatusDamageBuff = -0.25
+		definition.StatusPhysicalIncrease = 0.25
+		definition.StatusEnergyIncrease = 0.25
 	case "MissileTempestActive":
 		definition.Speed = 30
 	case "EnergySentinelActive":
 		definition.ChainLightning.LeapRadius = definition.ChainLightning.UpgradedLeapRadius
 	case "EnergySentinelSupport":
 		definition.StatusDuration = 2 * time.Second
+	case "TimeRavagerSupport":
+		// The installed stopped modifier clamps its two-entry duration table.
+		definition.StatusDuration = time.Second
 	case "SpacetimeRandom2":
 		definition.Radius = 5.5
 		definition.ActivationEffectName = "spacetime_aoe_slow_globe_effect_enemy.ServerEventDef"
 	case "ShadowRavagerActive":
 		definition.StatusPhysicalIncrease = 0.5
+	case "PlasmaRandom_WebbedLightning":
+		definition.StatusDuration = time.Second
 	case "TreeOfLife":
 		// The two-entry tables clamp to rank two for every stronger rank.
 		definition.Cooldown = 16 * time.Second
@@ -154,8 +165,6 @@ func projectEvenHeroAbilityRank(
 		definition.MinimumDamage = 6
 		definition.MaximumDamage = 12
 		definition.Cooldown = 8 * time.Second
-	case "PlasmaRandom_WebbedLightning":
-		definition.StatusDuration = time.Second
 	case "EntanglingRush":
 		definition.MinimumDamage = 16
 		definition.MaximumDamage = 24
@@ -165,8 +174,6 @@ func projectEvenHeroAbilityRank(
 	case "SpacetimeRandom":
 		definition.Duration = 6 * time.Second
 		definition.Cooldown = 24 * time.Second
-	case "TimeRavagerSupport":
-		definition.StatusDuration = time.Second
 	case "TechRandom2":
 		definition.Duration = 3 * time.Second
 	case "TechRandom3":
@@ -182,11 +189,6 @@ func projectEvenHeroAbilityRank(
 	case "Psistorm":
 		definition.Duration = 3 * time.Second
 		definition.NumberOfTicks = 4
-	case "VoodooTempestSupport":
-		definition.Duration = 6 * time.Second
-		definition.StatusDamageBuff = -0.25
-		definition.StatusPhysicalIncrease = 0.25
-		definition.StatusEnergyIncrease = 0.25
 	case "VoodooTempestActive":
 		definition.MinimumDamage = 12
 		definition.MaximumDamage = 12

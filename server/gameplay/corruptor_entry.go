@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
-	"github.com/darkspinnet/darkspin/server/util"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
@@ -195,9 +194,7 @@ func (e *corruptorCinematicRun) prepareDirectPortalsLocked(sessionKey string, me
 	if err != nil {
 		return fmt.Errorf("directPortalMarshal: %w", err)
 	}
-	taunt, err := raknet.MarshalApplication(raknet.ObjectEffectMessage{
-		Asset: util.HashID("scaldronTaunt4.ServerEventDef"), ObjectID: e.objectID,
-	})
+	taunt, err := corruptorTauntPacket(e.objectID, 4)
 	if err != nil {
 		return fmt.Errorf("directTaunt: %w", err)
 	}

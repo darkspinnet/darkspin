@@ -280,6 +280,7 @@ func (e *corruptorCinematicRun) admitLocked() ([][]byte, error) {
 			return nil, fmt.Errorf("expiredSchedule: %w", err)
 		}
 		e.isAdmitted = true
+		e.scheduleStageTwoIntroTauntLocked()
 		packets := make([][]byte, 0, len(e.prefixPackets))
 		for _, packet := range e.prefixPackets {
 			if len(packet) > 0 && raknet.PacketID(packet[0]) != raknet.SetAnimationState {
@@ -377,6 +378,7 @@ func (e *corruptorCinematicRun) admitLocked() ([][]byte, error) {
 		return nil, fmt.Errorf("cinematicCamera: %w", err)
 	}
 	e.isAdmitted = true
+	e.scheduleStageTwoIntroTauntLocked()
 	// C9 is deliberately excluded from generic NPC fanout. Queue the entire
 	// scene, including delete/create, through one FIFO for every recipient.
 	scenePackets := append(clonePendingPackets(e.prefixPackets), camera)
@@ -569,6 +571,7 @@ func (e *corruptorCinematicRun) queueLocked(packets [][]byte) {
 
 func (e *corruptorCinematicRun) cancel() {
 	e.zone.Timeline().Cancel(e.key())
+	e.zone.Timeline().Cancel(e.key() + ":intro-taunt")
 	e.zone.Timeline().Cancel(e.key() + ":entry")
 	e.zone.Timeline().Cancel(e.key() + ":admission")
 	e.runtime.registry.mutex.Lock()

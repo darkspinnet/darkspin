@@ -57,7 +57,8 @@ func (e *arenaFearRun) cancel() {
 func (e campaignAbilityCommandRuntime) applyArenaFearLocked(source gameplayPeerSession,
 	targetObjectID uint32, modifierID uint32, duration time.Duration, timestamp uint64,
 ) error {
-	_, err := e.applyArenaFearStatusLocked(source, targetObjectID, modifierID, duration, timestamp)
+	_, err := e.applyArenaFearStatusLocked(source, targetObjectID, modifierID, duration, timestamp,
+		source.deployedEquipmentAttribute(equipmentDebuffDurationIncrease))
 	if err != nil {
 		return fmt.Errorf("arenaFearStatus: %w", err)
 	}
@@ -66,6 +67,7 @@ func (e campaignAbilityCommandRuntime) applyArenaFearLocked(source gameplayPeerS
 
 func (e campaignAbilityCommandRuntime) applyArenaFearStatusLocked(source gameplayPeerSession,
 	targetObjectID uint32, modifierID uint32, duration time.Duration, timestamp uint64,
+	initiatorDurationIncrease float32,
 ) (*arenaHitStatus, error) {
 	match := e.registry.arenaMatches[source.binding.GameID]
 	if source.binding.Mode != game.ModeArena || match == nil || !match.isCombatActive ||
@@ -79,9 +81,7 @@ func (e campaignAbilityCommandRuntime) applyArenaFearStatusLocked(source gamepla
 	if !isFound || member.isHeroDebuffImmune(targetObjectID) || member.isOverdriveActiveAt(now) {
 		return nil, nil
 	}
-	// Death's Embrace declares a native finite IsFear duration. Its AI
-	// loop continues until the modifier expires (build-103 chunk 799).
-	isNativeFear := modifierID == util.HashID("DeathsEmbraceDebuff")
+	descriptors, isNativeFear := arenaFearDurationDescriptors(modifierID)
 	controlTarget := arenaControlTarget{userID: member.binding.UserID, objectID: targetObjectID}
 	controlSlot := 0
 	if isNativeFear {
@@ -91,8 +91,8 @@ func (e campaignAbilityCommandRuntime) applyArenaFearStatusLocked(source gamepla
 			return nil, nil
 		}
 		var err error
-		duration, err = projectRecipientModifierDuration(duration>>controlSlot, 32,
-			member.binding.Creatures[member.deployedCreatureIndex], source.deployedEquipmentAttribute(equipmentDebuffDurationIncrease))
+		duration, err = projectRecipientModifierDuration(duration>>controlSlot, descriptors,
+			member.binding.Creatures[member.deployedCreatureIndex], initiatorDurationIncrease)
 		if err != nil {
 			return nil, fmt.Errorf("fearDuration: %w", err)
 		}
@@ -149,6 +149,17 @@ func (e campaignAbilityCommandRuntime) applyArenaFearStatusLocked(source gamepla
 	status.queue(&member, [][]byte{creation})
 	e.registry.sessions[key] = member
 	return status, nil
+}
+
+func arenaFearDurationDescriptors(modifierID uint32) (uint32, bool) {
+	switch modifierID {
+	case util.HashID("DeathsEmbraceDebuff"), util.HashID("TerrifyDebuffNoDot"):
+		return 1 << 5, true
+	case util.HashID("TerrifyDebuff"):
+		return 1<<5 | 1<<2 | 1<<7, true
+	default:
+		return 0, false
+	}
 }
 
 func (e *arenaFearRun) move() {

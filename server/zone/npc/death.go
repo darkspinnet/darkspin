@@ -15,8 +15,8 @@ type DeathAbility struct {
 	DeleteDelay   time.Duration
 }
 
-// DeathAbilityForPlan projects reviewed build-103 abilities derived from
-// template_ability_death that explicitly set a zero-duration fade.
+// DeathAbilityForPlan projects reviewed build-103 death callbacks that delete
+// their actor at the authored deadline without an ordinary corpse fade.
 func DeathAbilityForPlan(plan SpawnPlan) (DeathAbility, bool) {
 	graph := plan.NPCProfile.AIGraph
 	if graph == nil || !graph.IsResolved || graph.DeathAbility == nil ||
@@ -30,6 +30,11 @@ func DeathAbilityForPlan(plan SpawnPlan) (DeathAbility, bool) {
 		return DeathAbility{AnimationName: "ver_boss_lf_spawneater_death", DeleteDelay: 20500 * time.Millisecond}, true
 	case "scaldronbossdeath":
 		return DeathAbility{AnimationName: "sca_boss_death", DeleteDelay: 50 * time.Second}, true
+	case "shadowbossdeath":
+		// Owned copies use the separate immediate swarm branch in campaign death.
+		return DeathAbility{AnimationName: "shadowboss_dead", DeleteDelay: 7566667080 * time.Nanosecond}, true
+	case "scaldronbasicmines_ondeath":
+		return DeathAbility{AnimationName: "sca_minn_el_01_death", DeleteDelay: 300 * time.Millisecond}, true
 	default:
 		return DeathAbility{}, false
 	}

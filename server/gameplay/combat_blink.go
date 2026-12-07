@@ -51,7 +51,7 @@ func (e campaignScaldronBlinkHitStep) produce() ([][]byte, error) {
 		return nil, nil
 	}
 	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(req.objectID)
-	target, isTargetFound := peerSession.campaignNPCTarget(req.generation, e.attack.plan.TargetObjectID)
+	target, isTargetFound := peerSession.campaignNPCAttackTarget(req.generation, req.objectID, e.attack.plan.TargetObjectID)
 	if !isEnemyFound || !isTargetFound || !peerSession.isCampaignNPCActionActiveAt(req.generation, req.objectID, req.runtime.now()) {
 		req.runtime.registry.mutex.Unlock()
 		return nil, nil
@@ -138,8 +138,8 @@ func (e campaignScaldronBlinkTeleportStep) produce() ([][]byte, error) {
 		return e.fail("scaldronBlinkRandom", errors.New("random unavailable"))
 	}
 	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(e.objectID)
-	target, isTargetFound := peerSession.campaignNPCTarget(
-		e.generation, enemy.TargetObjectID,
+	target, isTargetFound := peerSession.campaignNPCAttackTarget(
+		e.generation, e.objectID, enemy.TargetObjectID,
 	)
 	profile, isProfileFound := zonenpc.ActionProfileForNoun(enemy.Plan.NounName)
 	if !isEnemyFound || !isTargetFound || !isProfileFound ||
@@ -288,8 +288,8 @@ func (r campaignNPCActionRuntime) produceScaldronBasicBlink(
 		return nil, nil
 	}
 	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(objectID)
-	target, isTargetFound := peerSession.campaignNPCTarget(
-		generation, enemy.TargetObjectID,
+	target, isTargetFound := peerSession.campaignNPCAttackTarget(
+		generation, objectID, enemy.TargetObjectID,
 	)
 	profile, isProfileFound := zonenpc.ActionProfileForNoun(enemy.Plan.NounName)
 	if !isEnemyFound || !isTargetFound || !isProfileFound ||
@@ -364,7 +364,7 @@ func (r campaignNPCActionRuntime) produceScaldronBlinkBurst(
 		return nil, nil
 	}
 	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(objectID)
-	target, isTargetFound := peerSession.campaignNPCTarget(generation, enemy.TargetObjectID)
+	target, isTargetFound := peerSession.campaignNPCAttackTarget(generation, objectID, enemy.TargetObjectID)
 	profile, isProfileFound := zonenpc.ActionProfileForNoun(enemy.Plan.NounName)
 	r.registry.mutex.RUnlock()
 	if !isEnemyFound || !isTargetFound || !isProfileFound {

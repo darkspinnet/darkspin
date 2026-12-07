@@ -3,6 +3,7 @@ package gameplay
 import (
 	"fmt"
 	"sync/atomic"
+	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
@@ -44,7 +45,11 @@ func (e gameplayPeerSession) heroMovementSpeeds() (float32, float32) {
 	if e.deployedCreatureIndex < uint32(len(e.binding.Creatures)) {
 		creature = e.binding.Creatures[e.deployedCreatureIndex]
 	}
-	return creature.MovementSpeeds()
+	nonCombatSpeed, combatSpeed := creature.MovementSpeeds()
+	haste := timeRavagerMovementBonus(e.passiveAuraRecipients[passiveAuraRecipient{
+		objectID: e.deployedObjectID, aura: timeRavagerHasteRecipient,
+	}])
+	return nonCombatSpeed + haste, combatSpeed + haste
 }
 
 func (e gameplayPeerSession) heroMovementSpeed() float32 {
@@ -61,6 +66,38 @@ func (e gameplayPeerSession) heroMovementSpeed() float32 {
 		}
 	}
 	return nonCombatSpeed
+}
+
+func timeRavagerMovementBonus(status passiveAuraStatus) float32 {
+	if status.sourceObjectID == 0 {
+		return 0
+	}
+	if status.rank >= 3 {
+		return 0.12
+	}
+	return 0.06
+}
+
+func (e gameplayPeerSession) retimePassiveAuraMovement(at time.Time) error {
+	if e.playerMotion == nil || e.heroCharge != nil || e.heroQuantumBlink != nil || e.isKnockbackActive(at) ||
+		e.isEnemyFearActive(at) || e.isEnemyRootActive(at) || e.isEnemyStunActive(at) ||
+		e.isEnemySleepActive(at) || e.isSleepingCloudActive(at) {
+		return nil
+	}
+	motion := e.playerMotion.Snapshot().Movement()
+	if !motion.IsMoving {
+		return nil
+	}
+	increase := max(float32(-0.9), e.passiveMovementIncrease()+e.enemyMovementSpeedBuff())
+	speed := e.heroMovementSpeed() * (1 + increase)
+	if speed == motion.Speed {
+		return nil
+	}
+	err := e.playerMotion.SetSpeed(at, speed)
+	if err != nil {
+		return fmt.Errorf("auraSpeed: %w", err)
+	}
+	return nil
 }
 
 func (e gameplayPeerSession) chargeMovementPacket(registry *gameplaySessionRegistry, objectID uint32) ([]byte, error) {

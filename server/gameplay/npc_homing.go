@@ -30,7 +30,7 @@ func (e campaignNPCProjectileStep) revalidateHomingTargetLocked(member *gameplay
 	if !snapshot.IsActive || snapshot.IsFrozen {
 		return nil, nil
 	}
-	target, isFound := member.campaignNPCTarget(schedule.generation, snapshot.TargetObjectID)
+	target, isFound := member.campaignNPCAttackTarget(schedule.generation, schedule.plan.SourceObjectID, snapshot.TargetObjectID)
 	origin := game.Vec3(snapshot.Position)
 	switch schedule.plan.Profile.AbilityName {
 	case "NocturnaSpecialHomer":
@@ -77,7 +77,7 @@ func (e campaignNPCProjectileStep) closestNPCHomingTarget(member *gameplayPeerSe
 	var closestDistance float32
 	for _, candidate := range member.zone.LiveNPCTargets() {
 		distance := candidate.Position.Sub(origin).Length()
-		if distance >= radius+candidate.FootprintRadius ||
+		if distance >= radius+member.zone.NPCTargetSpatialRadius(candidate) ||
 			modifierID != 0 && !member.zone.Effect().HasActiveOnTarget(modifierID, candidate.ObjectID, now) {
 			continue
 		}

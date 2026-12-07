@@ -225,6 +225,10 @@ func ScenarioSupportedAbilityNames(plan SpawnPlan) []string {
 		names = append(names, "RezMelee")
 	case "NocturnaSpecialHomer":
 		names = append(names, "NocturnaSpecialHomerMelee")
+	case "NomadSnipe_Slow":
+		names = append(names, "NomadSnipe_Melee")
+	case "CastZelemHasteBuff":
+		names = append(names, "ZelemHasterAttack")
 	case "NomadBioSpecialTwoSwipe":
 		names = append(names, "NomadBioSpecialTwoJumpAttack")
 	case "StealtherMelee":

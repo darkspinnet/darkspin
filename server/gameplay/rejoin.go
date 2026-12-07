@@ -22,6 +22,7 @@ import (
 	heroraknet "github.com/darkspinnet/darkspin/server/zone/hero/raknet103"
 	zoneinteract "github.com/darkspinnet/darkspin/server/zone/interact"
 	zoneloot "github.com/darkspinnet/darkspin/server/zone/loot"
+	lootraknet "github.com/darkspinnet/darkspin/server/zone/loot/raknet103"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 	objectraknet "github.com/darkspinnet/darkspin/server/zone/object/raknet103"
 	questraknet "github.com/darkspinnet/darkspin/server/zone/quest/raknet103"
@@ -112,6 +113,11 @@ func (r gameplaySetupRuntime) publishRejoin(
 		return nil, fmt.Errorf("rejoinMutation: %w", err)
 	}
 	baseline = append(baseline, mutationPackets...)
+	pullPackets, err := r.registry.pullAnimationReplay(peerSession.zone, baselineTime)
+	if err != nil {
+		return nil, fmt.Errorf("rejoinPullAnimation: %w", err)
+	}
+	baseline = append(baseline, pullPackets...)
 	mutationDelivery := campaignProjectionDelivery{
 		registry: r.registry, sessionKey: packet.Address.String(),
 		generation: peerSession.generation, transportGeneration: peerSession.transportGeneration,
@@ -155,6 +161,11 @@ func (r gameplaySetupRuntime) publishRejoin(
 		return nil, fmt.Errorf("rejoinBasicModifier: %w", err)
 	}
 	baseline = append(baseline, modifierPackets...)
+	mantlePackets, err := r.registry.hardenedMantleReplay(peerSession.zone, baselineTime, packet.SourceTime)
+	if err != nil {
+		return nil, fmt.Errorf("rejoinMantle: %w", err)
+	}
+	baseline = append(baseline, mantlePackets...)
 	briarPackets, err := r.registry.supportHealerRootReplay(peerSession, baselineTime, packet.SourceTime)
 	if err != nil {
 		return nil, fmt.Errorf("rejoinBriarRoot: %w", err)
@@ -523,6 +534,17 @@ func marshalGameplayRejoinBaselineState(
 		}
 		packets = append(packets, resourcePacket)
 	}
+	for _, npc := range liveNPCs {
+		if !npc.IsPublished || npc.Plan.NounName != "ZelemGravityOrb.Noun" {
+			continue
+		}
+		objectID := npc.Plan.ObjectID
+		fieldPackets, fieldErr := marshalGravityFieldPresentation(objectID, peerSession.zone.NPCs().GravityField(objectID, introTime))
+		if fieldErr != nil {
+			return nil, fmt.Errorf("rejoinGravityOrb: %w", fieldErr)
+		}
+		packets = append(packets, fieldPackets...)
+	}
 	bossState := peerSession.zone.Boss().Snapshot()
 	displayedBossObjectID := bossState.LeaderObjectID
 	if bossState.IsDisplayedBossSet {
@@ -881,7 +903,11 @@ func marshalGameplayRejoinPickupPayload(
 		if err != nil {
 			return nil, fmt.Errorf("equipmentData: %w", err)
 		}
-		return [][]byte{create, interactable, data}, nil
+		effect, err := lootraknet.MarshalLootContainerEffect(pickup.ObjectID)
+		if err != nil {
+			return nil, fmt.Errorf("equipmentIdleEffect: %w", err)
+		}
+		return [][]byte{create, interactable, data, effect}, nil
 	case zoneinteract.PickupCrystal:
 		payload, isFound := peerSession.zone.PickupPayload().Crystal(pickup.ObjectID)
 		if !isFound {
@@ -1030,12 +1056,15 @@ func marshalGameplayCompanions(
 		if companion.OwnerObjectID == 0 || companion.OwnerObjectID >= zonehero.FirstSharedObjectID() {
 			return nil, fmt.Errorf("companionOwner[%d]: invalid hero", index)
 		}
+		isEntranceHidden := companion.EntrancePhase == zonecompanion.EntranceHidden ||
+			companion.EntrancePhase == zonecompanion.EntranceAnimating
 		create, err := raknet.MarshalApplication(raknet.ObjectCreateMessage{
 			ObjectID: companion.ObjectID, Noun: companion.Noun,
 			PositionX: companion.Position.X, PositionY: companion.Position.Y,
 			PositionZ: companion.Position.Z, Scale: 1, Team: 1,
 			OwnerID: companion.OwnerObjectID, IsCollisionEnabled: true,
-			PlayerIndex: uint8((companion.OwnerObjectID - 1) / squad.Size),
+			IsInitiallyHidden: isEntranceHidden,
+			PlayerIndex:       uint8((companion.OwnerObjectID - 1) / squad.Size),
 		})
 		if err != nil {
 			return nil, fmt.Errorf("create[%d]: %w", index, err)
@@ -1060,6 +1089,9 @@ func marshalGameplayCompanions(
 		}, companion.MirroredAttributes)
 		attributes[4] = companion.MaximumHitPoint
 		attributes[48] = movementBuff
+		if companion.EntrancePhase != zonecompanion.EntranceInactive {
+			attributes[enemyImmobilizedAttribute] = 1
+		}
 		attribute, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
 			ObjectID: companion.ObjectID,
 			Value:    attributes,
@@ -1075,13 +1107,14 @@ func marshalGameplayCompanions(
 		}
 		position, err := raknet.MarshalApplication(raknet.ObjectUpdateMessage{
 			ObjectID: companion.ObjectID, PositionX: companion.Position.X,
-			PositionY: companion.Position.Y, PositionZ: companion.Position.Z, IsVisible: true,
+			PositionY: companion.Position.Y, PositionZ: companion.Position.Z, IsVisible: !isEntranceHidden,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("companionPosition[%d]: %w", index, err)
 		}
 		packets = append(packets, create, position, attribute, resource)
-		if companion.IsAbilityControlled && companion.AbilityAnimation != "" {
+		if companion.IsAbilityControlled && companion.AbilityAnimation != "" &&
+			companion.EntrancePhase != zonecompanion.EntranceHidden {
 			animation, animationErr := raknet.MarshalApplication(raknet.SetAnimationStateMessage{
 				ObjectID: companion.ObjectID, State: util.HashID(companion.AbilityAnimation), Scale: 1,
 			})

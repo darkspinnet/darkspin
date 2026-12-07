@@ -578,8 +578,8 @@ func (r campaignAbilityCommandRuntime) handleHeroSelfModifier(
 		abilityRank = 1
 	}
 	var err error
-	if definition.Name == "TechRandom2" {
-		// Its one-argument Lua waits retain authored time; only payment's
+	if definition.Name == "TechRandom2" || definition.Name == "CastSoulLink" {
+		// Their one-argument Lua waits retain authored time; only payment's
 		// cooldown uses the creature timing projection.
 		definition.Cooldown, err = zoneability.ProjectCooldown(creature, definition)
 	} else {
@@ -589,13 +589,12 @@ func (r campaignAbilityCommandRuntime) handleHeroSelfModifier(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("heroModifierTiming: %w", err)
 	}
-	if definition.Name == "ArborealMight" {
-		// Build-103 modifier312 owns a native duration and IsBuff descriptor.
-		// Its Tick waits forever; native expiry owns the effect's lifetime.
+	if definition.Name == "ArborealMight" || definition.Name == "CastSoulLink" {
+		// Build-103 modifiers 343 and 452 have native IsBuff durations.
 		definition.Duration, err = projectRecipientModifierDuration(definition.Duration, 1<<4, creature, 0)
 		if err != nil {
 			r.registry.mutex.Unlock()
-			return nil, fmt.Errorf("arborealDuration: %w", err)
+			return nil, fmt.Errorf("heroBuffDuration: %w", err)
 		}
 	}
 	manaCost, err := game.ResolveAbilityManaCost(
@@ -613,25 +612,17 @@ func (r campaignAbilityCommandRuntime) handleHeroSelfModifier(
 	if definition.Name == "TechRandom2" {
 		return r.startOmniShieldLocked(req, ability, cooldownKey, sessionKey, peerSession, definition, manaCost)
 	}
+	if definition.Name == "QuantumState" || definition.Name == "CastSoulLink" || definition.Name == "ArborealMight" {
+		return r.startDelayedHeroBuffLocked(req, ability.ID, cooldownKey, sessionKey, peerSession, definition, manaCost, abilityRank)
+	}
 
 	previousRun := peerSession.heroModifier(definition.RootModifierID)
 	isPreviousShadowStealth := previousRun != nil && previousRun.isShadowStealth
 	stackCount := uint32(1)
 	instanceID := uint32(0)
 	isInstanceAllocated := false
-	isArborealAtMaximum := false
 	if previousRun != nil && previousRun.abilityID == ability.ID &&
 		previousRun.creatureIndex == creatureIndex {
-		if definition.Name == "ArborealMight" {
-			// ResetDuration restarts the accepted modifier's stored duration
-			// (build-103 A660A0), rather than taking a fresh attribute snapshot.
-			definition.Duration = previousRun.duration
-			maximumStack := arborealMightMaximumStack(abilityRank)
-			isArborealAtMaximum = previousRun.stackCount >= maximumStack
-			stackCount = min(
-				maximumStack, previousRun.stackCount+1,
-			)
-		}
 		instanceID = previousRun.instanceID
 	} else {
 		instanceID, err = r.modifierPool.Allocate()
@@ -644,12 +635,7 @@ func (r campaignAbilityCommandRuntime) handleHeroSelfModifier(
 
 	remainingManaPoint := peerSession.deployedManaPoint() - manaCost
 	previousManaPoint := peerSession.deployedManaPoint()
-	damageBuff := float32(0)
 	autoCrit := float32(0)
-	if definition.Name == "ArborealMight" {
-		damageBuff = float32(stackCount) *
-			arborealMightDamagePerStack(abilityRank)
-	}
 	isShadowCloak := definition.Name == "ShadowRavagerSupport"
 	if isShadowCloak {
 		autoCrit = 1
@@ -657,11 +643,7 @@ func (r campaignAbilityCommandRuntime) handleHeroSelfModifier(
 	run := &heroModifierRun{
 		abilityID: ability.ID, modifierID: definition.RootModifierID, creatureIndex: creatureIndex,
 		instanceID: instanceID, objectID: req.command.Common.ObjectID,
-		stackCount: stackCount, damageBuff: damageBuff, autoCrit: autoCrit,
-		bodyScaleBase:   creature.PartAttribute[game.AttributeBodyScale],
-		isSoulLink:      definition.Name == "CastSoulLink",
-		isQuantumState:  definition.Name == "QuantumState",
-		isArborealMight: definition.Name == "ArborealMight",
+		stackCount: stackCount, autoCrit: autoCrit,
 		isShadowStealth: isShadowCloak,
 		expiresAt:       req.startTime.Add(definition.Duration),
 		duration:        definition.Duration,
@@ -671,34 +653,6 @@ func (r campaignAbilityCommandRuntime) handleHeroSelfModifier(
 			npc: r.npc, modifierPool: r.modifierPool,
 			packet: gameplaySchedulePacket(req.packet), sessionKey: sessionKey,
 		}
-	}
-	if run.isQuantumState {
-		run.quantum = quantumStateRuntime{
-			runtime: r.damage, packet: req.packet, sessionKey: sessionKey,
-			generation: peerSession.generation, ownerObjectID: run.objectID,
-			creatureIndex: creatureIndex, rank: abilityRank,
-			activeAt: req.startTime.Add(definition.HitDelay),
-		}
-	}
-	if (run.isSoulLink || run.isQuantumState || run.isArborealMight || definition.Name == "TechRandom2") &&
-		definition.ActivationEffectName != "" {
-		if r.effectPool == nil {
-			if isInstanceAllocated {
-				_ = r.modifierPool.Release(instanceID)
-			}
-			r.registry.mutex.Unlock()
-			return req.reject("self modifier effect unavailable")
-		}
-		effectSlot, isEffectAllocated := r.effectPool.Allocate(run.objectID)
-		if !isEffectAllocated {
-			if isInstanceAllocated {
-				_ = r.modifierPool.Release(instanceID)
-			}
-			r.registry.mutex.Unlock()
-			return req.reject("self modifier effect unavailable")
-		}
-		run.effectSlot = effectSlot
-		run.isEffectAttached = true
 	}
 
 	ackPacket, err := abilityraknet.Acknowledge(abilityraknet.AcknowledgeRequest{
@@ -752,31 +706,10 @@ func (r campaignAbilityCommandRuntime) handleHeroSelfModifier(
 			IsHardStop: true, ObjectID: previousRun.objectID,
 		})
 	}
-	if run.isEffectAttached {
-		effectAssetName := definition.ActivationEffectName
-		if run.isArborealMight {
-			effectAssetName = "status_enraged.ServerEventDef"
-		}
-		messages = append(messages, raknet.AttachedEffectMessage{
-			Slot: run.effectSlot + 1, IsForceAttached: true,
-			Asset:    util.HashID(effectAssetName),
-			ObjectID: run.objectID,
-		})
-	}
-	if (!run.isEffectAttached || run.isArborealMight) && definition.ActivationEffectName != "" {
+	if definition.ActivationEffectName != "" {
 		messages = append(messages, raknet.ServerEventMessage{
 			Asset: util.HashID(definition.ActivationEffectName), ObjectID: run.objectID,
 		})
-	}
-	if run.isArborealMight && !isArborealAtMaximum {
-		messages = append(messages, raknet.AttributeDataUpdateMessage{
-			ObjectID: run.objectID,
-			Value:    map[uint8]float32{uint8(game.AttributeBodyScale): run.bodyScale(float32(stackCount) * 0.06)},
-		})
-	}
-	modifierStart := req.packet.SourceTime
-	if run.isQuantumState {
-		modifierStart += uint64(definition.HitDelay / time.Millisecond)
 	}
 	if previousRun == nil || previousRun.abilityID != ability.ID ||
 		previousRun.creatureIndex != creatureIndex {
@@ -784,7 +717,7 @@ func (r campaignAbilityCommandRuntime) handleHeroSelfModifier(
 			TargetID: run.objectID, ModifierGUID: definition.RootModifierID,
 			InstanceID:           instanceID,
 			DurationMilliseconds: uint32(definition.Duration.Milliseconds()),
-			StackCount:           stackCount, StartMilliseconds: modifierStart,
+			StackCount:           stackCount, StartMilliseconds: req.packet.SourceTime,
 			NPCAffixAssetID: 0,
 		})
 	} else {
@@ -881,7 +814,6 @@ func (r campaignAbilityCommandRuntime) handleHeroSelfModifier(
 		profile.DamageBuff -= previousRun.damageBuff
 		peerSession.binding.Creatures[creatureIndex].AutoCrit -= previousRun.autoCrit
 	}
-	profile.DamageBuff += damageBuff
 	peerSession.binding.Creatures[creatureIndex].AutoCrit += autoCrit
 	peerSession.putHeroModifier(run)
 	if immunityRun != nil {
@@ -906,13 +838,9 @@ func (r campaignAbilityCommandRuntime) handleHeroSelfModifier(
 		runtime: r, packet: req.packet, sessionKey: sessionKey,
 		generation: generation, run: run,
 	}
-	expiryDelay := definition.Duration
-	if run.isQuantumState {
-		expiryDelay += definition.HitDelay
-	}
 	producers := []raknet.ScheduledPacketProducer{
 		{Delay: definition.ReleaseDelay, Produce: releaseStep.produce},
-		{Delay: expiryDelay, Produce: expiryStep.produce},
+		{Delay: definition.Duration, Produce: expiryStep.produce},
 	}
 	if immunityRun != nil {
 		immunityExpiry := heroModifierExpiryStep{

@@ -11,6 +11,7 @@ import (
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
 	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
+	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
 func (e campaignAbilityCommandRuntime) handleArenaQuantumBlink(
@@ -119,40 +120,26 @@ func (e campaignAbilityCommandRuntime) handleArenaQuantumBlink(
 		ObjectID: abilityID, AbilityIndex: command.Ability.Index,
 		SourceStartMilliseconds:  packet.SourceTime,
 		SourceCommitMilliseconds: packet.SourceTime + uint64(releaseDelay/time.Millisecond),
-		SourceEndMilliseconds:    packet.SourceTime + uint64(cooldown/time.Millisecond),
+		SourceEndMilliseconds:    packet.SourceTime,
 	})
 	if err != nil {
 		e.registry.mutex.Unlock()
 		return nil, fmt.Errorf("arenaQuantumAck: %w", err)
 	}
-	remainingMana := source.deployedManaPoint() - manaCost
-	startPackets, err := abilityraknet.StartSpendPresentation(command.Common.ObjectID, abilityID,
-		definition.AnimationName, cooldown, packet.SourceTime, remainingMana)
+	startPacket, err := npcraknet.AnimationState(command.Common.ObjectID, definition.AnimationName, packet.SourceTime)
 	if err != nil {
 		e.registry.mutex.Unlock()
 		return nil, fmt.Errorf("arenaQuantumStart: %w", err)
 	}
-	cooldownReservation, isReserved := source.abilityCooldownSession().Reserve(
-		zoneability.HeroAbilityCooldown(abilityID), startedAt, cooldown)
-	if !isReserved {
-		e.registry.mutex.Unlock()
-		return e.rejectArenaCharacter(command, "Quantum Blink cooldown unavailable")
-	}
 	releaseReservation, isReserved := source.abilityReleaseSession().Reserve(startedAt, releaseDelay)
 	if !isReserved {
-		source.abilityCooldownSession().Rollback(cooldownReservation)
 		e.registry.mutex.Unlock()
 		return e.rejectArenaCharacter(command, "Quantum Blink release unavailable")
 	}
 	previousMotion := source.playerMotionSnapshot()
-	previousMana := source.deployedManaPoint()
 	err = source.stopPlayerMovement(startedAt)
-	if err == nil {
-		err = source.setDeployedManaPoints(remainingMana)
-	}
 	if err != nil {
 		source.restorePlayerMotion(previousMotion, source.playerMotionRevision())
-		source.abilityCooldownSession().Rollback(cooldownReservation)
 		source.abilityReleaseSession().Rollback(releaseReservation)
 		e.registry.mutex.Unlock()
 		return nil, fmt.Errorf("arenaQuantumCommit: %w", err)
@@ -169,6 +156,9 @@ func (e campaignAbilityCommandRuntime) handleArenaQuantumBlink(
 		objectID: command.Common.ObjectID, abilityID: abilityID, index: command.Ability.Index,
 		syncStamp: command.Common.Unknown[0], creature: creature, definition: definition,
 		damage: damage, blink: blink, targetObjectIDs: targetObjectIDs,
+		payment: manualAbilityPayment{abilityID: abilityID, key: zoneability.HeroAbilityCooldown(abilityID),
+			manaCost: manaCost, duration: cooldown, activation: startedAt, sourceStart: packet.SourceTime,
+			isManaClamped: true, isGlobalCooldownExempt: definition.GlobalCooldown.IsExempt},
 		initialTargetIndex: initialTargetIndex, initialDestination: initialDestination,
 		slideDelay: slideDelay, releaseDelay: releaseDelay, releaseReservation: releaseReservation}
 	producers := make([]raknet.ScheduledPacketProducer, 0, definition.ShotCount+3)
@@ -202,12 +192,7 @@ func (e campaignAbilityCommandRuntime) handleArenaQuantumBlink(
 			latest.heroQuantumBlink = nil
 			blink.Stop()
 			latest.restorePlayerMotion(previousMotion, latest.playerMotionRevision())
-			latest.abilityCooldownSession().Rollback(cooldownReservation)
 			latest.abilityReleaseSession().Rollback(releaseReservation)
-			manaErr := latest.setDeployedManaPoints(previousMana)
-			if manaErr != nil && e.logger != nil {
-				e.logger.Printf("Arena Quantum Blink mana rollback failed owner=%d: %v", run.objectID, manaErr)
-			}
 			e.registry.sessions[sessionKey] = latest
 		}
 		e.registry.mutex.Unlock()
@@ -220,6 +205,5 @@ func (e campaignAbilityCommandRuntime) handleArenaQuantumBlink(
 		cancel()
 	}
 	blink.mutex.Unlock()
-	response := append([][]byte{ackPacket}, startPackets...)
-	return response, nil
+	return [][]byte{ackPacket, startPacket}, nil
 }

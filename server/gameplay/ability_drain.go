@@ -440,7 +440,7 @@ func (r campaignAbilityCommandRuntime) handleHeroChannelDrain(
 	cooldownEnd := channelStart + uint64(projected.Cooldown/time.Millisecond)
 	var payment *manualAbilityPayment
 	if projected.Name == "NecroRandom" {
-		payment = newManualDrainPayment(activeAbilityID, projected.Cooldown, manaCost, abilityStartTime, channelStart)
+		payment = newManualDrainPayment(activeAbilityID, projected, manaCost, abilityStartTime, channelStart)
 		cooldownEnd = channelStart
 		if !peerSession.abilityCooldownSession().IsReady(payment.key, abilityStartTime) {
 			r.registry.mutex.Unlock()

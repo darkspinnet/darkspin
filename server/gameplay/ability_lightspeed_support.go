@@ -4,11 +4,15 @@ import (
 	"fmt"
 
 	"github.com/darkspinnet/darkspin/server/game"
+	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
+	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
+
+const rewindCooldownScale = float32(0.33000001311302185)
 
 // LightspeedTempestSupport's OnHitTarget scales friendly cooldowns around the
 // projectile, after standard damage. Radius uses the accepted caster snapshot.
@@ -34,11 +38,22 @@ func (e campaignProjectileSchedule) applyLightspeedCooldownsLocked(center game.V
 		if companionErr != nil {
 			return nil, fmt.Errorf("companionScale: %w", companionErr)
 		}
-		if candidate.deployedHitPoint() <= 0 ||
-			zonegeometry.Distance(center, game.Vec3(candidate.playerPosition)) > radius {
+		if candidate.deployedHitPoint() <= 0 || candidate.isHeroIntangible(at) ||
+			candidate.deployedCreatureIndex >= uint32(len(candidate.binding.Creatures)) {
 			continue
 		}
-		snapshots, scaleErr := candidate.abilityCooldownSession().ScaleRemaining(at, float32(0.33000001311302185), candidate.abilityReleaseSession().Snapshot().End)
+		positionErr := candidate.advancePlayerPosition(at, raknet.Vector3{})
+		if positionErr != nil {
+			if e.runtime.logger != nil {
+				e.runtime.logger.Printf("Rewind position unavailable object=%d: %v", candidate.deployedObjectID, positionErr)
+			}
+			continue
+		}
+		if !e.rewindContainsActor(center, game.Vec3(candidate.playerPosition), radius,
+			candidate.binding.Creatures[candidate.deployedCreatureIndex].Noun, candidate.deployedCampaignActorFootprintRadius()) {
+			continue
+		}
+		snapshots, scaleErr := candidate.abilityCooldownSession().ScaleRemaining(at, rewindCooldownScale, candidate.abilityReleaseSession().Snapshot().End)
 		if scaleErr != nil {
 			return nil, fmt.Errorf("cooldownScale: %w", scaleErr)
 		}
@@ -71,4 +86,15 @@ func (e campaignProjectileSchedule) applyLightspeedCooldownsLocked(center game.V
 		e.runtime.registry.sessions[sessionKey] = candidate
 	}
 	return packets, nil
+}
+
+func (e campaignProjectileSchedule) rewindContainsActor(
+	center, position game.Vec3, radius float32, noun uint32, footprintRadius float32,
+) bool {
+	profile := game.CampaignNPCProfile{FootprintRadius: footprintRadius}
+	if footprint, isFound := e.runtime.program.NavigationFootprintsByNoun[noun]; isFound {
+		profile.ActorFootprint = &footprint
+	}
+	plan := zonenpc.SpawnPlan{NPCProfile: profile}
+	return zonegeometry.ContainsSphereStrict(position, center, radius+plan.SpatialRadius())
 }

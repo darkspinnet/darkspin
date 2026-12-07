@@ -628,21 +628,20 @@ func (e wraithActiveSchedule) fail(scheduleErr error) {
 }
 
 type treeOfLifeSchedule struct {
-	startedAt           time.Duration
-	runtime             campaignAbilityCommandRuntime
-	sessionKey          string
-	generation          uint64
-	objectID            uint32
-	actorObjectID       uint32
-	creatureIndex       uint32
-	previousManaPoint   float32
-	position            raknet.Vector3
-	creature            game.GameplayCreature
-	definition          sim.AbilityDefinition
-	run                 *abilityraknet.AreaHealingRun
-	cooldownReservation zoneability.CooldownReservation
-	releaseReservation  zoneaction.ReleaseReservation
-	releaseResponse     []byte
+	startedAt          time.Duration
+	runtime            campaignAbilityCommandRuntime
+	sessionKey         string
+	generation         uint64
+	objectID           uint32
+	actorObjectID      uint32
+	creatureIndex      uint32
+	position           raknet.Vector3
+	creature           game.GameplayCreature
+	definition         sim.AbilityDefinition
+	run                *abilityraknet.AreaHealingRun
+	payment            manualAbilityPayment
+	releaseReservation zoneaction.ReleaseReservation
+	releaseResponse    []byte
 }
 
 type treeOfLifeStep struct {
@@ -676,6 +675,7 @@ func (e treeOfLifeSchedule) fail(scheduleErr error) {
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := e.isCurrent(peerSession, isFound)
 	if isCurrent {
+		peerSession.abilityReleaseSession().Rollback(e.releaseReservation)
 		e.runtime.registry.retireCampaignTreeOfLifeLocked(&peerSession)
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 	}
@@ -691,24 +691,6 @@ func (e treeOfLifeSchedule) fail(scheduleErr error) {
 	}
 }
 
-func (e treeOfLifeSchedule) rollbackAdmission() {
-	e.runtime.registry.mutex.Lock()
-	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
-	if isFound && peerSession.generation == e.generation {
-		peerSession.abilityCooldownSession().Rollback(
-			e.cooldownReservation,
-		)
-		peerSession.abilityReleaseSession().Rollback(
-			e.releaseReservation,
-		)
-		_ = peerSession.setCampaignCharacterManaPoints(
-			e.creatureIndex, e.previousManaPoint,
-		)
-		e.runtime.registry.sessions[e.sessionKey] = peerSession
-	}
-	e.runtime.registry.mutex.Unlock()
-}
-
 func (e treeOfLifeStep) produce() ([][]byte, error) {
 	schedule := e.schedule
 	schedule.runtime.registry.mutex.Lock()
@@ -722,6 +704,26 @@ func (e treeOfLifeStep) produce() ([][]byte, error) {
 	if err != nil {
 		schedule.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("healingWorld: %w", err)
+	}
+	var paymentPackets [][]byte
+	if e.deadline == schedule.definition.HitDelay {
+		if peerSession.deployedObjectID != schedule.actorObjectID || peerSession.deployedCreatureIndex != schedule.creatureIndex ||
+			peerSession.deployedHitPoint() <= 0 || !peerSession.abilityReleaseSession().IsCurrent(schedule.releaseReservation) {
+			peerSession.abilityReleaseSession().Rollback(schedule.releaseReservation)
+			schedule.runtime.registry.retireCampaignTreeOfLifeLocked(&peerSession)
+			schedule.runtime.registry.sessions[schedule.sessionKey] = peerSession
+			schedule.runtime.registry.mutex.Unlock()
+			return nil, nil
+		}
+		at := schedule.runtime.now()
+		paymentPackets, err = schedule.payment.pay(&peerSession, at)
+		if err != nil {
+			schedule.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("campaignTreePayment: %w", err)
+		}
+		peerSession.abilityReleaseSession().Complete(schedule.releaseReservation, at)
+		schedule.runtime.registry.sessions[schedule.sessionKey] = peerSession
+		paymentPackets = append(paymentPackets, schedule.releaseResponse)
 	}
 	output, err := schedule.run.Advance(context.Background(), e.deadline)
 	if err != nil {
@@ -783,10 +785,7 @@ func (e treeOfLifeStep) produce() ([][]byte, error) {
 			return nil, fmt.Errorf("campaignTreeStats: %w", err)
 		}
 	}
-	packets := output.Packet
-	if e.deadline == schedule.definition.ReleaseDelay {
-		packets = append(packets, schedule.releaseResponse)
-	}
+	packets := append(paymentPackets, output.Packet...)
 	if len(output.Pulse) != 0 {
 		projectedHealing := make([]abilityraknet.Healing, 0, len(healing))
 		for _, healedCharacter := range healing {
@@ -824,6 +823,7 @@ type enrageSchedule struct {
 	creatureIndex       uint32
 	previousManaPoint   float32
 	definition          sim.AbilityDefinition
+	creature            game.GameplayCreature
 	binding             game.GameplayBinding
 	run                 *abilityraknet.EnrageRun
 	recipient           *enrageRecipient
@@ -880,11 +880,27 @@ func (e enrageTickStep) produce() ([][]byte, error) {
 		schedule.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	packets, healedAmount, err := schedule.run.Apply(
-		campaignEnrageAdapter(&peerSession, schedule.recipient, true),
-		schedule.definition,
-		schedule.packet.SourceTime+uint64(e.deadline/time.Millisecond),
-	)
+	state := campaignEnrageAdapter(&peerSession, schedule.recipient, true)
+	target, isTargetFound := schedule.run.LivingTarget(state)
+	if !isTargetFound {
+		schedule.runtime.registry.mutex.Unlock()
+		return nil, nil
+	}
+	random, err := schedule.runtime.registry.abilityRandomLocked(peerSession)
+	if err != nil {
+		schedule.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("enrageRandom: %w", err)
+	}
+	roll := heroHealingRoll{random: random, creature: schedule.creature,
+		definition: sim.AbilityDefinition{HealingCoefficient: .05, DescriptorMask: 4096, IsDescriptorFound: true},
+		tuning:     schedule.runtime.program.Critical, difficulty: schedule.binding.Difficulty, minimum: 2, maximum: 2}
+	healing, err := roll.resolve()
+	if err != nil {
+		schedule.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("enrageHealRoll: %w", err)
+	}
+	packets, healedAmount, err := schedule.run.Apply(state, target, schedule.definition,
+		schedule.packet.SourceTime+uint64(e.deadline/time.Millisecond), healing)
 	recipientSession := peerSession
 	if schedule.recipient != nil {
 		state := sharedEnrageState{source: &peerSession, recipient: schedule.recipient, isRegistryLocked: true}
@@ -1226,7 +1242,7 @@ func (e targetedAOEStep) produce() ([][]byte, error) {
 				schedule.packet, schedule.sessionKey, schedule.generation,
 				schedule.sourceObjectID,
 				schedule.packet.SourceTime+uint64(e.deadline/time.Millisecond),
-				schedule.definition, targetObjectID,
+				schedule.definition, schedule.creature, targetObjectID,
 			)
 		if modifierErr != nil {
 			return nil, fmt.Errorf("campaignSupportHealingReduction: %w", modifierErr)
@@ -2022,16 +2038,18 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			return nil, fmt.Errorf("campaignTreeCooldown: %w", cooldownErr)
 		}
 		definition.Cooldown = cooldown
+		// Build-103 Tree of Life calls ReleaseAgent immediately after the hit payment.
+		releaseHold := definition.ReleaseDelay
+		definition.ReleaseDelay = definition.HitDelay
 		objectID, objectIDErr := r.registry.reserveAbilityObjectIDsLocked(&peerSession, 1, 1000)
 		if objectIDErr != nil {
 			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("campaignTreeObjectID: %w", objectIDErr)
 		}
-		remainingManaPoint := peerSession.deployedManaPoint() - manaCost
 		treeRun, immediatePackets, runErr := abilityraknet.NewAreaHealingRun(abilityraknet.AreaHealingInput{
 			Ability: definition, ActorObjectID: command.Common.ObjectID, EffectObjectID: objectID,
-			Position: toSimPosition(position), ManaPoint: remainingManaPoint,
-			Team: abilityActorTeam(peerSession), SourceTime: packet.SourceTime,
+			Position: toSimPosition(position),
+			Team:     abilityActorTeam(peerSession), SourceTime: packet.SourceTime,
 		})
 		if runErr != nil {
 			r.registry.mutex.Unlock()
@@ -2039,10 +2057,10 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 		}
 		ackPacket, marshalErr := abilityraknet.Acknowledge(abilityraknet.AcknowledgeRequest{
 			SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
-			ObjectID: util.HashID(definition.Name), AbilityIndex: command.Ability.Index,
+			ObjectID: specialTwoAbility.ID, AbilityIndex: command.Ability.Index,
 			SourceStartMilliseconds:  packet.SourceTime,
 			SourceCommitMilliseconds: packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
-			SourceEndMilliseconds:    packet.SourceTime + uint64(definition.Cooldown/time.Millisecond),
+			SourceEndMilliseconds:    packet.SourceTime,
 		})
 		if marshalErr != nil {
 			treeRun.Stop()
@@ -2050,7 +2068,7 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			return nil, fmt.Errorf("campaignTreeAck: %w", marshalErr)
 		}
 		releaseResponsePacket, marshalErr := abilityraknet.ReleaseResponse(
-			command.Common.Unknown[0], util.HashID(definition.Name),
+			command.Common.Unknown[0], specialTwoAbility.ID,
 			command.Ability.Index, packet.SourceTime,
 			definition.HitDelay, definition.ReleaseDelay,
 		)
@@ -2059,35 +2077,14 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("campaignTreeReleaseResponse: %w", marshalErr)
 		}
-		previousManaPoint := peerSession.deployedManaPoint()
-		cooldownReservation, isCooldownReserved :=
-			peerSession.abilityCooldownSession().Reserve(
-				specialTwoCooldownKey,
-				abilityStartTime,
-				cooldown,
-			)
-		if !isCooldownReserved {
-			treeRun.Stop()
-			r.registry.mutex.Unlock()
-			return request.reject("cooldown unavailable")
-		}
 		releaseReservation, isReleaseReserved :=
 			peerSession.abilityReleaseSession().Reserve(
-				abilityStartTime, definition.ReleaseDelay,
+				abilityStartTime, releaseHold,
 			)
 		if !isReleaseReserved {
-			peerSession.abilityCooldownSession().Rollback(cooldownReservation)
 			treeRun.Stop()
 			r.registry.mutex.Unlock()
 			return request.reject("release unavailable")
-		}
-		err = peerSession.setDeployedManaPoints(remainingManaPoint)
-		if err != nil {
-			peerSession.abilityCooldownSession().Rollback(cooldownReservation)
-			peerSession.abilityReleaseSession().Rollback(releaseReservation)
-			treeRun.Stop()
-			r.registry.mutex.Unlock()
-			return nil, fmt.Errorf("campaignTreeMana: %w", err)
 		}
 		peerSession.treeOfLifeObjectID = objectID
 		peerSession.treeOfLifeRun = treeRun
@@ -2107,11 +2104,12 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			startedAt: effectStartedAt,
 			runtime:   r, sessionKey: sessionKey,
 			generation: generation, objectID: objectID,
-			actorObjectID:     command.Common.ObjectID,
-			creatureIndex:     peerSession.deployedCreatureIndex,
-			previousManaPoint: previousManaPoint,
-			position:          position, creature: creature, definition: definition,
-			run: treeRun, cooldownReservation: cooldownReservation,
+			actorObjectID: command.Common.ObjectID,
+			creatureIndex: peerSession.deployedCreatureIndex,
+			position:      position, creature: creature, definition: definition,
+			run: treeRun, payment: manualAbilityPayment{abilityID: specialTwoAbility.ID, key: specialTwoCooldownKey,
+				manaCost: manaCost, duration: cooldown, activation: abilityStartTime, sourceStart: packet.SourceTime,
+				isManaClamped: true, isGlobalCooldownExempt: definition.GlobalCooldown.IsExempt},
 			releaseReservation: releaseReservation,
 			releaseResponse:    releaseResponsePacket,
 		}
@@ -2128,7 +2126,6 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 		}
 		if err != nil {
 			schedule.fail(err)
-			schedule.rollbackAdmission()
 			return nil, fmt.Errorf("campaignTreeSchedule: %w", err)
 		}
 		treeRun.SetCancel(cancel)
@@ -2302,7 +2299,7 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			runtime: r, packet: packet, sessionKey: sessionKey,
 			generation: generation, instanceID: instanceID,
 			creatureIndex: creatureIndex, previousManaPoint: previousManaPoint,
-			definition: definition, binding: binding, run: run, recipient: recipient,
+			definition: definition, creature: creature, binding: binding, run: run, recipient: recipient,
 			previousRun:         previousEnrageRun,
 			previousRecipient:   previousRecipient,
 			cooldownReservation: cooldownReservation,
@@ -2348,98 +2345,6 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 		return r.handleRideLightning(request, specialTwoAbility)
 	}
 	return nil, errCampaignAbilityNotSpecial
-}
-
-type campaignGhostReleaseStep struct {
-	runtime    campaignAbilityCommandRuntime
-	sessionKey string
-	generation uint64
-	run        *abilityraknet.GhostFormRun
-	packet     []byte
-}
-
-func (s campaignGhostReleaseStep) produce() ([][]byte, error) {
-	s.runtime.registry.mutex.RLock()
-	peerSession, isFound := s.runtime.registry.sessions[s.sessionKey]
-	isCurrent := isFound && peerSession.generation == s.generation &&
-		peerSession.ghostFormRun == s.run
-	s.runtime.registry.mutex.RUnlock()
-	if !isCurrent {
-		return nil, nil
-	}
-	return [][]byte{s.packet}, nil
-}
-
-type campaignGhostExpiryStep struct {
-	runtime    campaignAbilityCommandRuntime
-	sessionKey string
-	generation uint64
-	timestamp  uint64
-	run        *abilityraknet.GhostFormRun
-}
-
-func (s campaignGhostExpiryStep) produce() ([][]byte, error) {
-	s.runtime.registry.mutex.Lock()
-	peerSession, isFound := s.runtime.registry.sessions[s.sessionKey]
-	isCurrent := isFound && peerSession.generation == s.generation &&
-		peerSession.ghostFormRun == s.run
-	if isCurrent {
-		peerSession.ghostFormRun = nil
-		s.runtime.registry.sessions[s.sessionKey] = peerSession
-	}
-	s.runtime.registry.mutex.Unlock()
-	if !isCurrent {
-		return nil, nil
-	}
-	_ = s.runtime.modifierPool.Release(s.run.InstanceID())
-	packets, err := s.run.ExpiryPackets(s.timestamp)
-	if err != nil {
-		return nil, fmt.Errorf("campaignGhostFormExpire: %w", err)
-	}
-	s.runtime.logger.Printf(
-		"RakNet campaign Ghost Form expired object=%d instance=%d",
-		s.run.ObjectID(), s.run.InstanceID(),
-	)
-	return packets, nil
-}
-
-type campaignGhostScheduleFailure struct {
-	runtime             campaignAbilityCommandRuntime
-	sessionKey          string
-	generation          uint64
-	run                 *abilityraknet.GhostFormRun
-	creatureIndex       uint32
-	previousManaPoint   float32
-	cooldownReservation zoneability.CooldownReservation
-	releaseReservation  zoneaction.ReleaseReservation
-}
-
-func (f campaignGhostScheduleFailure) handle(scheduleErr error) {
-	f.runtime.registry.mutex.Lock()
-	peerSession, isFound := f.runtime.registry.sessions[f.sessionKey]
-	isCurrent := isFound && peerSession.generation == f.generation &&
-		peerSession.ghostFormRun == f.run
-	if isCurrent {
-		peerSession.retireGhostForm(f.runtime.modifierPool)
-		manaErr := peerSession.setCampaignCharacterManaPoints(
-			f.creatureIndex, f.previousManaPoint,
-		)
-		if manaErr != nil {
-			f.runtime.logger.Printf("RakNet Ghost Form failure mana rollback failed user=%d: %v",
-				peerSession.binding.UserID, manaErr)
-		}
-		peerSession.abilityCooldownSession().Rollback(f.cooldownReservation)
-		peerSession.abilityReleaseSession().Rollback(f.releaseReservation)
-		f.runtime.registry.sessions[f.sessionKey] = peerSession
-	}
-	f.runtime.registry.mutex.Unlock()
-	if !isCurrent {
-		return
-	}
-	f.runtime.logger.Printf(
-		"RakNet campaign Ghost Form stopped after schedule failure for %s: %v",
-		f.sessionKey, scheduleErr,
-	)
 }
 
 func (e campaignAbilityCommandRuntime) rejectSquadAbility(
@@ -2545,167 +2450,12 @@ func (r campaignAbilityCommandRuntime) handleSquad(
 			deployedCreature: creature,
 		}, supportAbility, supportCooldownKey)
 	}
-	isWraithGhostForm := isSupportAbilityFound &&
-		supportAbility.AssetName == "Ghostform"
-	if isWraithGhostForm {
-		definition := projectHeroAbilityRank(supportAbility.Definition, min(command.Ability.Rank, 8))
-		if !peerSession.abilityCooldownSession().IsReady(
-			supportCooldownKey, abilityStartTime,
-		) {
-			r.registry.mutex.Unlock()
-			return r.rejectSquadAbility(
-				command, "Ghost Form cooldown unavailable",
-			)
-		}
-		manaCost, manaErr := game.ResolveAbilityManaCost(
-			definition.ManaCost, creature.DamageProfile.PrimaryAttribute,
-			definition.ManaCoefficient,
-			peerSession.isOverdriveActiveAt(abilityStartTime),
-		)
-		if manaErr != nil {
-			r.registry.mutex.Unlock()
-			return nil, fmt.Errorf("campaignGhostFormMana: %w", manaErr)
-		}
-		if peerSession.deployedManaPoint() < manaCost {
-			r.registry.mutex.Unlock()
-			return r.rejectSquadAbility(command, "power unavailable")
-		}
-		instanceID, allocateErr := r.modifierPool.Allocate()
-		if allocateErr != nil {
-			r.registry.mutex.Unlock()
-			return nil, fmt.Errorf("campaignGhostFormModifier: %w", allocateErr)
-		}
-		run, runErr := abilityraknet.NewGhostFormRun(
-			creatureIndex, instanceID, command.Common.ObjectID, r.effectPool,
-		)
-		if runErr != nil {
-			_ = r.modifierPool.Release(instanceID)
-			r.registry.mutex.Unlock()
-			return nil, fmt.Errorf("campaignGhostFormRun: %w", runErr)
-		}
-		remainingManaPoint := peerSession.deployedManaPoint() - manaCost
-		ackPacket, marshalErr := abilityraknet.Acknowledge(abilityraknet.AcknowledgeRequest{
-			SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
-			ObjectID: util.HashID(definition.Name), AbilityIndex: command.Ability.Index,
-			SourceStartMilliseconds:  packet.SourceTime,
-			SourceCommitMilliseconds: packet.SourceTime + uint64(definition.ReleaseDelay/time.Millisecond),
-			SourceEndMilliseconds:    packet.SourceTime + uint64(definition.Cooldown/time.Millisecond),
-		})
-		if marshalErr != nil {
-			run.ReleaseEffect()
-			_ = r.modifierPool.Release(instanceID)
-			r.registry.mutex.Unlock()
-			return nil, fmt.Errorf("campaignGhostFormAck: %w", marshalErr)
-		}
-		startPackets, marshalErr := abilityraknet.GhostFormStartPackets(
-			command.Common.ObjectID, instanceID, definition,
-			remainingManaPoint, packet.SourceTime, run.EffectSlot(),
-		)
-		if marshalErr != nil {
-			run.ReleaseEffect()
-			_ = r.modifierPool.Release(instanceID)
-			r.registry.mutex.Unlock()
-			return nil, fmt.Errorf("campaignGhostFormStart: %w", marshalErr)
-		}
-		releasePacket, marshalErr := abilityraknet.ReleaseResponse(
-			command.Common.Unknown[0], util.HashID(definition.Name),
-			command.Ability.Index, packet.SourceTime,
-			definition.HitDelay, definition.ReleaseDelay,
-		)
-		if marshalErr != nil {
-			run.ReleaseEffect()
-			_ = r.modifierPool.Release(instanceID)
-			r.registry.mutex.Unlock()
-			return nil, fmt.Errorf("campaignGhostFormRelease: %w", marshalErr)
-		}
-		previousManaPoint := peerSession.deployedManaPoint()
-		err = peerSession.stopPlayerMovement(abilityStartTime)
-		if err == nil {
-			err = peerSession.setDeployedManaPoints(remainingManaPoint)
-		}
-		if err != nil {
-			run.ReleaseEffect()
-			_ = r.modifierPool.Release(instanceID)
-			r.registry.mutex.Unlock()
-			return nil, fmt.Errorf("campaignGhostFormCommit: %w", err)
-		}
-		cooldownReservation, isCooldownReserved :=
-			peerSession.abilityCooldownSession().Reserve(
-				supportCooldownKey,
-				abilityStartTime, definition.Cooldown,
-			)
-		if !isCooldownReserved {
-			_ = peerSession.setCampaignCharacterManaPoints(
-				creatureIndex, previousManaPoint,
-			)
-			run.ReleaseEffect()
-			_ = r.modifierPool.Release(instanceID)
-			r.registry.mutex.Unlock()
-			return r.rejectSquadAbility(
-				command, "Ghost Form cooldown unavailable",
-			)
-		}
-		releaseReservation, isReleaseReserved :=
-			peerSession.abilityReleaseSession().Reserve(
-				abilityStartTime, definition.ReleaseDelay,
-			)
-		if !isReleaseReserved {
-			peerSession.abilityCooldownSession().Rollback(cooldownReservation)
-			_ = peerSession.setCampaignCharacterManaPoints(
-				creatureIndex, previousManaPoint,
-			)
-			run.ReleaseEffect()
-			_ = r.modifierPool.Release(instanceID)
-			r.registry.mutex.Unlock()
-			return r.rejectSquadAbility(
-				command, "Ghost Form release unavailable",
-			)
-		}
-		peerSession.ghostFormRun = run
-		generation := peerSession.generation
-		r.registry.sessions[sessionKey] = peerSession
-		r.registry.mutex.Unlock()
-
-		releaseStep := campaignGhostReleaseStep{
-			runtime: r, sessionKey: sessionKey, generation: generation,
-			run: run, packet: releasePacket,
-		}
-		expiryStep := campaignGhostExpiryStep{
-			runtime: r, sessionKey: sessionKey, generation: generation,
-			timestamp: packet.SourceTime + uint64(definition.Duration/time.Millisecond),
-			run:       run,
-		}
-		producers := []raknet.ScheduledPacketProducer{
-			{Delay: definition.ReleaseDelay, Produce: releaseStep.produce},
-			{Delay: definition.Duration, Produce: expiryStep.produce},
-		}
-		scheduleFailure := campaignGhostScheduleFailure{
-			runtime: r, sessionKey: sessionKey, generation: generation,
-			run: run, creatureIndex: creatureIndex,
-			previousManaPoint:   previousManaPoint,
-			cooldownReservation: cooldownReservation,
-			releaseReservation:  releaseReservation,
-		}
-		producers = r.registry.producerGuard.scheduledProducers(sessionKey, producers)
-		var cancel raknet.CancelSchedule
-		var scheduleErr error
-		if packet.ScheduleGroupResult != nil {
-			cancel, scheduleErr = packet.ScheduleGroupResult(
-				producers, scheduleFailure.handle,
-			)
-		} else {
-			cancel, scheduleErr = packet.ScheduleGroup(producers)
-		}
-		if scheduleErr != nil {
-			scheduleFailure.handle(scheduleErr)
-			return nil, fmt.Errorf("campaignGhostFormSchedule: %w", scheduleErr)
-		}
-		run.SetCancel(cancel)
-		r.logger.Printf(
-			"RakNet campaign Ghost Form accepted source=%d cooldown=%s duration=%s",
-			command.Common.ObjectID, definition.Cooldown, definition.Duration,
-		)
-		return append([][]byte{ackPacket}, startPackets...), nil
+	if isSupportAbilityFound && supportAbility.AssetName == "Ghostform" {
+		return r.startGhostFormLocked(campaignCharacterAbilityRequest{
+			runtime: r, packet: packet, command: command,
+			commandSession: commandSession, startTime: abilityStartTime,
+			deployedCreature: creature,
+		}, supportAbility, supportCooldownKey, sessionKey, peerSession)
 	}
 	isTargetedAOESupport := isSupportAbilityFound &&
 		supportAbility.Definition.Kind == sim.AbilityKindTargetedAOE

@@ -13,6 +13,7 @@ import (
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	zoneeffect "github.com/darkspinnet/darkspin/server/zone/effect"
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
+	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
@@ -68,6 +69,12 @@ func (e gameplayPendingRuntime) pollPassiveAuraRecipientsLocked(member *gameplay
 	}
 	recipients := make(map[passiveAuraRecipient]passiveAuraStatus)
 	now := e.now()
+	hasteKey := passiveAuraRecipient{objectID: member.deployedObjectID, aura: timeRavagerHasteRecipient}
+	graspedKey := passiveAuraRecipient{objectID: member.deployedObjectID, aura: graspingDeadRecipient}
+	previousHaste := timeRavagerMovementBonus(member.passiveAuraRecipients[hasteKey])
+	previousGrasp := arenaGraspedMovementBuff(member.passiveAuraRecipients[graspedKey])
+	var companionSpeedPackets map[uint32][]byte
+	var companionSpeedErr error
 	if member.binding.Mode == game.ModeArena {
 		match := e.registry.arenaMatches[member.binding.GameID]
 		if match != nil && match.result.roundIndex != member.passiveAuraArenaRound {
@@ -76,29 +83,51 @@ func (e gameplayPendingRuntime) pollPassiveAuraRecipientsLocked(member *gameplay
 		}
 		if match != nil && match.isCombatActive && member.isArenaCombatActive {
 			e.arenaPassiveAuraRecipientsLocked(*member, now, recipients)
-			e.friendlyAuraRecipientsLocked(*member, now, recipients)
+			companionSpeedPackets, companionSpeedErr = e.friendlyAuraRecipientsLocked(*member, now, recipients)
 		}
 	} else if member.zone != nil && member.stage.IsDungeon() && member.dungeonSetup.IsCommitted() && !member.isZoneTerminal() {
 		e.campaignPassiveAuraRecipientsLocked(*member, now, recipients)
-		e.friendlyAuraRecipientsLocked(*member, now, recipients)
+		companionSpeedPackets, companionSpeedErr = e.friendlyAuraRecipientsLocked(*member, now, recipients)
 		for _, candidate := range e.registry.sessions {
 			if candidate.zone == member.zone && candidate.isSidekickActive() && isActivePartyRecipient(candidate, *member) {
 				recipients[passiveAuraRecipient{objectID: candidate.deployedObjectID, aura: sidekickRecipient}] = passiveAuraStatus{sourceObjectID: candidate.deployedObjectID}
 			}
 		}
 	}
+	if companionSpeedErr != nil {
+		return fmt.Errorf("passiveAuraCompanionSpeed: %w", companionSpeedErr)
+	}
 	e.collectHeroPassiveCountersLocked(*member, now, recipients)
+	if member.heroCharge != nil || member.heroQuantumBlink != nil || member.isHeroSelectionPending || member.isKnockbackActive(now) {
+		previous := member.passiveAuraRecipients[hasteKey]
+		if previous.sourceObjectID == 0 {
+			delete(recipients, hasteKey)
+		} else {
+			recipients[hasteKey] = previous
+		}
+	}
 	var packets [][]byte
 	published := maps.Clone(member.passiveAuraRecipients)
 	if published == nil {
 		published = make(map[passiveAuraRecipient]passiveAuraStatus)
 	}
+	packetLimit := pendingPeerPacketLimit
+	if previousHaste != timeRavagerMovementBonus(recipients[hasteKey]) {
+		packetLimit--
+	}
+	if member.binding.Mode == game.ModeArena && previousGrasp != arenaGraspedMovementBuff(recipients[graspedKey]) {
+		packetLimit--
+	}
 	for _, recipient := range sortedPassiveAuraRecipients(member.passiveAuraRecipients) {
-		if len(packets) >= pendingPeerPacketLimit {
+		if len(packets) >= packetLimit {
 			break
 		}
 		if recipients[recipient].sourceObjectID != 0 {
 			continue
+		}
+		speedPacket := passiveAuraCompanionSpeedPacket(recipient, companionSpeedPackets)
+		if speedPacket != nil && len(packets)+2 > packetLimit {
+			break
 		}
 		instanceID, err := zoneeffect.HeroAuraModifierInstanceID(recipient.objectID, recipient.aura)
 		if err != nil {
@@ -109,10 +138,13 @@ func (e gameplayPendingRuntime) pollPassiveAuraRecipientsLocked(member *gameplay
 			return fmt.Errorf("passiveAuraRemove: %w", err)
 		}
 		packets = append(packets, packet)
+		if speedPacket != nil {
+			packets = append(packets, speedPacket)
+		}
 		delete(published, recipient)
 	}
 	for _, recipient := range sortedPassiveAuraRecipients(recipients) {
-		if len(packets) >= pendingPeerPacketLimit {
+		if len(packets) >= packetLimit {
 			break
 		}
 		previous := member.passiveAuraRecipients[recipient]
@@ -121,7 +153,15 @@ func (e gameplayPendingRuntime) pollPassiveAuraRecipientsLocked(member *gameplay
 			continue
 		}
 		isRankChanged := previous.sourceObjectID != 0 && previous.rank != status.rank
-		if isRankChanged && len(packets)+2 > pendingPeerPacketLimit {
+		packetCount := 1
+		if isRankChanged {
+			packetCount++
+		}
+		speedPacket := passiveAuraCompanionSpeedPacket(recipient, companionSpeedPackets)
+		if speedPacket != nil {
+			packetCount++
+		}
+		if len(packets)+packetCount > packetLimit {
 			break
 		}
 		instanceID, err := zoneeffect.HeroAuraModifierInstanceID(recipient.objectID, recipient.aura)
@@ -151,7 +191,35 @@ func (e gameplayPendingRuntime) pollPassiveAuraRecipientsLocked(member *gameplay
 			packets = append(packets, deleted)
 		}
 		packets = append(packets, packet)
+		if speedPacket != nil {
+			packets = append(packets, speedPacket)
+		}
 		published[recipient] = status
+	}
+	isHasteChanged := previousHaste != timeRavagerMovementBonus(published[hasteKey])
+	isGraspChanged := member.binding.Mode == game.ModeArena && previousGrasp != arenaGraspedMovementBuff(published[graspedKey])
+	next := *member
+	next.passiveAuraRecipients = published
+	if isHasteChanged {
+		nonCombatSpeed, combatSpeed := next.heroMovementSpeeds()
+		packet, err := marshalHeroMovementSpeeds(next.deployedObjectID, nonCombatSpeed, combatSpeed)
+		if err != nil {
+			return fmt.Errorf("passiveHastePacket: %w", err)
+		}
+		packets = append(packets, packet)
+	}
+	if isGraspChanged {
+		packet, err := next.marshalHeroSlowAttributes(next.deployedObjectID, next.enemyAttackSpeed(), next.enemyMovementSpeedBuff())
+		if err != nil {
+			return fmt.Errorf("passiveGraspPacket: %w", err)
+		}
+		packets = append(packets, packet)
+	}
+	if isHasteChanged || isGraspChanged {
+		err := next.retimePassiveAuraMovement(now)
+		if err != nil {
+			return fmt.Errorf("passiveAuraMotion: %w", err)
+		}
 	}
 	if len(packets) != 0 {
 		// Keep this diff until its normal reliable delivery commits. If
@@ -164,6 +232,13 @@ func (e gameplayPendingRuntime) pollPassiveAuraRecipientsLocked(member *gameplay
 		member.passiveAuraRecipients = published
 	}
 	return nil
+}
+
+func passiveAuraCompanionSpeedPacket(recipient passiveAuraRecipient, packets map[uint32][]byte) []byte {
+	if recipient.aura != timeRavagerHasteRecipient {
+		return nil
+	}
+	return packets[recipient.objectID]
 }
 
 func sortedPassiveAuraRecipients(recipients map[passiveAuraRecipient]passiveAuraStatus) []passiveAuraRecipient {
@@ -221,11 +296,20 @@ func (e gameplayPendingRuntime) campaignPassiveAuraRecipientsLocked(member gamep
 }
 
 func (e gameplayPendingRuntime) arenaPassiveAuraRecipientsLocked(member gameplayPeerSession, now time.Time, recipients map[passiveAuraRecipient]passiveAuraStatus) {
+	graspingDeadID := util.HashID("GraspingDead")
 	for _, source := range e.registry.sessions {
 		if source.binding.Mode != game.ModeArena || source.binding.GameID != member.binding.GameID ||
 			!source.isArenaCombatActive || source.isRejoinPending || source.deployedObjectID == 0 ||
-			source.deployedHitPoint() <= 0 {
+			source.deployedHitPoint() <= 0 || source.deployedCreatureIndex >= uint32(len(source.binding.Creatures)) {
 			continue
+		}
+		graspRank := uint32(0)
+		if source.binding.Creatures[source.deployedCreatureIndex].PassiveAbility == graspingDeadID ||
+			source.hasSoulLinkPassive(graspingDeadID, now) {
+			graspRank = 1
+			if source.isOverdriveActiveAt(now) {
+				graspRank = 3
+			}
 		}
 		for _, target := range e.registry.sessions {
 			if target.binding.Mode != game.ModeArena || target.binding.GameID != member.binding.GameID ||
@@ -236,6 +320,44 @@ func (e gameplayPendingRuntime) arenaPassiveAuraRecipientsLocked(member gameplay
 			if source.crushingDreadReduction(game.Vec3(target.playerPosition), physicalDamageSource, now) > 0 {
 				recipients[passiveAuraRecipient{objectID: target.deployedObjectID, aura: crushingDreadRecipient}] = passiveAuraStatus{sourceObjectID: source.deployedObjectID}
 			}
+			if graspRank > 0 {
+				e.addArenaGraspedRecipient(source, target, graspRank, recipients)
+			}
 		}
 	}
+}
+
+func (e gameplayPendingRuntime) addArenaGraspedRecipient(source, target gameplayPeerSession,
+	rank uint32, recipients map[passiveAuraRecipient]passiveAuraStatus,
+) {
+	key := passiveAuraRecipient{objectID: target.deployedObjectID, aura: graspingDeadRecipient}
+	previous := recipients[key]
+	if previous.rank > rank || previous.rank == rank && previous.sourceObjectID < source.deployedObjectID {
+		return
+	}
+	radius := float32(graspingDeadRadius)
+	if rank >= 3 {
+		radius = 12
+	}
+	profile := game.CampaignNPCProfile{FootprintRadius: target.deployedCampaignActorFootprintRadius()}
+	if target.deployedCreatureIndex < uint32(len(target.binding.Creatures)) {
+		noun := target.binding.Creatures[target.deployedCreatureIndex].Noun
+		if footprint, isFound := e.damage.npc.program.NavigationFootprintsByNoun[noun]; isFound {
+			profile.ActorFootprint = &footprint
+		}
+	}
+	plan := zonenpc.SpawnPlan{NPCProfile: profile}
+	if zonegeometry.ContainsSphereStrict(game.Vec3(target.playerPosition), game.Vec3(source.playerPosition), radius+plan.SpatialRadius()) {
+		recipients[key] = passiveAuraStatus{sourceObjectID: source.deployedObjectID, rank: rank}
+	}
+}
+
+func arenaGraspedMovementBuff(status passiveAuraStatus) float32 {
+	if status.sourceObjectID == 0 {
+		return 0
+	}
+	if status.rank >= 3 {
+		return -0.40
+	}
+	return -graspingDeadSlow
 }

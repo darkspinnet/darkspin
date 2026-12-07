@@ -5,28 +5,31 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/zone"
+	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
 // Build-103 summon chunks 408 and 42 capture the caster's origin before
 // waiting. They query and place around the current target positions at birth.
-func (e campaignNPCGravityOrbSchedule) planSummonedOrbsLocked(member gameplayPeerSession) ([]zonenpc.SpawnPlan, uint32, error) {
+func (e campaignNPCGravityOrbSchedule) planSummonedOrbsLocked(member gameplayPeerSession, casterPosition game.Vec3) ([]zonenpc.SpawnPlan, uint32, error) {
 	targets, targetObjectID, err := e.summonedOrbTargetsLocked(&member)
 	if err != nil {
 		return nil, 0, fmt.Errorf("orbTargets: %w", err)
 	}
-	var ownedObjects []zonenpc.GravityOrbTarget
+	var ownedObjects []zonenpc.GravityOrbOccupant
 	for _, actor := range member.zone.NPCs().LiveSnapshots() {
 		if actor.Plan.OwnerObjectID == e.sourceID && actor.IsPublished {
-			ownedObjects = append(ownedObjects, zonenpc.GravityOrbTarget{
-				Position: actor.Plan.Position, FootprintRadius: actor.Plan.NPCProfile.FootprintRadius,
+			ownedObjects = append(ownedObjects, zonenpc.GravityOrbOccupant{
+				Position: actor.Plan.Position, SpatialRadius: actor.Plan.SpatialRadius(),
 			})
 		}
 	}
 	positions, err := zonenpc.PlanGravityOrbPositions(member.zone.Navigation(), member.zone.NPCRandom(), zonenpc.GravityOrbPlacement{
-		SourcePosition: e.run.sourcePosition, Targets: targets, OwnedObjects: ownedObjects,
-		FootprintRadius: e.run.orbPlan.NPCProfile.FootprintRadius, Profile: e.run.profile,
+		SourcePosition: e.run.sourcePosition, CasterPosition: casterPosition, Targets: targets, OwnedObjects: ownedObjects,
+		FootprintRadius: e.run.orbPlan.NPCProfile.FootprintRadius,
+		SpatialRadius:   e.run.orbPlan.SpatialRadius(), Profile: e.run.profile,
 	})
 	if err != nil {
 		return nil, 0, fmt.Errorf("orbCandidates: %w", err)
@@ -72,7 +75,7 @@ func (e campaignNPCGravityOrbSchedule) summonedOrbTargetsLocked(member *gameplay
 			return nil, 0, fmt.Errorf("orbPrimaryPose: %w", err)
 		}
 		targetObjectID = target.ObjectID
-		targets = append(targets, zonenpc.GravityOrbTarget{Position: target.Position, FootprintRadius: target.FootprintRadius})
+		targets = append(targets, zonenpc.GravityOrbTarget{Position: target.Position, FootprintRadius: target.ActorFootprintRadius})
 	}
 	for _, candidate := range heroes {
 		if candidate.ObjectID == e.run.targetObjectID {
@@ -82,13 +85,14 @@ func (e campaignNPCGravityOrbSchedule) summonedOrbTargetsLocked(member *gameplay
 		if err != nil {
 			return nil, 0, fmt.Errorf("orbNearbyPose: %w", err)
 		}
-		if target.Position.Sub(e.run.sourcePosition).Length() >= e.run.profile.MaximumTargetDistance+target.FootprintRadius {
+		searchRadius := e.run.profile.MaximumTargetDistance + member.zone.NPCTargetSpatialRadius(target)
+		if !zonegeometry.ContainsSphereStrict(target.Position, e.run.sourcePosition, searchRadius) {
 			continue
 		}
 		if targetObjectID == 0 {
 			targetObjectID = target.ObjectID
 		}
-		targets = append(targets, zonenpc.GravityOrbTarget{Position: target.Position, FootprintRadius: target.FootprintRadius})
+		targets = append(targets, zonenpc.GravityOrbTarget{Position: target.Position, FootprintRadius: target.ActorFootprintRadius})
 	}
 	return targets, targetObjectID, nil
 }
@@ -104,7 +108,8 @@ func liveOrbHeroes(world *zone.Zone) []zone.NPCTarget {
 			continue
 		}
 		targets = append(targets, zone.NPCTarget{
-			UserID: actor.UserID, PeerGeneration: actor.PeerGeneration,
+			ActorFootprintRadius: world.CreatureActorFootprintRadius(actor.UserID, actor.PeerGeneration, actor.CreatureIndex),
+			UserID:               actor.UserID, PeerGeneration: actor.PeerGeneration,
 			ObjectID: actor.ObjectID, Position: actor.Position, LinearVelocity: actor.LinearVelocity,
 			FootprintRadius: actor.FootprintRadius, HitPoint: actor.HitPoint, IsHero: true,
 		})

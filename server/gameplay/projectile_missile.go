@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
+	"github.com/darkspinnet/darkspin/server/navigation"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
@@ -76,10 +77,12 @@ func (e campaignProjectileSchedule) isAreaImpact() bool {
 	return e.projectile.Radius > 0 && (e.definition.Name == "MissileTempestBasic" || e.definition.Name == "FireRavagerActive")
 }
 
-func projectileAreaTargets(enemies zoneability.TargetReader, center game.Vec3, radius float32) []zonenpc.Snapshot {
+func projectileAreaTargets(enemies zoneability.TargetReader, center game.Vec3, radius float32, at time.Time) []zonenpc.Snapshot {
 	targets := make([]zonenpc.Snapshot, 0)
+	arenaTargets, isArena := enemies.(*arenaAbilityTargets)
 	for _, target := range enemies.LiveSnapshots() {
-		if !zoneability.IsHostileTarget(target) {
+		if !zoneability.IsHostileTarget(target) || target.IsIntangibleAt(at) ||
+			isArena && arenaTargets.isIntangible(target.Plan.ObjectID, at) {
 			continue
 		}
 		// Build 103's GetObjectsInRadius tests the query sphere against
@@ -106,7 +109,7 @@ func (e campaignProjectileStep) produceProjectileAreaImpact(
 	isMissile := schedule.definition.Name == "MissileTempestBasic"
 	enemies := schedule.runtime.registry.abilityTargetsLocked(schedule.runtime, member, schedule.definition,
 		schedule.packet.SourceTime+uint64(e.deadline/time.Millisecond))
-	targets := projectileAreaTargets(enemies, game.Vec3(position), radius)
+	targets := projectileAreaTargets(enemies, game.Vec3(position), radius, schedule.runtime.now())
 	if isMissile && len(targets) != 0 {
 		// Build-103 chunk441 divides the raw weapon endpoints and primary
 		// attribute coefficient before TakeDamage projects the snapshot.
@@ -190,29 +193,37 @@ func (e heroBurstStep) produceBurstAreaImpact(member gameplayPeerSession) ([][]b
 	schedule := e.schedule
 	position := sim.Position(schedule.shotTargetPositions[e.index])
 	timestamp := schedule.packet.SourceTime + uint64(e.deadline/time.Millisecond)
-	radius, err := zoneability.ProjectAreaRadius(schedule.creature, schedule.definition.Radius)
-	if err != nil {
-		schedule.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("barrageRadius: %w", err)
-	}
-	random, err := schedule.runtime.registry.abilityRandomLocked(member)
-	if err != nil {
-		schedule.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("barrageRandom: %w", err)
-	}
 	enemies := schedule.runtime.registry.abilityTargetsLocked(schedule.runtime, member, schedule.definition, timestamp)
 	facing := sim.Position{X: missileTempestDescentSlope, Z: -1}
-	isPhantomBurst := schedule.definition.Name == "SoulRavagerActive"
-	if isPhantomBurst {
+	if schedule.definition.Name == "SoulRavagerActive" {
 		origin := schedule.shotSourcePositions[e.index]
 		facing = sim.Position(zoneability.ProjectileDirection(raknet.Vector3(origin), raknet.Vector3(position)))
-		position, err = e.phantomBurstContact(member, enemies, origin, position)
+		var err error
+		position, err = e.phantomBurstContact(member, enemies, origin, position, facing)
 		if err != nil {
 			schedule.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("phantomContact: %w", err)
 		}
 	}
-	targets := projectileAreaTargets(enemies, game.Vec3(position), radius)
+	return e.finishBurstAreaImpactLocked(member, enemies, position, facing, timestamp)
+}
+
+func (e heroBurstStep) finishBurstAreaImpactLocked(member gameplayPeerSession, enemies zoneability.DamageTargets,
+	position, facing sim.Position, timestamp uint64,
+) ([][]byte, error) {
+	schedule := e.schedule
+	radius, err := zoneability.ProjectAreaRadius(schedule.creature, schedule.definition.Radius)
+	if err != nil {
+		schedule.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("burstAreaRadius: %w", err)
+	}
+	random, err := schedule.runtime.registry.abilityRandomLocked(member)
+	if err != nil {
+		schedule.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("burstAreaRandom: %w", err)
+	}
+	targets := projectileAreaTargets(enemies, game.Vec3(position), radius, schedule.runtime.now())
+	isPhantomBurst := schedule.definition.Name == "SoulRavagerActive"
 	if isPhantomBurst {
 		eligible := targets[:0]
 		for _, target := range targets {
@@ -221,6 +232,18 @@ func (e heroBurstStep) produceBurstAreaImpact(member gameplayPeerSession) ([][]b
 			}
 		}
 		targets = eligible
+	}
+	if schedule.definition.Name == "LightningTempest_Active" {
+		at := schedule.runtime.now()
+		arenaTargets, isArena := enemies.(*arenaAbilityTargets)
+		eligibleTargets := targets[:0]
+		for _, target := range targets {
+			if target.IsIntangibleAt(at) || isArena && arenaTargets.isIntangible(target.Plan.ObjectID, at) {
+				continue
+			}
+			eligibleTargets = append(eligibleTargets, target)
+		}
+		targets = eligibleTargets
 	}
 	packets, err := schedule.run.ResolveCollision(context.Background(), e.index, e.deadline,
 		true, false, 0, schedule.plan.Damage.Maximum, false, position, facing)
@@ -278,12 +301,26 @@ func (e heroBurstStep) produceBurstAreaImpact(member gameplayPeerSession) ([][]b
 // Contact determines the center even when that creature already received its
 // four hits. The callback applies the per-target cap only after the area query.
 func (e heroBurstStep) phantomBurstContact(member gameplayPeerSession, enemies zoneability.TargetReader,
-	origin game.Vec3, endpoint sim.Position) (sim.Position, error) {
+	origin game.Vec3, endpoint, facing sim.Position) (sim.Position, error) {
 	schedule := e.schedule
 	travel := schedule.shotTravelDistances[e.index]
 	nearest := travel
 	position := endpoint
 	projectile := schedule.runtime.program.ProjectileDefinition(schedule.definition.ProjectileNoun, 0)
+	mesh := schedule.runtime.registry.abilityNavigationLocked(member)
+	worldDistance, isWorldHit, err := mesh.FirstProjectileObstacleContact(
+		navigation.Vec3(origin), navigation.Vec3(facing), travel, projectile.OtherVolume,
+	)
+	if err != nil {
+		return sim.Position{}, fmt.Errorf("phantomWorldContact: %w", err)
+	}
+	if isWorldHit {
+		nearest = worldDistance
+		position = sim.Position(origin.Add(game.Vec3(facing).Scale(worldDistance)))
+		if nearest == 0 {
+			return position, nil
+		}
+	}
 	arenaTargets, isArena := enemies.(*arenaAbilityTargets)
 	at := schedule.runtime.now()
 	for _, target := range enemies.LiveSnapshots() {

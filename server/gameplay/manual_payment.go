@@ -9,17 +9,17 @@ import (
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 )
 
-// The independent cooldown starts at payment. The global cooldown always
-// counts from activation. Callers validate the actor and target under the
-// registry lock before paying.
+// Build 103 starts both clocks at activation and installs their deadlines at
+// payment. The wire reports the remaining ability cooldown at payment time.
 type manualAbilityPayment struct {
-	abilityID     uint32
-	key           zoneability.CooldownKey
-	manaCost      float32
-	duration      time.Duration
-	activation    time.Time
-	sourceStart   uint64
-	isManaClamped bool
+	abilityID              uint32
+	key                    zoneability.CooldownKey
+	manaCost               float32
+	duration               time.Duration
+	activation             time.Time
+	sourceStart            uint64
+	isManaClamped          bool
+	isGlobalCooldownExempt bool
 }
 
 func (e manualAbilityPayment) pay(member *gameplayPeerSession, at time.Time) ([][]byte, error) {
@@ -29,11 +29,15 @@ func (e manualAbilityPayment) pay(member *gameplayPeerSession, at time.Time) ([]
 	}
 	remainingMana := max(0, previousMana-e.manaCost)
 	timestamp := advanceHeroArrivalTimestamp(e.sourceStart, e.activation, at)
-	global := member.nextGlobalCooldown(e.activation, at, e.sourceStart)
+	elapsed := max(0, at.Sub(e.activation))
+	var global heroGlobalCooldown
+	if !e.isGlobalCooldownExempt {
+		global = member.nextGlobalCooldown(e.activation, at, e.sourceStart)
+	}
 	packets := make([][]byte, 0, 2)
 	for _, message := range []raknet.ApplicationMessage{
 		raknet.CooldownUpdateMessage{ObjectID: member.deployedObjectID, AbilityKey: uint64(e.abilityID),
-			DurationMilliseconds: e.duration.Milliseconds(), SourceStartMilliseconds: int64(timestamp),
+			DurationMilliseconds: e.duration.Milliseconds() - elapsed.Milliseconds(), SourceStartMilliseconds: int64(timestamp),
 			GlobalCooldownMilliseconds: int64(global.sourceEnd)},
 		raknet.CombatantDataDeltaMessage{ObjectID: member.deployedObjectID, ManaPoints: remainingMana, IsManaPointChanged: true},
 	} {
@@ -43,7 +47,7 @@ func (e manualAbilityPayment) pay(member *gameplayPeerSession, at time.Time) ([]
 		}
 		packets = append(packets, packet)
 	}
-	reservation, isReserved := member.abilityCooldownSession().Reserve(e.key, at, e.duration)
+	reservation, isReserved := member.abilityCooldownSession().ReserveUntil(e.key, at, e.activation.Add(e.duration))
 	if !isReserved {
 		return nil, errors.New("ability cooldown unavailable")
 	}
@@ -58,6 +62,8 @@ func (e manualAbilityPayment) pay(member *gameplayPeerSession, at time.Time) ([]
 		}
 		return nil, fmt.Errorf("paymentMana: %w", err)
 	}
-	member.globalCooldowns[member.deployedCreatureIndex] = global
+	if !e.isGlobalCooldownExempt {
+		member.globalCooldowns[member.deployedCreatureIndex] = global
+	}
 	return packets, nil
 }

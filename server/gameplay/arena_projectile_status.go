@@ -391,19 +391,30 @@ func (e heroProjectileStatusSchedule) applyArenaTerrifyLocked(source gameplayPee
 	// recipient lease one timer quantum longer so the tick executes first;
 	// millisecond wire duration remains exactly build 103's value.
 	statusDuration := e.definition.StatusDuration + time.Nanosecond
+	initiatorDurationIncrease := e.creature.PartAttribute[equipmentDebuffDurationIncrease]
 	if e.definition.StatusKind == sim.AbilityStatusKindFear {
 		status, err = e.runtime.applyArenaFearStatusLocked(source, e.targetObjectID,
-			e.definition.RootModifierID, statusDuration, timestamp)
+			e.definition.RootModifierID, statusDuration, timestamp, initiatorDurationIncrease)
 	} else if e.definition.StatusKind == sim.AbilityStatusKindRoot {
+		_, original, isTargetFound := targets.member(e.targetObjectID)
+		statusKey := arenaHitStatusKey{modifierID: e.definition.RootModifierID}
+		var previous *arenaHitStatus
+		if isTargetFound {
+			previous = original.arenaHitStatuses[statusKey]
+		}
 		plan := zoneability.AreaPlan{SourceObjectID: e.sourceObjectID,
-			Definition: e.definition, Center: target.Plan.Position}
+			Definition: e.definition, Center: target.Plan.Position,
+			InitiatorDebuffDurationIncrease: &initiatorDurationIncrease}
 		plan.Definition.StatusDuration = statusDuration
 		_, err = e.runtime.applyArenaTargetStatusLocked(e.sessionKey, e.generation,
 			e.sourceObjectID, timestamp, plan, []uint32{e.targetObjectID})
 		if err == nil {
 			_, victim, isVictimFound := targets.member(e.targetObjectID)
 			if isVictimFound {
-				status = victim.arenaHitStatuses[arenaHitStatusKey{modifierID: e.definition.RootModifierID}]
+				current := victim.arenaHitStatuses[statusKey]
+				if current != previous {
+					status = current
+				}
 			}
 		}
 	}
@@ -434,8 +445,8 @@ func (e heroProjectileStatusSchedule) applyArenaTerrifyLocked(source gameplayPee
 				geometry.Distance(target.Plan.Position, candidate.Plan.Position) > e.definition.Radius {
 				continue
 			}
-			fearErr := e.runtime.applyArenaFearLocked(source, candidate.Plan.ObjectID,
-				e.definition.SecondaryModifierID, e.definition.StatusDuration, timestamp)
+			_, fearErr := e.runtime.applyArenaFearStatusLocked(source, candidate.Plan.ObjectID,
+				e.definition.SecondaryModifierID, e.definition.StatusDuration, timestamp, initiatorDurationIncrease)
 			if fearErr != nil && e.runtime.logger != nil {
 				e.runtime.logger.Printf("Arena Terrify splash fear failed target=%d: %v", candidate.Plan.ObjectID, fearErr)
 			}

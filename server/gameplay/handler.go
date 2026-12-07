@@ -304,6 +304,9 @@ func (r gameplayActionRuntime) handleCommand(
 			)
 		}
 		peerSession = currentSession
+		if !isAutonomous && !isPendingBasic {
+			r.registry.rememberNativeAbilityRequest(packet.Address.String(), peerSession, command)
+		}
 		if peerSession.campaignTunnelTransfer != nil {
 			if command.Common.Type == raknet.ActionMovement ||
 				command.Common.Type == raknet.ActionStopMovement {
@@ -449,9 +452,11 @@ func (r gameplayActionRuntime) handleCommand(
 	if !isSessionFound {
 		return response, nil
 	}
-	isOriginallyRejected := hasRejectedActionResponse(response)
+	// A type-2 response to Cancel completes the preceding native request;
+	// it does not reject this cancellation or recover its accepted effects.
+	isOriginallyRejected := command.Common.Type != raknet.ActionCancel && hasRejectedActionResponse(response)
 	protected, err := r.protectResponse(packet, command, key, response)
-	isProtectedRejected := hasRejectedActionResponse(protected)
+	isProtectedRejected := command.Common.Type != raknet.ActionCancel && hasRejectedActionResponse(protected)
 	if err != nil || isProtectedRejected {
 		isScheduled := scheduleSet.cancelAll()
 		if err != nil || !isOriginallyRejected || isScheduled {
@@ -742,6 +747,7 @@ func (r gameplaySimpleActionRuntime) dance(
 		err = peerSession.advancePlayerPosition(danceNow, command.Common.Position)
 		if err == nil {
 			peerSession.isDancing = true
+			peerSession.isNativeDanceActive = true
 			r.registry.sessions[packet.Address.String()] = peerSession
 		}
 	}
@@ -783,6 +789,7 @@ func (r gameplaySimpleActionRuntime) taunt(
 		err = peerSession.advancePlayerPosition(tauntNow, command.Common.Position)
 		if err == nil {
 			peerSession.isDancing = true
+			peerSession.isNativeDanceActive = false
 			r.registry.sessions[packet.Address.String()] = peerSession
 		}
 	}
@@ -805,7 +812,7 @@ func (r gameplaySimpleActionRuntime) taunt(
 	return [][]byte{tauntPacket}, nil
 }
 
-func (r gameplaySimpleActionRuntime) cancel(
+func (r gameplaySimpleActionRuntime) cancelAction(
 	packet raknet.Packet, command raknet.ActionCommandData,
 	isSessionFound bool,
 ) ([][]byte, error) {
@@ -2969,6 +2976,9 @@ func (r gameplayPendingRuntime) pollWorld(
 		r.registry.sessions[packet.Address.String()] = peerSession
 		if peerSession.dungeonSetup.IsCommitted() && !peerSession.isRejoinPending && !peerSession.isZoneTerminal() {
 			r.pollDrainerWarningsLocked(peerSession.zone)
+			r.pollPackflyBoostsLocked(peerSession.zone)
+			r.pollAffixPresentationsLocked(peerSession.zone)
+			r.pollShadowEntranceEffectsLocked(peerSession.zone)
 		}
 		traversalErr := r.registry.queueNavigationTeleportsLocked(peerSession.zone)
 		if traversalErr != nil {
@@ -3264,8 +3274,8 @@ func (r gameplayPendingRuntime) recoverIdleNPCActions(
 			npc.IsActionStarted || zonenpc.IsAgentHealingChild(npc.Plan) || zonenpc.IsArcturusTurret(npc.Plan) {
 			continue
 		}
-		_, isTargetFound := peerSession.campaignNPCTarget(
-			peerSession.generation, npc.TargetObjectID,
+		_, isTargetFound := peerSession.campaignNPCAttackTarget(
+			peerSession.generation, npc.Plan.ObjectID, npc.TargetObjectID,
 		)
 		if !isTargetFound {
 			continue
@@ -4928,6 +4938,7 @@ func resetGameplayPeerRuntime(
 	peerSession.controlledHeroPresentation = controlledHeroPresentation{}
 	peerSession.graviticSlowObjectID = 0
 	peerSession.graviticSlow = graviticSlow{}
+	peerSession.stabilizerContacts = heroStabilizerContacts{}
 	peerSession.graviticModifierID = 0
 	peerSession.isGraviticEffectAttached = false
 	peerSession.graviticProjectiles = nil
@@ -4948,6 +4959,7 @@ func resetGameplayPeerRuntime(
 	peerSession.soulRavagerOwnerObjectID = 0
 	peerSession.soulRavagerVisualStack = 0
 	peerSession.passiveReductionStack = [squad.Size]uint32{}
+	peerSession.passiveReductionRank = [squad.Size]uint32{}
 	peerSession.passiveReductionExpiresAt = [squad.Size]time.Time{}
 	peerSession.isMissileTargetingPresented = [squad.Size]bool{}
 	peerSession.missileTargetingEffectSlots = [squad.Size]uint8{}
@@ -5936,13 +5948,17 @@ func (r gameplaySetupRuntime) publishDungeon(
 func (r gameplaySetupRuntime) publishArena(
 	ctx context.Context, packet raknet.Packet, peerSession gameplayPeerSession, setupEpoch uint64,
 ) ([][]byte, bool, error) {
+	arenaLevel := r.program.ArenaLevels[peerSession.binding.Level]
 	var arenaNav *navigation.Mesh
 	if r.preparation.navigation != nil {
 		mesh, err := r.preparation.navigation.LoadCampaignNavigation(ctx, peerSession.binding.Level)
 		if err != nil {
 			return nil, false, fmt.Errorf("arenaNavigation: %w", err)
 		}
-		arenaNav = mesh
+		arenaNav, err = attachArenaScenery(r.program, mesh, arenaLevel.Scenery)
+		if err != nil {
+			return nil, false, fmt.Errorf("arenaSceneryNav: %w", err)
+		}
 	}
 	peerSession.initializeCampaignResourceMaximums()
 	peerSession.deployedCreatureIndex = 0
@@ -5982,14 +5998,13 @@ func (r gameplaySetupRuntime) publishArena(
 	if err != nil {
 		return nil, false, fmt.Errorf("arenaInitialShield: %w", err)
 	}
-	arenaLevel := r.program.ArenaLevels[peerSession.binding.Level]
-	markers := slices.Concat(arenaLevel.FireVents, arenaLevel.CryosGeyserMarkers(peerSession.binding.GameID))
-	hazardPlans, err := zoneobject.PlanScenery(markers)
+	markers := slices.Concat(arenaLevel.Scenery, arenaLevel.FireVents, arenaLevel.CryosGeyserMarkers(peerSession.binding.GameID))
+	sceneryPlans, err := zoneobject.PlanScenery(markers)
 	if err != nil {
-		return nil, false, fmt.Errorf("arenaHazardPlans: %w", err)
+		return nil, false, fmt.Errorf("arenaSceneryPlans: %w", err)
 	}
 	packets, err := marshalCampaignDungeonSetup(
-		peerSession.binding, nil, hazardPlans, nil, peerSession.passiveModifierInstance,
+		peerSession.binding, nil, sceneryPlans, nil, peerSession.passiveModifierInstance,
 		entryPosition, packet.SourceTime, 0,
 		peerSession.deployedCreatureIndex, true,
 	)

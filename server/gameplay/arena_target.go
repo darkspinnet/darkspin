@@ -65,7 +65,7 @@ func (e arenaAbilityTargets) isIntangible(objectID uint32, at time.Time) bool {
 func (e arenaAbilityTargets) NPC(objectID uint32) (zonenpc.Snapshot, bool) {
 	key, member, isFound := e.member(objectID)
 	if !isFound {
-		if target, isTurret := e.turretSnapshot(objectID); isTurret {
+		if target, isTrap := e.damageableTrapSnapshot(objectID); isTrap {
 			return target, true
 		}
 		if target, isSprite := e.spriteSnapshot(objectID); isSprite {
@@ -113,7 +113,7 @@ func (e arenaAbilityTargets) LiveSnapshots() []zonenpc.Snapshot {
 	match := e.runtime.registry.arenaMatches[e.source.binding.GameID]
 	if match != nil && match.abilityWorld != nil {
 		for objectID := range match.abilityWorld.claymores {
-			target, isFound := e.turretSnapshot(objectID)
+			target, isFound := e.damageableTrapSnapshot(objectID)
 			if isFound {
 				targets = append(targets, target)
 			}
@@ -146,8 +146,8 @@ func (e arenaAbilityTargets) HasCurseOrFear(objectID uint32, at time.Time) bool 
 }
 
 func (e *arenaAbilityTargets) Hit(req zonenpc.HitRequest) (zonenpc.DamageResult, error) {
-	if run, isFound := e.turret(req.TargetObjectID); isFound {
-		return e.hitTurretLocked(run, req)
+	if run, isFound := e.damageableTrap(req.TargetObjectID); isFound {
+		return e.hitTrapLocked(run, req)
 	}
 	if run, actor, isFound := e.sprite(req.TargetObjectID); isFound {
 		return e.hitSpriteLocked(run, actor, req)
@@ -263,7 +263,7 @@ func (e *arenaAbilityTargets) Hit(req zonenpc.HitRequest) (zonenpc.DamageResult,
 	if health > 0 && damage > 0 {
 		target.applyPassiveDamageTaken(now)
 		e.runtime.queueEquipmentShockLocked(&target, req.SourceObjectID, req.Metadata.DescriptorMask, damage, match.random, e.timestamp)
-		mantlePackets, mantleErr := target.presentHardenedMantle(e.runtime.modifierPool, e.runtime.effectPool, e.timestamp)
+		mantlePackets, mantleErr := target.presentHardenedMantle(e.runtime.registry, e.runtime.modifierPool, e.runtime.effectPool, e.timestamp)
 		if mantleErr != nil {
 			if e.runtime.logger != nil {
 				e.runtime.logger.Printf("Arena Hardened Mantle presentation failed object=%d: %v", req.TargetObjectID, mantleErr)

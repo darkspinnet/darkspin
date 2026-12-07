@@ -34,7 +34,7 @@ func (s *Session) PublishInTargetRange(targets []Target) ([]Snapshot, error) {
 		}
 		isTargetInRange := false
 		for _, target := range targets {
-			if !target.IsAlive || target.Faction == npc.Faction {
+			if !target.IsAlive || target.IsStealthed || target.Faction == npc.Faction {
 				continue
 			}
 			distance := AcquisitionRange(npc.Plan, s.aggroRadius) + target.FootprintRadius +
@@ -49,9 +49,7 @@ func (s *Session) PublishInTargetRange(targets []Target) ([]Snapshot, error) {
 			continue
 		}
 		npc.IsPublished = true
-		if npc.stalkerResurrection.startedAt.IsZero() {
-			npc.stalkerResurrection = startStalkerResurrection(npc.Plan, time.Now())
-		}
+		npc.startPublishedPassives(time.Now())
 		s.npcs[objectID] = npc
 		published = append(published, npc)
 	}
@@ -87,8 +85,8 @@ func (s *Session) SetPublished(
 	for _, objectID := range objectIDs {
 		npc := s.npcs[objectID]
 		npc.IsPublished = isPublished
-		if isPublished && npc.stalkerResurrection.startedAt.IsZero() {
-			npc.stalkerResurrection = startStalkerResurrection(npc.Plan, time.Now())
+		if isPublished {
+			npc.startPublishedPassives(time.Now())
 		}
 		if !isPublished {
 			queueSubsequentAggro(&npc)
@@ -102,4 +100,13 @@ func (s *Session) SetPublished(
 		changed = append(changed, npc)
 	}
 	return changed, nil
+}
+
+func (e *Snapshot) startPublishedPassives(at time.Time) {
+	if e.stalkerResurrection.startedAt.IsZero() {
+		e.stalkerResurrection = startStalkerResurrection(e.Plan, at)
+	}
+	if e.status.persistentResurrectReadyAt.IsZero() {
+		e.armPersistentResurrection(at)
+	}
 }

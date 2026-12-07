@@ -77,5 +77,11 @@ func (e *campaignNPCInitialIntroduction) publishLocked() {
 		Kind: zonenpc.ActionEventAggro, Plan: e.plan, Timestamp: e.timestamp,
 	})
 	e.zone.NPCs().CommitIntroduction(e.plan.ObjectID, e.plan.ActionGeneration)
+	if e.plan.Profile.IsShadowEntranceAttachment() {
+		err := e.runtime.registry.syncShadowEntranceEffectLocked(e.zone, e.runtime.effectPool, e.plan.ObjectID)
+		if err != nil && e.runtime.logger != nil {
+			e.runtime.logger.Printf("NPC Shadow Spawn effect deferred object=%d: %v", e.plan.ObjectID, err)
+		}
+	}
 	e.isPublished = true
 }

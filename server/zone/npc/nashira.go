@@ -232,12 +232,16 @@ func (e Snapshot) NashiraSwipeReady(at time.Time) bool {
 	return !at.Before(e.nashiraSwipeReadyAt)
 }
 
+func (e Snapshot) IsNashiraPanicReady(at time.Time) bool {
+	return !at.Before(e.nashiraPanicReadyAt)
+}
+
 func (e *Session) PayNashiraCooldown(plan AttackPlan, at time.Time) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	actor, isFound := e.npcs[plan.SourceObjectID]
 	if !isFound || actor.IsDefeated || !actor.IsActionStarted || actor.ActionGeneration != plan.ActionGeneration ||
-		actor.Plan.OwnerObjectID != 0 || !IsNashiraNoun(actor.Plan.NounName) {
+		!IsNashiraNoun(actor.Plan.NounName) || (actor.Plan.OwnerObjectID != 0 && plan.Profile.AbilityName != "CastShadowPanic") {
 		return false
 	}
 	switch plan.Profile.AbilityName {
@@ -251,6 +255,11 @@ func (e *Session) PayNashiraCooldown(plan AttackPlan, at time.Time) bool {
 			return false
 		}
 		actor.nashiraSwipeReadyAt = at.Add(plan.Profile.Cooldown)
+	case "CastShadowPanic":
+		if !actor.IsNashiraPanicReady(at) {
+			return false
+		}
+		actor.nashiraPanicReadyAt = at.Add(plan.Profile.Cooldown)
 	default:
 		return false
 	}

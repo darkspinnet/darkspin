@@ -1058,7 +1058,6 @@ func applyRecoveredPassiveProperties(selected *GameplayCreature) {
 		selected.PassiveAuraRadius = max(selected.PassiveAuraRadius, 8)
 	case util.HashID("TimeRavagerPassiveModifier"):
 		selected.TimingProfile.AttackSpeed += 0.10
-		selected.PassiveMovementIncrease += 0.06
 		selected.PassiveAuraRadius = max(selected.PassiveAuraRadius, 12)
 	case util.HashID("LightspeedTempestPassive"):
 		selected.PassiveHealthAttackMax = 0.20

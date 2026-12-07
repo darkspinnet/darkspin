@@ -24,7 +24,7 @@ func Create(req raknet.ObjectCreateMessage) ([][]byte, error) {
 		req,
 		raknet.ObjectUpdateMessage{
 			ObjectID: req.ObjectID, PositionX: position.X, PositionY: position.Y,
-			PositionZ: position.Z, IsVisible: true,
+			PositionZ: position.Z, IsVisible: !req.IsInitiallyHidden,
 		},
 		raknet.ObjectPlayerMoveMessage{
 			ObjectID: req.ObjectID, GoalFlags: 0x20, GoalPosition: raknet.Vector3(position),

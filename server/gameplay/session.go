@@ -176,7 +176,10 @@ type zoneEffectPresentation struct {
 	passiveAuraRecipients               map[passiveAuraRecipient]passiveAuraStatus
 	passiveAuraArenaRound               int
 	targetLockGlow                      *channelEffects
+	borrowedTargetLockScanner           *channelEffects
+	graspingDeadAura                    *channelEffects
 	rampantGrowthAura                   *channelEffects
+	thornBarkAura                       *channelEffects
 	fireRavagerGlow                     *channelEffects
 	isPassiveFieldCapacityBlocked       bool
 	heroEnergyVulnerabilities           map[uint32]*heroEnergyVulnerabilityRun
@@ -184,7 +187,6 @@ type zoneEffectPresentation struct {
 	heroTaunts                          map[uint32]*heroTauntRun
 	campaignNPCSilences                 map[uint32]*campaignNPCSilenceRun
 	campaignNPCEnergyBuffs              map[uint32]*campaignNPCEnergyBuffRun
-	campaignNPCEnergyBuffReadiness      map[uint32]uint64
 	campaignNPCIntangibles              map[uint32]*campaignNPCIntangibleRun
 	campaignNPCMunches                  map[uint32]*campaignNPCMunchRun
 	campaignNPCMunchReadiness           map[uint32]uint64
@@ -228,7 +230,6 @@ type zoneEffectPresentation struct {
 	campaignNPCDragShields              map[uint32]nomadDragShield
 	campaignNPCShielderNextGrenades     map[uint32]uint64
 	campaignNPCNextSleepMushrooms       map[uint32]uint64
-	campaignNPCNextHomingStuns          map[uint32]uint64
 	campaignNPCShielderShieldSetups     map[uint32]bool
 	campaignNPCShielderShields          map[uint32]*campaignNomadShielderShieldRun
 	campaignNPCGravityOrbs              map[uint32]*campaignNPCGravityOrbRun
@@ -374,6 +375,7 @@ type controlledHeroState struct {
 	enemyFearMovementPose         heroFearMovementPose
 	graviticSlowObjectID          uint32
 	graviticSlow                  graviticSlow
+	stabilizerContacts            heroStabilizerContacts
 	sinkholeWind                  sinkholeWind
 	graviticEffectSlot            uint8
 	graviticModifierID            uint32
@@ -391,6 +393,7 @@ type controlledHeroState struct {
 	soulRavagerOwnerObjectID      uint32
 	soulRavagerVisualStack        uint32
 	passiveReductionStack         [squad.Size]uint32
+	passiveReductionRank          [squad.Size]uint32
 	passiveReductionExpiresAt     [squad.Size]time.Time
 	hardenedMantleRun             *hardenedMantleRun
 	passiveStationarySince        [squad.Size]time.Time
@@ -565,6 +568,7 @@ type controlledHeroPresentation struct {
 	passiveModifierInstance      [3]uint32
 	arePassiveModifiersAllocated bool
 	isDancing                    bool
+	isNativeDanceActive          bool
 	plasmaWreathRun              *abilityraknet.PlasmaWreathRun
 	plasmaWreathPending          *plasmaWreathAdmission
 	plasmaWreathState            plasmaWreathState
@@ -583,6 +587,7 @@ type controlledHeroPresentation struct {
 	enemyDeaths                  map[uint32]*deathraknet.Run
 	basicAttack                  *abilityraknet.MeleeRun
 	basicAttackSyncStamp         uint8
+	nativeAbilityCancellation    nativeAbilityCancellation
 	pendingBasic                 *campaignPendingBasic
 	sageAttacks                  map[uint32]*abilityraknet.ProjectileRun
 	basicProjectileRegistry      *gameplaySessionRegistry
@@ -700,7 +705,6 @@ type gameplayPeerSession struct {
 	campaignEquipmentWinnerBag     campaignEquipmentWinnerBag
 	campaignCrystalDropBag         campaignCrystalDropBag
 	campaignCrystalSelectionBag    campaignCrystalSelectionBag
-	campaignNashiraPanicReadiness  map[uint32]uint64
 	campaignNashiraCurseReadiness  map[uint32]uint64
 	campaignNPCSupportReadiness    map[campaignNPCSupportKey]uint64
 	campaignMerakStormReadiness    map[uint32]uint64
@@ -1197,7 +1201,7 @@ func (s *gameplayPeerSession) isCampaignNPCAttackActive(
 		!s.isCampaignNPCSourceActive(generation, sourceObjectID) {
 		return false
 	}
-	target, isFound := s.campaignNPCTarget(generation, targetObjectID)
+	target, isFound := s.campaignNPCAttackTarget(generation, sourceObjectID, targetObjectID)
 	return isFound && target.ObjectID == targetObjectID && target.HitPoint > 0
 }
 
@@ -1231,11 +1235,17 @@ func (s *gameplayPeerSession) isCampaignNPCActionActiveAt(
 func (s *gameplayPeerSession) campaignNPCTarget(
 	generation uint64, targetObjectID uint32,
 ) (zone.NPCTarget, bool) {
+	return s.campaignNPCAttackTarget(generation, 0, targetObjectID)
+}
+
+func (s *gameplayPeerSession) campaignNPCAttackTarget(
+	generation uint64, sourceObjectID uint32, targetObjectID uint32,
+) (zone.NPCTarget, bool) {
 	if s == nil || generation == 0 || s.generation != generation ||
 		s.binding.UserID == 0 || s.zone == nil || targetObjectID == 0 {
 		return zone.NPCTarget{}, false
 	}
-	return s.zone.NPCTarget(targetObjectID)
+	return s.zone.NPCTargetForNPC(sourceObjectID, targetObjectID)
 }
 
 func (s *gameplayPeerSession) isHeroDebuffImmune(targetObjectID uint32) bool {
@@ -1308,7 +1318,6 @@ func (s *gameplayPeerSession) stopCampaignNPCProjectiles() {
 	clear(s.campaignNPCChargeReadiness)
 	clear(s.campaignNPCMunchReadiness)
 	clear(s.campaignNPCResurrectionReadiness)
-	clear(s.campaignNPCEnergyBuffReadiness)
 	clear(s.campaignNPCDiseaseImmunityEnds)
 	clear(s.campaignNPCFleeDeathCounts)
 	clear(s.campaignNPCDragShields)
@@ -1357,9 +1366,7 @@ func (s *gameplayPeerSession) stopCampaignNPCProjectiles() {
 	clear(s.campaignNPCRuptionNextMagmas)
 	clear(s.campaignNPCShielderNextGrenades)
 	clear(s.campaignNPCNextSleepMushrooms)
-	clear(s.campaignNPCNextHomingStuns)
 	clear(s.campaignNPCShielderShieldSetups)
-	clear(s.campaignNashiraPanicReadiness)
 	clear(s.campaignNashiraCurseReadiness)
 	clear(s.campaignNPCSupportReadiness)
 	clear(s.campaignMerakStormReadiness)
@@ -1615,6 +1622,7 @@ func (e *gameplayPeerSession) startEnemyFearMovement(
 	e.playerMovementGoal = toRakNetPosition(e.playerMotion.Snapshot().Movement().Goal)
 	if previous != position {
 		e.isDancing = false
+		e.isNativeDanceActive = false
 	}
 	if e.deployedCreatureIndex < uint32(len(e.passiveStationarySince)) {
 		e.passiveStationarySince[e.deployedCreatureIndex] = time.Time{}
@@ -1766,6 +1774,7 @@ func (s *gameplayPeerSession) clearEnemyHeroStatuses() {
 	s.clearScenarioHeroAbilityRank()
 	s.retireArenaHitStatuses()
 	s.heroControls = nil
+	s.stabilizerContacts = heroStabilizerContacts{}
 	s.enemySilenceExpiresAt = time.Time{}
 	s.enemySleepExpiresAt = time.Time{}
 	s.enemyStunExpiresAt = time.Time{}
@@ -1814,6 +1823,8 @@ func (s *gameplayPeerSession) resetRetainedTransportState() {
 	s.resetTeleporterSample()
 	s.resetPickupContacts()
 	s.resetAbilityRelease()
+	s.isDancing = false
+	s.isNativeDanceActive = false
 	s.playerAI = playerAIState{}
 	// The rejoin baseline supersedes packets encoded for the retired transport.
 	// Held attachment creates and deletions remain queued for the replacement
@@ -1976,6 +1987,7 @@ func (s *gameplayPeerSession) resetSharedActionAdmission() *abilityraknet.MeleeR
 	s.resetAbilityRelease()
 	s.campaignPlayerPursuitSession().Cancel()
 	s.isDancing = false
+	s.isNativeDanceActive = false
 	return run
 }
 
@@ -2305,6 +2317,7 @@ type gameplaySessionRegistry struct {
 	beastPetVulnerabilities  map[*zonenpc.Session]map[uint32]*beastPetVulnerabilityRun
 	basicHitModifiers        map[*zonenpc.Session]map[basicHitModifierKey]*basicHitModifierRun
 	ragetuskEnrageRuns       map[ragetuskEnrageKey]*ragetuskEnrageRun
+	campaignPullAnimations   map[campaignPullAnimationKey]*campaignPullAnimation
 	cloudPoisons             map[*zonenpc.Session]*campaignCloudPoisonWorld
 	hordeFollowups           map[campaignHordeFollowupKey]*campaignHordeFollowup
 	supportHealerRoots       map[*zonenpc.Session]map[uint32]*supportHealerRootRun
@@ -4042,6 +4055,15 @@ func (s *gameplayPeerSession) applyDamageHitPointsWithOutcome(
 		return nil, nil
 	}
 	isLethal := previousHitPoint > 0 && hitPoints <= 0
+	isDanceInterrupted := hitPoints < previousHitPoint && s.isNativeDanceActive
+	var danceStopPacket []byte
+	if isDanceInterrupted && !isLethal {
+		packet, err := abilityraknet.AnimationReset(s.deployedObjectID, timestamp)
+		if err != nil {
+			return nil, fmt.Errorf("damageDanceReset: %w", err)
+		}
+		danceStopPacket = packet
+	}
 	isExpectedGameOver := isLethal && !s.squad.IsResurrectionPending() && s.squad.LivingCount() == 1
 	var transitionPackets [][]byte
 	livingIndex := uint32(squad.Size)
@@ -4097,6 +4119,13 @@ func (s *gameplayPeerSession) applyDamageHitPointsWithOutcome(
 	isGameOver, err := s.setDeployedHitPoints(hitPoints)
 	if err != nil {
 		return nil, fmt.Errorf("damageHealth: %w", err)
+	}
+	if isDanceInterrupted {
+		s.isDancing = false
+		s.isNativeDanceActive = false
+		if danceStopPacket != nil {
+			transitionPackets = append(transitionPackets, danceStopPacket)
+		}
 	}
 	if hitPoints < previousHitPoint {
 		transitionPackets = append(s.breakShadowCloakOnDamage(timestamp), transitionPackets...)
@@ -5898,6 +5927,15 @@ func (s *gameplayPeerSession) applyCampaignDamageHitPacketsWithCommit(
 		}
 		hitPackets = append(hitPackets, resourcePacket)
 		if hitPoint < previousHitPoint {
+			if s.isNativeDanceActive && !isLethal {
+				danceStopPacket, danceErr := abilityraknet.AnimationReset(s.deployedObjectID, timestamp)
+				if danceErr != nil {
+					return nil, sporenet.PlayerStatDelta{}, fmt.Errorf("campaignDanceReset: %w", danceErr)
+				}
+				hitPackets = append(hitPackets, danceStopPacket)
+				s.isNativeDanceActive = false
+				s.isDancing = false
+			}
 			hitPackets = append(hitPackets, s.breakShadowCloakOnDamage(timestamp)...)
 			stealthPackets, stealthErr := s.breakTrapperStealth()
 			if stealthErr == nil {

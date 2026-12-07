@@ -6,6 +6,7 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/sim"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
@@ -87,13 +88,13 @@ func (e heroDrainSchedule) interruptBeforePaymentLocked(member gameplayPeerSessi
 	return packets, nil
 }
 
-func newManualDrainPayment(abilityID uint32, cooldown time.Duration, manaCost float32,
+func newManualDrainPayment(abilityID uint32, definition sim.AbilityDefinition, manaCost float32,
 	activation time.Time, sourceStart uint64,
 ) *manualAbilityPayment {
 	return &manualAbilityPayment{
 		abilityID: abilityID, key: zoneability.HeroAbilityCooldown(abilityID),
-		manaCost: manaCost, duration: cooldown, activation: activation,
-		sourceStart: sourceStart, isManaClamped: true,
+		manaCost: manaCost, duration: definition.Cooldown, activation: activation,
+		sourceStart: sourceStart, isManaClamped: true, isGlobalCooldownExempt: definition.GlobalCooldown.IsExempt,
 	}
 }
 

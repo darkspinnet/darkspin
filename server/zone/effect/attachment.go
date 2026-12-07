@@ -43,14 +43,20 @@ func (p *AttachmentPool) Allocate(objectID uint32) (uint8, bool) {
 // AllocateHeld atomically reserves an attachment and its delivery lifetime.
 // Blanket actor cleanup cannot make it available before CommitRemoval.
 func (e *AttachmentPool) AllocateHeld(objectID uint32) (uint8, bool) {
-	if e == nil || objectID == 0 {
+	return e.AllocateHeldWithin(objectID, 0, AttachmentSlotCount)
+}
+
+// AllocateHeldWithin excludes fixed wire owners by restricting allocation to
+// [firstSlot, slotLimit) in the zero-based pool.
+func (e *AttachmentPool) AllocateHeldWithin(objectID uint32, firstSlot uint8, slotLimit uint8) (uint8, bool) {
+	if e == nil || objectID == 0 || firstSlot >= slotLimit || slotLimit > AttachmentSlotCount {
 		return 0, false
 	}
 	e.mutex.Lock()
 	defer e.mutex.Unlock()
 	slots := e.objectSlots[objectID]
-	for index, isAllocated := range slots {
-		if isAllocated {
+	for index := firstSlot; index < slotLimit; index++ {
+		if slots[index] {
 			continue
 		}
 		slots[index] = true
@@ -58,7 +64,7 @@ func (e *AttachmentPool) AllocateHeld(objectID uint32) (uint8, bool) {
 		heldSlots := e.heldSlots[objectID]
 		heldSlots[index] = true
 		e.heldSlots[objectID] = heldSlots
-		return uint8(index), true
+		return index, true
 	}
 	return 0, false
 }

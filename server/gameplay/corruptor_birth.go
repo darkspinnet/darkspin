@@ -13,15 +13,16 @@ import (
 // Birth is its own write/peer-publication boundary. Children are not scheduled
 // from the enclosing phase producer, whose captured transport is already ready.
 type corruptorBirthPublication struct {
-	runtime     campaignNPCActionRuntime
-	packet      raknet.Packet
-	identity    gameplayProducerIdentity
-	world       *zone.Zone
-	plans       []zonenpc.SpawnPlan
-	actionPlans []zonenpc.SpawnPlan
-	packets     [][]byte
-	timestamp   uint64
-	startedAt   time.Time
+	runtime                campaignNPCActionRuntime
+	packet                 raknet.Packet
+	identity               gameplayProducerIdentity
+	world                  *zone.Zone
+	plans                  []zonenpc.SpawnPlan
+	actionPlans            []zonenpc.SpawnPlan
+	directorAggroObjectIDs map[uint32]struct{}
+	packets                [][]byte
+	timestamp              uint64
+	startedAt              time.Time
 }
 
 func (e campaignNPCActionRuntime) publishCorruptorBirth(
@@ -42,12 +43,17 @@ func (e campaignNPCActionRuntime) publishCorruptorBirth(
 		return errors.New("corruptor birth carrier replaced")
 	}
 	plainPlans := make([]zonenpc.SpawnPlan, 0, len(plans))
+	directorAggroObjectIDs := make(map[uint32]struct{})
 	for _, plan := range plans {
 		plainPlans = append(plainPlans, plan.Plan)
+		if plan.isDirectorAggro {
+			directorAggroObjectIDs[plan.Plan.ObjectID] = struct{}{}
+		}
 	}
 	publication := &corruptorBirthPublication{
 		runtime: e, packet: packet.Autonomous(), identity: identity, world: member.zone,
-		plans: plainPlans, actionPlans: actionPlans, packets: clonePendingPackets(packets),
+		plans: plainPlans, actionPlans: actionPlans, directorAggroObjectIDs: directorAggroObjectIDs,
+		packets:   clonePendingPackets(packets),
 		timestamp: timestamp, startedAt: e.now(),
 	}
 	err := publication.schedule()
@@ -94,9 +100,14 @@ func (e *corruptorBirthPublication) commit() {
 	isCurrent := isFound && member.zone == e.world && !member.isZoneTerminal() &&
 		gameplayProducerIdentityFromSession(e.identity.sessionKey, member, isFound) == e.identity
 	if isCurrent {
-		e.world.NPCs().CommitBirth(e.plans, zonenpc.ActionOwner{
+		committedObjectIDs := e.world.NPCs().CommitBirth(e.plans, zonenpc.ActionOwner{
 			UserID: member.binding.UserID, PeerGeneration: member.generation,
 		})
+		for _, objectID := range committedObjectIDs {
+			if _, isDirectorAggro := e.directorAggroObjectIDs[objectID]; isDirectorAggro {
+				e.runtime.seedDirectorSpawnThreatLocked(e.world, objectID)
+			}
+		}
 	}
 	e.runtime.registry.mutex.Unlock()
 	if !isCurrent {

@@ -5,6 +5,15 @@ import (
 	"time"
 )
 
+type supportCooldownSlot uint8
+
+const (
+	scopeBurnCooldown supportCooldownSlot = iota + 1
+	scopeDebuffCooldown
+	scopeThornsCooldown
+	supportCooldownSlotCount
+)
+
 // SupportSpell describes one authored instant cast, its condition, and modifier.
 // Build-103 chunks 483/1025/752/433/21/587 and 823/296/198/926/586/151.
 type SupportSpell struct {
@@ -14,6 +23,7 @@ type SupportSpell struct {
 	IsSelfAllowed        bool
 	IsIndefinite         bool
 	EnergyDamageIncrease float32
+	cooldownSlot         supportCooldownSlot
 }
 
 func SupportSpells(plan SpawnPlan) []SupportSpell {
@@ -59,9 +69,9 @@ func SupportSpells(plan SpawnPlan) []SupportSpell {
 		thorns.ModifierDuration = [...]time.Duration{10 * time.Second, 12 * time.Second, 15 * time.Second}[index]
 		thorns.ImpactEffectName = "nomad_lieu_el_2_scope_fire_thorns_hit_effect.ServerEventDef"
 		return []SupportSpell{
-			{Profile: burn, ConditionRadius: 25},
-			{Profile: debuff, ConditionRadius: 25, EnergyDamageIncrease: [...]float32{.5, .75, 1}[index]},
-			{Profile: thorns, ConditionRadius: 20, IsAlly: true},
+			{Profile: burn, ConditionRadius: 25, cooldownSlot: scopeBurnCooldown},
+			{Profile: debuff, ConditionRadius: 25, EnergyDamageIncrease: [...]float32{.5, .75, 1}[index], cooldownSlot: scopeDebuffCooldown},
+			{Profile: thorns, ConditionRadius: 20, IsAlly: true, cooldownSlot: scopeThornsCooldown},
 		}
 	}
 	profile.Range, profile.MovementSpeed, profile.NonCombatMovementSpeed = 10, plan.NPCProfile.BaseCombatSpeed, plan.NPCProfile.IdleMovementSpeed
@@ -87,4 +97,29 @@ func SupportSpells(plan SpawnPlan) []SupportSpell {
 		{Profile: debuff, ConditionRadius: 20, EnergyDamageIncrease: .1},
 		{Profile: thorns, ConditionRadius: 20, IsAlly: true, IsSelfAllowed: true, IsIndefinite: true},
 	}
+}
+
+func (e Snapshot) IsSupportSpellReady(spell SupportSpell, at time.Time) bool {
+	return spell.cooldownSlot == 0 || !at.Before(e.status.supportCooldownDeadlines[spell.cooldownSlot])
+}
+
+func (e SupportSpell) IsNomadScopeSpell() bool {
+	return e.cooldownSlot != 0
+}
+
+// Scope's instant-cast template pays at contact and counts reuse from activation.
+func (e *Session) PaySupportSpellCooldown(objectID uint32, actionGeneration uint64, spell SupportSpell, startedAt time.Time) bool {
+	if spell.cooldownSlot == 0 {
+		return true
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	actor, isFound := e.npcs[objectID]
+	if !isFound || actor.IsDefeated || !actor.IsActionStarted || actor.ActionGeneration != actionGeneration ||
+		!actor.IsSupportSpellReady(spell, startedAt) {
+		return false
+	}
+	actor.status.supportCooldownDeadlines[spell.cooldownSlot] = startedAt.Add(spell.Profile.Cooldown)
+	e.npcs[objectID] = actor
+	return true
 }

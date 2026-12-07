@@ -134,7 +134,8 @@ func (e arenaQuantumStateReaction) statusLocked(owner gameplayPeerSession) error
 	definition := sim.AbilityDefinition{Name: "QuantumStateReaction", StatusKind: kind,
 		StatusDuration: duration, RootModifierID: util.HashID(modifierName),
 		StatusMovementScale: .75, StatusAttackScale: 1}
-	plan := zoneability.AreaPlan{SourceObjectID: e.ownerObjectID, Definition: definition}
+	plan := zoneability.AreaPlan{SourceObjectID: e.ownerObjectID, Definition: definition,
+		InitiatorDebuffDurationIncrease: &e.ownerRun.quantum.debuffDurationIncrease}
 	packets, err := e.runtime.applyArenaTargetStatusLocked(e.ownerKey, owner.generation,
 		e.ownerObjectID, e.timestamp, plan, []uint32{e.attackerID})
 	if err != nil {

@@ -11,6 +11,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
+	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 )
 
 const AreaRadiusAttribute = 62
@@ -48,7 +49,7 @@ func PlanElectronSphereImpact(
 	targets := make([]zonenpc.Snapshot, 0)
 	for _, enemy := range enemies.LiveSnapshots() {
 		if !isElectronSphereTarget(enemy) ||
-			positionDistance(impactPosition, enemy.Plan.Position) > radius {
+			!zonegeometry.ContainsSphereStrict(enemy.Plan.Position, impactPosition, radius+enemy.Plan.SpatialRadius()) {
 			continue
 		}
 		targets = append(targets, enemy)
@@ -99,11 +100,11 @@ func ElectronSphereSecondaryDelay(
 }
 
 func PlanElectronSphereSecondary(
-	enemies TargetReader, sourceObjectID uint32, projectilePosition game.Vec3,
+	candidates []zonenpc.Snapshot, sourceObjectID uint32, projectilePosition game.Vec3,
 	creature game.GameplayCreature, definition sim.AbilityDefinition,
 ) (AreaPlan, error) {
 	secondary := definition.LightningSecondary
-	if enemies == nil || sourceObjectID == 0 || creature.Noun == 0 ||
+	if sourceObjectID == 0 || creature.Noun == 0 ||
 		definition.Name != "PlasmaRandom_LightningBall" ||
 		definition.Kind != sim.AbilityKindProjectile ||
 		secondary.MinimumDamage <= 0 ||
@@ -129,19 +130,19 @@ func PlanElectronSphereSecondary(
 		return AreaPlan{}, fmt.Errorf("electronSecondaryDamage: %w", err)
 	}
 	targets := make([]zonenpc.Snapshot, 0, secondary.MaximumCandidates)
-	for _, enemy := range enemies.LiveSnapshots() {
+	for _, enemy := range candidates {
 		// Lua checks CanBeDamaged and ValidateHostileTarget before spending
 		// lightningNumTargets. Unpublished or allied objects must not occupy
 		// a slot that CommitArea would subsequently discard.
-		if !isElectronSphereTarget(enemy) ||
-			positionDistance(projectilePosition, enemy.Plan.Position) > radius {
+		if !IsHostileTarget(enemy) ||
+			!zonegeometry.ContainsSphereStrict(enemy.Plan.Position, projectilePosition, radius+enemy.Plan.SpatialRadius()) {
 			continue
 		}
 		targets = append(targets, enemy)
 	}
 	slices.SortFunc(targets, func(left, right zonenpc.Snapshot) int {
-		leftDistance := positionDistance(projectilePosition, left.Plan.Position)
-		rightDistance := positionDistance(projectilePosition, right.Plan.Position)
+		leftDistance := left.Plan.Position.Sub(projectilePosition).LengthSquared()
+		rightDistance := right.Plan.Position.Sub(projectilePosition).LengthSquared()
 		if leftDistance < rightDistance {
 			return -1
 		}

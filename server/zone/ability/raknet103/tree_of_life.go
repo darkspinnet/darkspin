@@ -20,7 +20,6 @@ type AreaHealingInput struct {
 	ActorObjectID  uint32
 	EffectObjectID uint32
 	Position       sim.Position
-	ManaPoint      float32
 	Team           uint8
 	SourceTime     uint64
 }
@@ -45,7 +44,6 @@ type areaHealingEncoder struct {
 
 func NewAreaHealingRun(req AreaHealingInput) (*AreaHealingRun, [][]byte, error) {
 	if req.ActorObjectID == 0 || req.EffectObjectID == 0 ||
-		req.ManaPoint < 0 ||
 		req.Ability.Kind != sim.AbilityKindAreaHealing {
 		return nil, nil, errors.New("invalid area healing input")
 	}
@@ -152,22 +150,8 @@ func (e *areaHealingEncoder) encode(
 					"teleport[%d]: unexpected destination", index,
 				)
 			}
-		case sim.CooldownIntent:
-			packet, err := e.encodeCooldown(event, intent)
-			if err != nil {
-				return AreaHealingOutput{}, fmt.Errorf(
-					"cooldown[%d]: %w", index, err,
-				)
-			}
-			output.Packet = append(output.Packet, packet)
-		case sim.ResourceChangeIntent:
-			packet, err := e.encodeResource(intent)
-			if err != nil {
-				return AreaHealingOutput{}, fmt.Errorf(
-					"resource[%d]: %w", index, err,
-				)
-			}
-			output.Packet = append(output.Packet, packet)
+		case sim.CooldownIntent, sim.ResourceChangeIntent:
+			// The live cast pays at its authored hit before spawning the tree.
 		case sim.AreaPulseIntent:
 			output.Pulse = append(output.Pulse, intent)
 		case sim.DespawnIntent:
@@ -230,44 +214,6 @@ func marshalTreeOfLifeCreate(objectID uint32, nounName string, position sim.Posi
 		PositionZ: position.Z,
 		Scale:     treeOfLifeWorldScale,
 		Team:      team,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("marshal: %w", err)
-	}
-	return packet, nil
-}
-
-func (e *areaHealingEncoder) encodeCooldown(
-	event sim.Event, intent sim.CooldownIntent,
-) ([]byte, error) {
-	if intent.AbilityName != e.req.Ability.Name ||
-		intent.Duration != e.req.Ability.Cooldown {
-		return nil, errors.New("unexpected cooldown")
-	}
-	packet, err := raknet.MarshalApplication(raknet.CooldownUpdateMessage{
-		ObjectID:             e.req.ActorObjectID,
-		AbilityKey:           uint64(util.HashID(intent.AbilityName)),
-		DurationMilliseconds: intent.Duration.Milliseconds(),
-		SourceStartMilliseconds: int64(
-			e.req.SourceTime + uint64(event.At/time.Millisecond),
-		),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("marshal: %w", err)
-	}
-	return packet, nil
-}
-
-func (e *areaHealingEncoder) encodeResource(
-	intent sim.ResourceChangeIntent,
-) ([]byte, error) {
-	if intent.Delta != -e.req.Ability.ManaCost {
-		return nil, errors.New("unexpected resource change")
-	}
-	packet, err := raknet.MarshalApplication(raknet.CombatantDataDeltaMessage{
-		ObjectID:           e.req.ActorObjectID,
-		ManaPoints:         e.req.ManaPoint,
-		IsManaPointChanged: true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal: %w", err)

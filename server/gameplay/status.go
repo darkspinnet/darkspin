@@ -1845,6 +1845,11 @@ func (s *gameplayPeerSession) marshalResetBaselineAt(
 		return nil, errors.New("reset creature unavailable")
 	}
 	creature := s.projectPassiveCreature(s.deployedCreatureIndex, time.Now())
+	haste := timeRavagerMovementBonus(s.passiveAuraRecipients[passiveAuraRecipient{
+		objectID: s.deployedObjectID, aura: timeRavagerHasteRecipient,
+	}])
+	creature.PartAttribute[11] += haste
+	creature.PartAttribute[12] += haste
 	creature.HitPoint, creature.PowerPoint = hitPoint, manaPoint
 	creature.MaximumHitPoint, creature.MaximumPowerPoint = maximumHitPoint, maximumManaPoint
 	for index, message := range campaignHeroResourceStateMessages(s.deployedObjectID, creature) {

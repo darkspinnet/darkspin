@@ -9,7 +9,9 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
+	"github.com/darkspinnet/darkspin/server/zone"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
+	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
 func graviticProjectileGeometry(plan zonenpc.SpawnPlan, halfExtent sim.Position) zonenpc.ProjectileGeometry {
@@ -34,6 +36,45 @@ type graviticSlow struct {
 	isNomadDrag bool
 	fieldID     uint32
 	rank        uint32
+}
+
+type heroStabilizerContacts struct {
+	world       *zone.Zone
+	objectID    uint32
+	resistances map[uint32]bool
+}
+
+// Build 103's SimpleAuraFns requests the stabilizer's slow on entry and
+// drops that source's handle on exit. Keep a failed Surefooted admission
+// until exit too, so remaining in the field cannot reroll it on each poll.
+func (e *gameplayPeerSession) updateStabilizerContacts(fields []graviticField, position game.Vec3, isStatusEligible bool) bool {
+	previous := e.stabilizerContacts
+	contacts := heroStabilizerContacts{world: e.zone, objectID: e.deployedObjectID}
+	if previous.world != contacts.world || previous.objectID != contacts.objectID {
+		previous = heroStabilizerContacts{}
+	}
+	isAdmitted := false
+	for _, field := range fields {
+		if field.stabilizerObjectID == 0 || field.position.Sub(position).Length() >= field.radius {
+			continue
+		}
+		isResisted, isKnown := previous.resistances[field.stabilizerObjectID]
+		if !isKnown {
+			if !isStatusEligible {
+				// Preserve the shared status gate without consuming a roll
+				// before the hero can receive the slow.
+				continue
+			}
+			isResisted = e.rollsSurefooted(e.zone.NPCRandom())
+		}
+		if contacts.resistances == nil {
+			contacts.resistances = make(map[uint32]bool)
+		}
+		contacts.resistances[field.stabilizerObjectID] = isResisted
+		isAdmitted = isAdmitted || !isResisted
+	}
+	e.stabilizerContacts = contacts
+	return isAdmitted && !e.hasChainEquipmentImmunity(equipmentSlowImmunity)
 }
 
 func (e graviticSlow) modifierGUID() uint32 {
@@ -82,6 +123,14 @@ func (e gameplayPendingRuntime) pollGraviticFields(packet raknet.Packet) ([][]by
 		return nil, fmt.Errorf("graviticContact: %w", err)
 	}
 	e.registry.sessions[sessionKey] = member
+	for _, objectID := range member.zone.NPCs().RetireGravityOrbFeeds(now) {
+		beamPacket, marshalErr := npcraknet.GravityOrbFeedRemoval(objectID)
+		if marshalErr != nil {
+			e.registry.mutex.Unlock()
+			return nil, fmt.Errorf("gravityFeedRetire: %w", marshalErr)
+		}
+		packets = append(packets, beamPacket)
+	}
 	for _, objectID := range member.zone.NPCs().RetireGravityFields(now) {
 		fieldPacket, marshalErr := marshalGravityField(objectID, zonenpc.GravityField{})
 		if marshalErr != nil {
@@ -110,7 +159,7 @@ func (e gameplayPendingRuntime) updateGraviticContactLocked(
 		stabilizer, isFound := member.zone.NPCs().NPC(plan.ObjectID)
 		if isFound && !stabilizer.IsDefeated && stabilizer.HitPoint > 0 {
 			fields = append(fields, graviticField{position: stabilizer.Plan.Position, radius: zonenpc.GraviticFieldRadius,
-				slow: graviticSlow{movement: zonenpc.GraviticMovementSpeedBuff}})
+				slow: graviticSlow{movement: zonenpc.GraviticMovementSpeedBuff}, stabilizerObjectID: stabilizer.Plan.ObjectID})
 		}
 	}
 	for _, sourceMember := range e.registry.sessions {
@@ -138,6 +187,7 @@ func (e gameplayPendingRuntime) updateGraviticContactLocked(
 	packets = append(packets, companionPackets...)
 	defer member.pruneNomadDragContacts()
 	if len(fields) == 0 && member.graviticSlowObjectID == 0 {
+		member.stabilizerContacts = heroStabilizerContacts{}
 		return packets, nil
 	}
 	position := game.Vec3(member.playerPosition)
@@ -150,10 +200,19 @@ func (e gameplayPendingRuntime) updateGraviticContactLocked(
 	}
 	nextObjectID := uint32(0)
 	var nextSlow graviticSlow
-	if member.deployedObjectID != 0 && member.deployedHitPoint() > 0 &&
-		!member.isHeroSelectionPending &&
-		!e.damage.npc.isTargetStatusImmuneLocked(member, member.deployedObjectID) {
+	isHeroPresent := member.deployedObjectID != 0 && member.deployedHitPoint() > 0 && !member.isHeroSelectionPending
+	isStatusEligible := isHeroPresent && !e.damage.npc.isTargetStatusImmuneLocked(member, member.deployedObjectID)
+	isStabilizerAdmitted := false
+	if isHeroPresent {
+		isStabilizerAdmitted = member.updateStabilizerContacts(fields, position, isStatusEligible)
+	} else {
+		member.stabilizerContacts = heroStabilizerContacts{}
+	}
+	if isStatusEligible {
 		nextSlow = member.graviticActorContact(fields, member.deployedObjectID, position)
+		if !nextSlow.isNomadDrag && !isStabilizerAdmitted {
+			nextSlow = graviticSlow{}
+		}
 		if nextSlow.movement != 0 {
 			nextObjectID = member.deployedObjectID
 		}

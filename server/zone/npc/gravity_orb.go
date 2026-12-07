@@ -11,6 +11,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/game"
 	basenavigation "github.com/darkspinnet/darkspin/server/navigation"
 	"github.com/darkspinnet/darkspin/server/sim"
+	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
 )
 
@@ -42,10 +43,12 @@ type GravityOrbProfile struct {
 }
 
 type GravityField struct {
-	ExpiresAt     time.Time
-	Radius        float32
-	Force         float32
-	ForceForMover float32
+	ExpiresAt         time.Time
+	Radius            float32
+	Force             float32
+	ForceForMover     float32
+	FeedOwnerObjectID uint32
+	FeedUntil         time.Time
 }
 
 func (e *Session) SetGravityField(objectID uint32, field GravityField) {
@@ -72,7 +75,48 @@ func (e *Session) GravityField(objectID uint32, now time.Time) GravityField {
 	if !now.Before(field.ExpiresAt) {
 		return GravityField{}
 	}
+	owner, isOwnerFound := e.npcs[field.FeedOwnerObjectID]
+	if !isOwnerFound || owner.IsDefeated || owner.HitPoint <= 0 || !now.Before(field.FeedUntil) {
+		field.FeedOwnerObjectID = 0
+	}
 	return field
+}
+
+func (e *Session) StopGravityOrbFeed(objectID uint32) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.stopGravityOrbFeedLocked(objectID, e.gravityFields[objectID])
+}
+
+func (e *Session) stopGravityOrbFeedLocked(objectID uint32, field GravityField) bool {
+	if field.FeedOwnerObjectID == 0 {
+		return false
+	}
+	field.FeedOwnerObjectID = 0
+	field.FeedUntil = time.Time{}
+	e.gravityFields[objectID] = field
+	return true
+}
+
+func (e *Session) RetireGravityOrbFeeds(now time.Time) []uint32 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var objectIDs []uint32
+	for objectID, field := range e.gravityFields {
+		if field.FeedOwnerObjectID == 0 {
+			continue
+		}
+		orb, isOrbFound := e.npcs[objectID]
+		owner, isOwnerFound := e.npcs[field.FeedOwnerObjectID]
+		if isOrbFound && !orb.IsDefeated && orb.HitPoint > 0 && isOwnerFound && !owner.IsDefeated &&
+			owner.HitPoint > 0 && now.Before(field.FeedUntil) {
+			continue
+		}
+		e.stopGravityOrbFeedLocked(objectID, field)
+		objectIDs = append(objectIDs, objectID)
+	}
+	slices.Sort(objectIDs)
+	return objectIDs
 }
 
 func (e *Session) RetireGravityFields(now time.Time) []uint32 {
@@ -187,11 +231,18 @@ type GravityOrbTarget struct {
 	FootprintRadius float32
 }
 
+type GravityOrbOccupant struct {
+	Position      game.Vec3
+	SpatialRadius float32
+}
+
 type GravityOrbPlacement struct {
 	SourcePosition  game.Vec3
+	CasterPosition  game.Vec3
 	Targets         []GravityOrbTarget
-	OwnedObjects    []GravityOrbTarget
+	OwnedObjects    []GravityOrbOccupant
 	FootprintRadius float32
+	SpatialRadius   float32
 	Profile         GravityOrbProfile
 }
 
@@ -228,50 +279,77 @@ func gravityOrbPosition(mesh *basenavigation.Mesh, random *sim.SimulatorRandom,
 	profile := req.Profile
 	if index < uint32(len(req.Targets)) {
 		target := req.Targets[index]
-		delta := req.SourcePosition.Sub(target.Position)
-		length := delta.Length()
-		position := target.Position
-		if length > 0 {
-			position = position.Add(delta.Scale((target.FootprintRadius + profile.CoreOrbRadius) / length))
-		}
-		if !gravityOrbPositionOverlaps(position, req.OwnedObjects, positions, req.FootprintRadius, profile.MinimumSeparation) {
+		direction := gravityOrbDirection(req.CasterPosition.Sub(target.Position))
+		position := target.Position.Add(direction.Scale(target.FootprintRadius + profile.CoreOrbRadius))
+		if !gravityOrbPositionOverlaps(position, req.OwnedObjects, positions, req.SpatialRadius, profile.MinimumSeparation) {
 			return position, true, nil
 		}
 	}
-	for attempt := 0; attempt < 4; attempt++ {
+	for range 4 {
 		targetIndex, err := random.Index(uint32(len(req.Targets)))
 		if err != nil {
 			return game.Vec3{}, false, fmt.Errorf("orbTargetDraw: %w", err)
 		}
-		delta := req.Targets[targetIndex].Position.Sub(req.SourcePosition)
-		angle := math.Atan2(float64(delta.Y), float64(delta.X)) + (random.Float64()-0.5)*float64(profile.SummoningArc)
-		radius := profile.MinimumSummonDistance + float32(random.Float64())*(profile.MaximumSummonDistance-profile.MinimumSummonDistance)
-		position := req.SourcePosition.Add(game.Vec3{X: float32(math.Cos(angle)) * radius, Y: float32(math.Sin(angle)) * radius})
-		if mesh != nil {
-			projected, isProjected, projectErr := zonenavigation.ProjectPosition(mesh, position, req.FootprintRadius)
-			if projectErr != nil {
-				return game.Vec3{}, false, fmt.Errorf("orbFloor: %w", projectErr)
-			}
-			if !isProjected {
-				continue
-			}
-			position = projected
+		direction := gravityOrbDirection(req.Targets[targetIndex].Position.Sub(req.CasterPosition))
+		position, isFound, err := gravityOrbConePosition(mesh, random, req, direction)
+		if err != nil {
+			return game.Vec3{}, false, fmt.Errorf("orbCone: %w", err)
 		}
-		if !gravityOrbPositionOverlaps(position, req.OwnedObjects, positions, req.FootprintRadius, profile.MinimumSeparation) {
+		if isFound && !gravityOrbPositionOverlaps(position, req.OwnedObjects, positions, req.SpatialRadius, profile.MinimumSeparation) {
 			return position, true, nil
 		}
 	}
 	return game.Vec3{}, false, nil
 }
 
-func gravityOrbPositionOverlaps(position game.Vec3, ownedObjects []GravityOrbTarget, positions []game.Vec3, footprintRadius, separation float32) bool {
+func gravityOrbConePosition(mesh *basenavigation.Mesh, random *sim.SimulatorRandom,
+	req GravityOrbPlacement, direction game.Vec3,
+) (game.Vec3, bool, error) {
+	profile := req.Profile
+	centerAngle := math.Atan2(float64(direction.Y), float64(direction.X))
+	coneCosine := float32(math.Cos(float64(profile.SummoningArc) * 0.5))
+	// Build 103's Navigation.lua retries the same target's cone four times
+	// before Summon Gravity Orb picks its next fallback target.
+	for range 4 {
+		angle := centerAngle + (random.Float64()-0.5)*float64(profile.SummoningArc)
+		radius := profile.MinimumSummonDistance + float32(random.Float64())*(profile.MaximumSummonDistance-profile.MinimumSummonDistance)
+		position := req.SourcePosition.Add(game.Vec3{X: float32(math.Cos(angle)) * radius, Y: float32(math.Sin(angle)) * radius})
+		if mesh != nil {
+			projected, isProjected, err := zonenavigation.ProjectPosition(mesh, position, req.FootprintRadius)
+			if err != nil {
+				return game.Vec3{}, false, fmt.Errorf("orbFloor: %w", err)
+			}
+			if !isProjected {
+				continue
+			}
+			position = projected
+		}
+		delta := position.Sub(req.SourcePosition)
+		distance := delta.Length()
+		if distance < profile.MinimumSummonDistance || distance > profile.MaximumSummonDistance {
+			continue
+		}
+		candidateDirection := gravityOrbDirection(delta)
+		if candidateDirection.X*direction.X+candidateDirection.Y*direction.Y > coneCosine {
+			return position, true, nil
+		}
+	}
+	return game.Vec3{}, false, nil
+}
+
+func gravityOrbDirection(delta game.Vec3) game.Vec3 {
+	length := math.Sqrt(float64(delta.X*delta.X+delta.Y*delta.Y+delta.Z*delta.Z) + 1e-8)
+	return delta.Scale(float32(1 / length))
+}
+
+func gravityOrbPositionOverlaps(position game.Vec3, ownedObjects []GravityOrbOccupant, positions []game.Vec3, spatialRadius, separation float32) bool {
 	for _, existing := range ownedObjects {
-		if existing.Position.Sub(position).Length() < separation+existing.FootprintRadius {
+		if zonegeometry.ContainsSphereStrict(existing.Position, position, separation+existing.SpatialRadius) {
 			return true
 		}
 	}
 	for _, previous := range positions {
-		if previous.Sub(position).Length() < separation+footprintRadius {
+		if zonegeometry.ContainsSphereStrict(previous, position, separation+spatialRadius) {
 			return true
 		}
 	}

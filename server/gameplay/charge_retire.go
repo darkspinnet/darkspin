@@ -137,6 +137,7 @@ func (e *gameplaySessionRegistry) retireChargeModifiersLocked(run *heroChargeRun
 		case "PhantomCharge":
 			run.npc.ClearSilenceModifier(modifier.targetObjectID, modifier.instanceID)
 		case "BioRandom2":
+			e.retireChargeTauntThreatLocked(run, &modifier)
 			// The short taunt presentation does not own ForceTargetInRadius.
 			// Only the caster buff owns this exact reduction deadline.
 			for sessionKey, member := range e.sessions {

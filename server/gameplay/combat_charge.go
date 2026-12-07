@@ -914,6 +914,10 @@ func (r campaignNPCActionRuntime) produceChargeSegmentCollision(
 		readyTimestamp,
 		timestamp+uint64(profile.EndAnimationDelay/time.Millisecond),
 	)
+	if profile.AbilityName == "NoctGhostCharge" {
+		// The phase can choose its independent pose after charge recovery.
+		nextTimestamp = timestamp + uint64(profile.EndAnimationDelay/time.Millisecond)
+	}
 	nextDelay := time.Duration(nextTimestamp-timestamp) * time.Millisecond
 	next := campaignNocturnaDriftNextSchedule{
 		runtime: r, packet: packet, sessionKey: sessionKey,
@@ -957,7 +961,7 @@ func (r campaignNPCActionRuntime) produceChargeSegmentCollision(
 	}
 	targets := campaignChargeSegmentTargets(
 		peerSession.zone.LiveNPCTargets(), chargePlan.SourcePosition,
-		enemy.Plan.Position, enemy.Plan.NPCProfile.FootprintRadius,
+		enemy.Plan.Position, enemy.Plan.ActorFootprintRadius(),
 	)
 	packets := make([][]byte, 0)
 	modifierPlan := make([]zonenpc.AttackPlan, 0, len(targets))
@@ -1098,6 +1102,46 @@ func (r campaignNPCActionRuntime) produceEnemyCharge(
 			return r.produceNomadCleave(packet, sessionKey, generation, objectID, timestamp)
 		}
 	}
+	readyTimestamp := peerSession.campaignNPCChargeReadiness[objectID]
+	var ghostIdlePackets [][]byte
+	if isEnemyFound && isTargetFound && isProfileFound && profile.AbilityName == "NoctGhostCharge" {
+		if readyTimestamp > timestamp {
+			r.registry.mutex.Unlock()
+			packets, poseErr := r.produceNoctGhostChargerPose(packet, sessionKey, generation, objectID, timestamp, readyTimestamp)
+			if poseErr != nil {
+				return packets, fmt.Errorf("ghostChargeFallback: %w", poseErr)
+			}
+			return packets, nil
+		}
+		var isWindowSet bool
+		var idleErr error
+		ghostIdlePackets, isWindowSet, idleErr = prepareNPCIdleWindow(peerSession.zone.NPCs(), enemy, r.now(), 0, 0)
+		if idleErr != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("ghostChargeIdle: %w", idleErr)
+		}
+		if !isWindowSet {
+			r.registry.mutex.Unlock()
+			return nil, nil
+		}
+	}
+	if isEnemyFound && isTargetFound && isProfileFound && profile.AbilityName == "CryosBasicCharge" {
+		sampledTarget, sampleErr := r.registry.sampleNPCTargetLocked(peerSession.zone, target, r.now())
+		if sampleErr != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("grendelChargeTarget: %w", sampleErr)
+		}
+		target = sampledTarget
+		surfaceDistance := campaignNPCSurfaceDistance(enemy.Plan, target.Position, target.ActorFootprintRadius)
+		if readyTimestamp > timestamp || zonenpc.ShouldCryosBasicChargeHeadbutt(surfaceDistance) {
+			r.registry.mutex.Unlock()
+			packets, headbuttErr := r.produceCryosBasicChargeHeadbutt(packet, sessionKey, generation, objectID, timestamp)
+			if headbuttErr != nil {
+				return packets, fmt.Errorf("grendelHeadbutt: %w", headbuttErr)
+			}
+			return packets, nil
+		}
+	}
 	chargePursuit := zonenpc.FirstActionPlan{}
 	isChargePursuit := false
 	if isEnemyFound && isTargetFound && isProfileFound &&
@@ -1134,29 +1178,12 @@ func (r campaignNPCActionRuntime) produceEnemyCharge(
 		if scheduleErr != nil {
 			return nil, fmt.Errorf("enemyChargePursuitSchedule: %w", scheduleErr)
 		}
-		return packets, nil
-	}
-	readyTimestamp := peerSession.campaignNPCChargeReadiness[objectID]
-	isCryosHeadbutt := isEnemyFound && isTargetFound && isProfileFound &&
-		profile.AbilityName == "CryosBasicCharge" &&
-		(readyTimestamp > timestamp || zonenpc.ShouldCryosBasicChargeHeadbutt(
-			campaignNPCSurfaceDistance(enemy.Plan, target.Position, target.ActorFootprintRadius),
-		))
-	if isCryosHeadbutt {
-		r.registry.mutex.Unlock()
-		return r.produceCryosBasicChargeHeadbutt(
-			packet, sessionKey, generation, objectID, timestamp,
-		)
+		return append(ghostIdlePackets, packets...), nil
 	}
 	if readyTimestamp > timestamp && profile.AbilityName != "ScaldronBoss_ShadowCharge" {
 		r.registry.mutex.Unlock()
 		if isProfileFound && profile.AbilityName == "DartingAttack" {
 			return r.produceVerdanthBasicSkeetCircle(packet, sessionKey, generation, objectID, timestamp)
-		}
-		if isProfileFound && profile.AbilityName == "NoctGhostCharge" {
-			return r.produceNoctGhostChargerPose(
-				packet, sessionKey, generation, objectID, timestamp, readyTimestamp,
-			)
 		}
 		// Retargeting or pursuit can resume before the previous charge's
 		// cooldown expires. Keep a continuation while the action is owned;
@@ -1226,45 +1253,7 @@ func (r campaignNPCActionRuntime) produceEnemyCharge(
 		r.releaseAction(sessionKey, generation, objectID)
 		return nil, fmt.Errorf("enemyChargeSchedule: %w", err)
 	}
-	return packets, nil
-}
-
-func (r campaignNPCActionRuntime) produceNoctGhostChargerPose(
-	packet raknet.Packet, sessionKey string, generation uint64,
-	objectID uint32, timestamp uint64, chargeReadyTimestamp uint64,
-) ([][]byte, error) {
-	r.registry.mutex.RLock()
-	peerSession, isFound := r.registry.sessions[sessionKey]
-	isCurrent := isFound && peerSession.isCampaignNPCSourceActive(generation, objectID)
-	r.registry.mutex.RUnlock()
-	if !isCurrent {
-		return nil, nil
-	}
-	profile := zonenpc.NoctGhostChargerPoseProfile()
-	posePacket, err := npcraknet.AnimationState(
-		objectID, profile.AnimationName, timestamp,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("enemyGhostPoseMarshal: %w", err)
-	}
-	poseEndTimestamp := timestamp + uint64(profile.ReleaseDelay/time.Millisecond)
-	nextTimestamp := max(poseEndTimestamp, chargeReadyTimestamp)
-	next := campaignEnemyChargeNextStep{
-		runtime: r, packet: packet, sessionKey: sessionKey,
-		generation: generation, objectID: objectID, timestamp: nextTimestamp,
-	}
-	cancel, err := scheduleNPCProducers(r.registry, packet, []raknet.ScheduledPacketProducer{{
-		Delay:   time.Duration(nextTimestamp-timestamp) * time.Millisecond,
-		Produce: next.produce,
-	}})
-	if err == nil && cancel == nil {
-		err = errors.New("nil cancellation")
-	}
-	if err != nil {
-		r.releaseAction(sessionKey, generation, objectID)
-		return nil, fmt.Errorf("enemyGhostPoseSchedule: %w", err)
-	}
-	return [][]byte{posePacket}, nil
+	return append(ghostIdlePackets, packets...), nil
 }
 
 type campaignPickyLandingStep struct {
@@ -1535,23 +1524,44 @@ func (r campaignNPCActionRuntime) produceCryosBasicChargeHeadbutt(
 	target, isTargetFound := peerSession.campaignNPCTarget(
 		generation, enemy.TargetObjectID,
 	)
-	r.registry.mutex.RUnlock()
 	if !isEnemyFound || !isTargetFound {
+		r.registry.mutex.RUnlock()
 		r.releaseAction(sessionKey, generation, objectID)
 		return nil, nil
 	}
+	startedAt := r.now()
+	target, err = r.registry.sampleNPCTargetLocked(peerSession.zone, target, startedAt)
+	if err != nil {
+		r.registry.mutex.RUnlock()
+		return nil, fmt.Errorf("grendelHeadbuttTarget: %w", err)
+	}
+	if startedAt.Before(enemy.GrendelHeadbuttReadyAt()) {
+		retryAt := enemy.GrendelHeadbuttReadyAt()
+		surfaceDistance := campaignNPCSurfaceDistance(enemy.Plan, target.Position, target.ActorFootprintRadius)
+		if !zonenpc.ShouldCryosBasicChargeHeadbutt(surfaceDistance) {
+			chargeReadyTimestamp := peerSession.campaignNPCChargeReadiness[objectID]
+			chargeReadyAt := startedAt
+			if chargeReadyTimestamp > timestamp {
+				chargeReadyAt = startedAt.Add(time.Duration(chargeReadyTimestamp-timestamp) * time.Millisecond)
+			}
+			if chargeReadyAt.Before(retryAt) {
+				retryAt = chargeReadyAt
+			}
+		}
+		r.registry.mutex.RUnlock()
+		err = request.retryGrendelPhase(enemy.ActionGeneration, retryAt.Sub(startedAt))
+		if err != nil {
+			return nil, fmt.Errorf("grendelHeadbuttWait: %w", err)
+		}
+		return nil, nil
+	}
+	r.registry.mutex.RUnlock()
 	chargeProfile, isProfileFound := zonenpc.ActionProfileForPlan(enemy.Plan)
 	if !isProfileFound || chargeProfile.AbilityName != "CryosBasicCharge" {
 		r.releaseAction(sessionKey, generation, objectID)
 		return nil, nil
 	}
-	headbuttCooldown := 2 * time.Second
-	switch chargeProfile.Cooldown {
-	case 8 * time.Second:
-		headbuttCooldown = 1750 * time.Millisecond
-	case 6 * time.Second:
-		headbuttCooldown = 1500 * time.Millisecond
-	}
+	headbuttCooldown := [...]time.Duration{2 * time.Second, 1750 * time.Millisecond, 1500 * time.Millisecond}[zonenpc.EffectiveNPCRank(enemy.Plan)-1]
 	profile := zonenpc.CryosBasicChargeHeadbuttProfile(
 		headbuttCooldown, chargeProfile.MovementSpeed,
 		chargeProfile.NonCombatMovementSpeed,
@@ -1585,19 +1595,17 @@ func (r campaignNPCActionRuntime) produceCryosBasicChargeHeadbutt(
 	if err != nil {
 		return nil, fmt.Errorf("enemyHeadbuttStart: %w", err)
 	}
+	if len(packets) == 0 {
+		return nil, nil
+	}
 	timeline, err := zonenpc.TimelineForAttack(plan)
 	if err != nil {
 		return nil, fmt.Errorf("enemyHeadbuttTimeline: %w", err)
 	}
-	schedule := campaignNPCAttackSchedule{request: request, plan: plan}
-	next := campaignChargeMeleeNextStep{campaignEnemyChargeNextStep: campaignEnemyChargeNextStep{
-		runtime: r, packet: packet, sessionKey: sessionKey,
-		generation: generation, objectID: objectID,
-		timestamp: timestamp + uint64(timeline.NextDelay/time.Millisecond),
-	}, actionGeneration: plan.ActionGeneration}
+	schedule := campaignNPCAttackSchedule{request: request, plan: plan, startedAt: startedAt}
 	_, scheduleErr := scheduleNPCProducers(r.registry, packet, []raknet.ScheduledPacketProducer{
 		{Delay: timeline.HitDelay, Produce: schedule.hit},
-		{Delay: timeline.NextDelay, Produce: next.produce},
+		{Delay: timeline.NextDelay, Produce: schedule.next},
 	})
 	if scheduleErr != nil {
 		r.releaseAction(sessionKey, generation, objectID)

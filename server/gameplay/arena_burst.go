@@ -76,7 +76,7 @@ func (e heroBurstStep) produceArenaBurstImpact(member gameplayPeerSession) ([][]
 		nearest = schedule.definition.Distance + schedule.definition.Radius
 	}
 	for _, target := range targets.LiveSnapshots() {
-		if schedule.hitCounts[target.Plan.ObjectID] >= 4 {
+		if schedule.hitCounts[target.Plan.ObjectID] >= 4 || schedule.hasSpentWebbedHit(target.Plan.ObjectID) {
 			continue
 		}
 		distance := target.Plan.Position.Sub(game.Vec3(position)).Length()
@@ -124,10 +124,6 @@ func (e heroBurstStep) produceArenaBurstImpact(member gameplayPeerSession) ([][]
 				return nil, fmt.Errorf("burstDamage: %w", commitErr)
 			}
 			schedule.hitCounts[targetID]++
-			if schedule.definition.Name == "PlasmaRandom_WebbedLightning" &&
-				!result.Damage.IsDamageImmune && !result.Damage.IsDefeated && result.Damage.Damage > 0 {
-				schedule.webbedStatusTargets[targetID] = true
-			}
 			previousHealth, damage, isCritical = result.Damage.PreviousHealth, result.Damage.Damage, result.IsCritical
 			position = raknet.Vector3(target.Plan.Position)
 			results = append(results, zoneability.AreaResult{Snapshot: target, Damage: result.Damage,
@@ -148,7 +144,6 @@ func (e heroBurstStep) produceArenaBurstImpact(member gameplayPeerSession) ([][]
 			}
 		}
 	}
-	webbedTargetObjectIDs := schedule.webbedTargetObjectIDs(member)
 	schedule.runtime.registry.mutex.Unlock()
 	targets.finish()
 	if err != nil {
@@ -162,13 +157,12 @@ func (e heroBurstStep) produceArenaBurstImpact(member gameplayPeerSession) ([][]
 		schedule.runtime.logger.Printf("Arena projectile burst impact ability=%s shot=%d target=%d deadline_ms=%d",
 			schedule.definition.Name, e.index, targetID, e.deadline.Milliseconds())
 	}
-	statusPackets, statusErr := e.applyWebbedStatus(webbedTargetObjectIDs)
-	if statusErr != nil {
-		return nil, fmt.Errorf("burstWebbedStatus: %w", statusErr)
-	}
 	packets = append(filterProjectileCombatPackets(packets), hitPackets...)
 	if passthroughPacket != nil {
 		packets = append(packets, passthroughPacket)
 	}
-	return append(packets, statusPackets...), nil
+	for _, result := range results {
+		packets = append(packets, e.webbedStatusPackets(result.Damage)...)
+	}
+	return packets, nil
 }

@@ -360,6 +360,7 @@ func (s *Store) LevelDirector(ctx context.Context, levelName string) (LevelDirec
 		       OR marker.noun_name='DEST_prefab_citadel_factorylight.Noun' COLLATE NOCASE
 		       OR marker.noun_name='DEST_nocturna_herotree_yellow_1.Noun' COLLATE NOCASE
 		       OR marker.noun_name='DEST_nocturna_plant_expl.Noun' COLLATE NOCASE
+		       OR marker.noun_name='DEST_prefab_nocturna_plant_supnat.Noun' COLLATE NOCASE
 		       OR marker.noun_name='DEST_citadel_factoryvent_boss.Noun' COLLATE NOCASE
 		       OR marker.noun_name='DEST_prefab_citadel_factorypipe_plasma.Noun' COLLATE NOCASE
 		       OR marker.noun_name='DEST_prefab_citadel_factorypipe_smoke.Noun' COLLATE NOCASE

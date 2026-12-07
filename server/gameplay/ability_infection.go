@@ -559,18 +559,35 @@ func (r campaignAbilityCommandRuntime) handleHeroInfection(
 		rootDuration = projected.Duration
 	}
 	rootDuration = zonenpc.CrowdControlDuration(target.Plan, rootDuration)
+	isRootAdmitted := true
+	var control zonenpc.PlayerControlAdmission
+	if projected.Name == "RootingPlague" && projected.SecondaryModifierID == util.HashID("BioEntangleModifier") {
+		isRootAdmitted = false
+		if !target.BlocksRootingPlague() {
+			control, isRootAdmitted = peerSession.zone.NPCs().PlanPlayerControl(
+				targetObjectID, zonenpc.RootControlCategory, abilityStartTime, rootDuration,
+			)
+			if isRootAdmitted {
+				rootDuration = control.Duration
+			}
+		}
+	}
 	modifierInstanceID, err := r.modifierPool.Allocate()
 	if err != nil {
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("infectionModifier: %w", err)
 	}
-	rootInstanceID, err := r.modifierPool.Allocate()
-	if err != nil {
-		_ = r.modifierPool.Release(modifierInstanceID)
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("infectionRootModifier: %w", err)
+	var rootInstanceID uint32
+	var rootExpiresAt time.Time
+	if isRootAdmitted {
+		rootInstanceID, err = r.modifierPool.Allocate()
+		if err != nil {
+			r.releaseInfectionPreparationIDs(modifierInstanceID)
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("infectionRootModifier: %w", err)
+		}
+		rootExpiresAt = abilityStartTime.Add(rootDuration)
 	}
-	rootExpiresAt := abilityStartTime.Add(rootDuration)
 	remainingManaPoint := peerSession.deployedManaPoint() - manaCost
 	previousManaPoint := peerSession.deployedManaPoint()
 	start, err := abilityraknet.StartAreaBasic(abilityraknet.AreaBasicStartRequest{
@@ -582,8 +599,7 @@ func (r campaignAbilityCommandRuntime) handleHeroInfection(
 		Cooldown: projected.Cooldown,
 	})
 	if err != nil {
-		_ = r.modifierPool.Release(modifierInstanceID)
-		_ = r.modifierPool.Release(rootInstanceID)
+		r.releaseInfectionPreparationIDs(modifierInstanceID, rootInstanceID)
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("infectionStart: %w", err)
 	}
@@ -591,8 +607,7 @@ func (r campaignAbilityCommandRuntime) handleHeroInfection(
 		req.command.Common.ObjectID, remainingManaPoint,
 	)
 	if err != nil {
-		_ = r.modifierPool.Release(modifierInstanceID)
-		_ = r.modifierPool.Release(rootInstanceID)
+		r.releaseInfectionPreparationIDs(modifierInstanceID, rootInstanceID)
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("infectionManaPacket: %w", err)
 	}
@@ -602,8 +617,7 @@ func (r campaignAbilityCommandRuntime) handleHeroInfection(
 			abilityStartTime, projected.Cooldown,
 		)
 	if !isCooldownReserved {
-		_ = r.modifierPool.Release(modifierInstanceID)
-		_ = r.modifierPool.Release(rootInstanceID)
+		r.releaseInfectionPreparationIDs(modifierInstanceID, rootInstanceID)
 		r.registry.mutex.Unlock()
 		return req.reject("infections cooldown unavailable")
 	}
@@ -613,8 +627,7 @@ func (r campaignAbilityCommandRuntime) handleHeroInfection(
 		)
 	if !isReleaseReserved {
 		peerSession.abilityCooldownSession().Rollback(cooldownReservation)
-		_ = r.modifierPool.Release(modifierInstanceID)
-		_ = r.modifierPool.Release(rootInstanceID)
+		r.releaseInfectionPreparationIDs(modifierInstanceID, rootInstanceID)
 		r.registry.mutex.Unlock()
 		return req.reject("infections release unavailable")
 	}
@@ -625,8 +638,7 @@ func (r campaignAbilityCommandRuntime) handleHeroInfection(
 	if err != nil {
 		peerSession.abilityCooldownSession().Rollback(cooldownReservation)
 		peerSession.abilityReleaseSession().Rollback(releaseReservation)
-		_ = r.modifierPool.Release(modifierInstanceID)
-		_ = r.modifierPool.Release(rootInstanceID)
+		r.releaseInfectionPreparationIDs(modifierInstanceID, rootInstanceID)
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("infectionCommit: %w", err)
 	}
@@ -652,7 +664,6 @@ func (r campaignAbilityCommandRuntime) handleHeroInfection(
 	binding := peerSession.binding
 	creatureIndex := peerSession.deployedCreatureIndex
 	r.registry.sessions[sessionKey] = peerSession
-	r.registry.mutex.Unlock()
 
 	schedule := heroInfectionSchedule{
 		runtime: r, packet: req.packet.Autonomous(), sessionKey: sessionKey,
@@ -664,47 +675,59 @@ func (r campaignAbilityCommandRuntime) handleHeroInfection(
 		releaseReservation:  releaseReservation, releasePacket: start.Release,
 	}
 	modifierPackets := make([][]byte, 0, 2)
-	for index, message := range []raknet.ApplicationMessage{
-		raknet.ModifierCreatedMessage{
+	messages := []raknet.ModifierCreatedMessage{
+		{
 			TargetID: targetObjectID, ModifierGUID: projected.RootModifierID,
 			InstanceID:           modifierInstanceID,
 			DurationMilliseconds: uint32(projected.Duration.Milliseconds()),
 			StackCount:           1, StartMilliseconds: req.packet.SourceTime,
 			NPCAffixAssetID: 0,
 		},
-		raknet.ModifierCreatedMessage{
+		{
 			TargetID: targetObjectID, ModifierGUID: projected.SecondaryModifierID,
 			InstanceID:           rootInstanceID,
 			DurationMilliseconds: uint32(rootDuration.Milliseconds()),
 			StackCount:           1, StartMilliseconds: req.packet.SourceTime,
 			NPCAffixAssetID: 0,
 		},
-	} {
+	}
+	for index, message := range messages {
+		if message.InstanceID == 0 {
+			continue
+		}
 		packet, marshalErr := raknet.MarshalApplication(message)
 		if marshalErr != nil {
+			r.registry.mutex.Unlock()
 			schedule.fail(marshalErr)
 			return nil, fmt.Errorf("infectionModifierMarshal[%d]: %w", index, marshalErr)
 		}
 		modifierPackets = append(modifierPackets, packet)
 	}
 	step := heroInfectionTickStep{schedule: schedule, deadline: projected.TickDuration}
-	rootStep := heroInfectionRootStep{schedule: schedule, objectID: targetObjectID, instanceID: rootInstanceID}
 	producers := []raknet.ScheduledPacketProducer{
 		{Delay: max(time.Duration(0), abilityStartTime.Add(projected.TickDuration).Sub(r.now())), Produce: step.produce, AfterCommit: step.commit},
 		{Delay: projected.ReleaseDelay, Produce: schedule.release},
-		{Delay: max(time.Duration(0), rootExpiresAt.Sub(r.now())), Produce: rootStep.produce},
+	}
+	if rootInstanceID != 0 {
+		rootStep := heroInfectionRootStep{schedule: schedule, objectID: targetObjectID, instanceID: rootInstanceID}
+		producers = append(producers, raknet.ScheduledPacketProducer{
+			Delay: max(time.Duration(0), rootExpiresAt.Sub(r.now())), Produce: rootStep.produce,
+		})
 	}
 	sortScheduledPacketProducersByDelay(producers)
-	producers = r.registry.producerGuard.scheduledProducers(sessionKey, producers)
+	identity := gameplayProducerIdentityFromSession(sessionKey, peerSession, true)
+	producers = r.registry.producerGuard.scheduledProducersForIdentity(identity, producers)
 	var cancel raknet.CancelSchedule
-	if schedule.packet.ScheduleGroupResult != nil {
+	switch {
+	case schedule.packet.ScheduleGroupResult != nil:
 		cancel, err = schedule.packet.ScheduleGroupResult(producers, schedule.fail)
-	} else if schedule.packet.ScheduleGroup != nil {
+	case schedule.packet.ScheduleGroup != nil:
 		cancel, err = schedule.packet.ScheduleGroup(producers)
-	} else {
+	default:
 		err = errors.New("schedule unavailable")
 	}
 	if err != nil {
+		r.registry.mutex.Unlock()
 		if cancel != nil {
 			cancel()
 		}
@@ -712,23 +735,19 @@ func (r campaignAbilityCommandRuntime) handleHeroInfection(
 		return nil, fmt.Errorf("infectionSchedule: %w", err)
 	}
 	if cancel == nil {
+		r.registry.mutex.Unlock()
 		err = errors.New("schedule cancellation unavailable")
 		schedule.fail(err)
 		return nil, fmt.Errorf("infectionCancellation: %w", err)
 	}
-	r.registry.mutex.Lock()
-	current, isFound := r.registry.sessions[sessionKey]
-	if !schedule.isCurrent(current, isFound) {
-		r.registry.mutex.Unlock()
-		cancel()
-		run.Cleanup()
-		return nil, errors.New("infection stopped before schedule acceptance")
-	}
 	replacedPackets, replaceErr := schedule.acceptPrimary(entry, cancel)
-	if replaceErr == nil && run.npc.RootRemaining(targetObjectID, r.now()) > 0 {
-		target, isTargetFound := run.npc.NPC(targetObjectID)
-		if isTargetFound {
-			current.zone.PublishNPCMovementPause(target)
+	if replaceErr == nil && rootInstanceID != 0 {
+		run.npc.RecordPlayerControl(control)
+		if run.npc.RootRemaining(targetObjectID, r.now()) > 0 {
+			target, isTargetFound := run.npc.NPC(targetObjectID)
+			if isTargetFound {
+				peerSession.zone.PublishNPCMovementPause(target)
+			}
 		}
 	}
 	r.registry.mutex.Unlock()
@@ -745,4 +764,16 @@ func (r campaignAbilityCommandRuntime) handleHeroInfection(
 	packets = append(packets, replacedPackets...)
 	packets = append(packets, modifierPackets...)
 	return packets, nil
+}
+
+func (r campaignAbilityCommandRuntime) releaseInfectionPreparationIDs(instanceIDs ...uint32) {
+	for _, instanceID := range instanceIDs {
+		if instanceID == 0 {
+			continue
+		}
+		err := r.modifierPool.Release(instanceID)
+		if err != nil && r.logger != nil {
+			r.logger.Printf("Rooting Plague preparation release failed instance=%d: %v", instanceID, err)
+		}
+	}
 }

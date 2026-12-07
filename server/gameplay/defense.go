@@ -78,16 +78,26 @@ func (e campaignNPCActionRuntime) isTargetDebuffImmuneLocked(
 func (e campaignNPCActionRuntime) isTargetStatusImmuneLocked(
 	session *gameplayPeerSession, targetObjectID uint32,
 ) bool {
-	if e.isTargetDebuffImmuneLocked(session, targetObjectID) {
+	if session == nil || session.zone == nil {
 		return true
 	}
 	target, isFound := session.campaignNPCTarget(session.generation, targetObjectID)
-	if !isFound || !target.IsHero {
+	if !isFound {
+		return true
+	}
+	return e.isNPCStatusRecipientImmuneLocked(session, target)
+}
+
+func (e campaignNPCActionRuntime) isNPCStatusRecipientImmuneLocked(session *gameplayPeerSession, target zone.NPCTarget) bool {
+	if target.HitPoint <= 0 {
+		return true
+	}
+	if !target.IsHero {
 		return false
 	}
 	targetSession, targetSessionKey := e.heroTargetSession(session, target)
 	_ = targetSessionKey
-	return targetSession != nil && targetSession.isOverdriveActiveAt(time.Now())
+	return targetSession == nil || targetSession.isHeroDebuffImmune(target.ObjectID) || targetSession.isOverdriveActiveAt(time.Now())
 }
 
 func enemyDefenseRequest(profile zonenpc.ActionProfile, damage float32, isArea, isPeriodic bool) combat.DefenseRequest {

@@ -37,7 +37,14 @@ func (e campaignProjectileStep) produceWaveFlight(
 	schedule := e.schedule
 	snapshot, segments := schedule.run.SampleCollisionMotion(now)
 	volume := schedule.runtime.program.ProjectileDefinition(schedule.projectile.ProjectileNoun, 0).OtherVolume
-	segments, err := clipProjectileObstacles(peerSession.zone.Navigation(), segments, volume)
+	mesh := peerSession.zone.Navigation()
+	if peerSession.binding.Mode == game.ModeArena {
+		match := schedule.runtime.registry.arenaMatches[peerSession.binding.GameID]
+		if match != nil && match.isCombatActive {
+			mesh = match.navigation
+		}
+	}
+	segments, err := clipProjectileObstacles(mesh, segments, volume)
 	if err != nil {
 		schedule.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("waveObstacles: %w", err)
@@ -139,6 +146,10 @@ func (e campaignProjectileStep) produceWaveFlight(
 		schedule.runtime.registry.sessions[schedule.sessionKey] = peerSession
 	}
 	if flight.IsResolved {
+		if peerSession.binding.Mode == game.ModeArena {
+			// Keep updates queued to the caster by this sample's contacts.
+			peerSession = schedule.runtime.registry.sessions[schedule.sessionKey]
+		}
 		e.finishFlightLocked(&peerSession)
 	}
 	schedule.runtime.registry.mutex.Unlock()

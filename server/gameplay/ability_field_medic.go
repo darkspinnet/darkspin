@@ -20,17 +20,18 @@ import (
 )
 
 type fieldMedicActiveSchedule struct {
-	runtime             campaignAbilityCommandRuntime
-	packet              raknet.Packet
-	sessionKey          string
-	generation          uint64
-	sourceObjectID      uint32
-	creatureIndex       uint32
-	previousManaPoint   float32
-	definition          sim.AbilityDefinition
-	cooldownReservation zoneability.CooldownReservation
-	releaseReservation  zoneaction.ReleaseReservation
-	releasePacket       []byte
+	runtime            campaignAbilityCommandRuntime
+	packet             raknet.Packet
+	sessionKey         string
+	generation         uint64
+	sourceObjectID     uint32
+	arenaCastCenter    game.Vec3
+	creatureIndex      uint32
+	definition         sim.AbilityDefinition
+	payment            manualAbilityPayment
+	releaseReservation zoneaction.ReleaseReservation
+	releasePacket      []byte
+	isPaid             bool
 }
 
 type fieldMedicTransferExpiry struct {
@@ -95,22 +96,46 @@ func (e fieldMedicActiveSchedule) isCurrent(
 	return isFound && peerSession.generation == e.generation &&
 		((peerSession.zone != nil && peerSession.zone.Effect() != nil) ||
 			peerSession.binding.Mode == game.ModeArena && peerSession.isArenaCombatActive) &&
-		peerSession.deployedObjectID == e.sourceObjectID
+		peerSession.deployedObjectID == e.sourceObjectID && peerSession.deployedCreatureIndex == e.creatureIndex
 }
 
-func (e fieldMedicActiveSchedule) hit() ([][]byte, error) {
+func (e *fieldMedicActiveSchedule) hit() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
+	defer e.runtime.registry.mutex.Unlock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
-	if !e.isCurrent(peerSession, isFound) {
-		e.runtime.registry.mutex.Unlock()
+	now := e.runtime.now()
+	if !e.isCurrent(peerSession, isFound) || e.isPaid || peerSession.deployedHitPoint() <= 0 ||
+		peerSession.isZoneTerminal() || !peerSession.abilityReleaseSession().IsCurrent(e.releaseReservation) ||
+		peerSession.isEnemyStunActive(now) || peerSession.isEnemySleepActive(now) || peerSession.isEnemyFearActive(now) {
 		return nil, nil
 	}
 	if peerSession.binding.Mode == game.ModeArena {
-		// This adapter currently models NPC-origin status families only.
-		// Arena hero-origin transfers need their own typed status lifecycle.
-		e.runtime.registry.mutex.Unlock()
-		return nil, nil
+		match := e.runtime.registry.arenaMatches[peerSession.binding.GameID]
+		if match == nil || !match.isCombatActive {
+			return nil, nil
+		}
 	}
+	packets, err := e.payment.pay(&peerSession, now)
+	if err != nil {
+		return nil, fmt.Errorf("fieldMedicPayment: %w", err)
+	}
+	e.isPaid = true
+	e.runtime.registry.sessions[e.sessionKey] = peerSession
+	if peerSession.binding.Mode == game.ModeArena {
+		transferErr := e.transferArenaDebuffsLocked(peerSession, now)
+		if transferErr != nil && e.runtime.logger != nil {
+			e.runtime.logger.Printf("Arena Field Medic Active transfer failed for %s: %v", e.sessionKey, transferErr)
+		}
+		return packets, nil
+	}
+	effects, err := e.applyHitLocked(peerSession)
+	if err != nil && e.runtime.logger != nil {
+		e.runtime.logger.Printf("Field Medic Active modifier transfer failed for %s: %v", e.sessionKey, err)
+	}
+	return append(packets, effects...), nil
+}
+
+func (e *fieldMedicActiveSchedule) applyHitLocked(peerSession gameplayPeerSession) ([][]byte, error) {
 	center := game.Vec3(peerSession.playerPosition)
 	debuffs := fieldMedicCapturedDebuffs(peerSession, center, e.definition.Radius)
 	buffs := fieldMedicCapturedBuffs(peerSession, center, e.definition.Radius)
@@ -121,8 +146,7 @@ func (e fieldMedicActiveSchedule) hit() ([][]byte, error) {
 			peerSession.zone, modifier,
 		)
 		if err != nil {
-			e.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("fieldMedicOriginal[%#x]: %w", modifier.GUID, err)
+			return packets, fmt.Errorf("fieldMedicOriginal[%#x]: %w", modifier.GUID, err)
 		}
 		if !removed {
 			continue
@@ -135,8 +159,7 @@ func (e fieldMedicActiveSchedule) hit() ([][]byte, error) {
 			&peerSession, modifier,
 		)
 		if err != nil {
-			e.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("fieldMedicBuffOriginal[%#x]: %w", modifier.GUID, err)
+			return packets, fmt.Errorf("fieldMedicBuffOriginal[%#x]: %w", modifier.GUID, err)
 		}
 		if removed {
 			packets = append(packets, removePackets...)
@@ -145,7 +168,6 @@ func (e fieldMedicActiveSchedule) hit() ([][]byte, error) {
 	cleansePackets, cleanseErr := e.cleanseHeroesLocked(peerSession, center, allyEffectTarget)
 	packets = append(packets, cleansePackets...)
 	if cleanseErr != nil {
-		e.runtime.registry.mutex.Unlock()
 		return packets, fmt.Errorf("fieldMedicCleanse: %w", cleanseErr)
 	}
 	peerSession = e.runtime.registry.sessions[e.sessionKey]
@@ -158,8 +180,7 @@ func (e fieldMedicActiveSchedule) hit() ([][]byte, error) {
 	current.fieldMedicCompanionBuffs = peerSession.fieldMedicCompanionBuffs
 	e.runtime.registry.sessions[e.sessionKey] = current
 	if err != nil {
-		e.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("fieldMedicBuffTransfer: %w", err)
+		return packets, fmt.Errorf("fieldMedicBuffTransfer: %w", err)
 	}
 	packets = append(packets, transferredBuffs...)
 	for _, targetObjectID := range buffTargets {
@@ -170,8 +191,7 @@ func (e fieldMedicActiveSchedule) hit() ([][]byte, error) {
 			e.definition.AllyEffectName, targetObjectID,
 		)
 		if err != nil {
-			e.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("fieldMedicAllyEffect: %w", err)
+			return packets, fmt.Errorf("fieldMedicAllyEffect: %w", err)
 		}
 		packets = append(packets, packet)
 	}
@@ -180,12 +200,10 @@ func (e fieldMedicActiveSchedule) hit() ([][]byte, error) {
 		&peerSession, center, debuffs.winners,
 	)
 	if err != nil {
-		e.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("fieldMedicDebuffTransfer: %w", err)
+		return packets, fmt.Errorf("fieldMedicDebuffTransfer: %w", err)
 	}
 	packets = append(packets, transferred...)
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
-	e.runtime.registry.mutex.Unlock()
 	return packets, nil
 }
 
@@ -280,7 +298,13 @@ func (e fieldMedicActiveSchedule) transferDebuffLocked(
 	peerSession *gameplayPeerSession, targetObjectID uint32,
 	modifier zoneeffect.Modifier,
 ) ([][]byte, bool, error) {
-	duration := min(modifier.Duration, e.definition.TimeToDestroyBuffs)
+	duration := modifier.Duration
+	if isFieldMedicSpeedTemplateStatus(modifier.GUID) {
+		// Syndrome Shift requests a fresh modifier at the captured rank.
+		// Chilled and Slow Nova both author five seconds before recipient scaling.
+		duration = 5 * time.Second
+	}
+	duration = min(duration, e.definition.TimeToDestroyBuffs)
 	if duration <= 0 || !isFieldMedicStatusSupported(modifier.GUID) {
 		return nil, false, nil
 	}
@@ -354,7 +378,7 @@ func (e fieldMedicActiveSchedule) transferDebuffLocked(
 	}
 	packet, err := effectraknet.ModifierCreate(effectraknet.ModifierCreateRequest{
 		SourceObjectID: e.sourceObjectID, TargetObjectID: targetObjectID,
-		ModifierID: modifier.GUID, InstanceID: run.instanceID,
+		ModifierID: modifier.GUID, InstanceID: run.instanceID, Rank: modifier.Rank,
 		Duration: duration, Timestamp: e.packet.SourceTime +
 			uint64(e.definition.HitDelay/time.Millisecond),
 	})
@@ -388,7 +412,7 @@ func (e fieldMedicActiveSchedule) transferDebuffLocked(
 	}
 	run.cancel = cancel
 	var replacements []nativeUniqueReplacement
-	if isVerifiedNativeUniqueModifier(modifier.GUID) {
+	if isVerifiedNativeReplacingModifier(modifier.GUID) {
 		replacements, err = e.runtime.prepareNativeUniqueReplacementsLocked(peerSession, run)
 		if err != nil {
 			cancel()
@@ -425,10 +449,10 @@ func (e fieldMedicActiveSchedule) transferDebuffLocked(
 	return packets, true, nil
 }
 
-func (e fieldMedicActiveSchedule) release() ([][]byte, error) {
+func (e *fieldMedicActiveSchedule) release() ([][]byte, error) {
 	e.runtime.registry.mutex.RLock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
-	isCurrent := e.isCurrent(peerSession, isFound)
+	isCurrent := e.isCurrent(peerSession, isFound) && peerSession.abilityReleaseSession().IsCurrent(e.releaseReservation)
 	e.runtime.registry.mutex.RUnlock()
 	if !isCurrent {
 		return nil, nil
@@ -443,20 +467,15 @@ func (e fieldMedicActiveSchedule) release() ([][]byte, error) {
 	return [][]byte{e.releasePacket, animationPacket}, nil
 }
 
-func (e fieldMedicActiveSchedule) fail(scheduleErr error) {
+func (e *fieldMedicActiveSchedule) fail(scheduleErr error) {
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := e.isCurrent(peerSession, isFound)
 	if isCurrent {
-		_ = peerSession.setCampaignCharacterManaPoints(
-			e.creatureIndex, e.previousManaPoint,
-		)
-		peerSession.abilityCooldownSession().Rollback(e.cooldownReservation)
 		peerSession.abilityReleaseSession().Rollback(e.releaseReservation)
-		e.runtime.registry.sessions[e.sessionKey] = peerSession
 	}
 	e.runtime.registry.mutex.Unlock()
-	if isCurrent {
+	if isCurrent && e.runtime.logger != nil {
 		e.runtime.logger.Printf(
 			"RakNet Field Medic Active stopped after schedule failure for %s: %v",
 			e.sessionKey, scheduleErr,
@@ -493,76 +512,49 @@ func (r campaignAbilityCommandRuntime) handleFieldMedicActive(
 		r.registry.mutex.Unlock()
 		return req.reject("power unavailable")
 	}
+	cooldownKey := zoneability.HeroAbilityCooldown(ability.ID)
+	if !peerSession.abilityCooldownSession().IsReady(cooldownKey, abilityStartTime) {
+		r.registry.mutex.Unlock()
+		return req.reject("Field Medic Active cooldown unavailable")
+	}
 	cooldown, err := zoneability.ProjectCooldown(creature, projected)
 	if err != nil {
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("fieldMedicCooldown: %w", err)
 	}
-	ackPacket, err := abilityraknet.Acknowledge(abilityraknet.AcknowledgeRequest{
-		SyncStamp:    req.command.Common.Unknown[0],
-		ResponseType: raknet.ActionResponseAccepted,
-		ObjectID:     ability.ID, AbilityIndex: req.command.Ability.Index,
-		SourceStartMilliseconds:  req.packet.SourceTime,
-		SourceCommitMilliseconds: req.packet.SourceTime + uint64(projected.ReleaseDelay/time.Millisecond),
-		SourceEndMilliseconds:    req.packet.SourceTime + uint64(cooldown/time.Millisecond),
+	start, err := abilityraknet.StartAreaBasic(abilityraknet.AreaBasicStartRequest{
+		SyncStamp: req.command.Common.Unknown[0], SourceID: req.command.Common.ObjectID,
+		AbilityID: ability.ID, AbilityIndex: req.command.Ability.Index,
+		SourceTime: req.packet.SourceTime, AnimationName: projected.AnimationName,
+		HitDelay: projected.HitDelay, ReleaseDelay: projected.ReleaseDelay, IsPaymentDeferred: true,
 	})
 	if err != nil {
 		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("fieldMedicAck: %w", err)
-	}
-	releasePacket, err := abilityraknet.ReleaseResponse(
-		req.command.Common.Unknown[0], ability.ID,
-		req.command.Ability.Index, req.packet.SourceTime,
-		projected.HitDelay, projected.ReleaseDelay,
-	)
-	if err != nil {
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("fieldMedicRelease: %w", err)
-	}
-	remainingManaPoint := peerSession.deployedManaPoint() - manaCost
-	startPackets, err := abilityraknet.StartSpendPresentation(
-		req.command.Common.ObjectID, ability.ID, projected.AnimationName,
-		cooldown, req.packet.SourceTime, remainingManaPoint,
-	)
-	if err != nil {
-		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("fieldMedicStart: %w", err)
-	}
-	cooldownReservation, isCooldownReserved :=
-		peerSession.abilityCooldownSession().Reserve(
-			zoneability.HeroAbilityCooldown(ability.ID), abilityStartTime, cooldown,
-		)
-	if !isCooldownReserved {
-		r.registry.mutex.Unlock()
-		return req.reject("Field Medic Active cooldown unavailable")
 	}
 	releaseReservation, isReleaseReserved :=
 		peerSession.abilityReleaseSession().Reserve(
 			abilityStartTime, projected.ReleaseDelay,
 		)
 	if !isReleaseReserved {
-		peerSession.abilityCooldownSession().Rollback(cooldownReservation)
 		r.registry.mutex.Unlock()
 		return req.reject("Field Medic Active release unavailable")
 	}
-	previousManaPoint := peerSession.deployedManaPoint()
 	err = peerSession.stopPlayerMovement(abilityStartTime)
-	if err == nil {
-		err = peerSession.setDeployedManaPoints(remainingManaPoint)
-	}
 	if err != nil {
-		peerSession.abilityCooldownSession().Rollback(cooldownReservation)
 		peerSession.abilityReleaseSession().Rollback(releaseReservation)
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("fieldMedicCommit: %w", err)
 	}
-	schedule := fieldMedicActiveSchedule{
+	schedule := &fieldMedicActiveSchedule{
 		runtime: r, packet: req.packet, sessionKey: sessionKey,
 		generation: peerSession.generation, sourceObjectID: req.command.Common.ObjectID,
-		creatureIndex:     peerSession.deployedCreatureIndex,
-		previousManaPoint: previousManaPoint, definition: projected,
-		cooldownReservation: cooldownReservation,
-		releaseReservation:  releaseReservation, releasePacket: releasePacket,
+		arenaCastCenter: game.Vec3(peerSession.playerPosition),
+		creatureIndex:   peerSession.deployedCreatureIndex, definition: projected,
+		payment: manualAbilityPayment{abilityID: ability.ID, key: cooldownKey, manaCost: manaCost,
+			duration: cooldown, activation: abilityStartTime, sourceStart: req.packet.SourceTime,
+			isManaClamped: true, isGlobalCooldownExempt: projected.GlobalCooldown.IsExempt},
+		releaseReservation: releaseReservation, releasePacket: start.Release,
 	}
 	r.registry.sessions[sessionKey] = peerSession
 	r.registry.mutex.Unlock()
@@ -583,5 +575,5 @@ func (r campaignAbilityCommandRuntime) handleFieldMedicActive(
 		schedule.fail(err)
 		return nil, fmt.Errorf("fieldMedicSchedule: %w", err)
 	}
-	return append([][]byte{ackPacket}, startPackets...), nil
+	return append([][]byte{start.Acknowledge}, start.Presentation...), nil
 }

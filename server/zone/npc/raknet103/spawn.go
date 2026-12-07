@@ -77,13 +77,6 @@ func SpawnSnapshot(snapshot zonenpc.Snapshot, now time.Time, sourceTime uint64) 
 	if err != nil {
 		return nil, fmt.Errorf("snapshotSpawn: %w", err)
 	}
-	if snapshot.IsNashiraSplitShaderActive(now) {
-		shader, shaderErr := NashiraSplitShader(snapshot.Plan.ObjectID, false)
-		if shaderErr != nil {
-			return nil, fmt.Errorf("snapshotNashiraSplit: %w", shaderErr)
-		}
-		packets = append(packets, shader)
-	}
 	if destination, isSliding := snapshot.NashiraSplitSlide(now); isSliding {
 		jump, jumpErr := actionraknet.ChargeSlide(snapshot.Plan.ObjectID, snapshot.Plan.Position, destination, zonenpc.NashiraSplitSpeed)
 		if jumpErr != nil {
@@ -383,16 +376,8 @@ func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant, isLiving bool, reflec
 		}
 		messages = append(messages, message)
 	}
-	if !isRemnant && plan.HasAffixModifier("ResurrectModifier") {
-		messages = append(messages, resurrectionAuraEffect(plan.ObjectID, false))
-	}
 	if plan.HasAffixModifier("Ghostly_NPCAffixModifier") {
 		messages = append(messages, ghostlyShader(plan.ObjectID, false))
-	}
-	if effectName := zonenpc.PackflyBoostEffectName(plan.PackflyHelperCount); effectName != "" {
-		messages = append(messages, raknet.AttachedEffectMessage{
-			Slot: 19, ObjectID: plan.ObjectID, IsForceAttached: true, Asset: util.HashID(effectName),
-		})
 	}
 	stealthType := actionStealthType(plan)
 	if !isElite && stealthType != 0 {

@@ -95,40 +95,38 @@ func (e gameplayActionRuntime) startEquipmentAbilityProcLocked(packet raknet.Pac
 ) ([][]byte, error) {
 	modifierID := util.HashID(name)
 	previous := member.heroModifier(modifierID)
-	instanceID := uint32(0)
 	pool := e.ability.modifierPool
-	if previous == nil {
-		var err error
-		instanceID, err = pool.Allocate()
-		if err != nil {
-			return nil, fmt.Errorf("procAllocate: %w", err)
-		}
-	} else {
-		instanceID = previous.instanceID
+	instanceID, err := pool.Allocate()
+	if err != nil {
+		return nil, fmt.Errorf("procAllocate: %w", err)
 	}
 	isCommitted := false
-	if previous == nil {
-		defer releaseUncommittedEquipmentProc(pool, instanceID, &isCommitted, e.logger)
-	}
+	defer releaseUncommittedEquipmentProc(pool, instanceID, &isCommitted, e.logger)
 	now := e.now()
 	run := &heroModifierRun{modifierID: modifierID, instanceID: instanceID, objectID: member.deployedObjectID,
 		creatureIndex: member.deployedCreatureIndex, stackCount: 1, duration: duration, expiresAt: now.Add(duration),
 		equipmentDeathRevision: member.voodooDeathRevision}
-	var message raknet.ApplicationMessage = raknet.ModifierCreatedMessage{
+	modifierPacket, err := raknet.MarshalApplication(raknet.ModifierCreatedMessage{
 		TargetID: run.objectID, ModifierGUID: modifierID, InstanceID: run.instanceID,
 		DurationMilliseconds: uint32(duration.Milliseconds()), StartMilliseconds: packet.SourceTime, StackCount: 1,
-	}
-	if previous != nil {
-		message = raknet.ModifierUpdatedMessage{TargetID: run.objectID, InstanceID: run.instanceID,
-			StartMilliseconds: int64(packet.SourceTime), StackCount: 1}
-	}
-	modifierPacket, err := raknet.MarshalApplication(message)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("procMarshal: %w", err)
 	}
+	packets := make([][]byte, 0, 3)
+	if previous != nil {
+		// Both build-103 children use Unique activation, which replaces the handle.
+		deletionPacket, marshalErr := raknet.MarshalApplication(raknet.ModifierDeletedMessage{
+			TargetID: previous.objectID, InstanceID: previous.instanceID,
+		})
+		if marshalErr != nil {
+			return nil, fmt.Errorf("procReplaceMarshal: %w", marshalErr)
+		}
+		packets = append(packets, deletionPacket)
+	}
+	packets = append(packets, modifierPacket)
 	staged := *member
 	staged.putHeroModifier(run)
-	packets := [][]byte{modifierPacket}
 	if name == equipmentHasteModifier {
 		attributePacket, marshalErr := staged.marshalHeroSlowAttributes(run.objectID, staged.enemyAttackSpeed(), staged.enemyMovementSpeedBuff())
 		if marshalErr != nil {
@@ -151,6 +149,10 @@ func (e gameplayActionRuntime) startEquipmentAbilityProcLocked(packet raknet.Pac
 	run.cancel = cancel
 	if previous != nil {
 		previous.Cancel()
+		releaseErr := pool.Release(previous.instanceID)
+		if releaseErr != nil && e.logger != nil {
+			e.logger.Printf("Equipment modifier replacement release failed object=%d: %v", previous.objectID, releaseErr)
+		}
 	}
 	*member = staged
 	isCommitted = true

@@ -2,6 +2,7 @@ package gameplay
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
@@ -30,17 +31,29 @@ func (e campaignNPCActionRuntime) produceNashiraCombatPanic(
 }
 
 type campaignNashiraFearStep struct {
-	step           campaignNashiraPanicStep
-	profile        zonenpc.ActionProfile
-	targetObjectID uint32
+	step      *campaignNashiraPanicStep
+	plan      zonenpc.AttackPlan
+	startedAt time.Time
+	timestamp uint64
 }
 
 func (e campaignNashiraFearStep) produce() ([][]byte, error) {
+	packets, err := e.hit()
+	if err != nil {
+		// A failed producer cancels the group's remaining release callback.
+		e.step.runtime.releaseActionGeneration(e.step.sessionKey, e.step.generation, e.step.objectID, e.step.actionGeneration)
+		return packets, fmt.Errorf("panicHit: %w", err)
+	}
+	return packets, nil
+}
+
+func (e campaignNashiraFearStep) hit() ([][]byte, error) {
 	runtime := e.step.runtime
 	runtime.registry.mutex.RLock()
 	session, isFound := runtime.registry.sessions[e.step.sessionKey]
-	if !isFound || !session.isCampaignNPCAttackGenerationActiveAt(e.step.generation, e.step.objectID,
-		e.targetObjectID, e.step.actionGeneration, runtime.now()) {
+	now := runtime.now()
+	if !isFound || !session.isCampaignNPCSourceGenerationActive(e.step.generation, e.step.objectID, e.step.actionGeneration) ||
+		!session.isCampaignNPCActionActiveAt(e.step.generation, e.step.objectID, now) {
 		runtime.registry.mutex.RUnlock()
 		return nil, nil
 	}
@@ -49,21 +62,37 @@ func (e campaignNashiraFearStep) produce() ([][]byte, error) {
 		runtime.registry.mutex.RUnlock()
 		return nil, nil
 	}
-	target, isTargetFound := session.campaignNPCTarget(e.step.generation, e.targetObjectID)
-	target, sampleErr := runtime.registry.sampleNPCTargetLocked(session.zone, target, runtime.now())
+	isNashira := e.plan.Profile.AbilityName == "CastShadowPanic"
+	// InstantCast pays after the windup, before it validates the saved target.
+	// The Corruptor's existing phase owns payment for its own Panic variant.
+	if isNashira && !session.zone.NPCs().PayNashiraCooldown(e.plan, e.startedAt) {
+		runtime.registry.mutex.RUnlock()
+		return nil, nil
+	}
+	target, isTargetFound := session.campaignNPCAttackTarget(e.step.generation, e.step.objectID, e.plan.TargetObjectID)
+	if !isTargetFound || (isNashira && runtime.isNPCTargetIntangibleLocked(&session, target, now)) {
+		runtime.registry.mutex.RUnlock()
+		if isNashira {
+			// InstantCast returns before its release wait when ValidateTarget fails.
+			packets, err := e.step.resumeAt(e.timestamp)
+			if err != nil {
+				return packets, fmt.Errorf("panicInvalidTarget: %w", err)
+			}
+			return packets, nil
+		}
+		return nil, nil
+	}
+	target, sampleErr := runtime.registry.sampleNPCTargetLocked(session.zone, target, now)
 	runtime.registry.mutex.RUnlock()
 	if sampleErr != nil {
 		return nil, fmt.Errorf("panicImpactTarget: %w", sampleErr)
 	}
-	if !isTargetFound {
-		return nil, nil
-	}
 	packets, err := runtime.applyCampaignNPCFear(e.step.packet,
-		e.step.sessionKey, e.step.generation, source, target, e.profile, e.step.timestamp)
+		e.step.sessionKey, e.step.generation, source, target, e.plan.Profile, e.timestamp)
 	if err != nil {
 		return packets, fmt.Errorf("panicFear: %w", err)
 	}
-	if e.profile.AbilityName != "CastShadowPanic" {
+	if !isNashira {
 		return packets, nil
 	}
 	// The build-103 callback discards nVector.scale's returned components

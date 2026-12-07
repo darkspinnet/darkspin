@@ -9,13 +9,30 @@ import (
 
 func (e gameplayPeerSession) missileTargetingStacks(creatureIndex uint32, now time.Time) uint32 {
 	if now.IsZero() || creatureIndex >= uint32(len(e.passiveStationarySince)) ||
-		creatureIndex >= uint32(len(e.binding.Creatures)) ||
-		e.binding.Creatures[creatureIndex].PassiveAbility != util.HashID("MissileTempestPassive") {
+		creatureIndex >= uint32(len(e.binding.Creatures)) {
 		return 0
 	}
 	stationarySince := e.passiveStationarySince[creatureIndex]
 	if stationarySince.IsZero() || now.Before(stationarySince) {
 		return 0
+	}
+	passiveID := util.HashID("MissileTempestPassive")
+	if e.binding.Creatures[creatureIndex].PassiveAbility != passiveID {
+		if creatureIndex != e.deployedCreatureIndex || !e.hasSoulLinkPassive(passiveID, now) {
+			return 0
+		}
+		link := e.activeSoulLink(now)
+		if link == nil {
+			return 0
+		}
+		// The borrowed passive creates fresh thread state at grant and after Overdrive.
+		grantAt := link.expiresAt.Add(-link.duration)
+		if e.overdriveObjectID == e.deployedObjectID && !now.Before(e.overdriveExpiresAt) && e.overdriveExpiresAt.After(grantAt) {
+			grantAt = e.overdriveExpiresAt
+		}
+		if grantAt.After(stationarySince) {
+			stationarySince = grantAt
+		}
 	}
 	return min(missileTargetingMaximumStack, uint32(now.Sub(stationarySince)/time.Second))
 }
@@ -49,9 +66,13 @@ func (e gameplayPendingRuntime) collectHeroPassiveCountersLocked(observer gamepl
 		}
 		stackCount := member.missileTargetingStacks(member.deployedCreatureIndex, now)
 		if stackCount > 0 {
+			rank := uint32(1)
+			if member.binding.Creatures[member.deployedCreatureIndex].PassiveAbility == util.HashID("MissileTempestPassive") {
+				rank = member.deployedPassiveModifierRank(now)
+			}
 			key := passiveAuraRecipient{objectID: member.deployedObjectID, aura: targetLockRecipient}
 			recipients[key] = passiveAuraStatus{
-				sourceObjectID: member.deployedObjectID, stackCount: stackCount, rank: member.deployedPassiveModifierRank(now),
+				sourceObjectID: member.deployedObjectID, stackCount: stackCount, rank: rank,
 			}
 		}
 		if member.hasFireRavagerCounterPresentation() && member.fireRavagerPassive.counterStackCount > 0 {

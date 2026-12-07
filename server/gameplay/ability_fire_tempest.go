@@ -1094,7 +1094,8 @@ func (r campaignAbilityCommandRuntime) handleFireTempestActive(
 	}
 	cast := &fireTempestCast{
 		payment: manualAbilityPayment{abilityID: ability.ID, key: key, duration: definition.Cooldown,
-			activation: abilityStartTime, sourceStart: req.packet.SourceTime, isManaClamped: true},
+			activation: abilityStartTime, sourceStart: req.packet.SourceTime,
+			isManaClamped: true, isGlobalCooldownExempt: definition.GlobalCooldown.IsExempt},
 		creatureIndex: peerSession.deployedCreatureIndex, release: releaseReservation, releasePacket: releasePacket,
 	}
 	packets := [][]byte{ackPacket, animationPacket}

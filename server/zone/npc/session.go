@@ -132,7 +132,7 @@ func (s *Session) admit(plans []SpawnPlan, targetObjectID uint32) ([]SpawnPlan, 
 		s.indexAttributeMirrorLocked(plan)
 		actorNavigation := actorNavigations[index]
 		s.objectIDs = append(s.objectIDs, plan.ObjectID)
-		s.npcs[plan.ObjectID] = Snapshot{
+		npc := Snapshot{
 			Mutation:               MutationState{Generation: 1},
 			IsNashiraPassiveActive: hasNashiraPassive(plan),
 			GraphState:             initialGraphState(plan.NPCProfile.AIGraph),
@@ -143,11 +143,12 @@ func (s *Session) admit(plans []SpawnPlan, targetObjectID uint32) ([]SpawnPlan, 
 			TargetObjectID:               targetObjectID,
 			TargetFaction:                FactionPlayerAligned,
 			IsPublished:                  true,
-			stalkerResurrection:          startStalkerResurrection(plan, time.Now()),
 			IsSpawnStealthActive:         isSpawnStealthedPlan(plan),
 			IsNavigationCollisionEnabled: true,
 			status:                       s.initialStatus(plan),
 		}
+		npc.startBirthPassives(time.Now())
+		s.npcs[plan.ObjectID] = npc
 	}
 	return plans, nil
 }
@@ -204,7 +205,7 @@ func (s *Session) AdmitDormant(plans []SpawnPlan) ([]SpawnPlan, error) {
 	for index, plan := range plans {
 		s.objectIDs = append(s.objectIDs, plan.ObjectID)
 		actorNavigation := actorNavigations[index]
-		s.npcs[plan.ObjectID] = Snapshot{
+		npc := Snapshot{
 			Mutation:               MutationState{Generation: 1},
 			IsNashiraPassiveActive: hasNashiraPassive(plan),
 			GraphState:             initialGraphState(plan.NPCProfile.AIGraph),
@@ -214,12 +215,13 @@ func (s *Session) AdmitDormant(plans []SpawnPlan) ([]SpawnPlan, error) {
 			HitPoint:                        plan.SpawnHitPoint(),
 			ManaPoint:                       plan.NPCProfile.PowerPoint,
 			IsPublished:                     true,
-			stalkerResurrection:             startStalkerResurrection(plan, time.Now()),
 			IsSpawnStealthActive:            isSpawnStealthedPlan(plan),
 			IsNavigationCollisionEnabled:    true,
 			IsInvisibleToSecurityTeleporter: plan.IsIntroductionHidden,
 			status:                          s.initialStatus(plan),
 		}
+		npc.startBirthPassives(time.Now())
+		s.npcs[plan.ObjectID] = npc
 		s.recordScenarioFixtureAdmission(plan)
 	}
 	return plans, nil
@@ -391,7 +393,7 @@ func (s *Session) Restore(snapshots []Snapshot) error {
 			status:                          s.initialStatus(plan),
 		}
 		if restored.IsPublished && !restored.IsDefeated {
-			restored.stalkerResurrection = startStalkerResurrection(plan, time.Now())
+			restored.startBirthPassives(time.Now())
 		}
 		// Saved checkpoints don't restore pending corpse deletion callbacks.
 		restored.status.isAffixAuraSourceRetired = isDefeated
@@ -1022,6 +1024,22 @@ func (s *Session) Despawn(objectIDs []uint32) error {
 }
 
 func (s *Session) ReleaseTarget(targetObjectID uint32) ([]Snapshot, error) {
+	released, err := s.releaseTarget(targetObjectID, false)
+	if err != nil {
+		return nil, fmt.Errorf("targetRelease: %w", err)
+	}
+	return released, nil
+}
+
+func (s *Session) ReleaseConcealedTarget(targetObjectID uint32) ([]Snapshot, error) {
+	released, err := s.releaseTarget(targetObjectID, true)
+	if err != nil {
+		return nil, fmt.Errorf("concealedTargetRelease: %w", err)
+	}
+	return released, nil
+}
+
+func (s *Session) releaseTarget(targetObjectID uint32, isConcealed bool) ([]Snapshot, error) {
 	if s == nil {
 		return nil, errors.New("nil NPC session")
 	}
@@ -1034,7 +1052,7 @@ func (s *Session) ReleaseTarget(targetObjectID uint32) ([]Snapshot, error) {
 	for _, objectID := range s.objectIDs {
 		npc := s.npcs[objectID]
 		if npc.IsDefeated || npc.Plan.IsFixture ||
-			npc.TargetObjectID != targetObjectID {
+			npc.TargetObjectID != targetObjectID || isConcealed && npc.CanDetectStealth() {
 			continue
 		}
 		previous := npc
@@ -1358,8 +1376,10 @@ func (s *Session) damage(
 	}
 	appliedDamage := min(damage, previousHealth)
 	npc.HitPoint = max(0, previousHealth-appliedDamage)
+	var corruptorTauntMask uint8
 	if !meta.isForcedDefeat && appliedDamage > 0 {
 		npc.recordRecentDamage(now, appliedDamage, isDamageOverTime)
+		corruptorTauntMask = npc.advanceCorruptorDamageTaunts()
 		if species == "zelemboss" {
 			npc.status.polarisBlinkDamage += appliedDamage
 		}
@@ -1376,7 +1396,7 @@ func (s *Session) damage(
 	}
 	affixResurrectionFraction := float32(0)
 	if !meta.isForcedDefeat && npc.IsDefeated && !isSelfResurrectionStarted {
-		affixResurrectionFraction = s.affixResurrectionFraction(npc)
+		affixResurrectionFraction = s.affixResurrectionFraction(npc, now)
 		if affixResurrectionFraction > 0 {
 			isSelfResurrectionStarted = true
 			npc.IsAffixResurrectionTriggered = true
@@ -1406,6 +1426,7 @@ func (s *Session) damage(
 	}
 	if npc.IsDefeated {
 		stopMutationLife(&npc, now)
+		npc.nashiraSplit.isShaderActive = false
 		npc.status.ragetuskEnrage = RagetuskEnrage{}
 		npc.status.repairBlockedUntil = time.Time{}
 		npc.status.oozeGrowthReadyTimestamp = 0
@@ -1491,7 +1512,8 @@ func (s *Session) damage(
 		Thorns:                    thornsDamage(npc, sourceObjectID, appliedDamage, meta, s.affixDifficulty),
 		AffixResurrectionFraction: affixResurrectionFraction,
 		ObjectID:                  targetObjectID, DeletedOwnedObjectIDs: deletedOwnedObjectIDs,
-		LocusID: npc.Plan.LocusID, MarkerSetName: npc.Plan.MarkerSetName,
+		CorruptorTauntMask: corruptorTauntMask,
+		LocusID:            npc.Plan.LocusID, MarkerSetName: npc.Plan.MarkerSetName,
 		PreviousHealth: previousHealth, HitPoint: npc.HitPoint,
 		Damage:                   appliedDamage + absorbedDamage,
 		ResolvedDamage:           damage + absorbedDamage,
@@ -1694,6 +1716,7 @@ func (s *Session) resurrect(
 	npc.ManaPoint = npc.Plan.NPCProfile.PowerPoint
 	npc.IsDefeated = false
 	npc.IsBlastopodDeployed = false
+	isAffixResurrection := npc.IsAffixResurrectionPending
 	npc.IsAffixResurrectionPending = false
 	npc.repairStackCount = 0
 	npc.TargetObjectID = 0
@@ -1705,9 +1728,12 @@ func (s *Session) resurrect(
 	if npc.ActionGeneration == 0 {
 		npc.ActionGeneration = 1
 	}
-	npc.status = status{}
+	npc.status = status{persistentResurrectReadyAt: npc.status.persistentResurrectReadyAt}
 	now := time.Now()
 	npc.stalkerResurrection.revive(now)
+	if isAffixResurrection {
+		npc.status.affixResurrectionEffectEnd = now.Add(AffixResurrectionDuration)
+	}
 	if damageImmunityDuration > 0 {
 		npc.status.damageImmunityEnd = now.Add(damageImmunityDuration)
 	}
@@ -1748,6 +1774,7 @@ func (s *Session) resurrect(
 	npc.BarracudaShotReadyAt = time.Time{}
 	npc.BarracudaBlinkReadyAt = time.Time{}
 	if npc.IsCorruptorStageTwo {
+		npc.corruptorCombat.stageTwoHitPointFraction = 0
 		profile, isProfileFound := scaldronBossChainLightningProfile(npc.Plan.NounName)
 		if !isProfileFound {
 			return Snapshot{}, fmt.Errorf("npcResurrectionCorruptorProfile: %d", objectID)
@@ -1857,12 +1884,6 @@ func (s *Session) FirstLowHealthAlly(
 		return npc, true
 	}
 	return Snapshot{}, false
-}
-
-func (s *Session) HasOtherSpeciesAlly(
-	sourceObjectID uint32, maximumRange float32,
-) bool {
-	return len(s.otherSpeciesAllies(sourceObjectID, maximumRange, false)) > 0
 }
 
 func (s *Session) HasSameSpeciesAlly(
@@ -1999,17 +2020,28 @@ func (s *Session) FocusAllies(
 	return nil
 }
 
-func (s *Session) WoundedOtherSpeciesAllies(
-	sourceObjectID uint32, maximumRange float32,
-) []Snapshot {
-	return s.otherSpeciesAllies(sourceObjectID, maximumRange, true)
+func (e Snapshot) ThornDartReadyAt() time.Time {
+	return e.status.thornDartReadyAt
 }
 
-func (s *Session) otherSpeciesAllies(
-	sourceObjectID uint32, maximumRange float32, isWoundedOnly bool,
+func (e *Session) PayThornDartCooldown(plan AttackPlan, startedAt time.Time) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	actor, isFound := e.npcs[plan.SourceObjectID]
+	if !isFound || actor.IsDefeated || !actor.IsActionStarted || actor.ActionGeneration != plan.ActionGeneration ||
+		plan.Profile.AbilityName != "ThornDart" || startedAt.Before(actor.ThornDartReadyAt()) {
+		return false
+	}
+	actor.status.thornDartReadyAt = startedAt.Add(plan.Profile.Cooldown)
+	e.npcs[plan.SourceObjectID] = actor
+	return true
+}
+
+func (s *Session) OtherSpeciesAlliesInSphere(
+	sourceObjectID uint32, center game.Vec3, radius float32,
 ) []Snapshot {
-	if s == nil || sourceObjectID == 0 || maximumRange <= 0 ||
-		math.IsNaN(float64(maximumRange)) || math.IsInf(float64(maximumRange), 0) {
+	if s == nil || sourceObjectID == 0 || !zonegeometry.IsFinite(center) || radius <= 0 ||
+		math.IsNaN(float64(radius)) || math.IsInf(float64(radius), 0) {
 		return nil
 	}
 	s.mu.RLock()
@@ -2019,23 +2051,19 @@ func (s *Session) otherSpeciesAllies(
 		return nil
 	}
 	sourceSpecies := nounSpecies(source.Plan.NounName)
-	ally := make([]Snapshot, 0)
+	var allies []Snapshot
 	for _, objectID := range s.objectIDs {
 		candidate := s.npcs[objectID]
-		maximumHitPoint := candidate.Plan.NPCProfile.HitPoint
 		if objectID == sourceObjectID || candidate.Faction != source.Faction ||
-			candidate.IsDefeated || !candidate.IsPublished || candidate.Plan.IsFixture ||
-			candidate.HitPoint <= 0 || maximumHitPoint <= 0 ||
+			candidate.IsDefeated || !candidate.IsPublished || candidate.IsBirthPending || candidate.Plan.IsFixture ||
+			candidate.HitPoint <= 0 || candidate.Plan.NPCProfile.HitPoint <= 0 ||
 			nounSpecies(candidate.Plan.NounName) == sourceSpecies ||
-			zonegeometry.Distance(source.Plan.Position, candidate.Plan.Position) > maximumRange {
+			!zonegeometry.ContainsSphereStrict(candidate.Plan.Position, center, radius+candidate.Plan.SpatialRadius()) {
 			continue
 		}
-		if isWoundedOnly && candidate.HitPoint >= maximumHitPoint {
-			continue
-		}
-		ally = append(ally, candidate)
+		allies = append(allies, candidate)
 	}
-	return ally
+	return allies
 }
 
 func nounSpecies(nounName string) string {

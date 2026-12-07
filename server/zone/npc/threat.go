@@ -128,6 +128,37 @@ func (e *Session) addThreatLocked(npc Snapshot, req AddThreatRequest) error {
 	return nil
 }
 
+// At 0x9FED43, director minion activation adds 5 against each resolved
+// player creature when the author enables its optional aggro flag.
+func (e *Session) SeedDirectorSpawnThreat(objectID uint32, targets []AddThreatRequest) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	npc, isFound := e.npcs[objectID]
+	if !isFound || npc.IsDefeated || !npc.IsPublished || npc.HitPoint <= 0 ||
+		npc.Plan.IsFixture || npc.Plan.NPCProfile.AggroType == 2 {
+		return nil
+	}
+	var threatErr error
+	for _, req := range targets {
+		if req.TargetObjectID == 0 {
+			continue
+		}
+		req.ObjectID = objectID
+		req.Amount = 5
+		req.ReasonFlags = 2
+		err := e.addThreatLocked(npc, req)
+		if err != nil {
+			threatErr = errors.Join(threatErr, fmt.Errorf("directorThreat[%d]: %w", req.TargetObjectID, err))
+			continue
+		}
+		npc = e.npcs[objectID]
+	}
+	if threatErr != nil {
+		return fmt.Errorf("directorThreat: %w", threatErr)
+	}
+	return nil
+}
+
 // CallForEntangleHelp is chunk 497's damage callback. It records the alert
 // on each nearby ally while leaving action admission to the normal AI path.
 func (e *Session) CallForEntangleHelp(sourceObjectID uint32, req AddThreatRequest) error {
@@ -192,8 +223,10 @@ func (e *Session) selectAcquisitionTarget(npc Snapshot, targets []Target, exclud
 	}
 	acquisitionRadius := AcquisitionRange(npc.Plan, e.aggroRadius)
 	actorRadius := max(float32(0), npc.Plan.NPCProfile.FootprintRadius)
+	isStealthDetected := npc.CanDetectStealth()
 	for _, target := range targets {
-		if !target.IsAlive || target.ObjectID == excludedObjectID || target.Faction == npc.Faction {
+		if !target.IsAlive || target.ObjectID == excludedObjectID || target.Faction == npc.Faction ||
+			target.IsStealthed && !isStealthDetected {
 			continue
 		}
 		delta := npc.Plan.Position.Sub(target.Position)

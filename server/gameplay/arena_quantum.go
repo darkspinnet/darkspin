@@ -31,6 +31,7 @@ type arenaQuantumRun struct {
 	creature           game.GameplayCreature
 	definition         sim.AbilityDefinition
 	damage             game.DamageRange
+	payment            manualAbilityPayment
 	blink              *heroQuantumBlinkRun
 	targetObjectIDs    []uint32
 	initialTargetIndex int
@@ -102,8 +103,8 @@ func (e *arenaQuantumRun) currentLocked() (gameplayPeerSession, bool) {
 
 func (e *arenaQuantumRun) slide() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
-	_, isCurrent := e.currentLocked()
-	e.runtime.registry.mutex.Unlock()
+	defer e.runtime.registry.mutex.Unlock()
+	source, isCurrent := e.currentLocked()
 	if !isCurrent {
 		return nil, nil
 	}
@@ -112,7 +113,13 @@ func (e *arenaQuantumRun) slide() ([][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("arenaQuantumSlide: %w", err)
 	}
-	return [][]byte{packet}, nil
+	packets, err := e.payment.pay(&source, e.runtime.now())
+	if err != nil {
+		return nil, fmt.Errorf("arenaQuantumPay: %w", err)
+	}
+	e.blink.isImmune.Store(true)
+	e.runtime.registry.sessions[e.sessionKey] = source
+	return append(packets, packet), nil
 }
 
 func (e *arenaQuantumRun) targetLocked(index uint32, targets *arenaAbilityTargets) (zonenpc.Snapshot, bool) {
@@ -182,6 +189,7 @@ func (e *arenaQuantumRun) finishAt(deadline time.Duration) ([][]byte, error) {
 	e.blink.mutex.Lock()
 	e.blink.cancel = nil
 	e.blink.isStopped = true
+	e.blink.isImmune.Store(false)
 	e.blink.mutex.Unlock()
 	e.runtime.registry.sessions[e.sessionKey] = source
 	e.runtime.registry.mutex.Unlock()
@@ -304,6 +312,7 @@ func (e *arenaQuantumRun) fail(cause error) {
 		if cleanupErr != nil && e.runtime.logger != nil {
 			e.runtime.logger.Printf("Arena Quantum Blink cleanup failed owner=%d: %v", e.objectID, cleanupErr)
 		}
+		source.abilityReleaseSession().Rollback(e.releaseReservation)
 		e.runtime.registry.sessions[e.sessionKey] = source
 	}
 	e.runtime.registry.mutex.Unlock()

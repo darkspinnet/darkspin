@@ -29,7 +29,7 @@ type arenaFirePetAttackStep struct {
 	sourceTime     uint64
 	launchDelay    time.Duration
 	impactDelay    time.Duration
-	repeatDelay    time.Duration
+	revision       uint64
 }
 
 func (r campaignDamageRuntime) startArenaFireTempestPetAttack(
@@ -56,8 +56,8 @@ func (r campaignDamageRuntime) startArenaFireTempestPetAttack(
 		ability.ReleaseDelay = ability.HitDelay
 	}
 	targets := r.registry.abilityTargetsLocked(run.runtime, member, ability, sourceTime).(*arenaAbilityTargets)
-	plan, isPlanFound, err := run.arenaWorld.companion.ReserveActorAttack(
-		pet.objectID, targets.LiveSnapshots(), ability.Range, r.npc.now(), ability.Cooldown)
+	plan, isPlanFound, err := r.registry.reserveCompanionAttackWithAuraLocked(
+		member, run.arenaWorld.companion, pet.objectID, targets.LiveSnapshots(), ability.Range, r.npc.now(), ability.Cooldown)
 	if err != nil {
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("arenaFireReserve: %w", err)
@@ -135,15 +135,25 @@ func (r campaignDamageRuntime) startArenaFireTempestPetAttack(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("arenaFireProjectile: %w", err)
 	}
+	isReleaseSet := run.arenaWorld.companion.SetAttackReleaseEnd(plan.ObjectID, plan.TargetObjectID,
+		r.npc.now().Add(impactDelay))
+	if !isReleaseSet {
+		projectile.Stop()
+		run.arenaWorld.companion.ReleaseAttack(plan.ObjectID, plan.TargetObjectID)
+		r.registry.mutex.Unlock()
+		return nil, errors.New("Arena Fire attack release unavailable")
+	}
 	run.attack = projectile
 	run.attackTargetObjectID = plan.TargetObjectID
 	run.isAttackLaunched = false
+	pet.attackRevision++
+	revision := pet.attackRevision
 	r.registry.mutex.Unlock()
 	step := arenaFirePetAttackStep{run: run, pet: pet, plan: plan, projectile: projectile,
 		ability: ability, geometry: geometry, launchPosition: launchPosition,
 		targetPosition: targetPosition, distance: distance, damage: damage,
 		sourceTime: sourceTime, launchDelay: ability.HitDelay,
-		impactDelay: impactDelay, repeatDelay: max(impactDelay, ability.Cooldown)}
+		impactDelay: impactDelay, revision: revision}
 	producers := r.registry.producerGuard.scheduledProducers(sessionKey,
 		[]raknet.ScheduledPacketProducer{{Delay: step.launchDelay, Produce: step.launch},
 			{Delay: step.impactDelay, Produce: step.impact}})
@@ -183,9 +193,20 @@ type arenaFirePetPollStep struct {
 	sessionKey string
 	generation uint64
 	sourceTime uint64
+	pet        *arenaCombatPetRun
+	revision   uint64
 }
 
 func (e arenaFirePetPollStep) produce() ([][]byte, error) {
+	if e.pet != nil {
+		e.runtime.registry.mutex.RLock()
+		_, _, isCurrent := e.pet.currentLocked()
+		isCurrent = isCurrent && e.pet.attackRevision == e.revision
+		e.runtime.registry.mutex.RUnlock()
+		if !isCurrent {
+			return nil, nil
+		}
+	}
 	return e.runtime.startArenaFireTempestPetAttack(e.packet, e.sessionKey, e.generation, e.sourceTime)
 }
 
@@ -287,6 +308,12 @@ func (e arenaFirePetAttackStep) impact() ([][]byte, error) {
 	e.run.attackTargetObjectID = 0
 	e.run.isAttackLaunched = false
 	e.run.arenaWorld.companion.ReleaseAttack(e.plan.ObjectID, e.plan.TargetObjectID)
+	now := e.run.runtime.now()
+	actor, isActorFound := e.run.arenaWorld.companion.RefreshMovement(e.plan.ObjectID, now)
+	repeatDelay := time.Millisecond
+	if isActorFound {
+		repeatDelay = max(repeatDelay, actor.CooldownEnd.Sub(now))
+	}
 	damagePackets, packetErr := targets.packets(results)
 	e.run.runtime.registry.mutex.Unlock()
 	targets.finish()
@@ -302,8 +329,9 @@ func (e arenaFirePetAttackStep) impact() ([][]byte, error) {
 	}
 	repeat := arenaFirePetPollStep{runtime: e.run.runtime.damage, packet: e.run.packet,
 		sessionKey: e.run.sessionKey, generation: e.run.generation,
-		sourceTime: e.sourceTime + uint64(e.repeatDelay/time.Millisecond)}
-	producer := raknet.ScheduledPacketProducer{Delay: max(time.Millisecond, e.repeatDelay-e.impactDelay), Produce: repeat.produce}
+		sourceTime: e.sourceTime + uint64((e.impactDelay+repeatDelay)/time.Millisecond),
+		pet:        e.pet, revision: e.revision}
+	producer := raknet.ScheduledPacketProducer{Delay: repeatDelay, Produce: repeat.produce}
 	producers := e.run.runtime.registry.producerGuard.scheduledProducers(e.run.sessionKey,
 		[]raknet.ScheduledPacketProducer{producer})
 	_, err = e.run.packet.Autonomous().ScheduleProducers(producers)

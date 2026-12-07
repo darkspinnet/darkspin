@@ -272,7 +272,8 @@ func (e campaignCorruptorPortalStep) produce() ([][]byte, error) {
 			e.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("portalMinionPlan: %w", planErr)
 		}
-		plans = append(plans, campaignCorruptorSpawnPlan{Plan: plan})
+		// EnemyPortalPassive passes true to ActivateMinionSpawn in build 103.
+		plans = append(plans, campaignCorruptorSpawnPlan{Plan: plan, isDirectorAggro: true})
 		portalState.spawnObjectIDs = append(portalState.spawnObjectIDs, plan.ObjectID)
 	}
 	// numLieutenantSpawns is zero, so its Lua loop makes no attempts and no draw.

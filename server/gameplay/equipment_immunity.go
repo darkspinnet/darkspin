@@ -3,6 +3,7 @@ package gameplay
 import (
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/sim"
+	"github.com/darkspinnet/darkspin/server/zone"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
@@ -15,6 +16,7 @@ const (
 	equipmentTauntImmunity          = 76
 	equipmentFearImmunity           = 77
 	equipmentCurseImmunity          = 79
+	equipmentPoisonDiseaseImmunity  = 80
 	equipmentBurnImmunity           = 81
 	equipmentRootImmunity           = 82
 	equipmentSlowImmunity           = 83
@@ -43,7 +45,7 @@ func (e *gameplayPeerSession) rollsSurefooted(random *sim.SimulatorRandom) bool 
 
 // The caller holds registry.mutex while resolving the recipient of the effect.
 func (e campaignNPCActionRuntime) isEquipmentModifierBlockedLocked(
-	session *gameplayPeerSession, targetObjectID uint32, modifierName string,
+	session *gameplayPeerSession, target zone.NPCTarget, modifierName string,
 ) bool {
 	var attribute int
 	switch modifierName {
@@ -55,7 +57,8 @@ func (e campaignNPCActionRuntime) isEquipmentModifierBlockedLocked(
 		attribute = equipmentTauntImmunity
 	case "AcFreeze", "EntangleModifier", "VerdanthBasicRootmobModifier":
 		attribute = equipmentRootImmunity
-	case "Chilled", "SlowNovaModifier", "CitadelSpecialTwo_Snare":
+	case "Chilled", "SlowNovaModifier", "CitadelSpecialTwo_Snare", "CitadelMinionSuicide_Daze",
+		"NomadSnipe_SlowDebuff", "NocturnaSpecialHaunt_Snare":
 		attribute = equipmentSlowImmunity
 	case "VerdanthMeleeSlow":
 		attribute = equipmentSlowImmunity
@@ -64,8 +67,7 @@ func (e campaignNPCActionRuntime) isEquipmentModifierBlockedLocked(
 	default:
 		return false
 	}
-	target, isFound := session.campaignNPCTarget(session.generation, targetObjectID)
-	if !isFound || !target.IsHero {
+	if !target.IsHero {
 		return false
 	}
 	recipient, recipientKey := e.heroTargetSession(session, target)
@@ -82,7 +84,9 @@ func (e *gameplayPeerSession) isEquipmentForcedMovementBlocked(profile zonenpc.A
 		return e.hasChainEquipmentImmunity(equipmentPullImmunity)
 	}
 	switch profile.AbilityName {
-	case "ZelemSpecialTwo_Push", "ZelemChargeupDischargeAttack", "NomadShielderBash", "CryosBossMelee", "CitadelBossLaunch":
+	case "ZelemSpecialTwo_Push", "ZelemChargeupDischargeAttack", "NomadShielderBash",
+		"CryosBossMelee", "CitadelBossLaunch", "GroundSlam", "NomadSpecialOneChargeChargingAttack",
+		"GravityOrbExplode", "ScaldronBoss_ShadowCharge":
 		return e.hasChainEquipmentImmunity(equipmentKnockbackImmunity)
 	}
 	return false
@@ -90,11 +94,16 @@ func (e *gameplayPeerSession) isEquipmentForcedMovementBlocked(profile zonenpc.A
 
 func equipmentDamageOverTimeImmunity(modifierName string) int {
 	switch modifierName {
-	case "RuptionBurn", "CryosBasicFieryBurn", "CryosBossAddFire", "OnFire":
+	case "RuptionBurn", "CryosBasicFieryBurn", "CryosBossAddFire", "OnFire", "ScaldronBasicFirebomb_FirebombDot":
 		return equipmentBurnImmunity
 	case "ShadowCurse":
 		// Build-103 chunk 649 sets IsCurse on the shared DoT admission.
 		return equipmentCurseImmunity
+	case "Poison", "MushroomCryosPoison", "PoisonNovaModifier", "NomadSpecialFour_Poison":
+		return equipmentPoisonDiseaseImmunity
+	case "PrimaryPlague", "SecondaryPlague", "VerdanthBossPrimaryPlague", "VerdanthBossSecondaryPlague":
+		// Build-103 chunks 508, 846, 485 and 148 delegate IsDisease admission to DoT template 149.
+		return equipmentPoisonDiseaseImmunity
 	default:
 		return 0
 	}

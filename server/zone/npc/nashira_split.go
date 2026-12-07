@@ -47,6 +47,10 @@ func (e Snapshot) IsNashiraSplitShaderActive(at time.Time) bool {
 	return e.IsNashiraSplitActive(at) && e.nashiraSplit.isShaderActive
 }
 
+func (e Snapshot) IsNashiraSplitShaderOwned(token uint32, at time.Time) bool {
+	return e.nashiraSplit.token == token && e.IsNashiraSplitShaderActive(at)
+}
+
 func (e Snapshot) NashiraSplitSlide(at time.Time) (game.Vec3, bool) {
 	return e.nashiraSplit.destination, e.IsNashiraSplitShaderActive(at) && at.Before(e.nashiraSplit.slideEndsAt) &&
 		e.Plan.Position != e.nashiraSplit.destination

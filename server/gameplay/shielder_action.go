@@ -19,9 +19,10 @@ func isNomadShielderBashTarget(enemy zonenpc.Snapshot, target zone.NPCTarget) bo
 	if !isFound || profile.AbilityName != "NomadShielderBash" {
 		return false
 	}
-	// Bash inherits the melee template's ninety-degree hit arc. Restrict
-	// admission to the same 3D range the attack planner uses.
-	return isNomadShielderAttackPosition(enemy, target, profile, 90)
+	// Both Shielder phases cap Bash at a 3.1-unit gap. Its separate rank
+	// range still applies. The inherited melee arc is checked at impact.
+	return campaignNPCSurfaceDistance(enemy.Plan, target.Position, target.ActorFootprintRadius) <= 3.1 &&
+		campaignNPCWithinStopDistance(enemy.Plan, target.Position, target.ActorFootprintRadius, profile)
 }
 
 func isNomadShielderAttackPosition(enemy zonenpc.Snapshot, target zone.NPCTarget, profile zonenpc.ActionProfile, angle float32) bool {
@@ -48,9 +49,6 @@ func (e campaignNPCActionRuntime) produceShieldedNomadAction(
 	enemy zonenpc.Snapshot, target zone.NPCTarget, isTargetFound bool,
 	timestamp uint64,
 ) ([][]byte, bool, error) {
-	if isTargetFound && isNomadShielderBashTarget(enemy, target) {
-		return nil, false, nil
-	}
 	grenade, isGrenadeFound := zonenpc.NomadShielderGrenadeProfile(enemy.Plan.NounName)
 	shield, isShieldFound := zonenpc.NomadShielderDirectionalShieldProfile(enemy.Plan.NounName)
 	// The initial setup faces the target. Once the shield is up, retain that
@@ -74,6 +72,9 @@ func (e campaignNPCActionRuntime) produceShieldedNomadAction(
 		// The shield monitor owns effect removal, stop animation, and the
 		// 0.86-second recovery; its run remains registered until recovery ends.
 		return nil, true, nil
+	}
+	if isNomadShielderBashTarget(enemy, target) {
+		return nil, false, nil
 	}
 	if e.isNomadShielderGrenadeReady(sessionKey, generation, enemy.Plan.ObjectID, timestamp) {
 		return nil, false, nil

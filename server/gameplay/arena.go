@@ -787,7 +787,7 @@ func (r campaignAbilityCommandRuntime) handleArenaCharacter(
 		targetSession.applyPassiveDamageTaken(attackTime)
 		r.queueEquipmentShockLocked(&targetSession, peerSession.deployedObjectID, projected.DescriptorMask, damage, random, packet.SourceTime)
 		mantlePackets, mantleErr := targetSession.presentHardenedMantle(
-			r.modifierPool, r.effectPool, packet.SourceTime,
+			r.registry, r.modifierPool, r.effectPool, packet.SourceTime,
 		)
 		if mantleErr != nil {
 			r.logger.Printf("RakNet Hardened Mantle presentation omitted object=%d: %v", targetObjectID, mantleErr)

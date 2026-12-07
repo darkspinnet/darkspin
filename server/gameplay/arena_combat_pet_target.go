@@ -38,10 +38,14 @@ func (e arenaAbilityTargets) combatPetSnapshot(objectID uint32) (zonenpc.Snapsho
 	if !isFound {
 		return zonenpc.Snapshot{}, false
 	}
+	profile := game.CampaignNPCProfile{FootprintRadius: actor.FootprintRadius, IsTargetable: true}
+	if footprint, isFound := e.runtime.program.NavigationFootprintsByNoun[actor.Noun]; isFound {
+		profile.ActorFootprint = &footprint
+	}
 	return zonenpc.Snapshot{
 		Plan: zonenpc.SpawnPlan{
 			ObjectID: objectID, Position: actor.Position,
-			NPCProfile: game.CampaignNPCProfile{FootprintRadius: actor.FootprintRadius, IsTargetable: true},
+			NPCProfile: profile,
 		},
 		HitPoint: actor.HitPoint, Faction: zonenpc.FactionNonPlayerAligned, IsPublished: true,
 	}, true

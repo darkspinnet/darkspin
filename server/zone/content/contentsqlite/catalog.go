@@ -115,8 +115,9 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 		"Ghostform": {
 			Name: "Ghostform", Kind: sim.AbilityKindPointBlank,
 			Cooldown: 24 * time.Second, Duration: 6 * time.Second,
-			AnimationName: "su_ghostSentinel_support",
-			HitDelay:      200 * time.Millisecond, ReleaseDelay: 400 * time.Millisecond,
+			GlobalCooldown: sim.GlobalCooldownPolicy{IsKnown: true, IsManual: true},
+			AnimationName:  "su_ghostSentinel_support",
+			HitDelay:       200 * time.Millisecond, ReleaseDelay: 400 * time.Millisecond,
 			ManaCost: 12, ManaCoefficient: 0.06,
 			MuzzleEffectName: "Ghostform_Enter.ServerEventDef",
 			HitEffectName:    "shadow_ghostform_shader_effect.ServerEventDef",
@@ -178,9 +179,10 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 		},
 		"ArborealMight": {
 			Name: "ArborealMight", Kind: sim.AbilityKindModifier,
-			Cooldown:      18 * time.Second,
-			AnimationName: "cast_arborealmight",
-			HitDelay:      360 * time.Millisecond, ReleaseDelay: time.Second,
+			GlobalCooldown: sim.GlobalCooldownPolicy{IsKnown: true, IsManual: true},
+			Cooldown:       18 * time.Second,
+			AnimationName:  "cast_arborealmight",
+			HitDelay:       360 * time.Millisecond, ReleaseDelay: time.Second,
 			Duration: 15 * time.Second,
 			ManaCost: 8, ManaCoefficient: 0.04,
 			RootModifierID:       0xa1935855,
@@ -259,6 +261,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 		"QuantumState": {
 			Name: "QuantumState", Kind: sim.AbilityKindModifier,
 			Cooldown: 20 * time.Second, ManaCost: 16, ManaCoefficient: 0.08,
+			GlobalCooldown:       sim.GlobalCooldownPolicy{IsKnown: true, IsManual: true},
 			Duration:             8 * time.Second,
 			AnimationName:        "sp_quantumRavager_support",
 			HitDelay:             200 * time.Millisecond,
@@ -268,7 +271,8 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 		},
 		"QuantumBlink": {
 			Name: "QuantumBlink", Kind: sim.AbilityKindQuantumBlink,
-			Cooldown: 12 * time.Second, Range: 35, Radius: 10,
+			GlobalCooldown: sim.GlobalCooldownPolicy{IsKnown: true, IsManual: true},
+			Cooldown:       12 * time.Second, Range: 35, Radius: 10,
 			AnimationName:      "sp_quantumRavager_active_start",
 			SlideAnimationName: "nomad_lieu_lf_4_jump_part_2",
 			AnimationNames: []string{
@@ -317,6 +321,8 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			ReleaseDelay:  2 * time.Second,
 			MinimumDamage: 4, MaximumDamage: 10, DamageCoefficient: 0.05,
 			ManaCost: 20, ManaCoefficient: 0.1,
+			DescriptorMask: 1<<3 | 1<<7 | 1<<10, DamageType: 3, DamageSource: 1,
+			IsDescriptorFound: true, IsDamageTypeFound: true, IsDamageSourceFound: true,
 			ProjectileNoun:   "Ability_LightningBall.Noun",
 			ImpactEffectName: "lightning_tempest_active.ServerEventDef",
 			ShotCount:        30, FiringRate: 265 * time.Millisecond,
@@ -369,7 +375,8 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 		},
 		"PlasmaRandom": {
 			Name: "PlasmaRandom", Kind: sim.AbilityKindCursorArea,
-			Cooldown: 10 * time.Second, Range: 35, Radius: 3,
+			GlobalCooldown: sim.GlobalCooldownPolicy{IsKnown: true, IsManual: true},
+			Cooldown:       10 * time.Second, Range: 35, Radius: 3,
 			AnimationName: "el_random01_meteor",
 			HitDelay:      600 * time.Millisecond, ReleaseDelay: 600 * time.Millisecond,
 			MinimumDamage: 12, MaximumDamage: 18, DamageCoefficient: 0.05,
@@ -461,12 +468,13 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 		},
 		"CastSoulLink": {
 			Name: "CastSoulLink", Kind: sim.AbilityKindModifier,
-			Cooldown:      24 * time.Second,
-			AnimationName: "su_random02",
-			HitDelay:      233333330 * time.Nanosecond,
-			ReleaseDelay:  1300 * time.Millisecond,
-			Duration:      12 * time.Second,
-			ManaCost:      16, ManaCoefficient: 0.08,
+			Cooldown:       24 * time.Second,
+			GlobalCooldown: sim.GlobalCooldownPolicy{IsKnown: true, IsManual: true},
+			AnimationName:  "su_random02",
+			HitDelay:       233333330 * time.Nanosecond,
+			ReleaseDelay:   1300 * time.Millisecond,
+			Duration:       12 * time.Second,
+			ManaCost:       16, ManaCoefficient: 0.08,
 			RootModifierID:       util.HashID("SoulLink"),
 			ActivationEffectName: "soul_link_effect.ServerEventDef",
 		},
@@ -837,6 +845,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 		"VoodooTempestSupport": {
 			Name: "VoodooTempestSupport", Kind: sim.AbilityKindStatusArea,
 			IsTargetedAreaTemplate: true,
+			GlobalCooldown:         sim.GlobalCooldownPolicy{IsKnown: true, IsManual: true},
 			Cooldown:               20 * time.Second, Range: 35, Radius: 8,
 			AnimationName: "voodootempest_support",
 			HitDelay:      170 * time.Millisecond,
@@ -2250,6 +2259,10 @@ func loadHeroKits(
 				definition.GlobalCooldown.IsManual = true
 			case "NecroRandom", "VoodooTempestActive":
 				// The channel callbacks pay after their windup.
+				definition.GlobalCooldown.IsKnown = true
+				definition.GlobalCooldown.IsManual = true
+			case "PlasmaRandom", "TimeRavagerActive":
+				// Meteor pays after its second wait, and Time Lapse pays before its creature query.
 				definition.GlobalCooldown.IsKnown = true
 				definition.GlobalCooldown.IsManual = true
 			}

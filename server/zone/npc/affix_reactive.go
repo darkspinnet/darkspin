@@ -1,5 +1,7 @@
 package npc
 
+import "time"
+
 // ThornsDamage is the retaliation requested by the shipped Thorns affix.
 // The transport applies it to the attacker after publishing the incoming hit.
 type ThornsDamage struct {
@@ -89,8 +91,11 @@ func IsResurrectionBlocked(plan SpawnPlan) bool {
 // affixResurrectionFraction validates the aura child at the instant of the
 // lethal hit. The transition revives synchronously under the gameplay session
 // lock, so an accepted revival cannot be stranded by a later aura refresh.
-func (s *Session) affixResurrectionFraction(npc Snapshot) float32 {
+func (s *Session) affixResurrectionFraction(npc Snapshot, at time.Time) float32 {
 	fraction := AffixResurrectionFraction(npc)
+	if npc.HasAffixModifier("Persistent_NPCAffixModifier") && !npc.isPersistentResurrectionReady(at) {
+		return 0
+	}
 	if fraction == 0 || npc.HasAffixModifier("Persistent_NPCAffixModifier") ||
 		npc.Plan.BossIdentity.HasModifier("ResurrectModifier") {
 		return fraction
@@ -108,4 +113,19 @@ func (s *Session) affixResurrectionFraction(npc Snapshot) float32 {
 		return fraction
 	}
 	return 0
+}
+
+func (e Snapshot) IsAffixResurrectionEffectActive(at time.Time) bool {
+	if !e.IsPublished || e.IsBirthPending || (e.IsDefeated && !e.IsAffixResurrectionPending) {
+		return false
+	}
+	if !e.IsAffixResurrectionTriggered || e.IsAffixResurrectionPending {
+		return e.HasAffixModifier("ResurrectModifier") || e.isPersistentResurrectionReady(at)
+	}
+	return at.Before(e.status.affixResurrectionEffectEnd)
+}
+
+func (e Snapshot) isPersistentResurrectionReady(at time.Time) bool {
+	return e.HasAffixModifier("Persistent_NPCAffixModifier") &&
+		!e.status.persistentResurrectReadyAt.IsZero() && !at.Before(e.status.persistentResurrectReadyAt)
 }

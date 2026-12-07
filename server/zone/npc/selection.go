@@ -26,6 +26,9 @@ const (
 	SelectPlayerAligned
 	SelectDrifterAura
 	SelectDrainerWarning
+	SelectPackflyBoost
+	SelectAffixPresentation
+	SelectShadowEntranceEffect
 )
 
 func (e *Session) SelectedSnapshots(selection SnapshotSelection) []Snapshot {
@@ -89,6 +92,15 @@ func (e *Session) matchesSnapshotSelection(objectID uint32, selection SnapshotSe
 			source.Faction == FactionNonPlayerAligned && !source.Plan.IsIntroductionHidden && HasDrifterAura(source.Plan)
 	case SelectDrainerWarning:
 		return e.npcs[objectID].DrainerWarningStage() != 0
+	case SelectPackflyBoost:
+		return e.npcs[objectID].PackflyBoostEffectName() != ""
+	case SelectAffixPresentation:
+		source, now := e.npcs[objectID], time.Now()
+		return source.IsAffixPresentationActive(AffixPresentationResurrection, now) ||
+			source.IsAffixPresentationActive(AffixPresentationReflective, now) ||
+			source.IsAffixPresentationActive(AffixPresentationShifted, now)
+	case SelectShadowEntranceEffect:
+		return e.npcs[objectID].ShadowEntranceEffect(time.Now()) != ""
 	default:
 		return false
 	}

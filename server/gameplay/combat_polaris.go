@@ -86,8 +86,8 @@ func (r campaignNPCActionRuntime) producePolarisPhaseTransition(
 			packet, sessionKey, generation, objectID, actionGeneration, timestamp,
 		)
 	}
-	target, isTargetFound := peerSession.campaignNPCTarget(
-		generation, npc.TargetObjectID,
+	target, isTargetFound := peerSession.campaignNPCAttackTarget(
+		generation, objectID, npc.TargetObjectID,
 	)
 	if !isTargetFound {
 		r.registry.mutex.Unlock()
@@ -186,7 +186,7 @@ func (e *campaignNPCPolarisBlinkSchedule) hit() ([][]byte, error) {
 	}
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	center := npc.Plan.Position
-	target, isTargetFound := peerSession.campaignNPCTarget(e.generation, e.plan.TargetObjectID)
+	target, isTargetFound := peerSession.campaignNPCAttackTarget(e.generation, e.plan.SourceObjectID, e.plan.TargetObjectID)
 	if isTargetFound {
 		center = target.Position
 	}

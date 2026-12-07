@@ -182,6 +182,7 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 	projectileSchedules := make([]campaignProjectileSchedule, 0, len(projectileOffsets))
 	immediatePackets := make([][]byte, 0, len(projectileOffsets)*2)
 	nounProjectile := r.program.ProjectileDefinition(projectileDefinition.ProjectileNoun, 0)
+	mesh := r.registry.abilityNavigationLocked(peerSession)
 	for projectileIndex, projectileOffset := range projectileOffsets {
 		projectileObjectID := firstProjectileObjectID + uint32(projectileIndex)
 		projectileSource := campaignHeroProjectileSource(
@@ -196,8 +197,8 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 		travelDistance := projectileDefinition.Distance
 		direction := sim.Position(geometryraknet.Direction(raknet.Vector3(launchPosition), projectileTarget))
 		var expectedGeometryCollision *sim.Position
-		if peerSession.zone != nil && !projectileDefinition.IsHoming {
-			expectedGeometryCollision, err = predictProjectileObstacle(peerSession.zone.Navigation(),
+		if mesh != nil && !projectileDefinition.IsHoming {
+			expectedGeometryCollision, err = predictProjectileObstacle(mesh,
 				sim.Position(launchPosition), direction, travelDistance, nounProjectile.OtherVolume)
 			if err != nil {
 				stopProjectileRuns(projectileRuns)

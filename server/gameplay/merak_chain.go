@@ -39,9 +39,10 @@ func (e campaignConeSchedule) hitMerakChain() ([][]byte, error) {
 		runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	primary, isPrimaryFound := member.campaignNPCTarget(e.generation, e.plan.TargetObjectID)
+	primary, isPrimaryFound := member.campaignNPCAttackTarget(e.generation, e.plan.SourceObjectID, e.plan.TargetObjectID)
+	isPrimaryEligible := isPrimaryFound && !runtime.isNPCTargetIntangibleLocked(&member, primary, now)
 	runtime.registry.mutex.Unlock()
-	if !isPrimaryFound {
+	if !isPrimaryEligible {
 		return nil, nil
 	}
 	packets, err := npcraknet.CryosBossChainStart(e.plan)
@@ -84,8 +85,8 @@ func (e merakChainStep) damage(target zone.NPCTarget) ([][]byte, bool, error) {
 		runtime.registry.mutex.Unlock()
 		return nil, false, nil
 	}
-	current, isFound := member.campaignNPCTarget(e.cast.generation, target.ObjectID)
-	if !isFound || current.HitPoint <= 0 {
+	current, isFound := member.campaignNPCAttackTarget(e.cast.generation, e.cast.plan.SourceObjectID, target.ObjectID)
+	if !isFound || current.HitPoint <= 0 || runtime.isNPCTargetIntangibleLocked(&member, current, runtime.now()) {
 		runtime.registry.mutex.Unlock()
 		return nil, false, nil
 	}
@@ -139,17 +140,21 @@ func (e merakChainStep) produce() ([][]byte, error) {
 		runtime.registry.mutex.RUnlock()
 		return nil, nil
 	}
-	targets, err := runtime.registry.sampleNPCTargetsLocked(member.zone, member.zone.LiveNPCTargets(), runtime.now())
+	now := runtime.now()
+	origin := e.previous.Position
+	previous, isPreviousFound := member.campaignNPCAttackTarget(e.cast.generation, e.cast.objectID, e.previous.ObjectID)
+	if isPreviousFound {
+		previous, err := runtime.registry.sampleNPCTargetLocked(member.zone, previous, now)
+		if err != nil {
+			runtime.registry.mutex.RUnlock()
+			return nil, fmt.Errorf("chainOrigin: %w", err)
+		}
+		origin = previous.Position
+	}
+	targets, err := runtime.merakTargetsLocked(&member, e.cast.objectID, now)
 	runtime.registry.mutex.RUnlock()
 	if err != nil {
 		return nil, fmt.Errorf("chainTargets: %w", err)
-	}
-	origin := e.previous.Position
-	for _, target := range targets {
-		if target.ObjectID == e.previous.ObjectID {
-			origin = target.Position
-			break
-		}
 	}
 	next := e.closestTarget(origin, targets)
 	if next.ObjectID == 0 {

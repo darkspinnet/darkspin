@@ -8,8 +8,6 @@ import (
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
-const nashiraSplitShaderSlot = 17
-
 func NashiraSplitBurst(objectID uint32) ([]byte, error) {
 	packet, err := raknet.MarshalApplication(raknet.ObjectEffectMessage{
 		ObjectID: objectID, Asset: util.HashID("shadow_boss_duplicate_effect.ServerEventDef"),
@@ -20,10 +18,10 @@ func NashiraSplitBurst(objectID uint32) ([]byte, error) {
 	return packet, nil
 }
 
-func NashiraSplitShader(objectID uint32, isRemovalRequested bool) ([]byte, error) {
+func NashiraSplitShader(objectID uint32, slot uint8) ([]byte, error) {
 	packet, err := raknet.MarshalApplication(raknet.AttachedEffectMessage{
-		ObjectID: objectID, Slot: nashiraSplitShaderSlot, Asset: util.HashID(zonenpc.NashiraSplitShader),
-		IsForceAttached: !isRemovalRequested, IsRemovalRequested: isRemovalRequested, IsHardStop: isRemovalRequested,
+		ObjectID: objectID, Slot: slot, Asset: util.HashID(zonenpc.NashiraSplitShader),
+		IsForceAttached: true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("splitShaderMarshal: %w", err)

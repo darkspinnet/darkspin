@@ -88,28 +88,15 @@ func (r *GhostFormRun) ReleaseEffect() bool {
 	return isReleased
 }
 
-func GhostFormStartPackets(
+func GhostFormApplyPackets(
 	objectID uint32, instanceID uint32, definition sim.AbilityDefinition,
-	remainingManaPoint float32, timestamp uint64, effectSlot uint8,
+	timestamp uint64, effectSlot uint8,
 ) ([][]byte, error) {
 	if objectID == 0 || instanceID == 0 || definition.Duration <= 0 ||
 		effectSlot == 0 {
 		return nil, errors.New("ghost form start unavailable")
 	}
 	messages := []raknet.ApplicationMessage{
-		raknet.SetAnimationStateMessage{
-			ObjectID: objectID, State: util.HashID(definition.AnimationName),
-			Timestamp: timestamp, Scale: 1,
-		},
-		raknet.CooldownUpdateMessage{
-			ObjectID: objectID, AbilityKey: uint64(util.HashID(definition.Name)),
-			DurationMilliseconds:    definition.Cooldown.Milliseconds(),
-			SourceStartMilliseconds: int64(timestamp),
-		},
-		raknet.CombatantDataDeltaMessage{
-			ObjectID: objectID, ManaPoints: remainingManaPoint,
-			IsManaPointChanged: true,
-		},
 		raknet.ServerEventMessage{
 			Asset: util.HashID(definition.MuzzleEffectName), ObjectID: objectID,
 		},
@@ -123,9 +110,9 @@ func GhostFormStartPackets(
 			StackCount: 1, StartMilliseconds: timestamp, NPCAffixAssetID: 0,
 		},
 	}
-	packets, err := marshalMessages(messages, "ghostFormStart")
+	packets, err := marshalMessages(messages, "ghostFormApply")
 	if err != nil {
-		return nil, fmt.Errorf("startMarshal: %w", err)
+		return nil, fmt.Errorf("applyMarshal: %w", err)
 	}
 	return packets, nil
 }

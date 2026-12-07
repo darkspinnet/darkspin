@@ -29,25 +29,18 @@ type campaignNPCEnergyBuffSchedule struct {
 	sourceID   uint32
 	targetID   uint32
 	timestamp  uint64
+	startedAt  time.Time
+	plan       zonenpc.AttackPlan
 	profile    zonenpc.EnergyBuffProfile
 }
 
 func (e campaignNPCEnergyBuffSchedule) hit() ([][]byte, error) {
-	isDeferred, err := e.runtime.pursuit.deferCommit(
-		e.packet, e.sessionKey, e.generation, e.sourceID, e.hit,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("energyBuffDefer: %w", err)
-	}
-	if isDeferred {
-		return nil, nil
-	}
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
-	isCurrent := isFound && peerSession.generation == e.generation &&
-		peerSession.isCampaignNPCSourceActive(e.generation, e.sourceID) &&
-		peerSession.zone != nil && peerSession.zone.NPCs() != nil
-	if !isCurrent {
+	isCurrent := isFound && peerSession.isCampaignNPCSourceGenerationActive(e.generation, e.sourceID, e.plan.ActionGeneration) &&
+		peerSession.isCampaignNPCActionActiveAt(e.generation, e.sourceID, e.runtime.now())
+	// InstantCast pays after the windup and before it validates the recipient.
+	if !isCurrent || !peerSession.zone.NPCs().PayRayKillerCooldown(e.plan, e.startedAt) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -138,11 +131,6 @@ func (e campaignNPCEnergyBuffSchedule) hit() ([][]byte, error) {
 	isLatest := isLatestFound && latest.generation == e.generation &&
 		latest.campaignNPCEnergyBuffs[e.targetID] == run
 	if isLatest {
-		if latest.campaignNPCEnergyBuffReadiness == nil {
-			latest.campaignNPCEnergyBuffReadiness = make(map[uint32]uint64)
-		}
-		latest.campaignNPCEnergyBuffReadiness[e.sourceID] = e.timestamp +
-			uint64(e.profile.Cast.ModifierDuration/time.Millisecond)
 		run.cancel = cancel
 		run.modifier.create()
 		e.runtime.registry.sessions[e.sessionKey] = latest
@@ -156,7 +144,14 @@ func (e campaignNPCEnergyBuffSchedule) hit() ([][]byte, error) {
 }
 
 func (e campaignNPCEnergyBuffSchedule) next() ([][]byte, error) {
-	timestamp := e.timestamp + uint64(e.profile.Cast.Cooldown/time.Millisecond)
+	e.runtime.registry.mutex.RLock()
+	current, isFound := e.runtime.registry.sessions[e.sessionKey]
+	isCurrent := isFound && current.isCampaignNPCSourceGenerationActive(e.generation, e.sourceID, e.plan.ActionGeneration)
+	e.runtime.registry.mutex.RUnlock()
+	if !isCurrent || e.runtime.finishScenarioNPCManualAction(e.sessionKey, e.generation, e.sourceID, e.plan.ActionGeneration) {
+		return nil, nil
+	}
+	timestamp := e.timestamp + uint64(e.profile.Cast.ReleaseDelay/time.Millisecond)
 	packets, err := e.runtime.produceZelemShot(
 		e.packet, e.sessionKey, e.generation, e.sourceID, timestamp,
 	)
@@ -222,21 +217,23 @@ func (r campaignNPCActionRuntime) produceZelemSpecialThreeEnergyBuff(
 	peerSession, isFound := r.registry.sessions[sessionKey]
 	isCurrent := isFound && peerSession.generation == generation &&
 		peerSession.zone != nil && peerSession.zone.NPCs() != nil &&
-		peerSession.isCampaignNPCSourceActive(generation, source.Plan.ObjectID)
+		peerSession.isCampaignNPCSourceGenerationActive(generation, source.Plan.ObjectID, source.ActionGeneration)
 	if !isCurrent {
 		r.registry.mutex.RUnlock()
 		return nil, true, nil
 	}
-	if peerSession.zone.NPCs().SilenceRemaining(source.Plan.ObjectID, r.now()) > 0 {
+	startedAt := r.now()
+	if !peerSession.isCampaignNPCActionActiveAt(generation, source.Plan.ObjectID, startedAt) ||
+		peerSession.zone.NPCs().SilenceRemaining(source.Plan.ObjectID, startedAt) > 0 {
 		r.registry.mutex.RUnlock()
 		return nil, false, nil
 	}
-	if peerSession.campaignNPCEnergyBuffReadiness[source.Plan.ObjectID] > timestamp {
+	if startedAt.Before(source.RayKillerBuffReadyAt()) {
 		r.registry.mutex.RUnlock()
 		return nil, false, nil
 	}
 	target, isTargetFound := peerSession.zone.NPCs().FirstEnergyDamageAlly(
-		source.Plan.ObjectID, profile.SelectionRange, r.now(),
+		source.Plan.ObjectID, profile.SelectionRange, startedAt,
 	)
 	r.registry.mutex.RUnlock()
 	if !isTargetFound {
@@ -260,6 +257,13 @@ func (r campaignNPCActionRuntime) produceZelemSpecialThreeEnergyBuff(
 			r.releaseAction(sessionKey, generation, source.Plan.ObjectID)
 			return nil, true, fmt.Errorf("energyBuffPursuitMarshal: %w", err)
 		}
+		idlePackets, isWindowSet, idleErr := prepareNPCIdleWindow(peerSession.zone.NPCs(), source, startedAt, 0, 0)
+		if idleErr != nil {
+			return nil, true, fmt.Errorf("energyBuffPursuitIdle: %w", idleErr)
+		}
+		if !isWindowSet {
+			return nil, true, nil
+		}
 		resume := campaignNPCProjectileSchedule{
 			runtime: r, packet: packet, sessionKey: sessionKey,
 			generation: generation, sourceObjectID: source.Plan.ObjectID,
@@ -275,7 +279,7 @@ func (r campaignNPCActionRuntime) produceZelemSpecialThreeEnergyBuff(
 			r.releaseAction(sessionKey, generation, source.Plan.ObjectID)
 			return nil, true, fmt.Errorf("energyBuffPursuitSchedule: %w", err)
 		}
-		return pursuitPackets, true, nil
+		return append(idlePackets, pursuitPackets...), true, nil
 	}
 	if target.Plan.ObjectID == source.Plan.ObjectID {
 		profile.Cast.AnimationName = profile.SelfAnimationName
@@ -292,14 +296,17 @@ func (r campaignNPCActionRuntime) produceZelemSpecialThreeEnergyBuff(
 	if err != nil {
 		return nil, true, fmt.Errorf("energyBuffCast: %w", err)
 	}
+	if len(castPackets) == 0 {
+		return nil, true, nil
+	}
 	schedule := campaignNPCEnergyBuffSchedule{
 		runtime: r, packet: packet, sessionKey: sessionKey,
 		generation: generation, sourceID: source.Plan.ObjectID,
-		targetID: target.Plan.ObjectID, timestamp: timestamp, profile: profile,
+		targetID: target.Plan.ObjectID, timestamp: timestamp, startedAt: startedAt, plan: plan, profile: profile,
 	}
 	cancel, scheduleErr := scheduleNPCProducers(r.registry, packet, []raknet.ScheduledPacketProducer{
 		{Delay: profile.Cast.HitDelay, Produce: schedule.hit},
-		{Delay: max(profile.Cast.Cooldown, profile.Cast.ReleaseDelay), Produce: schedule.next},
+		{Delay: profile.Cast.ReleaseDelay, Produce: schedule.next},
 	})
 	if scheduleErr == nil && cancel == nil {
 		scheduleErr = errors.New("nil cancellation")

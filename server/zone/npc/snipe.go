@@ -3,14 +3,27 @@ package npc
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 )
 
-func ShouldRefreshSnipeSlow(timestamp uint64, slowEndTimestamp uint64) bool {
-	return slowEndTimestamp != 0 && timestamp >= slowEndTimestamp
+func (e Snapshot) IsNomadSnipeSlowReady(at time.Time) bool {
+	return !at.Before(e.status.nomadSnipeSlowReadyAt)
+}
+
+func (e *Session) PayNomadSnipeSlowCooldown(plan AttackPlan, startedAt time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	actor, isFound := e.npcs[plan.SourceObjectID]
+	if !isFound || actor.IsDefeated || !actor.IsActionStarted || actor.ActionGeneration != plan.ActionGeneration ||
+		plan.Profile.AbilityName != "NomadSnipe_Slow" || !actor.IsNomadSnipeSlowReady(startedAt) {
+		return
+	}
+	actor.status.nomadSnipeSlowReadyAt = startedAt.Add(plan.Profile.Cooldown)
+	e.npcs[plan.SourceObjectID] = actor
 }
 
 func PlanSnipeSlow(

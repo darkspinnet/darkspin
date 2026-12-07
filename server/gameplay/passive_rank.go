@@ -41,8 +41,6 @@ func projectOverdrivePassiveRank(creature game.GameplayCreature) game.GameplayCr
 		creature.PassiveAuraRadius = 12
 	case util.HashID("TimeRavagerPassiveModifier"):
 		creature.PassiveAuraRadius = 16
-		// Companion haste chunk652 retains .10 attack speed, doubles movement.
-		creature.PassiveMovementIncrease += 0.06
 	case util.HashID("SoulRavagerPassive"):
 		creature.PassiveKillDamageIncrease += 0.03
 	case util.HashID("BinarySentinelPassive"):

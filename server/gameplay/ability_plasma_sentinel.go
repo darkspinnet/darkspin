@@ -31,6 +31,7 @@ type plasmaSentinelPetRun struct {
 	recallReadyAt      time.Time
 	recallReleaseAt    time.Time
 	cancel             func()
+	cancelEntrance     func()
 }
 
 type plasmaSentinelActiveRun struct {
@@ -216,6 +217,9 @@ func (e *plasmaSentinelActiveRun) expirePet(objectID uint32) ([][]byte, error) {
 // owner deactivates it. Reuse the ordinary death callback instead of deleting
 // the object before its 1.9-second death animation can play.
 func (e *plasmaSentinelActiveRun) retirePetLocked(peerSession *gameplayPeerSession, pet plasmaSentinelPetRun) ([][]byte, error) {
+	if pet.cancelEntrance != nil {
+		pet.cancelEntrance()
+	}
 	if e.arenaWorld != nil {
 		actor := e.arenaWorld.combatPets[pet.objectID]
 		if actor == nil || actor.plasmaOwner != e {
@@ -569,6 +573,8 @@ func (r campaignNPCActionRuntime) spawnPlasmaSentinelPet(
 		MirroredAttributes: mirror,
 		MovementSpeedBuff:  mirror.MovementSpeedBuff,
 		IsTargetable:       true, IsCombatant: true,
+		IsAbilityControlled: true, AbilityAnimation: plasmaPetSpawnAnimation,
+		EntrancePhase: zonecompanion.EntranceHidden,
 	})
 	if err != nil {
 		_ = r.modifierPool.Release(instanceID)
@@ -595,7 +601,7 @@ func (r campaignNPCActionRuntime) spawnPlasmaSentinelPet(
 	createPackets, err := companionraknet.Create(raknet.ObjectCreateMessage{
 		ObjectID: objectID, Noun: util.HashID("PlasmaSentinelPet.Noun"),
 		PositionX: position.X, PositionY: position.Y, PositionZ: position.Z,
-		Scale: 1, Team: 1, OwnerID: run.ownerObjectID, IsCollisionEnabled: true,
+		Scale: 1, Team: 1, OwnerID: run.ownerObjectID, IsCollisionEnabled: true, IsInitiallyHidden: true,
 	})
 	if err != nil {
 		rollbackPlasmaSentinelPet(peerSession, run, objectID)
@@ -604,10 +610,11 @@ func (r campaignNPCActionRuntime) spawnPlasmaSentinelPet(
 	attributePacket, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
 		ObjectID: objectID,
 		Value: companionraknet.AttributesWithMirror(map[uint8]float32{
-			4:  hitPoint,
-			11: zonecompanion.CompatibilityMovementSpeed,
-			12: zonecompanion.CompatibilityMovementSpeed,
-			48: 0,
+			4:                         hitPoint,
+			11:                        zonecompanion.CompatibilityMovementSpeed,
+			12:                        zonecompanion.CompatibilityMovementSpeed,
+			enemyImmobilizedAttribute: 1,
+			48:                        0,
 		}, mirror),
 	})
 	if err != nil {
@@ -621,13 +628,10 @@ func (r campaignNPCActionRuntime) spawnPlasmaSentinelPet(
 		rollbackPlasmaSentinelPet(peerSession, run, objectID)
 		return nil, fmt.Errorf("plasmaSentinelPetHealth: %w", err)
 	}
-	spawnPacket, err := raknet.MarshalApplication(raknet.ServerEventMessage{
-		Asset: util.HashID("plasmasentinel_pet_land.ServerEventDef"), ObjectID: objectID,
-		Position: raknet.Vector3{X: position.X, Y: position.Y, Z: position.Z},
-	})
+	breakoffPacket, err := plasmaPetBreakoff(run.ownerObjectID, objectID)
 	if err != nil {
 		rollbackPlasmaSentinelPet(peerSession, run, objectID)
-		return nil, fmt.Errorf("plasmaSentinelPetSpawn: %w", err)
+		return nil, fmt.Errorf("plasmaSentinelPetBreakoff: %w", err)
 	}
 	expiry := plasmaSentinelPetExpiryStep{
 		run: run, zone: peerSession.zone, objectID: objectID,
@@ -643,7 +647,7 @@ func (r campaignNPCActionRuntime) spawnPlasmaSentinelPet(
 	}
 	run.pets[petIndex].cancel = cancel
 	packets := append([][]byte{modifierPacket}, createPackets...)
-	packets = append(packets, attributePacket, healthPacket, spawnPacket)
+	packets = append(packets, attributePacket, healthPacket, breakoffPacket)
 	birth := plasmaPetBirthStep{
 		run: run, identity: gameplayProducerIdentityFromSession(run.sessionKey, *peerSession, true),
 		packet: run.packet.Autonomous(), objectID: objectID, timestamp: timestamp, packets: packets,
@@ -756,6 +760,11 @@ func (r campaignDamageRuntime) startPlasmaSentinelPetActorAttack(
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
+	actor, isActorFound := peerSession.zone.Companion().Snapshot(objectID)
+	if !isActorFound || actor.AbilityAnimation == plasmaPetSpawnAnimation {
+		r.registry.mutex.Unlock()
+		return nil, nil
+	}
 	activation, isActivationFound := peerSession.sagePassiveActivations[objectID]
 	if !isActivationFound || activation.Attack != nil {
 		r.registry.mutex.Unlock()
@@ -784,8 +793,8 @@ func (r campaignDamageRuntime) startPlasmaSentinelPetActorAttack(
 	}
 	ability.MinimumDamage = damageRange.Minimum
 	ability.MaximumDamage = damageRange.Maximum
-	plan, isPlanFound, err := peerSession.zone.Companion().ReserveActorAttack(
-		objectID, peerSession.zone.NPCs().LiveSnapshots(), ability.Range,
+	plan, isPlanFound, err := r.registry.reserveCompanionAttackWithAuraLocked(
+		peerSession, peerSession.zone.Companion(), objectID, peerSession.zone.NPCs().LiveSnapshots(), ability.Range,
 		r.npc.now(), ability.HitDelay+ability.Cooldown,
 	)
 	if err != nil {
@@ -793,11 +802,6 @@ func (r campaignDamageRuntime) startPlasmaSentinelPetActorAttack(
 		return nil, fmt.Errorf("plasmaSentinelPetReserve: %w", err)
 	}
 	if !isPlanFound {
-		actor, isActorFound := peerSession.zone.Companion().Snapshot(objectID)
-		if !isActorFound {
-			r.registry.mutex.Unlock()
-			return nil, nil
-		}
 		pursuit, isPursuitFound, pursuitErr :=
 			peerSession.zone.Companion().ReserveActorPursuit(
 				objectID, peerSession.zone.NPCs().LiveSnapshots(), ability.Range,

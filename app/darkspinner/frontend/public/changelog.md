@@ -2,6 +2,27 @@
 
 ### 2026-12-06
 
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Keep projected Polaris and Corruptor gravity-orb fallback positions inside the authored cone and distance range.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Arena Syndrome Shift transfer Curse of Weakness at the highest captured rank.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply poison immunity and duration reductions to lingering poison from Stagnant Nova, Cryos Poison Melee, and Nomad Frog.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Share Arena crowd-control diminishing returns across all forms of Terrifying Curse.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Use actual creature sizes when Quantum Blink selects a target and slides into contact.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Verdanth Basic Healers choose Rooted Heal as soon as Thorn Dart releases, and keep healing centered on the original cast position.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Load authored NPC graphics scale for server-side calculations that use creature size.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Use the Shade Drifter’s and Ghost Charger’s actual footprint when their charges sweep for hits.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply the struck hero’s duration reductions to the Nomad turtle’s lingering poison.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let normal Polaris use Push and Gravity Orbs against the engaged hero while his threat list is empty.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Give Nomad Scope’s three support spells separate cooldowns that commit at impact, then resume its phase immediately if the target became invalid.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Spend Power and start cooldowns when Claymore Trap and Turret are placed in Campaign and Arena.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Poison and Disease Immunity block Diseased Poison Cloud and spreading plague infections from Orcus.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Use the Arena map’s modeled scenery for projectile collision and straight-shot impact prediction.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply the struck hero’s burn duration reductions to Cryos Plasma Wall.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply Arena crowd-control diminishing returns and ranked duration to Chrono Shift’s hero stun.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Soul Link borrow Hardened Mantle and preserve the damage reduction rank of each active stack set.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make Nashira’s Shadow Panic spend its cooldown at the hit and end the cast early if its target becomes invalid.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply the struck hero’s debuff and damage-over-time duration reductions to Nashira’s Shadow Curse.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Replace worn Eos and Sravana buffs on repeat casts using the client’s Unique modifier behavior.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show the Power cost and cooldown when Curse of Weakness lands in Arena.
 - [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore build-103 combat event alignment and damage-number signs so the client can identify the attacker and target and display combat feedback once.
 - [#242](https://github.com/darkspinnet/darkspin/issues/242) Allow difficulty-24 Nocturna replays to start when both Nashira variants are eligible and keep the selection stable on rejoin.
 - [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Shadow Cloak’s Power cost, 15-second base cooldown and one-second immunity, and end its stealth and critical bonus on the authored damage and ability events.
@@ -252,10 +273,116 @@
 - [#242](https://github.com/darkspinnet/darkspin/issues/242) Show authored progress notices for enemy clears, damage objectives, quest crystals and health obelisks.
 - [#242](https://github.com/darkspinnet/darkspin/issues/242) Show Sage’s sapling summon effect at the caster before the sapling appears.
 - [#242](https://github.com/darkspinnet/darkspin/issues/242) Use each hero’s authored critical death animation in campaign and Arena.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Charge Syndrome Shift, Gravity Well, Zetawatt Beam, Dazing Shot and Sleeping Cloud after their windups, preserving Power and cooldowns if interrupted before then.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Charge Delaying Sphere and start its muzzle effect when the sphere is created.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Count an ability’s cooldown from activation when its Power is charged later, and preserve global cooldown exemptions.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply crowd-control diminishing returns to hero taunts from Charged Fist, Roar and Shielded Sentinel’s active ability in campaign.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Respect crowd-control diminishing returns for the root from Virulent Vines and the silence from Pummel while preserving their other effects.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Grappling Pulsars use Puller at close range and give Fast Swipe its own five-second cooldown and 1.64-second release.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply equipment duration bonuses and reductions to Fire Ravager’s basic burn and Poison Nova while keeping their authored damage cadence.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply equipment duration modifiers to Energy Sentinel Basic’s and Fire Tempest Support’s healing reduction.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply Buff Duration Increase to Lightspeed Tempest’s haste in Arena and keep that duration when it stacks.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply equipment duration modifiers to Lightning Tempest’s vulnerability and preserve its accepted duration as stacks refresh.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Count destroyed fixtures with marker ID zero toward the destructibles objective.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Have Cryos Sleep Rezzers check live distance before casting Sleep Mushroom and use their melee fallback when it is unavailable.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let bosses with authored Stealth Detection retain and attack cloaked targets in campaign.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore threat from timed campaign taunts, including Shielded Sentinel’s active ability, Charged Fist, Beast Roar, Roar of Derision and Pipe Bomb.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Seed Corruptor portal minions with threat against active heroes when the minions spawn.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore all 17 server-owned trees and their collision bounds in Verdanth Arena.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Have Nomad Shielders check positioning before Bash and honor their Bash and Grenade distance thresholds.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Polaris summon new gravity orbs on his authored cooldown while earlier groups are still active.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show the gravity-orb feed beam to its summoner until the orb destabilizes.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Count Polaris’s Push and Mark Seeker cooldowns from cast start and resolve Push against its live impact arc.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Nomad Ruption reconsider Hurl Magma as soon as its melee attack releases, with a separate melee cooldown.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply Time Ravager’s flat movement haste to heroes and attack-speed haste to Beast, Pain Hound, Fire Tempest and Sage companions, including when Soul Link grants the passive.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show Thorn Bark’s aura and the hit effect when it reflects damage.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let players destroy Arena Pipe Bombs before they detonate, using their owner-scaled health.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Play the authored unroot animation before Tanglids and Scaldron Thornos attack from their rooted startup.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore the Corruptor’s stage entrance and health-threshold taunts.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show authored team colors on Arena Beasts, Pain Hounds and Fire Tempest elementals.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Play the Strontium Fist’s Lowblow entrance after its pre-combat movement stops.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show the authored idle effect on dropped equipment and quest crystals, including after reconnect.
 - [#242](https://github.com/darkspinnet/darkspin/issues/242) Launch targetless Affliction Bolt from the deployed hero’s authored offset in campaign and Arena.
 - [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Soul Link share Time Ravager’s attack-speed aura with nearby allies.
 - [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Nomad Spacetime Agents check Blink before pursuing a Cage cast.
 - [#242](https://github.com/darkspinnet/darkspin/issues/242) Localize default squad labels in the profile.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Electron Sphere deal splash damage when it hits an obstacle or reaches its maximum range in campaign and Arena.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Electron Sphere’s secondary lightning reach targets whose bodies intersect its radius and skip intangible enemies before choosing candidates.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Load authored navigation images with one or nine layers and restore the eight Necrotic Plants on the Nocturna survival map available through developer warp.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make Ghost Form spend Power and grant projectile protection after its windup, and end the cast animation after the release wait.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore the Distracted Mongrel’s sideways run and five alert animations before it returns to attacking.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Merak’s melee and Chain Lightning detect cloaked heroes, and apply Shock using the actual recipient’s immunities.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Rewind shorten the next attack cooldown for nearby allied combat pets in Arena without interrupting an attack in progress.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make Probability Assault spend Power and apply its reactive buff when the windup finishes.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show Packfly effects at every boost tier and restore the active tier after reconnect.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Give Omicron’s six homing-stun variants separate cooldowns for missiles and melee, and let them choose their next attack as soon as either cast releases.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply shared crowd-control diminishing returns and the caster’s saved debuff duration bonus to Probability Assault’s stun and banish.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make Flame Surge stop at modeled Arena scenery while still piercing enemies it reaches before the obstruction.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Limit Webbed Lightning to one hit per enemy per cast in Campaign and Arena.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply Webbed Lightning’s shock on each qualifying impact and let it expire separately for each enemy.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show enemy self-resurrection effects in valid slots and replay active effects after reconnect.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let allied combat companions, Sentry Drones, and Sprites move faster under Time Ravager’s aura, including when Soul Link grants it.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Cannonators switch between their projectile and melee attacks at their authored release times while tracking each cooldown separately.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show Nashira’s split shader on the original and clones in valid attachment slots and replay it after reconnect.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make Soul Link spend Power and grant reserve passives after the windup, with its duration scaled by the hero’s buff-duration bonus.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make Tree of Life spend Power and release the caster when the tree spawns after its windup.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Count Nocturna Special Homer’s ranged cooldown from cast start and commit it when the missile launches.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Give Nashira’s clones the native threat alert for the target selected before she splits.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply Lightning Tempest’s area damage wherever each bolt ends, including when it misses its aimed target.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply equipment duration bonuses to Time Ravager’s basic slow and let Surefooted resist it in Arena.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Slow Immunity and Surefooted resist Exploder Scarab Daze while preserving explosion damage.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Burn Immunity prevent Nova Firebomb’s burn from starting or refreshing in Chain.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make Affliction Bolt choose replacement enemies using its authored projectile radius and distance from its caster.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make Arboreal Might spend Power and grant or refresh its stack after the windup.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make Nomad Snipers check whether their current target needs Slow and reconsider their next attack as soon as one releases.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Knockback Immunity resist Ground Slam’s knockup while preserving the hit damage in Chain.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Rewind reach moving Campaign allies whose bodies overlap its blast.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Enrage’s healing ticks use the caster’s healing bonuses and critical chance when cast on an ally.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Knockback Immunity block the displacement from Nomad’s follow-up charge in Chain.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Slow Immunity and Surefooted prevent Nomad Snipe from applying its slow.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make Essence Volley’s homing shots stop at modeled Arena scenery.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Center Phantom Burst’s explosion on the wall when scenery stops its shot before an enemy.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Knockback Immunity resist a gravity orb’s detonation without affecting its damage or pull in Chain.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply equipment duration modifiers to Webbed Lightning’s shock and use its one-second base duration at rank two and above.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Fire Ravager’s blast, Missile Tempest’s basic missiles, and Electron Sphere detonate at modeled Arena scenery and skip intangible targets in their splash.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Zelem Hasters reconsider haste immediately after either cast and keep the shot and haste cooldowns independent.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Make Quantum Blink spend Power and start immunity after the windup in Campaign and Arena.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Knockback Immunity resist the Corruptor’s Shadow Charge displacement in Chain.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Slow Immunity and Surefooted resist Haunt Lockdown’s opening snare.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Charge Meteor after its impact delay and Time Lapse at its hit in Campaign and Arena.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Grendel reconsider Charge as soon as Headbutt ends and start Headbutt’s own cooldown at contact.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Syndrome Shift transfer Chilled and Slow Nova from allies to enemies in Campaign.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply Campaign crowd-control diminishing returns to Death’s Embrace and Krel’s passive stun.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Slow Immunity resist the Gravitic Stabilizer’s slow in Chain.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Give each Gravitic Stabilizer contact its own Surefooted roll and preserve that roll across a reconnect.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Give Scaldron Doppler clones their original’s first eligible threat target at birth.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Ghost Chargers use Pose while Charge cools down and reconsider their attacks when Pose ends.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Soul Link borrow Charge Field and share its critical-rating bonus with nearby allies.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply the struck hero’s duration reductions to Cryos Plasma Lightning and Sleep Mushroom.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Ray Killers reconsider Energy Buff and their beam on release, with independent cooldowns.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Skip party-size damage scaling for Shade Drifter’s Charge and drain aura and for Ruption Burn, as their installed scripts specify.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply duration reductions to Citadel Special Two’s Homing Stun snare and stuns.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let the Dysfunctional Ecostabilizer damage all targets in one freeze wave and freeze survivors that lost health.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply the struck hero’s duration reductions to the roots from Mending Tanglid’s Entangle and Verdanth Rootmob’s melee.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Remove Nashira’s original body when its 7.57-second death animation ends.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Resolve Polaris’s Push from the front of his footprint and use its authored hit arc and distance falloff.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Death’s Embrace use the caster’s debuff duration bonus in Campaign.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show Persistent’s rezzing effect before death and keep it through the revival recovery.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply the struck hero’s duration reductions to On Fire without changing its tick interval.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let an enraged Beast with the owner’s matching passive taunt nearby Arena heroes.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Restore Pain Hound’s materialization effects and keep it out of combat until its entrance finishes.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Use authored creature bounds when homing shots search for replacement targets.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Give Scaldron Basic Mines their death animation and remove triggered mines as soon as they explode.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply the struck hero’s duration reductions to Cryos Fiery burn and stop its ticks when the burn expires.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Show Reflective and Shifted shaders on Campaign enemies and restore active shaders on reconnect.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Soul Link borrow Target Lock and build its damage bonus while the linked hero stands still.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply Grasping Dead’s movement slow to Arena heroes and show its aura while borrowed through Soul Link.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply duration reductions to Nova Firebomb’s burn and let Poison and Disease Immunity prevent Cryos fungus poison in Chain.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) End Dance Emote when the hero takes damage in Campaign or Arena.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Attach the void-zone effect to Shadow Spawn during its entrance and restore it for players who reconnect in time to see it.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply and clear Puller’s reaction through the target’s move animation override.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Let Syndrome Shift transfer Concussive Blast’s snare and Flak Cannon’s slow in Arena.
+- [#242](https://github.com/darkspinnet/darkspin/issues/242) Apply the struck hero’s duration reductions to Verdanth Slowing Melee, including at the stack cap.
 
 ### 2026-12-05
 

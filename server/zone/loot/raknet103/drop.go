@@ -237,7 +237,25 @@ func MarshalEquipmentDrop(
 	if err != nil {
 		return nil, fmt.Errorf("equipmentLobMarshal: %w", err)
 	}
-	return [][]byte{createPacket, interactablePacket, dataPacket, eventPacket, locomotionPacket}, nil
+	effectPacket, err := MarshalLootContainerEffect(plan.ObjectID)
+	if err != nil {
+		return nil, fmt.Errorf("equipmentIdleEffect: %w", err)
+	}
+	return [][]byte{createPacket, interactablePacket, dataPacket, eventPacket, locomotionPacket, effectPacket}, nil
+}
+
+// The container owns this attachment until its object is deleted.
+func MarshalLootContainerEffect(objectID uint32) ([]byte, error) {
+	if objectID == 0 {
+		return nil, errors.New("loot effect object unavailable")
+	}
+	packet, err := raknet.MarshalApplication(raknet.AttachedEffectMessage{
+		Slot: 1, ObjectID: objectID, IsForceAttached: true, Asset: util.HashID("loot_dropped.ServerEventDef"),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("lootEffectMarshal: %w", err)
+	}
+	return packet, nil
 }
 
 func MarshalEquipmentAward(

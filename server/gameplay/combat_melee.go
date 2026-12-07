@@ -23,9 +23,6 @@ var grapplingPulsarFastSwipeHitDelays = [...]time.Duration{
 	1010 * time.Millisecond,
 }
 
-const noctBasicMeleeDogDistractionChance = 0.009999999776482582
-const noctBasicMeleeDogDistractionRetry = 100 * time.Millisecond
-
 func campaignScaldronDogApproachPosition(
 	source game.Vec3, target game.Vec3, objectID uint32,
 ) game.Vec3 {
@@ -44,58 +41,6 @@ func campaignScaldronDogApproachPosition(
 		Y: target.Y + deltaX/length*1.5*direction,
 		Z: target.Z,
 	}
-}
-
-type campaignNPCDogDistractionSchedule struct {
-	request campaignNPCAttackRequest
-}
-
-func (e campaignNPCDogDistractionSchedule) retry() ([][]byte, error) {
-	timestamp := e.request.timestamp + uint64(
-		noctBasicMeleeDogDistractionRetry/time.Millisecond,
-	)
-	return e.request.resume(timestamp)
-}
-
-func (r campaignNPCActionRuntime) deferNoctBasicMeleeDogDistraction(
-	packet raknet.Packet, sessionKey string, generation uint64,
-	objectID uint32, timestamp uint64,
-) (bool, error) {
-	r.registry.mutex.RLock()
-	peerSession, isFound := r.registry.sessions[sessionKey]
-	isCurrent := isFound && peerSession.generation == generation &&
-		peerSession.zone != nil && peerSession.zone.NPCs() != nil
-	if !isCurrent {
-		r.registry.mutex.RUnlock()
-		return false, nil
-	}
-	npc, isNPCFound := peerSession.zone.NPCs().NPC(objectID)
-	family := campaignDifficultyNounFamily(npc.Plan.NounName)
-	isDog := isNPCFound && (family == "noctbasicmeleedog" ||
-		family == "noctbasicmeleedog_captain")
-	random := peerSession.zone.NPCRandom()
-	if !isDog || random == nil {
-		r.registry.mutex.RUnlock()
-		return false, nil
-	}
-	isDistracted := random.Float64() < noctBasicMeleeDogDistractionChance
-	r.registry.mutex.RUnlock()
-	if !isDistracted {
-		return false, nil
-	}
-	schedule := campaignNPCDogDistractionSchedule{request: campaignNPCAttackRequest{
-		runtime: r, packet: packet, sessionKey: sessionKey,
-		generation: generation, objectID: objectID, timestamp: timestamp,
-		kind: campaignNPCAttackMelee,
-	}}
-	_, err := scheduleNPCProducers(r.registry, packet, []raknet.ScheduledPacketProducer{{
-		Delay: noctBasicMeleeDogDistractionRetry, Produce: schedule.retry,
-	}})
-	if err != nil {
-		r.releaseAction(sessionKey, generation, objectID)
-		return true, fmt.Errorf("dogDistractionSchedule: %w", err)
-	}
-	return true, nil
 }
 
 func (r campaignNPCActionRuntime) produceEnemyMelee(
@@ -156,14 +101,14 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 		}
 	}
 	if !isSilenced {
-		isDistracted, err := r.deferNoctBasicMeleeDogDistraction(
+		packets, isDistracted, err := r.produceMongrelDistraction(
 			packet, sessionKey, generation, objectID, timestamp,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("enemyMeleeDogDistraction: %w", err)
 		}
 		if isDistracted {
-			return nil, nil
+			return packets, nil
 		}
 	}
 	if !isSilenced {
@@ -285,8 +230,8 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 		}
 		return packets, nil
 	}
-	target, isTargetFound := peerSession.campaignNPCTarget(
-		generation, enemy.TargetObjectID,
+	target, isTargetFound := peerSession.campaignNPCAttackTarget(
+		generation, objectID, enemy.TargetObjectID,
 	)
 	if isTargetFound {
 		// A moving hero retains its command-start pose in the world snapshot.
@@ -302,12 +247,32 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 	profile, isProfileFound := campaignNPCActionProfile(
 		enemy.Plan, target.Position, target.ActorFootprintRadius,
 	)
+	if isTargetFound && (profile.AbilityName == "ZelemBasicHybridProjectile" || profile.AbilityName == "ZelemBasicHybridMelee") {
+		phaseAt := r.now()
+		if profile.AbilityName == "ZelemBasicHybridProjectile" && isCannonatorMeleeFallback(enemy, target, phaseAt) {
+			meleeProfile, isMeleeFound := zonenpc.ZelemBasicHybridMeleeProfile(enemy.Plan.NounName)
+			profile, isProfileFound = campaignAffixActionProfile(enemy.Plan, meleeProfile, isMeleeFound)
+		}
+		if profile.AbilityName == "ZelemBasicHybridMelee" && phaseAt.Before(enemy.CannonatorMeleeReadyAt()) {
+			r.registry.mutex.RUnlock()
+			err = request.retryCannonatorMelee(enemy, target, phaseAt)
+			if err != nil {
+				return nil, fmt.Errorf("cannonatorMeleeRetry: %w", err)
+			}
+			return nil, nil
+		}
+	}
 	if profile.AbilityName == "CitadelSpecialTwo_HomingStun" &&
-		peerSession.campaignNPCNextHomingStuns[objectID] > timestamp {
+		!enemy.IsCitadelHomingStunReady(r.now()) {
 		meleeProfile, isMeleeFound := zonenpc.CitadelSpecialTwoMeleeProfile(enemy.Plan.NounName)
 		if isMeleeFound {
 			profile, isProfileFound = campaignAffixActionProfile(enemy.Plan, meleeProfile, true)
 		}
+	}
+	if isTargetFound && profile.AbilityName == "CitadelSpecialTwo_Melee" && !enemy.IsCitadelMeleeReady(r.now()) {
+		peerSession.zone.NPCs().ReleaseBlockedPursuit(objectID, enemy.ActionOwner, enemy.ActionGeneration, enemy.CitadelPhaseRetryAt())
+		r.registry.mutex.RUnlock()
+		return nil, nil
 	}
 	if profile.AbilityName == "StealthAttack" && !enemy.IsStealthReady(r.now()) {
 		profile, isProfileFound = zonenpc.ActionProfileForPlan(enemy.Plan)
@@ -322,8 +287,44 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 		enemy.Plan.NounName,
 	)
 	if isGrapplingPulsar {
+		at := r.now()
+		if isTargetFound && at.Before(enemy.FastSwipeReadyAt()) {
+			retryAt := enemy.FastSwipeReadyAt()
+			pull, isPullFound := zonenpc.VerdanthSpecialThreePullProfile(enemy.Plan.NounName)
+			if isPullFound && campaignNPCWithinStopDistance(enemy.Plan, target.Position, target.ActorFootprintRadius, pull) {
+				pullDelay := peerSession.zone.NPCs().SilenceRemaining(objectID, at)
+				if pullTimestamp := peerSession.campaignNPCPullReadiness[objectID]; pullTimestamp > timestamp {
+					pullDelay = max(pullDelay, time.Duration(pullTimestamp-timestamp)*time.Millisecond)
+				}
+				if pullReadyAt := at.Add(pullDelay); pullReadyAt.Before(retryAt) {
+					retryAt = pullReadyAt
+				}
+			}
+			peerSession.zone.NPCs().ReleaseBlockedPursuit(objectID, enemy.ActionOwner, enemy.ActionGeneration, retryAt)
+			r.registry.mutex.RUnlock()
+			return nil, nil
+		}
 		profile = zonenpc.ApplyAffixTiming(grapplingSwipeProfile, enemy.Plan)
 		isProfileFound = true
+	}
+	if profile.AbilityName == "NomadRuptionMeleeAttack" && isTargetFound {
+		at := r.now()
+		if at.Before(enemy.RuptionMeleeReadyAt()) {
+			retryAt := enemy.RuptionMeleeReadyAt()
+			magma, isMagmaFound := zonenpc.NomadRuptionHurlMagmaProfile(enemy.Plan.NounName)
+			if isMagmaFound && !isSilenced && len(campaignMagmaTargets(peerSession.zone, enemy.Plan.Position, magma.Range)) > 0 {
+				var magmaDelay time.Duration
+				if magmaTimestamp := peerSession.campaignNPCRuptionNextMagmas[objectID]; magmaTimestamp > timestamp {
+					magmaDelay = time.Duration(magmaTimestamp-timestamp) * time.Millisecond
+				}
+				if magmaReadyAt := at.Add(magmaDelay); magmaReadyAt.Before(retryAt) {
+					retryAt = magmaReadyAt
+				}
+			}
+			peerSession.zone.NPCs().ReleaseBlockedPursuit(objectID, enemy.ActionOwner, enemy.ActionGeneration, retryAt)
+			r.registry.mutex.RUnlock()
+			return nil, nil
+		}
 	}
 	homerMelee, isHomerFamily := zonenpc.NocturnaSpecialHomerMeleeProfile(enemy.Plan.NounName)
 	if isHomerFamily {
@@ -495,6 +496,12 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 	if err != nil {
 		return nil, fmt.Errorf("enemyMeleeStart: %w", err)
 	}
+	if len(startPackets) == 0 {
+		switch profile.AbilityName {
+		case "NomadRuptionMeleeAttack", "CitadelSpecialTwo_Melee", "ZelemBasicHybridMelee":
+			return nil, nil
+		}
+	}
 	timeline, err := zonenpc.TimelineForAttack(attackPlan)
 	if err != nil {
 		return nil, fmt.Errorf("enemyMeleeTimeline: %w", err)
@@ -522,8 +529,11 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 		r.registry.mutex.Unlock()
 		startPackets = append([][]byte{removePacket}, startPackets...)
 	}
-	schedule := campaignNPCAttackSchedule{request: request, plan: attackPlan}
+	schedule := campaignNPCAttackSchedule{request: request, plan: attackPlan, startedAt: castAt}
 	if profile.AbilityName == "FastSwipe" {
+		if len(startPackets) == 0 {
+			return nil, nil
+		}
 		producers := make(
 			[]raknet.ScheduledPacketProducer,
 			0, len(grapplingPulsarFastSwipeHitDelays)+1,
@@ -538,9 +548,13 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 		producers = append(producers, raknet.ScheduledPacketProducer{
 			Delay: timeline.NextDelay, Produce: schedule.next,
 		})
-		_, scheduleErr := scheduleNPCProducers(r.registry, packet, producers)
+		cancel, scheduleErr := scheduleNPCProducers(r.registry, packet, producers)
 		if scheduleErr != nil {
 			return nil, fmt.Errorf("enemyFastSwipeSchedule: %w", scheduleErr)
+		}
+		if !peerSession.zone.NPCs().PayFastSwipeCooldown(attackPlan, castAt) {
+			cancel()
+			return nil, nil
 		}
 		return startPackets, nil
 	}
@@ -622,12 +636,19 @@ func (r campaignNPCActionRuntime) produceCryosRezMelee(
 		return nil, nil
 	}
 	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(objectID)
-	target, isTargetFound := peerSession.campaignNPCTarget(
-		generation, enemy.TargetObjectID,
+	target, isTargetFound := peerSession.campaignNPCAttackTarget(
+		generation, objectID, enemy.TargetObjectID,
 	)
 	profile, isProfileFound := zonenpc.CryosSpecialThreeRezMeleeProfile(
 		enemy.Plan.NounName,
 	)
+	if isTargetFound {
+		target, err = r.registry.sampleNPCTargetLocked(peerSession.zone, target, r.now())
+		if err != nil {
+			r.registry.mutex.RUnlock()
+			return nil, fmt.Errorf("sleepRezMeleeTargetSample: %w", err)
+		}
+	}
 	r.registry.mutex.RUnlock()
 	if !isEnemyFound || !isTargetFound || !isProfileFound {
 		r.releaseAction(sessionKey, generation, objectID)

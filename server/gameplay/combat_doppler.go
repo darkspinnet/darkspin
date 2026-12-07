@@ -18,15 +18,16 @@ import (
 const campaignDopplerFakeLifetime = 10 * time.Second
 
 type campaignDopplerCloneStep struct {
-	runtime          campaignNPCActionRuntime
-	packet           raknet.Packet
-	sessionKey       string
-	generation       uint64
-	actionGeneration uint64
-	objectID         uint32
-	fakeObjectID     uint32
-	timestamp        uint64
-	profile          zonenpc.ActionProfile
+	runtime              campaignNPCActionRuntime
+	packet               raknet.Packet
+	sessionKey           string
+	generation           uint64
+	actionGeneration     uint64
+	objectID             uint32
+	fakeObjectID         uint32
+	timestamp            uint64
+	profile              zonenpc.ActionProfile
+	threatTargetObjectID uint32
 }
 
 type campaignDopplerStrafe struct {
@@ -38,9 +39,11 @@ type campaignDopplerStrafe struct {
 	isFakeMoving      bool
 }
 
-func (e campaignDopplerCloneStep) planStrafe(member gameplayPeerSession, source zonenpc.Snapshot, fake zonenpc.SpawnPlan) (campaignDopplerStrafe, error) {
+func (e campaignDopplerCloneStep) planStrafe(member gameplayPeerSession, source zonenpc.Snapshot,
+	fake zonenpc.SpawnPlan, targetObjectID uint32,
+) (campaignDopplerStrafe, error) {
 	strafe := campaignDopplerStrafe{sourceDestination: source.Plan.Position, fakeDestination: source.Plan.Position}
-	target, isTargetFound := member.zone.NPCTarget(source.TargetObjectID)
+	target, isTargetFound := member.zone.NPCTargetForNPC(source.Plan.ObjectID, targetObjectID)
 	if !isTargetFound {
 		return strafe, nil
 	}
@@ -112,7 +115,11 @@ func (e campaignDopplerCloneStep) spawnStrafe() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	peerSession, err := e.runtime.pursuit.advanceTargetPoseLocked(peerSession, source.TargetObjectID)
+	targetObjectID := e.threatTargetObjectID
+	if targetObjectID == 0 {
+		targetObjectID = source.TargetObjectID
+	}
+	peerSession, err := e.runtime.pursuit.advanceTargetPoseLocked(peerSession, targetObjectID)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("dopplerTargetPose: %w", err)
@@ -149,12 +156,13 @@ func (e campaignDopplerCloneStep) spawnStrafe() ([][]byte, error) {
 	plan.NPCProfile = childProfile
 	plan.InitialHitPoint = source.HitPoint
 	plan.AffixAuras = nil
-	strafe, err := e.planStrafe(peerSession, source, plan)
+	strafe, err := e.planStrafe(peerSession, source, plan, targetObjectID)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("dopplerStrafePlan: %w", err)
 	}
-	plan, err = peerSession.zone.NPCs().AdmitOne(plan, source.TargetObjectID)
+	npcSession := peerSession.zone.NPCs()
+	plan, err = npcSession.AdmitOne(plan, targetObjectID)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("dopplerCloneAdd: %w", err)
@@ -162,22 +170,31 @@ func (e campaignDopplerCloneStep) spawnStrafe() ([][]byte, error) {
 	// Build 103 starts the fake's passive when its agent is created. Chunk
 	// 327 waits ten seconds from that activation, independent of its strafe.
 	expiresAt := e.runtime.now().Add(campaignDopplerFakeLifetime)
-	spawnPackets, err := npcraknet.TargetedSpawn(plan, source.TargetObjectID)
+	spawnPackets, err := npcraknet.TargetedSpawn(plan, targetObjectID)
 	if err != nil {
-		rollbackErr := peerSession.zone.NPCs().RollbackAdd([]zonenpc.SpawnPlan{plan})
+		rollbackErr := npcSession.RollbackAdd([]zonenpc.SpawnPlan{plan})
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("dopplerCloneMarshal: %w", errors.Join(err, rollbackErr))
+	}
+	if e.threatTargetObjectID != 0 {
+		// The clone's birth calls native AlertObject with the captured GetBestTarget.
+		_, _, alertErr := npcSession.AlertObject(plan.ObjectID, targetObjectID)
+		if alertErr != nil {
+			rollbackErr := npcSession.RollbackAdd([]zonenpc.SpawnPlan{plan})
+			e.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("dopplerCloneAlert: %w", errors.Join(alertErr, rollbackErr))
+		}
 	}
 	if peerSession.campaignNPCDopplerFakeObjectIDs == nil {
 		peerSession.campaignNPCDopplerFakeObjectIDs = make(map[uint32]uint32)
 	}
 	peerSession.campaignNPCDopplerFakeObjectIDs[e.objectID] = e.fakeObjectID
 	err = peerSession.zone.PublishNPCSpawn(zoneprojection.NPCSpawn{
-		Plans: []zonenpc.SpawnPlan{plan}, TargetObjectID: source.TargetObjectID,
+		Plans: []zonenpc.SpawnPlan{plan}, TargetObjectID: targetObjectID,
 	}, peerSession.binding.UserID, e.generation)
 	if err != nil {
 		delete(peerSession.campaignNPCDopplerFakeObjectIDs, e.objectID)
-		rollbackErr := peerSession.zone.NPCs().RollbackAdd([]zonenpc.SpawnPlan{plan})
+		rollbackErr := npcSession.RollbackAdd([]zonenpc.SpawnPlan{plan})
 		e.runtime.registry.mutex.Unlock()
 		if rollbackErr != nil {
 			return nil, fmt.Errorf(
@@ -482,6 +499,11 @@ func (r campaignNPCActionRuntime) produceScaldronBasicDopplerClone(
 	}
 	peerSession.campaignNPCDopplerCloneReadiness[source.Plan.ObjectID] = timestamp +
 		uint64(profile.Cooldown/time.Millisecond)
+	// The installed callback captures GetBestTarget before waiting for the split.
+	threatTargetObjectID, isThreatTarget := campaignNPCSplitTarget(peerSession.zone, source)
+	if !isThreatTarget {
+		threatTargetObjectID = 0
+	}
 	r.registry.sessions[sessionKey] = peerSession
 	r.registry.mutex.Unlock()
 	plan := zonenpc.AttackPlan{
@@ -502,6 +524,7 @@ func (r campaignNPCActionRuntime) produceScaldronBasicDopplerClone(
 		generation: generation, objectID: source.Plan.ObjectID,
 		actionGeneration: source.ActionGeneration,
 		fakeObjectID:     fakeObjectID, timestamp: timestamp, profile: profile,
+		threatTargetObjectID: threatTargetObjectID,
 	}
 	cancel, err := scheduleNPCProducers(r.registry, packet, []raknet.ScheduledPacketProducer{
 		{Delay: profile.HitDelay, Produce: step.spawn},

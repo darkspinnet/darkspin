@@ -796,8 +796,8 @@ func (s *Store) NonPlayerClasses(ctx context.Context) ([]NonPlayerClass, error) 
 	return classes, nil
 }
 
-// NonPlayerNounProfiles follows each noun's authored NonPlayerClass reference
-// and overlays exact noun physics where that narrower catalog is available.
+// NonPlayerNounProfiles combines each noun's class and authored graphics scale
+// with the exact physics projection where that narrower catalog is available.
 func (e *Store) NonPlayerNounProfiles(ctx context.Context) ([]NonPlayerNounProfile, error) {
 	if e == nil || e.database == nil {
 		return nil, errors.New("nil store")
@@ -813,9 +813,24 @@ func (e *Store) NonPlayerNounProfiles(ctx context.Context) ([]NonPlayerNounProfi
 	for _, class := range classes {
 		classesByInstance[class.InstanceID] = class
 	}
+	// The launcher can read the prior cache while a replacement imports.
+	var isAuthoredScalePresent bool
+	err = e.database.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM pragma_table_info('noun_navigation') WHERE name='graphics_scale'
+	)`).Scan(&isAuthoredScalePresent)
+	if err != nil {
+		return nil, fmt.Errorf("nounGraphicsColumn: %w", err)
+	}
+	graphicsScaleColumn := "1"
+	navigationJoin := ""
+	if isAuthoredScalePresent {
+		graphicsScaleColumn = "NULLIF(MAX(0, noun_navigation.graphics_scale), 0)"
+		navigationJoin = `LEFT JOIN noun_navigation
+		  ON noun_navigation.content_source_resource_id=non_player_noun.content_source_resource_id`
+	}
 	rows, err := e.database.QueryContext(ctx, `
 		SELECT non_player_noun.noun_name, non_player_class.instance_id,
-		       COALESCE(noun_physics.graphics_scale, 1),
+		       COALESCE(noun_physics.graphics_scale, `+graphicsScaleColumn+`, 1),
 		       COALESCE(noun_physics.footprint_radius, 0.5), non_player_noun.aggro_type,
 		       COALESCE(non_player_noun.ai_definition_instance_id, 0)
 		FROM non_player_noun
@@ -823,6 +838,7 @@ func (e *Store) NonPlayerNounProfiles(ctx context.Context) ([]NonPlayerNounProfi
 		  ON non_player_class.content_source_resource_id=non_player_noun.non_player_class_resource_id
 		LEFT JOIN noun_physics
 		  ON noun_physics.content_source_resource_id=non_player_noun.content_source_resource_id
+		`+navigationJoin+`
 		ORDER BY non_player_noun.noun_name COLLATE NOCASE`)
 	if err != nil {
 		return nil, fmt.Errorf("nonPlayerNounQuery: %w", err)

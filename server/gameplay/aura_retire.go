@@ -72,10 +72,10 @@ func (e *heroAuraAreaRun) retireAuraLocked() error {
 		}
 		return nil
 	}
+	defer e.refreshSleepingCloudControlLocked()
 	if e.arenaGameID != 0 {
 		return e.retireArenaPsistormLocked()
 	}
-	defer e.refreshSleepingCloudControlLocked()
 	e.mutex.Lock()
 	defer e.mutex.Unlock()
 	if e.isCleaned {

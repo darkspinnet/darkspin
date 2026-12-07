@@ -15,3 +15,16 @@ func nativeNPCPoisonKey(plan zonenpc.AttackPlan) campaignNPCPoisonKey {
 	// key. In particular NoctFlyerPoison677 explicitly overrides Stacks.
 	return key
 }
+
+// These build-103 modifiers carry IsDebuff|IsDoT and own native durations.
+// Their shared DoT template 149 keeps the tick interval independent.
+func hasNativeNPCPoisonDuration(modifierName string) bool {
+	switch modifierName {
+	case "RuptionBurn", "NoctFlyerPoison", "OnFire", "CryosBasicFieryBurn", "CryosBossAddFire",
+		"ScaldronBasicFirebomb_FirebombDot", "MushroomCryosPoison", "PoisonNovaModifier",
+		"Poison", "NomadSpecialFour_Poison", "ShadowCurse", "TurtlePoison":
+		return true
+	default:
+		return false
+	}
+}

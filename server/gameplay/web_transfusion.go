@@ -297,7 +297,7 @@ func (e campaignAbilityCommandRuntime) handleWebTransfusion(
 	}
 	channelStart := req.packet.SourceTime
 	channelEnd := channelStart + uint64(projected.ReleaseDelay/time.Millisecond)
-	payment := newManualDrainPayment(activeAbilityID, projected.Cooldown, manaCost, abilityStartTime, channelStart)
+	payment := newManualDrainPayment(activeAbilityID, projected, manaCost, abilityStartTime, channelStart)
 	if !peerSession.abilityCooldownSession().IsReady(payment.key, abilityStartTime) {
 		e.registry.mutex.Unlock()
 		return req.reject("channel drain cooldown unavailable")

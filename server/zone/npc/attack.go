@@ -52,6 +52,17 @@ func TimelineForAttack(plan AttackPlan) (AttackTimeline, error) {
 		// seconds. Its separate reuse cooldown does not hold the agent.
 		nextDelay = max(4*time.Second, profile.ReleaseDelay)
 	}
+	if profile.AbilityName == "FastSwipe" {
+		// Fast Swipe's Lua tick ends at timetorelease. Its separate cooldown
+		// gates the next swipe without delaying the phase's Puller gambit.
+		nextDelay = profile.ReleaseDelay
+	}
+	switch profile.AbilityName {
+	case "NomadRuptionMeleeAttack", "CitadelSpecialTwo_Melee", "ZelemBasicHybridMelee", "CryosBasicChargeHeadbutt":
+		// The inherited melee template pays once at hit time and ends at
+		// release. The phase can then choose a different available gambit.
+		nextDelay = profile.ReleaseDelay
+	}
 	return AttackTimeline{
 		HitDelay:  profile.HitDelay,
 		NextDelay: nextDelay,
@@ -215,8 +226,22 @@ func resolveAttackDamageAt(npc Snapshot, profile ActionProfile, at time.Time) (g
 	if err != nil {
 		return game.DamageRange{}, fmt.Errorf("npcDamage: %w", err)
 	}
-	difficultyDamageMultiplier :=
-		npc.Plan.NPCProfile.DifficultyDamageMultiplier
+	// Installed GlobalDefinitions exports these opt-outs. Shade Drifter's
+	// authored charge passes IgnorePlayerCount with its damage.
+	const ignorePlayerCount = 1 << 14
+	const ignoreDifficulty = 1 << 15
+	combatProfile := npc.Plan.NPCProfile
+	difficultyDamageMultiplier := combatProfile.DifficultyDamageMultiplier
+	switch descriptorMask & (ignorePlayerCount | ignoreDifficulty) {
+	case ignorePlayerCount:
+		if combatProfile.SoloDamageMultiplier > 0 {
+			difficultyDamageMultiplier = combatProfile.SoloDamageMultiplier
+		}
+	case ignoreDifficulty:
+		difficultyDamageMultiplier = combatProfile.DamagePartyMultiplier
+	case ignorePlayerCount | ignoreDifficulty:
+		difficultyDamageMultiplier = 1
+	}
 	if difficultyDamageMultiplier == 0 {
 		difficultyDamageMultiplier = 1
 	}

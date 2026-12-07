@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 	"time"
 )
 
@@ -40,15 +39,7 @@ func (e *Session) BlocksTemplateKnockback(objectID uint32, at time.Time, isChain
 		at.Before(status.chargeProtectionEnd) || isStatusBlockedByShield(actor) {
 		return true
 	}
-	graph := actor.Plan.NPCProfile.AIGraph
-	if graph == nil || !graph.IsResolved || graph.PassiveAbility == nil {
-		return false
-	}
-	switch strings.TrimSuffix(strings.ToLower(*graph.PassiveAbility), ".ability") {
-	case "citadelbosspassive", "cryosbosspassive", "shadowbosspassive", "verdanthbosspassive", "zelembosspassive":
-		return true
-	}
-	return false
+	return hasStandardBossSetup(actor.Plan)
 }
 
 func (e Snapshot) ControlImmunity(at time.Time) ControlImmunity {

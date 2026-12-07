@@ -91,7 +91,11 @@ func (e *Session) IsInfectionImmune(objectID uint32, at time.Time) bool {
 	return true
 }
 
-// AcceptPlague replaces each Unique GUID independently after scheduling succeeds.
+func (e Snapshot) BlocksRootingPlague() bool {
+	return isStatusBlockedByShield(e)
+}
+
+// AcceptPlague replaces each admitted Unique GUID after scheduling succeeds.
 // Keeping instance identities here also protects against detached-owner cleanup.
 func (e *Session) AcceptPlague(objectID, instanceID, rootInstanceID uint32, rootExpiresAt, at time.Time) (uint32, uint32, bool) {
 	e.mu.Lock()
@@ -119,11 +123,14 @@ func (e *Session) AcceptPlague(objectID, instanceID, rootInstanceID uint32, root
 		e.infectionInstances[objectID] = make(map[uint32]bool)
 	}
 	e.infectionInstances[objectID][instanceID] = true
-	replacedRootID := npc.status.bioEntangleInstanceID
-	npc.status.bioEntangleInstanceID = rootInstanceID
-	npc.status.bioEntangleExpiresAt = rootExpiresAt
-	if isStatusBlockedByShield(npc) {
-		npc.status.bioEntangleExpiresAt = time.Time{}
+	var replacedRootID uint32
+	if rootInstanceID != 0 {
+		replacedRootID = npc.status.bioEntangleInstanceID
+		npc.status.bioEntangleInstanceID = rootInstanceID
+		npc.status.bioEntangleExpiresAt = rootExpiresAt
+		if isStatusBlockedByShield(npc) {
+			npc.status.bioEntangleExpiresAt = time.Time{}
+		}
 	}
 	e.npcs[objectID] = npc
 	return replacedID, replacedRootID, true

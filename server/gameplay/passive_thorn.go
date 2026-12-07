@@ -185,6 +185,18 @@ func (e campaignNPCActionRuntime) publishThornBarkReflection(
 	if err != nil {
 		return nil, fmt.Errorf("publish: %w", err)
 	}
+	if reflection.result.Damage.Damage > 0 {
+		effect, effectErr := raknet.MarshalApplication(raknet.ServerEventMessage{
+			Asset: util.HashID("thorns_target_effect.ServerEventDef"), ObjectID: reflection.result.Damage.ObjectID,
+		})
+		if effectErr != nil {
+			if e.logger != nil {
+				e.logger.Printf("Campaign Thorn Bark hit effect target=%d: %v", reflection.result.Damage.ObjectID, effectErr)
+			}
+		} else {
+			packets = append(packets, effect)
+		}
+	}
 	if isRemote {
 		e.registry.mutex.Lock()
 		targetSession, isFound := e.registry.sessions[sessionKey]

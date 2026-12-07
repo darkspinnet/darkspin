@@ -16,12 +16,12 @@ import (
 
 func (r campaignNPCActionRuntime) produceHasterProjectile(
 	packet raknet.Packet, sessionKey string, generation uint64,
-	objectID uint32, timestamp uint64, hasteReadyTimestamp uint64,
+	objectID uint32, timestamp uint64,
 ) ([][]byte, error) {
 	resume := campaignNPCProjectileSchedule{
 		runtime: r, packet: packet, sessionKey: sessionKey,
 		generation: generation, sourceObjectID: objectID, timestamp: timestamp,
-		hasteReadyTimestamp: hasteReadyTimestamp, kind: campaignNPCProjectileHaster,
+		kind: campaignNPCProjectileHaster,
 	}
 	isDeferred, err := r.pursuit.deferAction(
 		packet, sessionKey, generation, objectID, timestamp,
@@ -32,9 +32,6 @@ func (r campaignNPCActionRuntime) produceHasterProjectile(
 	}
 	if isDeferred {
 		return nil, nil
-	}
-	if hasteReadyTimestamp != 0 && timestamp >= hasteReadyTimestamp {
-		return r.produceHasterBuff(packet, sessionKey, generation, objectID, timestamp)
 	}
 	r.registry.mutex.Lock()
 	peerSession, isFound := r.registry.sessions[sessionKey]
@@ -249,8 +246,8 @@ func (r campaignNPCActionRuntime) produceHasterProjectile(
 		generation: generation, sourceObjectID: objectID,
 		projectileObjectID: projectileObjectID, timestamp: timestamp,
 		impactDeadline: impactDeadline, lastDeadline: lastProjectileDeadline,
-		nextDelay: ability.Cooldown, hasteReadyTimestamp: hasteReadyTimestamp,
-		kind: campaignNPCProjectileHaster, source: enemy, target: target,
+		nextDelay: ability.ReleaseDelay,
+		kind:      campaignNPCProjectileHaster, source: enemy, target: target,
 		plan: plan, result: result, geometry: geometry, facing: facing,
 		binding: binding, run: projectileRun, flight: flight,
 		projectileSourcePosition:    sourcePosition,
@@ -267,7 +264,7 @@ func (r campaignNPCActionRuntime) produceHasterProjectile(
 		)
 	}
 	producers = append(producers, raknet.ScheduledPacketProducer{
-		Delay: ability.Cooldown, Produce: projectileSchedule.next,
+		Delay: ability.ReleaseDelay, Produce: projectileSchedule.next,
 	})
 	cancel, scheduleErr := scheduleNPCProducers(r.registry, packet, producers)
 	if scheduleErr == nil && cancel == nil {

@@ -16,7 +16,7 @@ func (e *Zone) ReacquireBossTarget(objectID uint32) ([]zonenpc.Snapshot, error) 
 	if e.state != StateActive {
 		return nil, nil
 	}
-	acquired, err := e.info.NPCs.ReacquireBossTarget(objectID, e.livePlayerAlignedTargets())
+	acquired, err := e.info.NPCs.ReacquireBossTarget(objectID, e.playerAlignedTargets(true))
 	if err != nil {
 		return nil, fmt.Errorf("bossTarget: %w", err)
 	}

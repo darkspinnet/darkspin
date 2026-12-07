@@ -193,32 +193,37 @@ func (e campaignProjectileStep) produceElectronImpact(
 		return packets, nil
 	}
 	impactPosition := game.Vec3(collision.Position)
-	return e.produceElectronContact(peerSession, liveNPC, impactPosition)
+	return e.produceElectronSplash(peerSession, liveNPC.Plan.ObjectID, impactPosition)
 }
 
-func (e campaignProjectileStep) produceElectronContact(
-	peerSession gameplayPeerSession, liveNPC zonenpc.Snapshot, impactPosition game.Vec3,
+// Build-103 Lightning Ball delegates terminal radius damage to the shared
+// projectile template, even when the wait ended without a creature contact.
+func (e campaignProjectileStep) produceElectronSplash(
+	peerSession gameplayPeerSession, directTargetObjectID uint32, impactPosition game.Vec3,
 ) ([][]byte, error) {
 	schedule := e.schedule
 	enemies := schedule.runtime.registry.abilityTargetsLocked(schedule.runtime, peerSession, schedule.definition,
 		schedule.packet.SourceTime+uint64(e.deadline/time.Millisecond))
-	if arenaTargets, isArena := enemies.(*arenaAbilityTargets); isArena && arenaTargets.isGhostFormTarget(liveNPC.Plan.ObjectID) {
-		return e.finishGhostContactLocked(liveNPC.Plan.ObjectID, sim.Position(impactPosition))
+	if arenaTargets, isArena := enemies.(*arenaAbilityTargets); isArena &&
+		directTargetObjectID != 0 && arenaTargets.isGhostFormTarget(directTargetObjectID) {
+		return e.finishGhostContactLocked(directTargetObjectID, sim.Position(impactPosition))
 	}
 	launchPosition := campaignProjectileLaunchPosition(schedule.sourcePosition, game.Vec3(schedule.targetPosition), schedule.actorFootprint)
-	err := schedule.run.SetImpactTarget(liveNPC.Plan.ObjectID, sim.Position(liveNPC.Plan.Position))
-	if err != nil {
-		schedule.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("electronTarget: %w", err)
-	}
 	impactPlan, err := zoneability.PlanElectronSphereImpact(
 		enemies, schedule.sourceObjectID,
-		schedule.targetObjectID, impactPosition,
+		directTargetObjectID, impactPosition,
 		schedule.creature, schedule.plan,
 	)
 	if err != nil {
 		schedule.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("campaignElectronImpactPlan: %w", err)
+	}
+	if len(impactPlan.Target) > 0 && impactPlan.Target[0].Plan.ObjectID == directTargetObjectID {
+		err = schedule.run.SetImpactTarget(directTargetObjectID, sim.Position(impactPlan.Target[0].Plan.Position))
+		if err != nil {
+			schedule.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("electronTarget: %w", err)
+		}
 	}
 	random, err := schedule.runtime.registry.abilityRandomLocked(peerSession)
 	if err != nil {
@@ -248,7 +253,7 @@ func (e campaignProjectileStep) produceElectronContact(
 		}
 		transitions = append(transitions, transition)
 	}
-	isAccepted := len(results) > 0
+	isAccepted := len(results) > 0 && results[0].Damage.ObjectID == directTargetObjectID
 	previousHealth := float32(0)
 	damage := schedule.plan.Damage.Maximum
 	isCritical := false
@@ -276,13 +281,12 @@ func (e campaignProjectileStep) produceElectronContact(
 		return nil, fmt.Errorf("campaignElectronImpactCollision: %w", err)
 	}
 	schedule.runtime.logger.Printf(
-		"RakNet Electron Sphere terminal projectile=%d source=%d target=%d outcome=impact launch=(%.3f,%.3f,%.3f) aim=(%.3f,%.3f,%.3f) target_now=(%.3f,%.3f,%.3f) endpoint=(%.3f,%.3f,%.3f) targets_hit=%d",
+		"RakNet Electron Sphere terminal projectile=%d source=%d target=%d outcome=impact launch=(%.3f,%.3f,%.3f) aim=(%.3f,%.3f,%.3f) endpoint=(%.3f,%.3f,%.3f) targets_hit=%d",
 		schedule.projectileObjectID, schedule.sourceObjectID,
-		schedule.targetObjectID, launchPosition.X, launchPosition.Y,
+		directTargetObjectID, launchPosition.X, launchPosition.Y,
 		launchPosition.Z, schedule.targetPosition.X,
 		schedule.targetPosition.Y, schedule.targetPosition.Z,
-		liveNPC.Plan.Position.X, liveNPC.Plan.Position.Y,
-		liveNPC.Plan.Position.Z, impactPosition.X, impactPosition.Y,
+		impactPosition.X, impactPosition.Y,
 		impactPosition.Z, len(results),
 	)
 	filteredPackets := filterProjectileCombatPackets(packets)

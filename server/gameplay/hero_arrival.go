@@ -115,7 +115,7 @@ func (e gameplayPeerSession) isHeroArrivalProtected(at time.Time) bool {
 func (e gameplayPeerSession) isHeroDamageImmune(at time.Time) bool {
 	isTunnelTransfer := e.campaignTunnelTransfer != nil && e.campaignTunnelTransfer.route.IsTunnel
 	return e.isGodModeEnabled || isTunnelTransfer || e.isHeroArrivalProtected(at) || e.hasHeroDeployBonus(at) || e.hasHeroDamageImmunity(at) ||
-		e.heroQuantumBlink != nil || e.hasOmniShieldAt(e.deployedObjectID, at) || e.isArenaBanished(at)
+		e.heroQuantumBlink != nil && e.heroQuantumBlink.isImmune.Load() || e.hasOmniShieldAt(e.deployedObjectID, at) || e.isArenaBanished(at)
 }
 
 func (e gameplayPeerSession) hasHeroDeployBonus(at time.Time) bool {

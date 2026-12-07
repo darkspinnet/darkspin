@@ -330,8 +330,8 @@ func snapshotSession(
 				peerSession, npc.Plan.Position, profile.MovementSpeed,
 			) * object.SlowMovementScale
 		}
-		target, isTargetFound := peerSession.campaignNPCTarget(
-			peerSession.generation, npc.TargetObjectID,
+		target, isTargetFound := peerSession.campaignNPCAttackTarget(
+			peerSession.generation, npc.Plan.ObjectID, npc.TargetObjectID,
 		)
 		if isTargetFound {
 			object.GoalPosition = vec3(target.Position)

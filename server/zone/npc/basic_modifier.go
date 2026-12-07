@@ -21,12 +21,15 @@ type BasicModifierKey struct {
 	SourceObjectID uint32
 }
 
+const BasicEnergyVulnerabilityDuration = 3 * time.Second
+
 type BasicModifier struct {
 	Key         BasicModifierKey
 	StackCount  uint32
 	ExpiresAt   time.Time
 	ActiveUntil time.Time
 	Rank        uint32
+	duration    time.Duration
 }
 
 // Build 103 Modifiers/0x9B80AB0C.lua owns both the jump and its caster-unique
@@ -44,6 +47,38 @@ func (e BasicModifier) IsDebuff() bool {
 }
 
 func (e *Session) ApplyBasicModifier(objectID uint32, key BasicModifierKey, rank uint32, at time.Time) (BasicModifier, bool) {
+	if key.Kind == BasicModifierEnergyVulnerability {
+		return e.applyBasicModifier(objectID, key, rank, at, BasicEnergyVulnerabilityDuration, 0)
+	}
+	return e.applyBasicModifier(objectID, key, rank, at, 4*time.Second, PummelSilenceDuration(rank))
+}
+
+func (e *Session) ApplyBasicEnergyVulnerability(objectID, rank uint32, at time.Time, duration time.Duration) (BasicModifier, bool) {
+	if duration <= 0 {
+		return BasicModifier{}, false
+	}
+	return e.applyBasicModifier(objectID, BasicModifierKey{Kind: BasicModifierEnergyVulnerability}, rank, at, duration, 0)
+}
+
+func (e *Session) ApplyBasicBurn(objectID, sourceObjectID, rank uint32, at time.Time, duration time.Duration) (BasicModifier, bool) {
+	if duration <= 0 {
+		return BasicModifier{}, false
+	}
+	return e.applyBasicModifier(objectID, BasicModifierKey{Kind: BasicModifierBurn, SourceObjectID: sourceObjectID}, rank, at, duration, 0)
+}
+
+func PummelSilenceDuration(rank uint32) time.Duration {
+	if rank >= 2 {
+		return 1500 * time.Millisecond
+	}
+	return 2500 * time.Millisecond
+}
+
+func (e *Session) ApplyPummel(objectID, rank uint32, at time.Time, silenceDuration time.Duration) (BasicModifier, bool) {
+	return e.applyBasicModifier(objectID, BasicModifierKey{Kind: BasicModifierPummel}, rank, at, 10*time.Second, silenceDuration)
+}
+
+func (e *Session) applyBasicModifier(objectID uint32, key BasicModifierKey, rank uint32, at time.Time, duration, silenceDuration time.Duration) (BasicModifier, bool) {
 	if e == nil || objectID == 0 || at.IsZero() {
 		return BasicModifier{}, false
 	}
@@ -67,14 +102,16 @@ func (e *Session) ApplyBasicModifier(objectID uint32, key BasicModifierKey, rank
 	} else {
 		current = BasicModifier{Key: key, StackCount: 1, Rank: rank}
 	}
-	duration := 4 * time.Second
 	switch key.Kind {
-	case BasicModifierBurn:
+	case BasicModifierBurn, BasicModifierWeakness:
 	case BasicModifierEnergyVulnerability:
-		duration = 3 * time.Second
+		// ResetDuration keeps the lifetime accepted on the first stack.
+		if isActive && previous.duration > 0 {
+			duration = previous.duration
+		}
+		current.duration = duration
 	case BasicModifierHaste:
 		duration = 20 * time.Second
-	case BasicModifierWeakness:
 	case BasicModifierPummel:
 		duration = 10 * time.Second
 	case BasicModifierKnockback:
@@ -88,11 +125,7 @@ func (e *Session) ApplyBasicModifier(objectID uint32, key BasicModifierKey, rank
 		// PummelDebuff's ten-second marker admits independently of its
 		// PummelSilence child, whose CanUseModifier checks ImmuneToSilence.
 		current.ActiveUntil = time.Time{}
-		if npc.ControlImmunity(at).Silence <= 0 {
-			silenceDuration := 2500 * time.Millisecond
-			if current.Rank >= 2 {
-				silenceDuration = 1500 * time.Millisecond
-			}
+		if silenceDuration > 0 && npc.ControlImmunity(at).Silence <= 0 {
 			current.ActiveUntil = at.Add(CrowdControlDuration(npc.Plan, silenceDuration))
 		}
 	}

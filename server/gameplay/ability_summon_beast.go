@@ -16,6 +16,7 @@ import (
 	companionraknet "github.com/darkspinnet/darkspin/server/zone/companion/raknet103"
 	zonecontent "github.com/darkspinnet/darkspin/server/zone/content"
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
+	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	geometryraknet "github.com/darkspinnet/darkspin/server/zone/geometry/raknet103"
 )
 
@@ -26,6 +27,9 @@ const beastPetEnrageDamageIncrease = float32(0.50)
 const beastPetEnrageHealingPercent = float32(0.05)
 const beastPetEnrageBodyScale = float32(0.20)
 const beastPetSpawnReleaseDelay = 1400 * time.Millisecond
+const beastPetRoarTauntName = "BeastPetRoarTaunt"
+const beastPetRoarTauntRadius = float32(5)
+const beastPetRoarTauntDuration = 4 * time.Second
 
 type beastPetEnrageRun struct {
 	runtime        campaignAbilityCommandRuntime
@@ -165,7 +169,8 @@ func (e *beastPetEnrageRun) activate() ([][]byte, error) {
 			for _, candidate := range peerSession.zone.NPCs().LiveSnapshots() {
 				if zoneability.IsHostileTarget(candidate) && !candidate.Plan.IsFixture &&
 					!candidate.IsIntangibleAt(e.runtime.now()) &&
-					candidate.Plan.Position.Sub(pet.Position).Length() <= 5 {
+					zonegeometry.ContainsSphereStrict(candidate.Plan.Position, pet.Position,
+						beastPetRoarTauntRadius+candidate.Plan.SpatialRadius()) {
 					tauntTargets = append(tauntTargets, candidate.Plan.ObjectID)
 				}
 			}
@@ -231,8 +236,8 @@ func (e *beastPetEnrageRun) activate() ([][]byte, error) {
 	}
 	packets := [][]byte{modifierPacket, effectPacket, attributePacket}
 	taunt := sim.AbilityDefinition{
-		RootModifierID: util.HashID("BeastPetRoarTaunt"),
-		StatusKind:     sim.AbilityStatusKindTaunt, StatusDuration: 4 * time.Second,
+		RootModifierID: util.HashID(beastPetRoarTauntName),
+		StatusKind:     sim.AbilityStatusKindTaunt, StatusDuration: beastPetRoarTauntDuration,
 	}
 	for _, targetID := range tauntTargets {
 		tauntPackets, tauntErr := e.runtime.damage.applyHeroTaunt(
@@ -378,7 +383,7 @@ func (e *beastPetEnrageRun) expire() ([][]byte, error) {
 
 func (e *gameplayPeerSession) spawnBeastPet(
 	program Programs, objectID uint32, ownerObjectID uint32,
-	position game.Vec3, petDamage float32, timestamp uint64,
+	position game.Vec3, petDamage float32, timestamp uint64, movementEndsAt time.Time,
 ) ([][]byte, error) {
 	if e == nil || e.zone == nil || e.zone.Companion() == nil ||
 		objectID == 0 || ownerObjectID == 0 {
@@ -404,6 +409,7 @@ func (e *gameplayPeerSession) spawnBeastPet(
 		MirroredAttributes: mirror,
 		MovementSpeedBuff:  mirror.MovementSpeedBuff,
 		IsTargetable:       true, IsCombatant: true,
+		SpawnMovementEndsAt: movementEndsAt,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("beastPetPut: %w", err)
@@ -808,7 +814,8 @@ func (r campaignAbilityCommandRuntime) handleSummonBeast(
 			req.packet, objectID, req.command.Common.ObjectID, position, supportCreature.PetDamage)
 	} else {
 		spawnPackets, err = peerSession.spawnBeastPet(r.program, objectID,
-			req.command.Common.ObjectID, position, supportCreature.PetDamage, req.packet.SourceTime)
+			req.command.Common.ObjectID, position, supportCreature.PetDamage, req.packet.SourceTime,
+			r.now().Add(beastPetSpawnReleaseDelay))
 	}
 	if err != nil {
 		_ = peerSession.setDeployedManaPoints(previousManaPoint)
@@ -946,8 +953,8 @@ func (r campaignDamageRuntime) startBeastPetAttackWithResume(
 		ability.MinimumDamage *= 1 + peerSession.beastPetDamageIncrease
 		ability.MaximumDamage *= 1 + peerSession.beastPetDamageIncrease
 	}
-	plan, isPlanFound, err := peerSession.zone.Companion().ReserveActorAttack(
-		peerSession.beastPetObjectID,
+	plan, isPlanFound, err := r.registry.reserveCompanionAttackWithAuraLocked(
+		peerSession, peerSession.zone.Companion(), peerSession.beastPetObjectID,
 		peerSession.zone.NPCs().LiveSnapshots(), ability.Range,
 		r.npc.now(), ability.HitDelay+ability.Cooldown,
 	)

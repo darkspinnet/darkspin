@@ -3,11 +3,13 @@ package gameplay
 import (
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
+	"github.com/darkspinnet/darkspin/server/zone"
 	zoneeffect "github.com/darkspinnet/darkspin/server/zone/effect"
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
@@ -25,9 +27,11 @@ type campaignNPCSupportStep struct {
 	sessionKey string
 	generation uint64
 	timestamp  uint64
+	startedAt  time.Time
 	plan       zonenpc.AttackPlan
 	spell      zonenpc.SupportSpell
 	rank       uint32
+	isReleased atomic.Bool
 }
 
 // The named support families have three independent gambits and no basic attack.
@@ -49,12 +53,12 @@ func (e campaignNPCActionRuntime) produceNPCSupport(packet raknet.Packet,
 	var selected zonenpc.SupportSpell
 	var targetObjectID uint32
 	var targetPosition game.Vec3
-	if member.isCampaignNPCActionActiveAt(generation, objectID, e.now()) &&
-		member.zone.NPCs().SilenceRemaining(objectID, e.now()) == 0 {
+	startedAt := e.now()
+	if member.isCampaignNPCActionActiveAt(generation, objectID, startedAt) &&
+		member.zone.NPCs().SilenceRemaining(objectID, startedAt) == 0 {
 		for _, spell := range spells {
 			spell.Profile = zonenpc.ApplyAffixTiming(spell.Profile, source.Plan)
-			key := campaignNPCSupportKey{objectID: objectID, abilityName: spell.Profile.AbilityName}
-			if timestamp < member.campaignNPCSupportReadiness[key] {
+			if !source.IsSupportSpellReady(spell, startedAt) {
 				continue
 			}
 			targetID, position := member.selectNPCSupportTarget(source, spell)
@@ -87,12 +91,6 @@ func (e campaignNPCActionRuntime) produceNPCSupport(packet raknet.Packet,
 	profile := selected.Profile
 	member.clearNPCSupportIdles(objectID)
 	source.Plan.SupportIdleMovementBuff = 0
-	key := campaignNPCSupportKey{objectID: objectID, abilityName: profile.AbilityName}
-	if member.campaignNPCSupportReadiness == nil {
-		member.campaignNPCSupportReadiness = make(map[campaignNPCSupportKey]uint64)
-	}
-	previous := member.campaignNPCSupportReadiness[key]
-	member.campaignNPCSupportReadiness[key] = timestamp + uint64((profile.HitDelay+profile.Cooldown)/time.Millisecond)
 	plan := zonenpc.AttackPlan{SourceObjectID: objectID, TargetObjectID: targetObjectID,
 		SourcePosition: source.Plan.Position, TargetPosition: targetPosition,
 		ActionGeneration: source.ActionGeneration, Profile: profile}
@@ -100,11 +98,11 @@ func (e campaignNPCActionRuntime) produceNPCSupport(packet raknet.Packet,
 	e.registry.mutex.Unlock()
 	packets, err := e.startNPCAttack(sessionKey, generation, plan, timestamp)
 	if err != nil {
-		e.restoreNPCSupportReadiness(sessionKey, generation, key, previous)
+		e.releaseActionGeneration(sessionKey, generation, objectID, source.ActionGeneration)
 		return nil, true, fmt.Errorf("supportStart: %w", err)
 	}
-	step := campaignNPCSupportStep{runtime: e, packet: packet, sessionKey: sessionKey,
-		generation: generation, timestamp: timestamp, plan: plan, spell: selected, rank: uint32(zonenpc.EffectiveNPCRank(source.Plan))}
+	step := &campaignNPCSupportStep{runtime: e, packet: packet, sessionKey: sessionKey,
+		generation: generation, timestamp: timestamp, startedAt: startedAt, plan: plan, spell: selected, rank: uint32(zonenpc.EffectiveNPCRank(source.Plan))}
 	cancel, err := scheduleNPCProducers(e.registry, packet, []raknet.ScheduledPacketProducer{
 		{Delay: profile.HitDelay, Produce: step.hit},
 		{Delay: max(profile.HitDelay, profile.ReleaseDelay) + time.Millisecond, Produce: step.next},
@@ -113,7 +111,6 @@ func (e campaignNPCActionRuntime) produceNPCSupport(packet raknet.Packet,
 		err = errors.New("nil cancellation")
 	}
 	if err != nil {
-		e.restoreNPCSupportReadiness(sessionKey, generation, key, previous)
 		e.releaseActionGeneration(sessionKey, generation, objectID, source.ActionGeneration)
 		return nil, true, fmt.Errorf("supportSchedule: %w", err)
 	}
@@ -160,36 +157,44 @@ func (e *gameplayPeerSession) hasNPCSupportModifier(objectID uint32, name string
 	return false
 }
 
-func (e campaignNPCActionRuntime) restoreNPCSupportReadiness(sessionKey string,
-	generation uint64, key campaignNPCSupportKey, timestamp uint64,
-) {
-	e.registry.mutex.Lock()
-	defer e.registry.mutex.Unlock()
-	member, isFound := e.registry.sessions[sessionKey]
-	if !isFound || member.generation != generation {
-		return
+func (e *campaignNPCSupportStep) hit() ([][]byte, error) {
+	packets, err := e.produceHit()
+	if err != nil {
+		// A failed producer cancels the group's remaining release callback.
+		e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.plan.SourceObjectID, e.plan.ActionGeneration)
+		return packets, fmt.Errorf("supportHit: %w", err)
 	}
-	member.campaignNPCSupportReadiness[key] = timestamp
-	e.registry.sessions[sessionKey] = member
+	return packets, nil
 }
 
-func (e campaignNPCSupportStep) hit() ([][]byte, error) {
+func (e *campaignNPCSupportStep) produceHit() ([][]byte, error) {
 	e.runtime.registry.mutex.RLock()
 	member, isFound := e.runtime.registry.sessions[e.sessionKey]
+	now := e.runtime.now()
 	isCurrent := isFound && member.isCampaignNPCSourceGenerationActive(e.generation, e.plan.SourceObjectID, e.plan.ActionGeneration) &&
-		member.isCampaignNPCActionActiveAt(e.generation, e.plan.SourceObjectID, e.runtime.now())
+		member.isCampaignNPCActionActiveAt(e.generation, e.plan.SourceObjectID, now)
 	if isCurrent {
-		isCurrent = member.zone.NPCs().SilenceRemaining(e.plan.SourceObjectID, e.runtime.now()) == 0
+		isCurrent = member.zone.NPCs().SilenceRemaining(e.plan.SourceObjectID, now) == 0 &&
+			member.zone.NPCs().PaySupportSpellCooldown(e.plan.SourceObjectID, e.plan.ActionGeneration, e.spell, e.startedAt)
 	}
+	isRejectedTarget := isCurrent && e.spell.IsNomadScopeSpell() && !e.isScopeTargetValidLocked(&member, now)
 	e.runtime.registry.mutex.RUnlock()
 	if !isCurrent {
 		return nil, nil
 	}
+	hitTimestamp := e.timestamp + uint64(e.plan.Profile.HitDelay/time.Millisecond)
+	if isRejectedTarget {
+		// InstantCast returns immediately on failed ValidateTarget after payment.
+		packets, err := e.resumeAt(hitTimestamp)
+		if err != nil {
+			return packets, fmt.Errorf("scopeInvalidTarget: %w", err)
+		}
+		return packets, nil
+	}
 	var packets [][]byte
 	var err error
 	if isCampaignNPCDamageOverTimeProfile(e.plan.Profile) {
-		packets, err = e.runtime.applyCampaignNPCPoison(e.packet, e.sessionKey, e.generation, e.plan,
-			e.timestamp+uint64(e.plan.Profile.HitDelay/time.Millisecond))
+		packets, err = e.runtime.applyCampaignNPCPoison(e.packet, e.sessionKey, e.generation, e.plan, hitTimestamp)
 	} else {
 		packets, err = e.applyModifier()
 	}
@@ -206,13 +211,46 @@ func (e campaignNPCSupportStep) hit() ([][]byte, error) {
 	return packets, nil
 }
 
-func (e campaignNPCSupportStep) next() ([][]byte, error) {
+func (e *campaignNPCSupportStep) isScopeTargetValidLocked(member *gameplayPeerSession, now time.Time) bool {
+	world := member.zone
+	if e.spell.IsAlly {
+		source, isSourceFound := world.NPCs().NPC(e.plan.SourceObjectID)
+		target, isTargetFound := world.NPCs().NPC(e.plan.TargetObjectID)
+		return isSourceFound && isTargetFound && target.IsPublished && !target.IsBirthPending &&
+			!target.IsDefeated && target.HitPoint > 0 && source.Faction == target.Faction && !target.IsIntangibleAt(now)
+	}
+	// The captured enemy can cloak during windup. ValidateHostileTarget checks
+	// combatant life and Intangible without reading the AI visibility filter.
+	hero, isHeroFound := world.Hero().SnapshotByObjectID(e.plan.TargetObjectID)
+	if isHeroFound {
+		return hero.HitPoint > 0 && !e.runtime.isNPCTargetIntangibleLocked(member, zone.NPCTarget{
+			ObjectID: hero.ObjectID, UserID: hero.UserID, PeerGeneration: hero.PeerGeneration, IsHero: true,
+		}, now)
+	}
+	companion, isCompanionFound := world.Companion().Snapshot(e.plan.TargetObjectID)
+	return isCompanionFound && companion.IsCombatant && companion.HitPoint > 0 && !companion.IsIntangible
+}
+
+func (e *campaignNPCSupportStep) next() ([][]byte, error) {
+	timestamp := e.timestamp + uint64(max(e.plan.Profile.HitDelay, e.plan.Profile.ReleaseDelay)/time.Millisecond) + 1
+	packets, err := e.resumeAt(timestamp)
+	if err != nil {
+		e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.plan.SourceObjectID, e.plan.ActionGeneration)
+		return packets, fmt.Errorf("supportRelease: %w", err)
+	}
+	return packets, nil
+}
+
+func (e *campaignNPCSupportStep) resumeAt(timestamp uint64) ([][]byte, error) {
+	if !e.isReleased.CompareAndSwap(false, true) {
+		return nil, nil
+	}
 	if e.runtime.finishScenarioNPCManualAction(e.sessionKey, e.generation, e.plan.SourceObjectID, e.plan.ActionGeneration) {
 		return nil, nil
 	}
 	step := campaignNPCFirstActionStep{runtime: e.runtime, packet: e.packet, sessionKey: e.sessionKey,
 		generation: e.generation, objectID: e.plan.SourceObjectID, actionGeneration: e.plan.ActionGeneration,
-		timestamp: e.timestamp + uint64(max(e.plan.Profile.HitDelay, e.plan.Profile.ReleaseDelay)/time.Millisecond) + 1}
+		timestamp: timestamp}
 	packets, err := step.produce()
 	if err != nil {
 		return nil, fmt.Errorf("supportNext: %w", err)
@@ -220,7 +258,7 @@ func (e campaignNPCSupportStep) next() ([][]byte, error) {
 	return packets, nil
 }
 
-func (e campaignNPCSupportStep) applyModifier() ([][]byte, error) {
+func (e *campaignNPCSupportStep) applyModifier() ([][]byte, error) {
 	profile := e.plan.Profile
 	run, err := newCampaignNPCModifierRun(e.runtime.modifierPool)
 	if err != nil {
@@ -240,6 +278,7 @@ func (e campaignNPCSupportStep) applyModifier() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	member, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := isFound && member.generation == e.generation && member.zone != nil &&
+		member.isCampaignNPCSourceGenerationActive(e.generation, e.plan.SourceObjectID, e.plan.ActionGeneration) &&
 		!member.hasNPCSupportModifier(e.plan.TargetObjectID, profile.ModifierName)
 	if isCurrent && e.spell.IsAlly {
 		target, isTargetFound := member.zone.NPCs().NPC(e.plan.TargetObjectID)

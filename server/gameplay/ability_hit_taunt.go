@@ -3,10 +3,12 @@ package gameplay
 import (
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
+	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	zoneeffect "github.com/darkspinnet/darkspin/server/zone/effect"
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
@@ -20,6 +22,24 @@ type heroTauntRun struct {
 	revision       uint64
 	expiresAt      time.Time
 	cancel         raknet.CancelSchedule
+	threatMutex    sync.Mutex
+	threat         heroTauntThreat
+}
+
+func isAuthoredHeroTaunt(definition sim.AbilityDefinition) bool {
+	if definition.StatusKind != sim.AbilityStatusKindTaunt {
+		return false
+	}
+	switch definition.Name {
+	case "TechRandom3":
+		return definition.RootModifierID == util.HashID("ChargedFistTaunt")
+	case "BioRandom2":
+		return definition.RootModifierID == util.HashID("RoarTaunt")
+	case "TCShieldedSentinelActive":
+		return definition.RootModifierID == 0x9a731b65
+	default:
+		return false
+	}
 }
 
 type heroTauntExpiry struct {
@@ -49,6 +69,7 @@ func (e heroTauntExpiry) produce() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("heroTauntExpire: %w", err)
 	}
+	e.run.retireThreat(&peerSession, 0)
 	peerSession.zone.Effect().Remove(e.run.modifier.instanceID)
 	peerSession.untrackCampaignNPCModifier(e.run.modifier)
 	delete(peerSession.heroTaunts, e.run.targetObjectID)
@@ -126,12 +147,24 @@ func (e campaignDamageRuntime) applyHeroTaunt(
 		e.registry.mutex.Unlock()
 		return nil, nil
 	}
-	target, isTargetFound := peerSession.zone.NPCs().NPC(targetObjectID)
-	if !isTargetFound || target.HasAffixModifier("Unstoppable_NPCAffixModifier") {
+	npcSession := peerSession.zone.NPCs()
+	target, isTargetFound := npcSession.NPC(targetObjectID)
+	now := e.npc.now()
+	if !isTargetFound || target.HasAffixModifier("Unstoppable_NPCAffixModifier") || target.ControlImmunity(now).Taunt > 0 {
 		e.registry.mutex.Unlock()
 		return nil, nil
 	}
 	duration := zonenpc.CrowdControlDuration(target.Plan, definition.StatusDuration)
+	var control zonenpc.PlayerControlAdmission
+	if sourceObjectID == peerSession.deployedObjectID && isAuthoredHeroTaunt(definition) {
+		var isAdmitted bool
+		control, isAdmitted = npcSession.PlanPlayerControl(targetObjectID, zonenpc.RootControlCategory, now, duration)
+		if !isAdmitted {
+			e.registry.mutex.Unlock()
+			return nil, nil
+		}
+		duration = control.Duration
+	}
 	if peerSession.heroTaunts == nil {
 		peerSession.heroTaunts = make(map[uint32]*heroTauntRun)
 	}
@@ -158,7 +191,7 @@ func (e campaignDamageRuntime) applyHeroTaunt(
 	previousCancel := run.cancel
 	run.sourceObjectID = sourceObjectID
 	run.revision++
-	run.expiresAt = e.npc.now().Add(duration)
+	run.expiresAt = now.Add(duration)
 	var err error
 	var acquired []zonenpc.Snapshot
 	if sourceObjectID == peerSession.deployedObjectID {
@@ -202,8 +235,6 @@ func (e campaignDamageRuntime) applyHeroTaunt(
 		return nil, fmt.Errorf("heroTauntInventory: %w", err)
 	}
 	peerSession.heroTaunts[targetObjectID] = run
-	e.registry.sessions[sessionKey] = peerSession
-	e.registry.mutex.Unlock()
 
 	createPacket, err := effectraknet.ModifierCreate(effectraknet.ModifierCreateRequest{
 		SourceObjectID: sourceObjectID, TargetObjectID: targetObjectID,
@@ -211,11 +242,12 @@ func (e campaignDamageRuntime) applyHeroTaunt(
 		StackCount: 1, Duration: duration, Timestamp: timestamp,
 	})
 	if err != nil {
-		e.rollbackHeroTaunt(
-			sessionKey, generation, run, isNew, previousRecord,
+		e.rollbackPublishedHeroTauntLocked(
+			&peerSession, run, isNew, previousRecord,
 			previousSourceObjectID, previousRevision, previousExpiresAt,
 			previousCancel,
 		)
+		e.registry.mutex.Unlock()
 		return nil, fmt.Errorf("heroTauntCreate: %w", err)
 	}
 	expiry := heroTauntExpiry{
@@ -231,31 +263,24 @@ func (e campaignDamageRuntime) applyHeroTaunt(
 		scheduleErr = errors.New("nil cancellation")
 	}
 	if scheduleErr != nil {
-		e.rollbackHeroTaunt(
-			sessionKey, generation, run, isNew, previousRecord,
+		e.rollbackPublishedHeroTauntLocked(
+			&peerSession, run, isNew, previousRecord,
 			previousSourceObjectID, previousRevision, previousExpiresAt,
 			previousCancel,
 		)
+		e.registry.mutex.Unlock()
 		return nil, fmt.Errorf("heroTauntSchedule: %w", scheduleErr)
 	}
-	e.registry.mutex.Lock()
-	latest, isLatestFound := e.registry.sessions[sessionKey]
-	isLatest := isLatestFound && latest.generation == generation &&
-		latest.heroTaunts[targetObjectID] == run && run.revision == expiry.revision
-	if isLatest {
-		run.cancel = cancel
-		e.registry.sessions[sessionKey] = latest
-	}
-	e.registry.mutex.Unlock()
-	if !isLatest {
-		cancel()
-		return nil, nil
-	}
-	if previousCancel != nil {
-		previousCancel()
-	}
+	run.cancel = cancel
+	npcSession.RecordPlayerControl(control)
 	if isNew {
 		run.modifier.create()
+	}
+	e.registry.commitHeroTauntThreatLocked(&peerSession, run, definition.RootModifierID)
+	e.registry.sessions[sessionKey] = peerSession
+	e.registry.mutex.Unlock()
+	if previousCancel != nil {
+		previousCancel()
 	}
 	plans := make([]zonenpc.SpawnPlan, 0, len(acquired))
 	for _, npc := range acquired {
@@ -274,30 +299,18 @@ func (e campaignDamageRuntime) applyHeroTaunt(
 	return append([][]byte{createPacket}, actionPackets...), nil
 }
 
-func (e campaignDamageRuntime) rollbackHeroTaunt(
-	sessionKey string, generation uint64, run *heroTauntRun, isNew bool,
+func (e campaignDamageRuntime) rollbackPublishedHeroTauntLocked(
+	peerSession *gameplayPeerSession, run *heroTauntRun, isNew bool,
 	previousRecord zoneeffect.Modifier, previousSourceObjectID uint32,
 	previousRevision uint64, previousExpiresAt time.Time,
 	previousCancel raknet.CancelSchedule,
 ) {
-	e.registry.mutex.Lock()
-	peerSession, isFound := e.registry.sessions[sessionKey]
-	isCurrent := isFound && peerSession.generation == generation &&
-		peerSession.heroTaunts[run.targetObjectID] == run
-	if isCurrent {
-		peerSession.zone.NPCs().ClearTaunt(
-			run.targetObjectID, run.sourceObjectID, run.expiresAt,
-		)
-		if isNew {
-			peerSession.zone.Effect().Remove(run.modifier.instanceID)
-		}
-		e.rollbackHeroTauntLocked(
-			&peerSession, run, isNew, previousRecord, previousSourceObjectID,
-			previousRevision, previousExpiresAt, previousCancel,
-		)
-		e.registry.sessions[sessionKey] = peerSession
+	peerSession.zone.NPCs().ClearTaunt(run.targetObjectID, run.sourceObjectID, run.expiresAt)
+	if isNew {
+		peerSession.zone.Effect().Remove(run.modifier.instanceID)
 	}
-	e.registry.mutex.Unlock()
+	e.rollbackHeroTauntLocked(peerSession, run, isNew, previousRecord, previousSourceObjectID,
+		previousRevision, previousExpiresAt, previousCancel)
 }
 
 func (e campaignDamageRuntime) rollbackHeroTauntLocked(

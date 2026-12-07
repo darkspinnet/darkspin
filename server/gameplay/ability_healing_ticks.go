@@ -698,7 +698,8 @@ func (r campaignAbilityCommandRuntime) handleHeroHealingTicks(
 		releaseReservation:  releaseReservation, releasePacket: start.Release,
 		presentationPackets: startPresentation,
 		payment: manualAbilityPayment{abilityID: activeAbilityID, key: key, manaCost: manaCost,
-			duration: projected.Cooldown, activation: abilityStartTime, sourceStart: req.packet.SourceTime},
+			duration: projected.Cooldown, activation: abilityStartTime, sourceStart: req.packet.SourceTime,
+			isGlobalCooldownExempt: projected.GlobalCooldown.IsExempt},
 	}
 	err = req.packet.AfterResponseCommit(schedule.commitAdmission)
 	if err != nil {

@@ -3,6 +3,7 @@ package gameplay
 import (
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
@@ -21,15 +22,33 @@ type campaignNashiraPanicStep struct {
 	objectID         uint32
 	actionGeneration uint64
 	timestamp        uint64
+	isReleased       atomic.Bool
 }
 
-func (e campaignNashiraPanicStep) produce() ([][]byte, error) {
+func (e *campaignNashiraPanicStep) produce() ([][]byte, error) {
+	packets, err := e.resumeAt(e.timestamp)
+	if err != nil {
+		e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.objectID, e.actionGeneration)
+		return packets, fmt.Errorf("panicRelease: %w", err)
+	}
+	return packets, nil
+}
+
+// Invalid contact and the scheduled release share one handoff to the next phase.
+func (e *campaignNashiraPanicStep) resumeAt(timestamp uint64) ([][]byte, error) {
+	if !e.isReleased.CompareAndSwap(false, true) {
+		return nil, nil
+	}
 	step := campaignNPCFirstActionStep{
 		runtime: e.runtime, packet: e.packet, sessionKey: e.sessionKey,
 		generation: e.generation, objectID: e.objectID,
-		actionGeneration: e.actionGeneration, timestamp: e.timestamp,
+		actionGeneration: e.actionGeneration, timestamp: timestamp,
 	}
-	return step.produce()
+	packets, err := step.produce()
+	if err != nil {
+		return packets, fmt.Errorf("panicNextAction: %w", err)
+	}
+	return packets, nil
 }
 
 func (r campaignNPCActionRuntime) produceNashiraPanic(
@@ -44,16 +63,17 @@ func (r campaignNPCActionRuntime) produceNashiraPanic(
 		return nil, false, nil
 	}
 	nashira, isNashiraFound := s.zone.NPCs().NPC(objectID)
+	startedAt := r.now()
 	isCorruptor := zonenpc.IsCorruptorNoun(nashira.Plan.NounName)
 	profile, isProfileFound := zonenpc.NashiraPanicProfile(nashira.Plan.NounName)
 	if !isProfileFound && isCorruptor {
 		profile, isProfileFound = zonenpc.ActionProfileForPlan(nashira.Plan)
 		isProfileFound = isProfileFound && profile.AbilityName == "ScaldronBoss_ShadowPanic"
 	}
-	target, isTargetFound := s.campaignNPCTarget(
-		generation, nashira.TargetObjectID,
+	target, isTargetFound := s.campaignNPCAttackTarget(
+		generation, nashira.Plan.ObjectID, nashira.TargetObjectID,
 	)
-	isReady := s.campaignNashiraPanicReadiness[objectID] <= timestamp
+	isReady := nashira.IsNashiraPanicReady(startedAt)
 	if isCorruptor {
 		// Corruptor selection already owns the current phase's cooldown.
 		isReady = true
@@ -62,7 +82,7 @@ func (r campaignNPCActionRuntime) produceNashiraPanic(
 		r.registry.mutex.Unlock()
 		return nil, false, nil
 	}
-	target, targetErr := r.registry.sampleNPCTargetLocked(s.zone, target, r.now())
+	target, targetErr := r.registry.sampleNPCTargetLocked(s.zone, target, startedAt)
 	if targetErr != nil {
 		r.registry.mutex.Unlock()
 		return nil, false, fmt.Errorf("panicTarget: %w", targetErr)
@@ -72,31 +92,28 @@ func (r campaignNPCActionRuntime) produceNashiraPanic(
 		r.registry.mutex.Unlock()
 		return nil, false, nil
 	}
-	if s.campaignNashiraPanicReadiness == nil {
-		s.campaignNashiraPanicReadiness = make(map[uint32]uint64)
-	}
-	s.campaignNashiraPanicReadiness[objectID] = timestamp +
-		uint64(profile.Cooldown/time.Millisecond)
-	r.registry.sessions[sessionKey] = s
 	r.registry.mutex.Unlock()
 
-	startPackets, err := r.startNPCAttack(sessionKey, generation, zonenpc.AttackPlan{
+	plan := zonenpc.AttackPlan{
 		ActionGeneration: nashira.ActionGeneration,
 		SourceObjectID:   objectID, TargetObjectID: target.ObjectID,
 		SourcePosition: nashira.Plan.Position, TargetPosition: target.Position,
 		Profile: profile,
-	}, timestamp)
+	}
+	startPackets, err := r.startNPCAttack(sessionKey, generation, plan, timestamp)
 	if err != nil {
+		r.releaseActionGeneration(sessionKey, generation, objectID, nashira.ActionGeneration)
 		return nil, true, fmt.Errorf("panicStart: %w", err)
 	}
-	next := campaignNashiraPanicStep{
+	next := &campaignNashiraPanicStep{
 		runtime: r, packet: packet, sessionKey: sessionKey,
 		generation: generation, objectID: objectID,
 		actionGeneration: nashira.ActionGeneration,
 		timestamp:        timestamp + uint64(profile.ReleaseDelay/time.Millisecond),
 	}
-	hit := campaignNashiraFearStep{step: next, profile: profile, targetObjectID: target.ObjectID}
-	hit.step.timestamp = timestamp + uint64(profile.HitDelay/time.Millisecond)
+	hit := campaignNashiraFearStep{step: next, plan: plan, startedAt: startedAt,
+		timestamp: timestamp + uint64(profile.HitDelay/time.Millisecond),
+	}
 	cancel, err := scheduleNPCProducers(r.registry, packet, []raknet.ScheduledPacketProducer{
 		{Delay: profile.HitDelay, Produce: hit.produce},
 		{Delay: profile.ReleaseDelay, Produce: next.produce},

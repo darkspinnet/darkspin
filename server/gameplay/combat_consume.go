@@ -20,7 +20,6 @@ const campaignConsumeSearchRadius = 20
 const campaignConsumeChance = 0.5
 const campaignMunchBodyScaleAttribute = uint8(113)
 const campaignMunchBodyScalePerStack = float32(0.06)
-const campaignConsumeCombatInterval = 15 * time.Second
 
 type campaignNPCMunchRun struct {
 	modifier  *campaignNPCModifierRun
@@ -198,7 +197,7 @@ func (e campaignConsumeSchedule) hit() ([][]byte, error) {
 		peerSession.campaignNPCMunchReadiness = make(map[uint32]uint64)
 	}
 	peerSession.campaignNPCMunchReadiness[e.sourceObjectID] = e.timestamp +
-		uint64(campaignConsumeCombatInterval/time.Millisecond)
+		uint64(e.profile.Cooldown/time.Millisecond)
 	run := peerSession.campaignNPCMunches[e.sourceObjectID]
 	isNewModifier := run == nil
 	if run == nil {

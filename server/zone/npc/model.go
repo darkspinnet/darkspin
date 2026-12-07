@@ -176,6 +176,7 @@ type Target struct {
 	Faction         Faction
 	Owner           ActionOwner
 	IsAlive         bool
+	IsStealthed     bool
 }
 
 type Snapshot struct {
@@ -234,6 +235,7 @@ type Snapshot struct {
 	merakBoltReadyAt                time.Time
 	nashiraTossReadyAt              time.Time
 	nashiraSwipeReadyAt             time.Time
+	nashiraPanicReadyAt             time.Time
 	nocturnaHomerReadyAt            time.Time
 	scaldronBlinkMeleeReadyAt       time.Time
 	scaldronBlinkTeleportReadyAt    time.Time
@@ -258,6 +260,7 @@ type DamageResult struct {
 	Thorns                     *ThornsDamage
 	AffixResurrectionFraction  float32
 	ObjectID                   uint32
+	CorruptorTauntMask         uint8
 	DeletedOwnedObjectIDs      []uint32
 	LocusID                    uint32
 	MarkerSetName              string

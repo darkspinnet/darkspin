@@ -102,7 +102,7 @@ func (r campaignAbilityCommandRuntime) spawnArenaBeastPet(
 		MirroredAttributes: mirror,
 		MovementSpeedBuff:  mirror.MovementSpeedBuff,
 		AggroRadius:        r.program.NonPlayerAggroRanges[util.HashID("BeastSentinelPet.Noun")],
-		IsTargetable:       true, IsCombatant: true})
+		IsTargetable:       true, IsCombatant: true, SpawnMovementEndsAt: r.now().Add(beastPetSpawnReleaseDelay)})
 	if err != nil {
 		return nil, fmt.Errorf("arenaBeastPut: %w", err)
 	}

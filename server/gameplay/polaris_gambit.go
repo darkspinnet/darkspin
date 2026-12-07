@@ -20,7 +20,7 @@ func (r campaignNPCActionRuntime) selectPolarisGambit(packet raknet.Packet, sess
 		return nil, nil
 	}
 	boss, isBossFound := member.zone.NPCs().NPC(objectID)
-	target, isTargetFound := member.campaignNPCTarget(generation, boss.TargetObjectID)
+	target, isTargetFound := member.campaignNPCAttackTarget(generation, objectID, boss.TargetObjectID)
 	if !isBossFound || !isTargetFound {
 		r.registry.mutex.RUnlock()
 		r.releaseActionGeneration(sessionKey, generation, objectID, actionGeneration)
@@ -34,11 +34,11 @@ func (r campaignNPCActionRuntime) selectPolarisGambit(packet raknet.Packet, sess
 	_, isMarkAuthored := zonenpc.ZelemMarkProfile(boss.Plan.NounName)
 	conditionTarget := target
 	if !isMarkAuthored {
-		conditionTarget = polarisNonPetTarget(member, boss)
+		conditionTarget = polarisNonPetTarget(member, boss, target)
 	}
 	state := member.campaignNPCPolarisStates[objectID]
 	isPushReady := timestamp >= state.nextPushTimestamp && conditionTarget.ObjectID != 0
-	isOrbReady := timestamp >= state.nextOrbTimestamp && conditionTarget.ObjectID != 0 && !member.hasGravityOrbRun(objectID)
+	isOrbReady := conditionTarget.ObjectID != 0 && member.isPolarisOrbReady(objectID, actionGeneration, timestamp)
 	// All three authored phases use the inclusive Distance threshold of 8.
 	isSeekerReady := timestamp >= state.nextSeekerTimestamp &&
 		campaignNPCSurfaceDistance(boss.Plan, target.Position, target.ActorFootprintRadius) >= 8 &&
@@ -68,14 +68,19 @@ func (r campaignNPCActionRuntime) selectPolarisGambit(packet raknet.Packet, sess
 	return r.producePolarisPose(packet, sessionKey, generation, objectID, timestamp)
 }
 
-// IgnorePets walks the caster's aggro list and supplies the selected non-pet
-// as a cast target. It does not change the actor's primary aggro target.
-func polarisNonPetTarget(member gameplayPeerSession, boss zonenpc.Snapshot) zone.NPCTarget {
-	for _, threat := range member.zone.NPCs().Threats(boss.Plan.ObjectID) {
-		target, isFound := member.campaignNPCTarget(member.generation, threat.ObjectID)
+// IgnorePets supplies a non-pet cast target without changing primary aggro.
+func polarisNonPetTarget(member gameplayPeerSession, boss zonenpc.Snapshot, primary zone.NPCTarget) zone.NPCTarget {
+	threats := member.zone.NPCs().Threats(boss.Plan.ObjectID)
+	for _, threat := range threats {
+		target, isFound := member.campaignNPCAttackTarget(member.generation, boss.Plan.ObjectID, threat.ObjectID)
 		if isFound && target.IsHero && target.HitPoint > 0 {
 			return target
 		}
+	}
+	// Distance-based acquisition can select a hero before a native contact
+	// trigger has populated the ledger. Only bridge that empty-ledger case.
+	if len(threats) == 0 && primary.IsHero && primary.HitPoint > 0 {
+		return primary
 	}
 	return zone.NPCTarget{}
 }
@@ -108,7 +113,7 @@ func (r campaignNPCActionRuntime) producePolarisPose(packet raknet.Packet, sessi
 		return nil, nil
 	}
 	boss, isBossFound := member.zone.NPCs().NPC(objectID)
-	target, isTargetFound := member.campaignNPCTarget(generation, boss.TargetObjectID)
+	target, isTargetFound := member.campaignNPCAttackTarget(generation, objectID, boss.TargetObjectID)
 	random := member.zone.NPCRandom()
 	r.registry.mutex.RUnlock()
 	if !isBossFound || !isTargetFound || random == nil {
@@ -150,9 +155,9 @@ func (r campaignNPCActionRuntime) producePolarisPose(packet raknet.Packet, sessi
 	return [][]byte{pose}, nil
 }
 
-func (e *gameplayPeerSession) payPolarisCooldown(objectID uint32, abilityName string, timestamp uint64, cooldown time.Duration) {
+func (e *gameplayPeerSession) payPolarisCooldown(objectID uint32, abilityName string, startTimestamp uint64, cooldown time.Duration) {
 	state := e.campaignNPCPolarisStates[objectID]
-	readyTimestamp := timestamp + uint64(cooldown/time.Millisecond)
+	readyTimestamp := startTimestamp + uint64(cooldown/time.Millisecond)
 	switch abilityName {
 	case "ZelemBossPush":
 		state.nextPushTimestamp = readyTimestamp
@@ -216,7 +221,7 @@ func (e polarisSeekerCooldownStep) produce() ([][]byte, error) {
 	}
 	profile := schedule.plan.Profile
 	member.payPolarisCooldown(schedule.sourceObjectID, profile.AbilityName,
-		schedule.timestamp+uint64(profile.HitDelay/time.Millisecond), profile.Cooldown)
+		schedule.timestamp, profile.Cooldown)
 	registry.sessions[schedule.sessionKey] = member
 	return nil, nil
 }

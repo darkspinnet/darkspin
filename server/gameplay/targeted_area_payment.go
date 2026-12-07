@@ -26,6 +26,7 @@ func newTargetedAreaPayment(definition sim.AbilityDefinition, abilityID uint32, 
 	return &targetedAreaPayment{manualAbilityPayment: manualAbilityPayment{
 		abilityID: abilityID, key: key, manaCost: manaCost, duration: definition.Cooldown,
 		activation: activation, sourceStart: sourceStart, isManaClamped: true,
+		isGlobalCooldownExempt: definition.GlobalCooldown.IsExempt,
 	}}
 }
 

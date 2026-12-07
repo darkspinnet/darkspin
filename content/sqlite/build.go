@@ -20,7 +20,7 @@ import (
 const (
 	SourceVersion  = "5.3.0.103"
 	SourceBuild    = 103
-	RecipeVersion  = 103
+	RecipeVersion  = 104
 	ContentRelease = "build-103-content"
 	RuntimeRole    = "runtime-content"
 )
@@ -1790,6 +1790,7 @@ func writeContentDatabase(
 			is_fixed INTEGER NOT NULL CHECK (is_fixed IN (0, 1)),
 			movement_type INTEGER NOT NULL CHECK (movement_type BETWEEN 0 AND 255),
 			is_locomotion_component_present INTEGER NOT NULL CHECK (is_locomotion_component_present IN (0, 1)),
+			graphics_scale REAL NOT NULL DEFAULT 1,
 			minimum_x REAL NOT NULL,
 			minimum_y REAL NOT NULL,
 			minimum_z REAL NOT NULL,

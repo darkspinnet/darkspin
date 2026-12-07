@@ -339,6 +339,8 @@ type heroStatusAreaSchedule struct {
 	sourceObjectID      uint32
 	abilityID           uint32
 	creatureIndex       uint32
+	statusRank          uint32
+	durationIncrease    float32
 	previousManaPoint   float32
 	center              raknet.Vector3
 	definition          sim.AbilityDefinition
@@ -384,7 +386,16 @@ func (e heroStatusAreaSchedule) apply() ([][]byte, error) {
 		return paymentPackets, nil
 	}
 	if peerSession.binding.Mode == game.ModeArena && e.definition.Name == "VoodooTempestSupport" {
-		return e.applyArenaVoodooLocked(peerSession)
+		packets, err := e.applyArenaVoodooLocked(peerSession)
+		if err != nil && len(paymentPackets) != 0 {
+			// Power and cooldown are already committed. A later status
+			// failure must not prevent their presentation to the caster.
+			if e.runtime.logger != nil {
+				e.runtime.logger.Printf("Arena Curse of Weakness failed after payment: %v", err)
+			}
+			return paymentPackets, nil
+		}
+		return append(paymentPackets, packets...), err
 	}
 	if peerSession.binding.Mode == game.ModeArena && e.definition.Name == "SpacetimeRandom" {
 		packets, err := e.applyArenaBanishLocked(peerSession)
@@ -723,6 +734,8 @@ func (r campaignAbilityCommandRuntime) handleHeroStatusArea(
 		runtime: r, packet: req.packet, sessionKey: sessionKey,
 		generation: generation, sourceObjectID: req.command.Common.ObjectID,
 		abilityID: activeAbilityID, creatureIndex: creatureIndex,
+		statusRank:        uint32(max(int32(1), req.command.Ability.Rank)),
+		durationIncrease:  creature.PartAttribute[equipmentDebuffDurationIncrease],
 		previousManaPoint: previousManaPoint, center: center,
 		definition: projected, run: run,
 		payment:             payment,

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 	zoneeffect "github.com/darkspinnet/darkspin/server/zone/effect"
@@ -14,6 +15,7 @@ import (
 const fireTempestSupportName = "FireTempestSupport"
 const energySentinelBasicName = "EnergySentinelBasic"
 const heroHealingReduction = float32(0.5)
+const healingReductionDescriptors = 1 << 5 // IsDebuff in build-103 chunks 226 and 942.
 
 type heroHealingReductionKey struct {
 	targetObjectID uint32
@@ -138,13 +140,18 @@ func (e heroHealingReductionExpiry) produce() ([][]byte, error) {
 func (e campaignDamageRuntime) applyHeroHealingReduction(
 	packet raknet.Packet, sessionKey string, generation uint64,
 	sourceObjectID uint32, timestamp uint64, definition sim.AbilityDefinition,
-	targetObjectID uint32,
+	sourceCreature game.GameplayCreature, targetObjectID uint32,
 ) ([][]byte, error) {
 	isSupportedAbility := definition.Name == fireTempestSupportName ||
 		definition.Name == energySentinelBasicName
 	if !isSupportedAbility || definition.RootModifierID == 0 ||
 		definition.StatusDuration <= 0 || targetObjectID == 0 {
 		return nil, nil
+	}
+	duration, err := projectRecipientModifierDuration(definition.StatusDuration, healingReductionDescriptors,
+		game.GameplayCreature{}, sourceCreature.PartAttribute[equipmentDebuffDurationIncrease])
+	if err != nil {
+		return nil, fmt.Errorf("healingReductionDuration: %w", err)
 	}
 	e.registry.mutex.Lock()
 	peerSession, isFound := e.registry.sessions[sessionKey]
@@ -192,8 +199,8 @@ func (e campaignDamageRuntime) applyHeroHealingReduction(
 	previousExpiresAt := run.expiresAt
 	previousCancel := run.cancel
 	revision := previousRevision + 1
-	expiresAt := e.npc.now().Add(definition.StatusDuration)
-	err := peerSession.zone.NPCs().ApplyHealingReduction(
+	expiresAt := e.npc.now().Add(duration)
+	err = peerSession.zone.NPCs().ApplyHealingReduction(
 		targetObjectID, heroHealingReduction, expiresAt,
 	)
 	if err != nil {
@@ -211,7 +218,7 @@ func (e campaignDamageRuntime) applyHeroHealingReduction(
 	record := zoneeffect.Modifier{
 		InstanceID: run.modifier.instanceID, GUID: definition.RootModifierID,
 		SourceObjectID: sourceObjectID, TargetObjectID: targetObjectID,
-		Rank: 1, Duration: definition.StatusDuration, ExpiresAt: expiresAt,
+		Rank: 1, Duration: duration, ExpiresAt: expiresAt,
 		Kind: zoneeffect.ModifierKindDebuff, InitiatorObject: sourceObjectID,
 		StackCount: 1, HealingReduction: heroHealingReduction,
 	}
@@ -251,7 +258,7 @@ func (e campaignDamageRuntime) applyHeroHealingReduction(
 	createPacket, err := effectraknet.ModifierCreate(effectraknet.ModifierCreateRequest{
 		SourceObjectID: sourceObjectID, TargetObjectID: targetObjectID,
 		ModifierID: definition.RootModifierID, InstanceID: run.modifier.instanceID,
-		StackCount: 1, Duration: definition.StatusDuration, Timestamp: timestamp,
+		StackCount: 1, Duration: duration, Timestamp: timestamp,
 	})
 	if err != nil {
 		rollbackErr := e.rollbackHeroHealingReduction(
@@ -265,7 +272,7 @@ func (e campaignDamageRuntime) applyHeroHealingReduction(
 		revision: revision, run: run,
 	}
 	cancel, scheduleErr := packet.ScheduleProducers([]raknet.ScheduledPacketProducer{{
-		Delay: definition.StatusDuration, Produce: expiry.produce,
+		Delay: duration, Produce: expiry.produce,
 	}})
 	if scheduleErr == nil && cancel == nil {
 		scheduleErr = errors.New("nil cancellation")

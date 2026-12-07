@@ -87,19 +87,19 @@ func (r *EnrageRun) Replace(previous *EnrageRun) bool {
 	return true
 }
 
-func (r *EnrageRun) Apply(
-	state EnrageState, definition sim.AbilityDefinition, timestamp uint64,
-) ([][]byte, float32, error) {
+func (r *EnrageRun) LivingTarget(state EnrageState) (EnrageTarget, bool) {
 	if r == nil || state == nil || r.creatureIndex >= squad.Size {
-		return nil, 0, errors.New("campaign Enrage unavailable")
+		return EnrageTarget{}, false
 	}
 	target, isFound := state.EnrageTarget(
 		r.creatureIndex, r.targetObjectID, r.isCompanion,
 	)
-	if !isFound || !target.Character.IsAvailable || target.Character.HitPoints <= 0 ||
-		target.ObjectID == 0 {
-		return nil, 0, nil
-	}
+	return target, isFound && target.Character.IsAvailable && target.Character.HitPoints > 0 && target.ObjectID != 0
+}
+
+func (r *EnrageRun) Apply(state EnrageState, target EnrageTarget,
+	definition sim.AbilityDefinition, timestamp uint64, healingResult sim.CriticalDamageResult,
+) ([][]byte, float32, error) {
 	messages := make([]raknet.ApplicationMessage, 0, 5)
 	damageBonus := float32(0)
 	if !r.isApplied {
@@ -163,14 +163,8 @@ func (r *EnrageRun) Apply(
 			},
 		)
 	}
-	healing, err := game.ResolveAbilityHealing(game.AbilityHealing{
-		Amount: 2, Coefficient: 0.05, Descriptor: 4112, IsDescriptorFound: true,
-	}, target.Creature.HealingProfile)
-	if err != nil {
-		return nil, 0, fmt.Errorf("enrageHealing: %w", err)
-	}
-	healing, err = game.ApplyTargetHealingReduction(
-		healing, target.Creature.HealingTargetProfile,
+	healing, err := game.ApplyTargetHealingReduction(
+		healingResult.Damage, target.Creature.HealingTargetProfile,
 	)
 	if err != nil {
 		return nil, 0, fmt.Errorf("enrageReduction: %w", err)
@@ -186,10 +180,14 @@ func (r *EnrageRun) Apply(
 	healedAmount := hitPoint - target.Character.HitPoints
 	if healedAmount > 0 {
 		integerChange := int32(hitPoint) - int32(target.Character.HitPoints)
+		flags := uint16(0x0002)
+		if healingResult.IsCritical {
+			flags |= 0x0008
+		}
 		messages = append(
 			messages,
 			raknet.DamageCombatEventMessage{
-				Flags: 0x0002, DeltaHealth: -healedAmount,
+				Flags: flags, DeltaHealth: -healedAmount,
 				TargetID: target.ObjectID, SourceID: r.sourceObjectID,
 				IntegerHPChange: -integerChange,
 			},

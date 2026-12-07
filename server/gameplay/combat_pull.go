@@ -111,9 +111,6 @@ func (r campaignNPCActionRuntime) produceGrapplingPulsarPull(
 	profile, isProfileFound := zonenpc.VerdanthSpecialThreePullProfile(
 		enemy.Plan.NounName,
 	)
-	if peerSession.campaignNPCPullReadiness == nil {
-		peerSession.campaignNPCPullReadiness = make(map[uint32]uint64)
-	}
 	readyTimestamp := peerSession.campaignNPCPullReadiness[objectID]
 	if !isCurrent || !isEnemyFound || !isProfileFound || readyTimestamp > timestamp {
 		r.registry.mutex.Unlock()
@@ -121,13 +118,24 @@ func (r campaignNPCActionRuntime) produceGrapplingPulsarPull(
 	}
 	profile = zonenpc.ApplyAffixTiming(profile, enemy.Plan)
 	target, isTargetFound := peerSession.campaignNPCTarget(generation, enemy.TargetObjectID)
-	swipeProfile, isSwipeFound := zonenpc.VerdanthSpecialThreeFastSwipeProfile(enemy.Plan.NounName)
-	if !isTargetFound || !isSwipeFound || zonegeometry.Distance(enemy.Plan.Position, target.Position)-
-		enemy.Plan.ActorFootprintRadius()-target.FootprintRadius <= swipeProfile.Range {
+	if !isTargetFound {
 		r.registry.mutex.Unlock()
 		return nil, false, nil
 	}
-	_, slowAttackScale := peerSession.zone.NPCs().SlowProfile(objectID, r.now())
+	castAt := r.now()
+	target, err := r.registry.sampleNPCTargetLocked(peerSession.zone, target, castAt)
+	if err != nil {
+		r.registry.mutex.Unlock()
+		return nil, false, fmt.Errorf("pullerTargetSample: %w", err)
+	}
+	if !campaignNPCWithinStopDistance(enemy.Plan, target.Position, target.ActorFootprintRadius, profile) {
+		r.registry.mutex.Unlock()
+		return nil, false, nil
+	}
+	if peerSession.campaignNPCPullReadiness == nil {
+		peerSession.campaignNPCPullReadiness = make(map[uint32]uint64)
+	}
+	_, slowAttackScale := peerSession.zone.NPCs().SlowProfile(objectID, castAt)
 	cooldownProfile := applyNPCSlowTiming(profile, slowAttackScale)
 	reservedTimestamp := timestamp + uint64(cooldownProfile.Cooldown/time.Millisecond)
 	peerSession.campaignNPCPullReadiness[objectID] = reservedTimestamp
@@ -253,6 +261,15 @@ func (r campaignNPCActionRuntime) stopGrapplingPulsarPullEffects(
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
+	for key, animation := range r.registry.campaignPullAnimations {
+		if key.world != peerSession.zone || animation.sourceObjectID != sourceObjectID {
+			continue
+		}
+		err := animation.clearLocked()
+		if err != nil && r.logger != nil {
+			r.logger.Printf("Pull animation cleanup failed object=%d: %v", key.objectID, err)
+		}
+	}
 	runs := make([]*campaignNPCPullEffectRun, 0)
 	for candidateKey, candidate := range r.registry.sessions {
 		if candidate.zone != peerSession.zone {
@@ -326,6 +343,7 @@ func (r campaignNPCActionRuntime) applyGrapplingPulsarPull(
 	}
 	movementPlan := plan
 	movementPlan.Profile.ForcedMovementEffectName = ""
+	movementPlan.Profile.ForcedMovementReactionName = ""
 	movementPackets, err := r.applyEnemyForcedMovement(
 		&peerSession, movementPlan, liveTarget, timestamp,
 	)
@@ -349,6 +367,13 @@ func (r campaignNPCActionRuntime) applyGrapplingPulsarPull(
 		}
 	}
 	r.registry.sessions[sessionKey] = peerSession
+	if len(movementPackets) != 0 {
+		err = r.registry.startPullAnimationLocked(peerSession.zone, plan.SourceObjectID,
+			liveTarget.ObjectID, plan.Profile.ForcedMovementReactionName, r.now(), plan.Profile.ForcedMovementDuration)
+		if err != nil && r.logger != nil {
+			r.logger.Printf("Pull animation omitted object=%d: %v", liveTarget.ObjectID, err)
+		}
+	}
 	r.registry.mutex.Unlock()
 	return append(modifierPackets, movementPackets...), nil
 }

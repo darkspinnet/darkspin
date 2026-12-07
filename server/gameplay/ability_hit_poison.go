@@ -15,6 +15,7 @@ import (
 )
 
 const poisonNovaName = "LFPoisonRavager_PoisonNova"
+const poisonNovaModifierDescriptors = 1<<2 | 1<<5
 
 type heroHitPoisonKey struct {
 	abilityID      uint32
@@ -44,6 +45,7 @@ type heroHitPoisonStep struct {
 	revision   uint64
 	key        heroHitPoisonKey
 	run        *heroHitPoisonRun
+	isExpiry   bool
 }
 
 func (e heroHitPoisonStep) produce() ([][]byte, error) {
@@ -57,7 +59,7 @@ func (e heroHitPoisonStep) produce() ([][]byte, error) {
 		return nil, nil
 	}
 	target, isTargetFound := peerSession.zone.NPCs().NPC(e.run.targetObjectID)
-	if !isTargetFound || target.IsDefeated || target.HitPoint <= 0 {
+	if e.isExpiry || !isTargetFound || target.IsDefeated || target.HitPoint <= 0 {
 		peerSession.removeHeroHitPoison(e.key, e.run)
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 		e.runtime.registry.mutex.Unlock()
@@ -67,7 +69,7 @@ func (e heroHitPoisonStep) produce() ([][]byte, error) {
 	tickDefinition.Name = poisonNovaName + "Poison"
 	tickDefinition.MinimumDamage = tickDefinition.MinimumDamagePerTick
 	tickDefinition.MaximumDamage = tickDefinition.MaximumDamagePerTick
-	tickDefinition.DescriptorMask = 36
+	tickDefinition.DescriptorMask = poisonNovaModifierDescriptors
 	tickDefinition.DamageType = 2
 	tickDefinition.DamageSource = 1
 	tickDefinition.IsDescriptorFound = true
@@ -95,7 +97,7 @@ func (e heroHitPoisonStep) produce() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("hitPoisonTransition: %w", err)
 	}
-	isFinal := e.tickIndex == e.run.definition.NumberOfTicks ||
+	isFinal := time.Duration(e.tickIndex)*e.run.definition.TickDuration == e.run.definition.StatusDuration ||
 		damageResult.IsDefeated
 	if isFinal {
 		peerSession.removeHeroHitPoison(e.key, e.run)
@@ -173,6 +175,15 @@ func (e campaignDamageRuntime) applyHeroHitPoison(
 		e.registry.mutex.Unlock()
 		return nil, nil
 	}
+	creature := peerSession.binding.Creatures[peerSession.deployedCreatureIndex]
+	duration, err := projectRecipientModifierDuration(definition.StatusDuration, poisonNovaModifierDescriptors, game.GameplayCreature{},
+		creature.PartAttribute[equipmentDebuffDurationIncrease])
+	if err != nil {
+		e.registry.mutex.Unlock()
+		return nil, fmt.Errorf("hitPoisonDuration: %w", err)
+	}
+	definition.StatusDuration = duration
+	definition.NumberOfTicks = uint32(duration / definition.TickDuration)
 	abilityID := util.HashID(definition.Name)
 	key := heroHitPoisonKey{
 		abilityID: abilityID, targetObjectID: result.Damage.ObjectID,
@@ -206,7 +217,7 @@ func (e campaignDamageRuntime) applyHeroHitPoison(
 	if run.activationID == 0 {
 		run.activationID = e.activationID
 	}
-	run.creature = peerSession.binding.Creatures[peerSession.deployedCreatureIndex]
+	run.creature = creature
 	run.definition = definition
 	run.sourceObjectID = sourceObjectID
 	run.targetObjectID = result.Damage.ObjectID
@@ -231,7 +242,7 @@ func (e campaignDamageRuntime) applyHeroHitPoison(
 		)
 		return nil, fmt.Errorf("hitPoisonCreate: %w", err)
 	}
-	producers := make([]raknet.ScheduledPacketProducer, 0, definition.NumberOfTicks)
+	producers := make([]raknet.ScheduledPacketProducer, 0, definition.NumberOfTicks+1)
 	for tickIndex := uint32(1); tickIndex <= definition.NumberOfTicks; tickIndex++ {
 		delay := time.Duration(tickIndex) * definition.TickDuration
 		step := heroHitPoisonStep{
@@ -242,6 +253,13 @@ func (e campaignDamageRuntime) applyHeroHitPoison(
 		producers = append(producers, raknet.ScheduledPacketProducer{
 			Delay: delay, Produce: step.produce,
 		})
+	}
+	if duration%definition.TickDuration != 0 {
+		step := heroHitPoisonStep{
+			runtime: e, packet: packet, sessionKey: sessionKey, generation: generation,
+			revision: revision, key: key, run: run, isExpiry: true,
+		}
+		producers = append(producers, raknet.ScheduledPacketProducer{Delay: duration, Produce: step.produce})
 	}
 	cancel, scheduleErr := scheduleNPCProducers(e.registry, packet, producers)
 	if scheduleErr == nil && cancel == nil {

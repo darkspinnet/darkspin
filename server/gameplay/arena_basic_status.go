@@ -26,7 +26,7 @@ func (e *arenaAbilityTargets) applyBasicStatusLocked(result zonenpc.DamageResult
 	duration := time.Duration(0)
 	switch e.definition.Name {
 	case "LightningTempest_Basic":
-		name, kind, duration = "Modifier_LightningTempest_Basic", arenaBasicEnergyVulnerability, 3*time.Second
+		name, kind, duration = "Modifier_LightningTempest_Basic", arenaBasicEnergyVulnerability, zonenpc.BasicEnergyVulnerabilityDuration
 	case "Weakness":
 		name, kind, duration = "WeaknessDebuff", arenaBasicWeakness, 10*time.Second
 	case "Pummel":
@@ -56,13 +56,27 @@ func (e *arenaAbilityTargets) applyBasicStatusLocked(result zonenpc.DamageResult
 		target.isOverdriveActiveAt(e.runtime.now())) {
 		return nil
 	}
+	isStackingSlow := kind == sim.AbilityStatusKindSlow
+	if isStackingSlow {
+		match := e.runtime.registry.arenaMatches[e.source.binding.GameID]
+		if match != nil && target.rollsSurefooted(match.random) {
+			return nil
+		}
+	}
+	if kind == arenaBasicHealingReduction {
+		var err error
+		duration, err = projectRecipientModifierDuration(duration, healingReductionDescriptors,
+			target.binding.Creatures[target.deployedCreatureIndex], sourceCreature.PartAttribute[equipmentDebuffDurationIncrease])
+		if err != nil {
+			return fmt.Errorf("arenaBasicReductionDuration: %w", err)
+		}
+	}
 	modifierID := util.HashID(name)
 	statusKey := arenaHitStatusKey{modifierID: modifierID}
 	if kind == arenaBasicHealingReduction {
 		statusKey.sourceObjectID = e.source.deployedObjectID
 	}
 	previous := target.arenaHitStatuses[statusKey]
-	isStackingSlow := kind == sim.AbilityStatusKindSlow
 	if (kind == arenaBasicEnergyVulnerability || kind == arenaBasicHaste || isStackingSlow) && previous != nil && previous.matches(target) &&
 		previous.kind == kind && e.runtime.now().Before(previous.expiresAt) {
 		if previous.stackCount >= 5 && kind == arenaBasicEnergyVulnerability {
@@ -74,6 +88,24 @@ func (e *arenaAbilityTargets) applyBasicStatusLocked(result zonenpc.DamageResult
 		}
 		e.runtime.registry.sessions[key] = target
 		return nil
+	}
+	// Build-103 LightSpeedHaste is an IsBuff modifier. StackModifier calls
+	// ResetDuration, which reuses the accepted recipient duration above.
+	if kind == arenaBasicHaste {
+		var err error
+		duration, err = projectRecipientModifierDuration(duration, 1<<4,
+			target.binding.Creatures[target.deployedCreatureIndex], 0)
+		if err != nil {
+			return fmt.Errorf("arenaHasteDuration: %w", err)
+		}
+	}
+	if kind == arenaBasicEnergyVulnerability || isStackingSlow {
+		var err error
+		duration, err = projectRecipientModifierDuration(duration, 1<<5,
+			target.binding.Creatures[target.deployedCreatureIndex], sourceCreature.PartAttribute[equipmentDebuffDurationIncrease])
+		if err != nil {
+			return fmt.Errorf("arenaBasicDebuffDuration: %w", err)
+		}
 	}
 	status, createPacket, err := e.prepareBasicStatusLocked(key, target, result.ObjectID,
 		name, kind, rank, 1, duration, timestamp)
@@ -150,28 +182,40 @@ func (e *arenaAbilityTargets) applyPummelStatusLocked(result zonenpc.DamageResul
 		return errors.New("arena pummel timer unavailable")
 	}
 	key, target, isFound := e.member(result.ObjectID)
-	if !isFound || target.isHeroDebuffImmune(result.ObjectID) || target.isOverdriveActiveAt(e.runtime.now()) {
+	now := e.runtime.now()
+	if !isFound || target.isHeroDebuffImmune(result.ObjectID) || target.isOverdriveActiveAt(now) {
 		return nil
 	}
 	markerKey := arenaHitStatusKey{modifierID: util.HashID("PummelDebuff")}
 	previous := target.arenaHitStatuses[markerKey]
-	if previous != nil && previous.matches(target) && e.runtime.now().Before(previous.expiresAt) {
+	if previous != nil && previous.matches(target) && now.Before(previous.expiresAt) {
 		return nil
+	}
+	// The UniqueIrreplaceable marker is independent of the root-category
+	// silence child in the installed build-103 Pummel chunk.
+	match := e.runtime.registry.arenaMatches[e.source.binding.GameID]
+	controlTarget := arenaControlTarget{userID: target.binding.UserID, objectID: result.ObjectID}
+	controlSlot := 0
+	isSilenceAdmitted := true
+	isPlayerControl := match != nil && !e.source.binding.IsServerBot
+	if isPlayerControl {
+		controlSlot, isSilenceAdmitted = match.controlSlot(controlTarget, arenaRootControl, now)
 	}
 	marker, markerPacket, err := e.prepareBasicStatusLocked(key, target, result.ObjectID,
 		"PummelDebuff", arenaBasicPummel, rank, 1, 10*time.Second, timestamp)
 	if err != nil {
 		return fmt.Errorf("pummelMarker: %w", err)
 	}
-	silenceDuration := 2500 * time.Millisecond
-	if rank >= 2 {
-		silenceDuration = 1500 * time.Millisecond
-	}
-	silence, silencePacket, err := e.prepareBasicStatusLocked(key, target, result.ObjectID,
-		"PummelSilence", sim.AbilityStatusKindSilence, rank, 1, silenceDuration, timestamp)
-	if err != nil {
-		markerErr := marker.discard("pummelMarkerRollback", err)
-		return fmt.Errorf("pummelSilence: %w", markerErr)
+	var silence *arenaHitStatus
+	var silencePacket []byte
+	if isSilenceAdmitted {
+		duration := zonenpc.PummelSilenceDuration(rank) >> controlSlot
+		silence, silencePacket, err = e.prepareBasicStatusLocked(key, target, result.ObjectID,
+			"PummelSilence", sim.AbilityStatusKindSilence, rank, 1, duration, timestamp)
+		if err != nil {
+			markerErr := marker.discard("pummelMarkerRollback", err)
+			return fmt.Errorf("pummelSilence: %w", markerErr)
+		}
 	}
 	if target.arenaHitStatuses == nil {
 		target.arenaHitStatuses = make(map[arenaHitStatusKey]*arenaHitStatus)
@@ -179,10 +223,15 @@ func (e *arenaAbilityTargets) applyPummelStatusLocked(result zonenpc.DamageResul
 	if previous != nil {
 		previous.retire(&target)
 	}
+	target.arenaHitStatuses[marker.key()] = marker
+	if silence == nil {
+		marker.queue(&target, [][]byte{markerPacket})
+		e.runtime.registry.sessions[key] = target
+		return nil
+	}
 	if previousSilence := target.arenaHitStatuses[silence.key()]; previousSilence != nil {
 		previousSilence.retire(&target)
 	}
-	target.arenaHitStatuses[marker.key()] = marker
 	target.arenaHitStatuses[silence.key()] = silence
 	attributePackets, err := silence.refresh(&target)
 	if err != nil {
@@ -190,6 +239,9 @@ func (e *arenaAbilityTargets) applyPummelStatusLocked(result zonenpc.DamageResul
 		marker.retire(&target)
 		e.runtime.registry.sessions[key] = target
 		return fmt.Errorf("pummelAttribute: %w", err)
+	}
+	if isPlayerControl {
+		match.recordControl(controlTarget, arenaRootControl, controlSlot, silence.instanceID, now)
 	}
 	packets := [][]byte{markerPacket, silencePacket}
 	packets = append(packets, attributePackets...)

@@ -391,6 +391,8 @@ func retainBossClassMetadata(
 	profile.IdleMovementSpeed = authored.IdleMovementSpeed
 	profile.BaseCombatSpeed = authored.BaseCombatSpeed
 	profile.DifficultyDamageMultiplier = authored.DifficultyDamageMultiplier
+	profile.SoloDamageMultiplier = authored.SoloDamageMultiplier
+	profile.DamagePartyMultiplier = authored.DamagePartyMultiplier
 	return profile
 }
 

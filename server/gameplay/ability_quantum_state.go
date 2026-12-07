@@ -37,15 +37,16 @@ const (
 )
 
 type quantumStateRuntime struct {
-	runtime        campaignDamageRuntime
-	packet         raknet.Packet
-	sessionKey     string
-	generation     uint64
-	ownerObjectID  uint32
-	creatureIndex  uint32
-	rank           int32
-	activeAt       time.Time
-	nextActivation time.Time
+	runtime                campaignDamageRuntime
+	packet                 raknet.Packet
+	sessionKey             string
+	generation             uint64
+	ownerObjectID          uint32
+	creatureIndex          uint32
+	rank                   int32
+	activeAt               time.Time
+	nextActivation         time.Time
+	debuffDurationIncrease float32
 }
 
 type quantumStateReactionStep struct {
@@ -62,6 +63,8 @@ type quantumStateStatusExpiry struct {
 	instanceID uint32
 	expiresAt  time.Time
 	kind       quantumStateReactionKind
+	control    zonenpc.PlayerControlAdmission
+	reaction   laserModifierReaction
 }
 
 func (e quantumStateStatusExpiry) produce() ([][]byte, error) {
@@ -173,7 +176,6 @@ func (e quantumStateReactionStep) produce() ([][]byte, error) {
 		return packets, nil
 	}
 	runtime.registry.sessions[e.run.quantum.sessionKey] = peerSession
-	runtime.registry.mutex.Unlock()
 	_, err = e.run.quantum.packet.ScheduleProducers(
 		[]raknet.ScheduledPacketProducer{{
 			Delay:   max(time.Duration(0), expiry.expiresAt.Sub(runtime.npc.now())),
@@ -181,9 +183,13 @@ func (e quantumStateReactionStep) produce() ([][]byte, error) {
 		}},
 	)
 	if err != nil {
+		runtime.registry.mutex.Unlock()
 		_, _ = expiry.produce()
 		return nil, fmt.Errorf("quantumStateExpirySchedule: %w", err)
 	}
+	expiry.npc.RecordPlayerControl(expiry.control)
+	expiry.reaction.commit()
+	runtime.registry.mutex.Unlock()
 	return packets, nil
 }
 
@@ -215,8 +221,25 @@ func (e quantumStateReactionStep) produceStatusLocked(
 		duration = quantumStateBanishDuration
 		modifierName = quantumStateBanishModifier
 	}
-	duration = zonenpc.CrowdControlDuration(target.Plan, duration)
 	at := runtime.npc.now()
+	var control zonenpc.PlayerControlAdmission
+	if e.kind == quantumStateReactionStun || e.kind == quantumStateReactionBanish {
+		if !peerSession.binding.IsServerBot {
+			var isAdmitted bool
+			control, isAdmitted = peerSession.zone.NPCs().PlanPlayerControl(e.targetObjectID, zonenpc.HardControlCategory, at, duration)
+			if !isAdmitted {
+				return nil, quantumStateStatusExpiry{}, nil
+			}
+			duration = control.Duration
+		}
+		var err error
+		duration, err = game.ResolveModifierAttributeDuration(game.ModifierTiming{Duration: duration, IsDebuff: true},
+			game.ModifierTimingProfile{DebuffDurationIncrease: e.run.quantum.debuffDurationIncrease})
+		if err != nil {
+			return nil, quantumStateStatusExpiry{}, fmt.Errorf("quantumStateDuration: %w", err)
+		}
+	}
+	duration = max(time.Millisecond, zonenpc.CrowdControlDuration(target.Plan, duration))
 	expiresAt := at.Add(duration)
 	instanceID, err := runtime.npc.modifierPool.Allocate()
 	if err != nil {
@@ -258,12 +281,11 @@ func (e quantumStateReactionStep) produceStatusLocked(
 		_ = runtime.npc.modifierPool.Release(instanceID)
 		return nil, quantumStateStatusExpiry{}, err
 	}
-	reaction.commit()
 	packets := append(reaction.packets, packet)
 	return packets, quantumStateStatusExpiry{
 		npc: peerSession.zone.NPCs(), pool: runtime.npc.modifierPool,
 		targetID: e.targetObjectID, instanceID: instanceID,
-		expiresAt: expiresAt, kind: e.kind,
+		expiresAt: expiresAt, kind: e.kind, control: control, reaction: reaction,
 	}, nil
 }
 

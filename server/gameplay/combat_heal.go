@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/zone"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
@@ -24,14 +25,36 @@ type campaignNPCHealSchedule struct {
 }
 
 type campaignNPCRootedHealSchedule struct {
-	runtime        campaignNPCActionRuntime
-	packet         raknet.Packet
-	sessionKey     string
-	generation     uint64
-	sourceObjectID uint32
-	timestamp      uint64
-	profile        zonenpc.ActionProfile
-	instance       *zone.Zone
+	runtime          campaignNPCActionRuntime
+	packet           raknet.Packet
+	sessionKey       string
+	generation       uint64
+	sourceObjectID   uint32
+	timestamp        uint64
+	profile          zonenpc.ActionProfile
+	instance         *zone.Zone
+	center           game.Vec3
+	owner            zonenpc.ActionOwner
+	actionGeneration uint64
+}
+
+func (e campaignNPCProjectileSchedule) waitThornDart(delay time.Duration) error {
+	e.nextDelay = delay
+	err := scheduleNPCProducer(e.runtime.registry, e.packet, delay, e.resumeThornDartPhase)
+	if err != nil {
+		e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.sourceObjectID, e.plan.ActionGeneration)
+		return fmt.Errorf("thornDartWait: %w", err)
+	}
+	return nil
+}
+
+func (e campaignNPCProjectileSchedule) resumeThornDartPhase() ([][]byte, error) {
+	packets, err := e.resumeZelem(e.timestamp + uint64(e.nextDelay/time.Millisecond))
+	if err != nil {
+		e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.sourceObjectID, e.plan.ActionGeneration)
+		return nil, fmt.Errorf("thornDartResume: %w", err)
+	}
+	return packets, nil
 }
 
 func (e campaignNPCRootedHealSchedule) schedule(
@@ -53,7 +76,8 @@ func (e campaignNPCRootedHealSchedule) next() ([][]byte, error) {
 	e.runtime.registry.mutex.RLock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := isFound && peerSession.generation == e.generation &&
-		peerSession.zone == e.instance
+		peerSession.zone == e.instance &&
+		peerSession.isCampaignNPCSourceGenerationActive(e.generation, e.sourceObjectID, e.actionGeneration)
 	e.runtime.registry.mutex.RUnlock()
 	if !isCurrent {
 		return nil, nil
@@ -63,16 +87,20 @@ func (e campaignNPCRootedHealSchedule) next() ([][]byte, error) {
 		e.packet, e.sessionKey, e.generation, e.sourceObjectID, timestamp,
 	)
 	if err != nil {
-		e.runtime.releaseAction(e.sessionKey, e.generation, e.sourceObjectID)
+		e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.sourceObjectID, e.actionGeneration)
 		return nil, fmt.Errorf("rootedHealNextAction: %w", err)
 	}
 	return packets, nil
 }
 
 func (e campaignNPCRootedHealSchedule) tick() ([][]byte, error) {
-	isDeferred, err := e.runtime.pursuit.deferCommit(
-		e.packet, e.sessionKey, e.generation, e.sourceObjectID, e.tick,
-	)
+	// A stale tick must never defer or release the actor's replacement action.
+	control := campaignNPCControlResume{
+		runtime: e.runtime.pursuit, packet: e.packet, sessionKey: e.sessionKey,
+		generation: e.generation, objectID: e.sourceObjectID, instance: e.instance,
+		npc: e.instance.NPCs(), owner: e.owner, actionGeneration: e.actionGeneration, resumeCommit: e.tick,
+	}
+	isDeferred, err := control.deferControl()
 	if err != nil {
 		return nil, fmt.Errorf("rootedHealDefer: %w", err)
 	}
@@ -88,19 +116,26 @@ func (e campaignNPCRootedHealSchedule) tick() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	if !peerSession.isCampaignNPCSourceActive(e.generation, e.sourceObjectID) {
+	actor, isActorFound := e.instance.NPCs().NPC(e.sourceObjectID)
+	if !isActorFound || actor.ActionGeneration != e.actionGeneration {
 		e.runtime.registry.mutex.Unlock()
-		e.runtime.releaseAction(e.sessionKey, e.generation, e.sourceObjectID)
+		return nil, nil
+	}
+	if !peerSession.isCampaignNPCSourceGenerationActive(e.generation, e.sourceObjectID, e.actionGeneration) {
+		e.runtime.registry.mutex.Unlock()
+		e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.sourceObjectID, e.actionGeneration)
 		packets, err := npcraknet.RootedHealStop(e.sourceObjectID)
 		if err != nil {
 			return nil, fmt.Errorf("rootedHealDeactivate: %w", err)
 		}
 		return packets, nil
 	}
-	targets := peerSession.zone.NPCs().WoundedOtherSpeciesAllies(
-		e.sourceObjectID, e.profile.Radius,
+	// Build 103 captures the caster position once, before the first wait.
+	// Later ticks still query live allies around that cast position.
+	targets := e.instance.NPCs().OtherSpeciesAlliesInSphere(
+		e.sourceObjectID, e.center, e.profile.Radius,
 	)
-	if len(targets) == 0 && !peerSession.zone.NPCs().HasOtherSpeciesAlly(e.sourceObjectID, e.profile.Radius) {
+	if len(targets) == 0 {
 		e.runtime.registry.mutex.Unlock()
 		packets, stopErr := npcraknet.RootedHealStop(e.sourceObjectID)
 		if stopErr != nil {
@@ -108,6 +143,7 @@ func (e campaignNPCRootedHealSchedule) tick() ([][]byte, error) {
 		}
 		err := e.schedule(e.profile.Cooldown, e.next)
 		if err != nil {
+			e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.sourceObjectID, e.actionGeneration)
 			return nil, fmt.Errorf("rootedHealNext: %w", err)
 		}
 		return packets, nil
@@ -118,10 +154,13 @@ func (e campaignNPCRootedHealSchedule) tick() ([][]byte, error) {
 	}
 	healed := make([]healing, 0, len(targets))
 	for _, candidate := range targets {
+		if candidate.HitPoint >= candidate.Plan.NPCProfile.HitPoint {
+			continue
+		}
 		projected, err := e.runtime.projectNPCHealing(peerSession, e.profile)
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
-			e.runtime.releaseAction(e.sessionKey, e.generation, e.sourceObjectID)
+			e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.sourceObjectID, e.actionGeneration)
 			return nil, fmt.Errorf("rootedHealProject: %w", err)
 		}
 		updated, amount, err := peerSession.zone.NPCs().Heal(
@@ -129,7 +168,7 @@ func (e campaignNPCRootedHealSchedule) tick() ([][]byte, error) {
 		)
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
-			e.runtime.releaseAction(e.sessionKey, e.generation, e.sourceObjectID)
+			e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.sourceObjectID, e.actionGeneration)
 			return nil, fmt.Errorf("rootedHealApply: %w", err)
 		}
 		if amount > 0 {
@@ -157,7 +196,7 @@ func (e campaignNPCRootedHealSchedule) tick() ([][]byte, error) {
 	nextTick.timestamp += uint64(e.profile.TickDuration / time.Millisecond)
 	err = nextTick.schedule(e.profile.TickDuration, nextTick.tick)
 	if err != nil {
-		e.runtime.releaseAction(e.sessionKey, e.generation, e.sourceObjectID)
+		e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.sourceObjectID, e.actionGeneration)
 		return nil, fmt.Errorf("rootedHealTick: %w", err)
 	}
 	return packets, nil
@@ -177,7 +216,7 @@ func (r campaignNPCActionRuntime) produceVerdanthBasicHealerRootedHeal(
 	r.registry.mutex.RLock()
 	peerSession, isFound := r.registry.sessions[sessionKey]
 	isCurrent := isFound && peerSession.generation == generation &&
-		peerSession.isCampaignNPCSourceActive(generation, source.Plan.ObjectID) &&
+		peerSession.isCampaignNPCSourceGenerationActive(generation, source.Plan.ObjectID, source.ActionGeneration) &&
 		peerSession.zone != nil && peerSession.zone.NPCs() != nil
 	if !isCurrent {
 		r.registry.mutex.RUnlock()
@@ -187,28 +226,30 @@ func (r campaignNPCActionRuntime) produceVerdanthBasicHealerRootedHeal(
 		r.registry.mutex.RUnlock()
 		return nil, false, nil
 	}
-	isAllyNearby := peerSession.zone.NPCs().HasOtherSpeciesAlly(
-		source.Plan.ObjectID, 12,
+	allies := peerSession.zone.NPCs().OtherSpeciesAlliesInSphere(
+		source.Plan.ObjectID, source.Plan.Position, 12,
 	)
 	r.registry.mutex.RUnlock()
-	if !isAllyNearby {
+	if len(allies) == 0 {
 		return nil, false, nil
 	}
 	startPackets, err := npcraknet.RootedHealStart(
 		source.Plan.ObjectID, profile, timestamp,
 	)
 	if err != nil {
+		r.releaseActionGeneration(sessionKey, generation, source.Plan.ObjectID, source.ActionGeneration)
 		return nil, true, fmt.Errorf("rootedHealStartMarshal: %w", err)
 	}
 	schedule := campaignNPCRootedHealSchedule{
 		runtime: r, packet: packet, sessionKey: sessionKey,
 		generation: generation, sourceObjectID: source.Plan.ObjectID,
-		timestamp: timestamp, profile: profile,
-		instance: peerSession.zone,
+		timestamp: timestamp + uint64(profile.TickDuration/time.Millisecond), profile: profile,
+		instance: peerSession.zone, center: source.Plan.Position,
+		owner: source.ActionOwner, actionGeneration: source.ActionGeneration,
 	}
 	err = schedule.schedule(profile.TickDuration, schedule.tick)
 	if err != nil {
-		r.releaseAction(sessionKey, generation, source.Plan.ObjectID)
+		r.releaseActionGeneration(sessionKey, generation, source.Plan.ObjectID, source.ActionGeneration)
 		return nil, true, fmt.Errorf("rootedHealStartSchedule: %w", err)
 	}
 	return startPackets, true, nil

@@ -1990,7 +1990,7 @@ func NomadRuptionHurlMagmaProfile(nounName string) (ActionProfile, bool) {
 		ModifierTickDuration:      500 * time.Millisecond,
 		ModifierMinimumTickDamage: 1, ModifierMaximumTickDamage: 3,
 		ModifierTickDamageCoefficient: 0.05,
-		ModifierDescriptorMask:        1<<2 | 1<<5 | 1<<7,
+		ModifierDescriptorMask:        1<<2 | 1<<5 | 1<<7 | 1<<14,
 		ModifierDamageType:            3, ModifierDamageSource: 1,
 		ModifierMaximumStack:     1,
 		ProjectileNoun:           "Ability_Toss.Noun",
@@ -3441,7 +3441,8 @@ func NocturnaSpecialDriftAuraProfile(plan SpawnPlan) ActionProfile {
 		AbilityName:   "NocturnaSpecialDrift_HealthLeechModifier",
 		Radius:        [...]float32{8, 10, 12}[EffectivePassiveRank(plan)-1],
 		MinimumDamage: 2, MaximumDamage: 2, DamageType: 4, DamageSource: 1,
-		TickDuration: 5 * time.Second, LifeSteal: 0.5,
+		DescriptorMask: 1<<3 | 1<<7 | 1<<14,
+		TickDuration:   5 * time.Second, LifeSteal: 0.5,
 		IsDamageProfileKnown: true, IsRetainedVolumeDamage: true,
 	}
 }

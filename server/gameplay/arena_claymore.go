@@ -11,6 +11,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
+	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	companionraknet "github.com/darkspinnet/darkspin/server/zone/companion/raknet103"
 	geometryraknet "github.com/darkspinnet/darkspin/server/zone/geometry/raknet103"
 )
@@ -18,27 +19,31 @@ import (
 // Arena mines live in the match world, so their IDs and expiry remain unique
 // across both teams without manufacturing a campaign NPC or companion zone.
 type arenaClaymoreRun struct {
-	runtime       campaignAbilityCommandRuntime
-	packet        raknet.Packet
-	world         *arenaAbilityWorld
-	sessionKey    string
-	gameID        uint32
-	generation    uint64
-	ownerObjectID uint32
-	objectID      uint32
-	startedAt     time.Time
-	position      raknet.Vector3
-	creature      game.GameplayCreature
-	definition    sim.AbilityDefinition
-	hitPoint      float32
-	footprint     float32
-	spawnPackets  [][]byte
-	releasePacket []byte
-	deletePacket  []byte
-	cancel        raknet.CancelSchedule
-	triggerCancel raknet.CancelSchedule
-	isTriggered   bool
-	isPublished   bool
+	runtime            campaignAbilityCommandRuntime
+	packet             raknet.Packet
+	world              *arenaAbilityWorld
+	sessionKey         string
+	gameID             uint32
+	generation         uint64
+	ownerObjectID      uint32
+	objectID           uint32
+	startedAt          time.Time
+	position           raknet.Vector3
+	facing             raknet.Vector3
+	creature           game.GameplayCreature
+	definition         sim.AbilityDefinition
+	hitPoint           float32
+	footprint          float32
+	spawnPackets       [][]byte
+	releasePacket      []byte
+	releaseReservation zoneaction.ReleaseReservation
+	payment            *manualAbilityPayment
+	deletePacket       []byte
+	cancel             raknet.CancelSchedule
+	triggerCancel      raknet.CancelSchedule
+	isTriggered        bool
+	isSpawnProduced    bool
+	isPublished        bool
 }
 
 func (e *arenaClaymoreRun) isCurrentLocked() (gameplayPeerSession, bool) {
@@ -55,6 +60,13 @@ func (e *arenaClaymoreRun) retireLocked() {
 	if e.world.claymores[e.objectID] != e {
 		return
 	}
+	e.removeLocked()
+	if e.isPublished {
+		e.runtime.registry.queueArenaForcePulsePacketsLocked(e.gameID, [][]byte{e.deletePacket})
+	}
+}
+
+func (e *arenaClaymoreRun) removeLocked() {
 	delete(e.world.claymores, e.objectID)
 	if e.cancel != nil {
 		e.cancel()
@@ -63,9 +75,6 @@ func (e *arenaClaymoreRun) retireLocked() {
 	if e.triggerCancel != nil {
 		e.triggerCancel()
 		e.triggerCancel = nil
-	}
-	if e.isPublished {
-		e.runtime.registry.queueArenaForcePulsePacketsLocked(e.gameID, [][]byte{e.deletePacket})
 	}
 }
 
@@ -93,24 +102,86 @@ func (e *gameplaySessionRegistry) retireArenaClaymoresForOwnerLocked(gameID uint
 
 func (e *arenaClaymoreRun) spawn() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
-	_, isCurrent := e.isCurrentLocked()
-	if !isCurrent {
-		e.runtime.registry.mutex.Unlock()
+	defer e.runtime.registry.mutex.Unlock()
+	source, isCurrent := e.isCurrentLocked()
+	if !isCurrent || e.isSpawnProduced || e.isPublished {
 		return nil, nil
 	}
-	e.isPublished = true
-	e.runtime.registry.mutex.Unlock()
-	return e.spawnPackets, nil
+	var paymentPackets [][]byte
+	if e.payment != nil {
+		at := e.runtime.now()
+		if source.deployedObjectID != e.ownerObjectID || source.deployedHitPoint() <= 0 || source.isHeroSelectionPending ||
+			!source.abilityReleaseSession().IsCurrent(e.releaseReservation) ||
+			source.isEnemyStunActive(at) || source.isEnemySleepActive(at) || source.isEnemyFearActive(at) {
+			return e.interruptSpawnLocked(source, at)
+		}
+		var err error
+		paymentPackets, err = e.payment.pay(&source, at)
+		if err != nil {
+			if e.runtime.logger != nil {
+				e.runtime.logger.Printf("Arena %s payment failed object=%d: %v", e.definition.Name, e.objectID, err)
+			}
+			return e.interruptSpawnLocked(source, at)
+		}
+		e.runtime.registry.sessions[e.sessionKey] = source
+	}
+	e.isSpawnProduced = true
+	if e.payment == nil {
+		e.isPublished = true
+	}
+	return append(paymentPackets, e.spawnPackets...), nil
+}
+
+func (e *arenaClaymoreRun) interruptSpawnLocked(source gameplayPeerSession, at time.Time) ([][]byte, error) {
+	e.removeLocked()
+	if source.deployedObjectID != e.ownerObjectID || source.deployedHitPoint() <= 0 ||
+		!source.abilityReleaseSession().IsCurrent(e.releaseReservation) {
+		return nil, nil
+	}
+	source.abilityReleaseSession().Rollback(e.releaseReservation)
+	e.runtime.registry.sessions[e.sessionKey] = source
+	timestamp := advanceHeroArrivalTimestamp(e.packet.SourceTime, e.startedAt, at)
+	packets, err := targetedAreaInterruptedPackets(e.ownerObjectID, timestamp, e.releasePacket)
+	if err != nil {
+		return nil, fmt.Errorf("arenaTrapInterrupted: %w", err)
+	}
+	return packets, nil
 }
 
 func (e *arenaClaymoreRun) release() ([][]byte, error) {
 	e.runtime.registry.mutex.RLock()
-	_, isCurrent := e.isCurrentLocked()
+	source, isCurrent := e.isCurrentLocked()
+	if e.payment != nil {
+		isCurrent = isCurrent && e.isPublished && source.deployedObjectID == e.ownerObjectID &&
+			source.abilityReleaseSession().IsCurrent(e.releaseReservation)
+	}
 	e.runtime.registry.mutex.RUnlock()
 	if !isCurrent {
 		return nil, nil
 	}
 	return [][]byte{e.releasePacket}, nil
+}
+
+func (e *arenaClaymoreRun) commitManualSpawn() {
+	e.runtime.registry.mutex.Lock()
+	defer e.runtime.registry.mutex.Unlock()
+	if !e.isSpawnProduced || e.isPublished {
+		return
+	}
+	e.isPublished = true
+	source, isCurrent := e.isCurrentLocked()
+	if isCurrent && source.deployedObjectID == e.ownerObjectID && source.deployedHitPoint() > 0 {
+		return
+	}
+	if e.world.claymores[e.objectID] == e {
+		e.removeLocked()
+	}
+	match := e.runtime.registry.arenaMatches[e.gameID]
+	if match != nil && match.abilityWorld == e.world {
+		// The caster can retire the trap while its create is in flight. Its
+		// deletion must follow the create for both caster and observers.
+		e.runtime.registry.queueArenaForcePulsePacketsLocked(e.gameID, [][]byte{e.deletePacket})
+	}
 }
 
 func (e *arenaClaymoreRun) trigger() ([][]byte, error) {
@@ -266,8 +337,12 @@ func (e *arenaClaymoreRun) detonate() ([][]byte, error) {
 
 func (e *arenaClaymoreRun) fail(cause error) {
 	e.runtime.registry.mutex.Lock()
-	_, isCurrent := e.isCurrentLocked()
+	source, isCurrent := e.isCurrentLocked()
 	if isCurrent {
+		if e.payment != nil && !e.isSpawnProduced && source.deployedObjectID == e.ownerObjectID {
+			source.abilityReleaseSession().Rollback(e.releaseReservation)
+			e.runtime.registry.sessions[e.sessionKey] = source
+		}
 		e.retireLocked()
 	}
 	e.runtime.registry.mutex.Unlock()
@@ -283,7 +358,8 @@ func (e campaignAbilityCommandRuntime) handleArenaClaymore(
 	isClaymore := definition.Name == "ClaymoreTrap"
 	isPipeBomb := definition.Name == "PipeBomb"
 	isTurret := definition.Name == "TurretTrap"
-	if command.Ability == nil || (!isClaymore && !isPipeBomb && !isTurret) || definition.Kind != sim.AbilityKindTrap ||
+	isManual := isManualPlacementTrap(definition.Name)
+	if command.Ability == nil || abilityID == 0 || (!isClaymore && !isPipeBomb && !isTurret) || definition.Kind != sim.AbilityKindTrap ||
 		definition.SpawnNoun == "" || definition.Duration <= 0 || (isTurret && definition.Range <= 0) ||
 		(!isTurret && definition.TickDuration <= 0) ||
 		(isPipeBomb && (!definition.IsForwardPlacement || definition.PlacementDistance <= 0 || definition.ActivationEffectName == "")) ||
@@ -320,8 +396,10 @@ func (e campaignAbilityCommandRuntime) handleArenaClaymore(
 	}
 	creature := e.registry.projectPassiveCreature(source, creatureIndex, startTime)
 	position := command.Ability.TargetPosition
+	var facing raknet.Vector3
 	if isPipeBomb {
-		facing, facingErr := geometryraknet.Forward(command.Common.Orientation)
+		var facingErr error
+		facing, facingErr = geometryraknet.Forward(command.Common.Orientation)
 		if facingErr != nil {
 			e.registry.mutex.Unlock()
 			return e.rejectArenaCharacter(command, "Pipe Bomb facing unavailable")
@@ -403,7 +481,7 @@ func (e campaignAbilityCommandRuntime) handleArenaClaymore(
 		}
 		spawnPackets = append(spawnPackets, mirrorPackets...)
 	}
-	if isTurret {
+	if isTurret || isPipeBomb {
 		footprint, err = e.program.FootprintRadius(projected.SpawnNoun)
 		if err != nil || footprint <= 0 {
 			footprint = turretFallbackFootprint
@@ -424,38 +502,39 @@ func (e campaignAbilityCommandRuntime) handleArenaClaymore(
 		}
 		spawnPackets = append(spawnPackets, activationPacket, tauntPacket)
 	}
-	ackPacket, err := abilityraknet.Acknowledge(abilityraknet.AcknowledgeRequest{
-		SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
-		ObjectID: abilityID, AbilityIndex: command.Ability.Index, SourceStartMilliseconds: packet.SourceTime,
-		SourceCommitMilliseconds: packet.SourceTime + uint64(projected.ReleaseDelay/time.Millisecond),
-		SourceEndMilliseconds:    packet.SourceTime + uint64(projected.Cooldown/time.Millisecond),
+	start, err := abilityraknet.StartAreaBasic(abilityraknet.AreaBasicStartRequest{
+		SyncStamp: command.Common.Unknown[0], SourceID: command.Common.ObjectID,
+		AbilityID: abilityID, AbilityIndex: command.Ability.Index, SourceTime: packet.SourceTime,
+		AnimationName: projected.AnimationName, HitDelay: projected.HitDelay,
+		ReleaseDelay: projected.ReleaseDelay, Cooldown: projected.Cooldown, IsPaymentDeferred: isManual,
 	})
 	if err != nil {
 		e.registry.mutex.Unlock()
-		return nil, fmt.Errorf("claymoreAck: %w", err)
-	}
-	releasePacket, err := abilityraknet.ReleaseResponse(command.Common.Unknown[0], abilityID,
-		command.Ability.Index, packet.SourceTime, projected.HitDelay, projected.ReleaseDelay)
-	if err != nil {
-		e.registry.mutex.Unlock()
-		return nil, fmt.Errorf("claymoreRelease: %w", err)
+		return nil, fmt.Errorf("claymoreStart: %w", err)
 	}
 	remainingMana := source.deployedManaPoint() - manaCost
-	startPackets, err := abilityraknet.StartSpendPresentation(command.Common.ObjectID, abilityID,
-		projected.AnimationName, projected.Cooldown, packet.SourceTime, remainingMana)
-	if err != nil {
-		e.registry.mutex.Unlock()
-		return nil, fmt.Errorf("claymoreStart: %w", err)
+	if !isManual {
+		manaPacket, manaErr := abilityraknet.Mana(command.Common.ObjectID, remainingMana)
+		if manaErr != nil {
+			e.registry.mutex.Unlock()
+			return nil, fmt.Errorf("claymoreManaPacket: %w", manaErr)
+		}
+		start.Presentation = append(start.Presentation, manaPacket)
 	}
 	stopPackets, err := marshalZonePlayerStop(command.Common.ObjectID, source.playerPosition)
 	if err != nil {
 		e.registry.mutex.Unlock()
 		return nil, fmt.Errorf("claymoreStop: %w", err)
 	}
-	cooldownReservation, isReserved := source.abilityCooldownSession().Reserve(zoneability.HeroAbilityCooldown(abilityID), startTime, projected.Cooldown)
-	if !isReserved {
-		e.registry.mutex.Unlock()
-		return e.rejectArenaCharacter(command, "Claymore Trap cooldown unavailable")
+	cooldownKey := zoneability.HeroAbilityCooldown(abilityID)
+	var cooldownReservation zoneability.CooldownReservation
+	if !isManual {
+		var isReserved bool
+		cooldownReservation, isReserved = source.abilityCooldownSession().Reserve(cooldownKey, startTime, projected.Cooldown)
+		if !isReserved {
+			e.registry.mutex.Unlock()
+			return e.rejectArenaCharacter(command, "Claymore Trap cooldown unavailable")
+		}
 	}
 	releaseReservation, isReserved := source.abilityReleaseSession().Reserve(startTime, projected.ReleaseDelay)
 	if !isReserved {
@@ -465,7 +544,7 @@ func (e campaignAbilityCommandRuntime) handleArenaClaymore(
 	}
 	previousMana := source.deployedManaPoint()
 	err = source.stopPlayerMovement(startTime)
-	if err == nil {
+	if err == nil && !isManual {
 		err = source.setDeployedManaPoints(remainingMana)
 	}
 	if err != nil {
@@ -476,9 +555,14 @@ func (e campaignAbilityCommandRuntime) handleArenaClaymore(
 	}
 	run := &arenaClaymoreRun{runtime: e, packet: packet, world: world, sessionKey: sessionKey,
 		gameID: source.binding.GameID, generation: source.generation, ownerObjectID: command.Common.ObjectID,
-		objectID: objectID, startedAt: startTime, position: position, creature: creature, definition: projected,
+		objectID: objectID, startedAt: startTime, position: position, facing: facing, creature: creature, definition: projected,
 		hitPoint: hitPoint, footprint: footprint,
-		spawnPackets: spawnPackets, releasePacket: releasePacket, deletePacket: deletePacket}
+		spawnPackets: spawnPackets, releasePacket: start.Release, releaseReservation: releaseReservation, deletePacket: deletePacket}
+	if isManual {
+		run.payment = &manualAbilityPayment{abilityID: abilityID, key: cooldownKey,
+			manaCost: manaCost, duration: projected.Cooldown, activation: startTime, sourceStart: packet.SourceTime,
+			isManaClamped: true, isGlobalCooldownExempt: projected.GlobalCooldown.IsExempt}
+	}
 	if world.claymores == nil {
 		world.claymores = make(map[uint32]*arenaClaymoreRun)
 	}
@@ -487,8 +571,16 @@ func (e campaignAbilityCommandRuntime) handleArenaClaymore(
 	e.registry.mutex.Unlock()
 	producers := []raknet.ScheduledPacketProducer{
 		{Delay: projected.HitDelay, Produce: run.spawn},
-		{Delay: projected.ReleaseDelay, Produce: run.release},
 	}
+	if isManual {
+		// The ordinary spawn producer queues the create to observers on commit.
+		// A same-deadline continuation runs after that fan-out has finished.
+		producers = append(producers, raknet.ScheduledPacketProducer{
+			Delay: projected.HitDelay, Produce: func() ([][]byte, error) { return nil, nil },
+			AfterCommit: run.commitManualSpawn,
+		})
+	}
+	producers = append(producers, raknet.ScheduledPacketProducer{Delay: projected.ReleaseDelay, Produce: run.release})
 	timeout := projected.Duration + projected.TickDuration
 	if isTurret {
 		timeout = projected.Duration
@@ -524,17 +616,27 @@ func (e campaignAbilityCommandRuntime) handleArenaClaymore(
 			delete(world.claymores, objectID)
 			latest.abilityCooldownSession().Rollback(cooldownReservation)
 			latest.abilityReleaseSession().Rollback(releaseReservation)
-			manaErr := latest.setDeployedManaPoints(previousMana)
-			if manaErr != nil && e.logger != nil {
-				e.logger.Printf("Arena Claymore Trap payment rollback failed: %v", manaErr)
+			if !isManual {
+				manaErr := latest.setDeployedManaPoints(previousMana)
+				if manaErr != nil && e.logger != nil {
+					e.logger.Printf("Arena Claymore Trap payment rollback failed: %v", manaErr)
+				}
 			}
 			e.registry.sessions[sessionKey] = latest
 		}
 		e.registry.mutex.Unlock()
 		return nil, fmt.Errorf("claymoreSchedule: %w", err)
 	}
-	run.cancel = cancel
-	response := append([][]byte{ackPacket}, startPackets...)
+	e.registry.mutex.Lock()
+	_, isCurrent := run.isCurrentLocked()
+	if isCurrent {
+		run.cancel = cancel
+	}
+	e.registry.mutex.Unlock()
+	if !isCurrent {
+		cancel()
+	}
+	response := append([][]byte{start.Acknowledge}, start.Presentation...)
 	response = append(response, stopPackets...)
 	return response, nil
 }

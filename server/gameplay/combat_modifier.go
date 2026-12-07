@@ -9,6 +9,7 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/zone"
 	zoneeffect "github.com/darkspinnet/darkspin/server/zone/effect"
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
@@ -112,7 +113,7 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 		r.registry.mutex.RLock()
 		sourceMember, isSourceFound := r.registry.sessions[sessionKey]
 		if isSourceFound {
-			target, isTargetFound := sourceMember.campaignNPCTarget(sourceMember.generation, plan.TargetObjectID)
+			target, isTargetFound := sourceMember.campaignNPCAttackTarget(sourceMember.generation, plan.SourceObjectID, plan.TargetObjectID)
 			for targetKey, targetMember := range r.registry.sessions {
 				if isTargetFound && targetMember.zone == sourceMember.zone && targetMember.binding.UserID == target.UserID &&
 					targetMember.generation == target.PeerGeneration {
@@ -173,9 +174,10 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 	peerSession, isFound := r.registry.sessions[sessionKey]
 	isCurrent := isFound && peerSession.generation == generation &&
 		peerSession.zone != nil
+	var target zone.NPCTarget
 	if isCurrent {
-		_, isCurrent = peerSession.campaignNPCTarget(
-			generation, plan.TargetObjectID,
+		target, isCurrent = peerSession.campaignNPCAttackTarget(
+			generation, plan.SourceObjectID, plan.TargetObjectID,
 		)
 	}
 	if isCurrent {
@@ -183,13 +185,13 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 			isCurrent = !r.isTargetDebuffImmuneLocked(&peerSession, plan.TargetObjectID) &&
 				(peerSession.binding.Mode != game.ModeChain || !peerSession.isOverdriveActiveAt(r.now()))
 		} else {
-			isCurrent = !r.isTargetStatusImmuneLocked(&peerSession, plan.TargetObjectID)
+			isCurrent = !r.isNPCStatusRecipientImmuneLocked(&peerSession, target)
 		}
 	}
 	if isCurrent && r.registry.isNativeIrreplaceableModifierBlocked(&peerSession, plan.TargetObjectID, profile.ModifierGUID()) {
 		isCurrent = false
 	}
-	if isCurrent && r.isEquipmentModifierBlockedLocked(&peerSession, plan.TargetObjectID, profile.ModifierName) {
+	if isCurrent && r.isEquipmentModifierBlockedLocked(&peerSession, target, profile.ModifierName) {
 		isCurrent = false
 	}
 	if isCurrent {

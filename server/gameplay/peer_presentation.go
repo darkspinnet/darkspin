@@ -268,14 +268,30 @@ func (e *gameplayPeerSession) marshalCampaignPresentation(event zoneprojection.E
 	}
 	if event.Kind == zoneprojection.EventNPCSnapshot {
 		objectID := event.NPCSnapshot.Plan.ObjectID
-		field := e.zone.NPCs().GravityField(objectID, now)
-		if field.Radius > 0 {
-			fieldPacket, err := marshalGravityField(objectID, field)
-			if err != nil {
-				return nil, fmt.Errorf("snapshotGravity: %w", err)
-			}
-			packets = append(packets, fieldPacket)
+		fieldPackets, err := marshalGravityFieldPresentation(objectID, e.zone.NPCs().GravityField(objectID, now))
+		if err != nil {
+			return nil, fmt.Errorf("snapshotGravity: %w", err)
 		}
+		packets = append(packets, fieldPackets...)
+	}
+	return packets, nil
+}
+
+func marshalGravityFieldPresentation(objectID uint32, field zonenpc.GravityField) ([][]byte, error) {
+	if field.Radius <= 0 {
+		return nil, nil
+	}
+	fieldPacket, err := marshalGravityField(objectID, field)
+	if err != nil {
+		return nil, fmt.Errorf("gravityField: %w", err)
+	}
+	packets := [][]byte{fieldPacket}
+	if field.FeedOwnerObjectID != 0 {
+		beamPacket, err := npcraknet.GravityOrbFeedBeam(objectID, field.FeedOwnerObjectID)
+		if err != nil {
+			return nil, fmt.Errorf("gravityFeed: %w", err)
+		}
+		packets = append(packets, beamPacket)
 	}
 	return packets, nil
 }

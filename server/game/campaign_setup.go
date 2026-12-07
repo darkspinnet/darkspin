@@ -78,9 +78,11 @@ type CampaignNPCProfile struct {
 	CriticalRating              float32
 	GraphicsScale               float32
 	FootprintRadius             float32
-	// DifficultyDamageMultiplier is the already-selected shared difficulty
-	// stage. Zero preserves legacy/test profiles and is interpreted as one.
+	// The combined multiplier preserves ordinary difficulty and party scaling.
+	// The individual stages allow authored damage descriptors to omit one.
 	DifficultyDamageMultiplier float32
+	SoloDamageMultiplier       float32
+	DamagePartyMultiplier      float32
 	IsKnown                    bool
 }
 

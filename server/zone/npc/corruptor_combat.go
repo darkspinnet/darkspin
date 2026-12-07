@@ -9,9 +9,32 @@ import (
 // A phase owns its special's cooldown independently of melee and cosmetic
 // actions. Keep the selected profile stable through pursuit and cast recovery.
 type corruptorCombat struct {
-	specialProfile        ActionProfile
-	specialReadyTimestamp uint64
-	poseReadyTimestamp    uint64
+	specialProfile           ActionProfile
+	specialReadyTimestamp    uint64
+	poseReadyTimestamp       uint64
+	stageTwoHitPointFraction float64
+}
+
+// Chunk 81 compares each threshold with the health stored at the last
+// TookDamage event. Healing alone does not update that stored fraction.
+func (e *Snapshot) advanceCorruptorDamageTaunts() uint8 {
+	if !e.IsCorruptorStageTwo || e.Plan.NPCProfile.HitPoint <= 0 {
+		return 0
+	}
+	previous := e.corruptorCombat.stageTwoHitPointFraction
+	if previous == 0 {
+		previous = 1
+	}
+	current := float64(e.HitPoint) / float64(e.Plan.NPCProfile.HitPoint)
+	e.corruptorCombat.stageTwoHitPointFraction = current
+	thresholds := [...]float64{1, float64(float32(0.8)), float64(float32(0.6)), float64(float32(0.4)), float64(float32(0.2))}
+	var tauntMask uint8
+	for index, threshold := range thresholds {
+		if previous > threshold && current <= threshold {
+			tauntMask |= 1 << index
+		}
+	}
+	return tauntMask
 }
 
 type CorruptorActionRequest struct {

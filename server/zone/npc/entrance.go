@@ -78,6 +78,11 @@ func authoredInvisibleEntrance(plan SpawnPlan, profile ActionProfile) ActionProf
 
 const shadowEntranceEffectName = "shadow_doppler_void_zone_effect.ServerEventDef"
 
+func (e ActionProfile) IsShadowEntranceAttachment() bool {
+	return e.FirstAggroEffectName == shadowEntranceEffectName &&
+		(e.FirstAggroAbilityName == "FirstAggro_ShadowSpawn" || e.FirstAggroAbilityName == "FirstAggro_ShadowSpawnLeech")
+}
+
 func authoredShadowEntrance(plan SpawnPlan, profile ActionProfile) (ActionProfile, bool) {
 	ability := firstAggroAbility(plan)
 	if ability == nil || plan.IsFixture || plan.IsBoss || plan.OwnerObjectID != 0 ||

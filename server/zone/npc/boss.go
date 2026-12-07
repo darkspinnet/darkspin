@@ -25,6 +25,34 @@ type EliteBonus struct {
 	BodyScale float32
 }
 
+// Build 103's five authored passives invoke StandardBossSetup, which
+// requests BossStealthDetect (chunk 640) on that actor only.
+func hasStandardBossSetup(plan SpawnPlan) bool {
+	graph := plan.NPCProfile.AIGraph
+	if graph == nil || !graph.IsResolved || graph.PassiveAbility == nil {
+		return false
+	}
+	switch strings.TrimSuffix(strings.ToLower(*graph.PassiveAbility), ".ability") {
+	case "citadelbosspassive", "cryosbosspassive", "shadowbosspassive", "verdanthbosspassive", "zelembosspassive":
+		return true
+	}
+	return false
+}
+
+func (e Snapshot) CanDetectStealth() bool {
+	return e.IsPublished && !e.IsDefeated && !e.IsBirthPending && e.HitPoint > 0 &&
+		hasStandardBossSetup(e.Plan)
+}
+
+func (e *Session) CanDetectStealth(objectID uint32) bool {
+	if e == nil || objectID == 0 {
+		return false
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.npcs[objectID].CanDetectStealth()
+}
+
 // EliteBonusForType matches indexed Lua chunk 650's GetNPCType(Minion) branch.
 // NPC type, rather than spawn-pool membership or NPC rank, selects the bonuses.
 func EliteBonusForType(npcType uint32) EliteBonus {

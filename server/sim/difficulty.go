@@ -61,18 +61,20 @@ func ProjectNonPlayerDamageForParty(
 	baseDamage float32, difficulty uint32, starIncrement uint32,
 	playerCount uint32, tuning DifficultyCombatTuning,
 ) (float32, error) {
-	partyMultiplier := float32(1)
+	return ProjectNonPlayerDamage(baseDamage*NonPlayerDamagePartyMultiplier(playerCount), difficulty, starIncrement, tuning)
+}
+
+func NonPlayerDamagePartyMultiplier(playerCount uint32) float32 {
 	switch playerCount {
-	case 1:
-		partyMultiplier = 1
 	case 2:
-		partyMultiplier = 1.4
+		return 1.4
 	case 3:
-		partyMultiplier = 1.8
+		return 1.8
 	case 4:
-		partyMultiplier = 2.2
+		return 2.2
+	default:
+		return 1
 	}
-	return ProjectNonPlayerDamage(baseDamage*partyMultiplier, difficulty, starIncrement, tuning)
 }
 
 func projectNonPlayerDifficulty(

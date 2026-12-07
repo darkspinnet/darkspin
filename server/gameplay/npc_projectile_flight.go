@@ -101,8 +101,33 @@ func (e campaignNPCProjectileStep) produceFlight() ([][]byte, error) {
 			schedule.runtime.registry.mutex.Unlock()
 			return schedule.deleteAfterSourceLoss("enemyFlightCancelled")
 		}
+		if schedule.plan.Profile.AbilityName == "CitadelSpecialTwo_HomingStun" &&
+			!current.zone.NPCs().PayCitadelHomingStunCooldown(schedule.plan, schedule.flight.startedAt, now) {
+			schedule.runtime.registry.mutex.Unlock()
+			return schedule.deleteAfterSourceLoss("enemyHomingStunCooldown")
+		}
+		if schedule.plan.Profile.AbilityName == "ZelemBasicHybridProjectile" &&
+			!current.zone.NPCs().PayCannonatorShotCooldown(schedule.plan, schedule.flight.startedAt) {
+			schedule.runtime.registry.mutex.Unlock()
+			return schedule.deleteAfterSourceLoss("enemyCannonatorCooldown")
+		}
+		if schedule.plan.Profile.AbilityName == "ZelemHasterAttack" &&
+			!current.zone.NPCs().PayHasterCooldown(schedule.plan, schedule.flight.startedAt) {
+			schedule.runtime.registry.mutex.Unlock()
+			return schedule.deleteAfterSourceLoss("enemyHasterCooldown")
+		}
+		if schedule.plan.Profile.AbilityName == "ZelemSpecialThree" &&
+			!current.zone.NPCs().PayRayKillerCooldown(schedule.plan, schedule.flight.startedAt) {
+			schedule.runtime.registry.mutex.Unlock()
+			return schedule.deleteAfterSourceLoss("enemyRayKillerCooldown")
+		}
+		if schedule.plan.Profile.AbilityName == "ThornDart" && schedule.volley.shotIndex == 0 &&
+			!current.zone.NPCs().PayThornDartCooldown(schedule.plan, schedule.flight.startedAt) {
+			schedule.runtime.registry.mutex.Unlock()
+			return schedule.deleteAfterSourceLoss("enemyThornDartCooldown")
+		}
 		if schedule.plan.Profile.AbilityName == "NocturnaSpecialHomer" && source.IsScenarioAIEnabled() &&
-			!current.zone.NPCs().PayNocturnaHomerCooldown(schedule.plan, now) {
+			!current.zone.NPCs().PayNocturnaHomerCooldown(schedule.plan, schedule.flight.startedAt) {
 			schedule.runtime.registry.mutex.Unlock()
 			return schedule.deleteAfterSourceLoss("enemyHomerCooldown")
 		}
@@ -165,7 +190,7 @@ func (e campaignNPCProjectileStep) sampleFlightLocked(current *gameplayPeerSessi
 	if e.deadline < schedule.flight.hitDelay || schedule.flight.collision.IsResolved() {
 		return packets, sporenet.PlayerStatDelta{}, nil, nil
 	}
-	for _, target := range current.zone.LiveNPCTargets() {
+	for _, target := range current.zone.LiveNPCTargetsForAttack(schedule.plan.SourceObjectID, schedule.target.ObjectID) {
 		updated, poseErr := schedule.runtime.pursuit.advanceTargetPoseAtLocked(*current, target.ObjectID, now)
 		if poseErr != nil {
 			return nil, sporenet.PlayerStatDelta{}, nil, fmt.Errorf("enemyFlightPose: %w", poseErr)
@@ -181,7 +206,7 @@ func (e campaignNPCProjectileStep) sampleFlightLocked(current *gameplayPeerSessi
 			packets = append(packets, packet)
 		}
 	} else if schedule.plan.Profile.IsHomingProjectile() {
-		target, isTargetFound := current.campaignNPCTarget(schedule.generation, schedule.target.ObjectID)
+		target, isTargetFound := current.campaignNPCAttackTarget(schedule.generation, schedule.plan.SourceObjectID, schedule.target.ObjectID)
 		if isTargetFound {
 			aim := schedule.projectileTargetPosition.Add(target.Position.Sub(schedule.target.Position))
 			err = schedule.run.SteerHomingTarget(now, sim.Position(aim))
@@ -193,7 +218,8 @@ func (e campaignNPCProjectileStep) sampleFlightLocked(current *gameplayPeerSessi
 	targets := make([]sim.ProjectileCollisionTarget, 0)
 	var ghostIDs []uint32
 	fallbackCount := 0
-	for _, target := range current.zone.LiveNPCTargets() {
+	snapshot, segments := schedule.run.SampleCollisionMotion(now)
+	for _, target := range current.zone.LiveNPCTargetsForAttack(schedule.plan.SourceObjectID, snapshot.TargetObjectID) {
 		geometry, isFallback := schedule.runtime.projectileTargetGeometryLocked(current, target, schedule.geometry)
 		if isFallback {
 			fallbackCount++
@@ -206,7 +232,6 @@ func (e campaignNPCProjectileStep) sampleFlightLocked(current *gameplayPeerSessi
 			ghostIDs = append(ghostIDs, target.ObjectID)
 		}
 	}
-	snapshot, segments := schedule.run.SampleCollisionMotion(now)
 	if schedule.flight.piercedTargets != nil {
 		impactPackets, statDelta, impactErr := e.samplePiercingFlightLocked(current, snapshot, segments, targets)
 		if impactErr != nil {
@@ -237,7 +262,7 @@ func (e campaignNPCProjectileStep) sampleFlightLocked(current *gameplayPeerSessi
 		}
 		return append(packets, impactPackets...), sporenet.PlayerStatDelta{}, nil, nil
 	}
-	target, isFound := current.zone.NPCTarget(result.TargetObjectID)
+	target, isFound := current.campaignNPCAttackTarget(schedule.generation, schedule.plan.SourceObjectID, result.TargetObjectID)
 	if !isFound {
 		return nil, sporenet.PlayerStatDelta{}, nil, errors.New("enemy projectile contact unavailable")
 	}

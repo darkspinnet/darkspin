@@ -33,7 +33,6 @@ type campaignNPCProjectileSchedule struct {
 	impactDeadline              time.Duration
 	lastDeadline                time.Duration
 	nextDelay                   time.Duration
-	hasteReadyTimestamp         uint64
 	kind                        campaignNPCProjectileKind
 	source                      zonenpc.Snapshot
 	target                      zone.NPCTarget
@@ -265,9 +264,9 @@ func (e campaignNPCProjectileSchedule) resume(
 	}
 	switch e.kind {
 	case campaignNPCProjectileHaster:
-		return e.runtime.produceHasterProjectile(
+		return e.runtime.produceHasterBuff(
 			e.packet, e.sessionKey, e.generation, e.sourceObjectID,
-			timestamp, e.hasteReadyTimestamp,
+			timestamp,
 		)
 	case campaignNPCProjectileZelem:
 		return e.resumeZelem(timestamp)
@@ -404,6 +403,11 @@ func (e campaignNPCProjectileSchedule) next() ([][]byte, error) {
 		packets, err = e.resumeZelem(timestamp)
 	} else if e.plan.Profile.AbilityName == "NocturnaSpecialHomer" && e.source.IsScenarioAIEnabled() {
 		packets, err = e.resumeZelem(timestamp)
+	} else if e.plan.Profile.AbilityName == "CitadelSpecialTwo_HomingStun" ||
+		e.plan.Profile.AbilityName == "ZelemBasicHybridProjectile" || e.plan.Profile.AbilityName == "ZelemSpecialThree" {
+		packets, err = e.resumeZelem(timestamp)
+	} else if e.kind == campaignNPCProjectileHaster {
+		packets, err = e.resume(timestamp)
 	} else if e.plan.Profile.AbilityName == "NomadDroneLaser" && isAutonomousNomadDrone(e.source) {
 		packets, err = e.resumeZelem(timestamp)
 	} else if e.volley.isActive {

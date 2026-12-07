@@ -27,6 +27,8 @@ func (e gameplayPendingRuntime) pollPassiveFieldsLocked(sessionKey string, membe
 		}
 	}
 	targets := make(map[passiveFieldKey]bool)
+	at := e.now()
+	chargeFieldID := util.HashID("LightningTempest_Passive")
 	critEffectID := util.HashID("crit_aura_effect.ServerEventDef")
 	overdriveEffectID := util.HashID("shadow_mana_healing_aura_effect.ServerEventDef")
 	for objectID, position := range positions {
@@ -38,15 +40,19 @@ func (e gameplayPendingRuntime) pollPassiveFieldsLocked(sessionKey string, membe
 				source.deployedCreatureIndex >= uint32(len(source.binding.Creatures)) {
 				continue
 			}
-			creature := source.projectPassiveCreature(source.deployedCreatureIndex, e.now())
-			if position.Sub(game.Vec3(source.playerPosition)).Length() > creature.PassiveAuraRadius {
+			distance := position.Sub(game.Vec3(source.playerPosition)).Length()
+			if distance <= soulLinkChargeFieldRadius && source.hasSoulLinkPassive(chargeFieldID, at) {
+				targets[passiveFieldKey{objectID: objectID, assetID: critEffectID}] = true
+			}
+			creature := source.projectPassiveCreature(source.deployedCreatureIndex, at)
+			if distance > creature.PassiveAuraRadius {
 				continue
 			}
 			assetID := uint32(0)
 			switch creature.PassiveAbility {
-			case util.HashID("LightningTempest_Passive"):
+			case chargeFieldID:
 				assetID = critEffectID
-				if source.isOverdriveActiveAt(e.now()) {
+				if source.isOverdriveActiveAt(at) {
 					assetID = overdriveEffectID
 				}
 			case util.HashID("CrushingDread"):
@@ -54,10 +60,6 @@ func (e gameplayPendingRuntime) pollPassiveFieldsLocked(sessionKey string, membe
 				// allies do not receive this enemy-facing debuff presentation.
 				if objectID == source.deployedObjectID {
 					assetID = util.HashID("shadow_dread_aura_rings_effect.ServerEventDef")
-				}
-			case util.HashID("GraspingDead"):
-				if objectID == source.deployedObjectID {
-					assetID = util.HashID("snare_aura_effect.ServerEventDef")
 				}
 			}
 			if assetID != 0 {
@@ -126,9 +128,15 @@ func (e *gameplayPeerSession) retirePassiveFields() {
 		return
 	}
 	e.retireTargetLockGlow()
+	e.borrowedTargetLockScanner.Retire()
+	e.borrowedTargetLockScanner = nil
+	e.graspingDeadAura.Retire()
+	e.graspingDeadAura = nil
 	e.retireFireRavagerGlow()
 	e.rampantGrowthAura.Retire()
 	e.rampantGrowthAura = nil
+	e.thornBarkAura.Retire()
+	e.thornBarkAura = nil
 	e.isPassiveFieldCapacityBlocked = false
 	for key, effects := range e.passiveFieldEffects {
 		effects.Retire()

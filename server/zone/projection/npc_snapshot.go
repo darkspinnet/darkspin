@@ -13,7 +13,8 @@ func (e *Session) SeedNPCs(subscriber Subscriber, snapshots []zonenpc.Snapshot) 
 		return
 	}
 	for _, snapshot := range snapshots {
-		if !snapshot.IsPublished || snapshot.IsDefeated || snapshot.Plan.IsFixture {
+		// Gravity orbs are runtime fixtures and cannot come from level scenery.
+		if !snapshot.IsPublished || snapshot.IsDefeated || (snapshot.Plan.IsFixture && snapshot.Plan.NounName != "ZelemGravityOrb.Noun") {
 			continue
 		}
 		if _, isKnown := objectIDs[snapshot.Plan.ObjectID]; isKnown {

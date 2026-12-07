@@ -101,7 +101,8 @@ func (e campaignProjectileStep) produceFlight(
 	}
 	snapshot, segments := schedule.run.SampleCollisionMotion(now)
 	volume := schedule.runtime.program.ProjectileDefinition(schedule.projectile.ProjectileNoun, 0).OtherVolume
-	segments, err = clipProjectileObstacles(peerSession.zone.Navigation(), segments, volume)
+	mesh := schedule.runtime.registry.abilityNavigationLocked(peerSession)
+	segments, err = clipProjectileObstacles(mesh, segments, volume)
 	if err != nil {
 		schedule.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("flightObstacles: %w", err)
@@ -133,6 +134,13 @@ func (e campaignProjectileStep) produceFlight(
 		return packets, nil
 	}
 	if result.TargetObjectID == 0 {
+		if schedule.isElectronSphere {
+			impactPackets, impactErr := e.produceElectronSplash(peerSession, 0, game.Vec3(result.Position))
+			if impactErr != nil {
+				return nil, fmt.Errorf("electronExpiry: %w", impactErr)
+			}
+			return append(packets, impactPackets...), nil
+		}
 		if schedule.isAreaImpact() {
 			impactPackets, impactErr := e.produceProjectileAreaImpact(peerSession, result.Position, schedule.plan.Damage)
 			if impactErr != nil {
@@ -191,8 +199,7 @@ func (e campaignProjectileStep) produceFlight(
 		len(targets), fallbackCount,
 	)
 	if schedule.isElectronSphere {
-		e.schedule.targetObjectID = result.TargetObjectID
-		impactPackets, impactErr := e.produceElectronContact(peerSession, target, game.Vec3(result.Position))
+		impactPackets, impactErr := e.produceElectronSplash(peerSession, result.TargetObjectID, game.Vec3(result.Position))
 		if impactErr != nil {
 			return nil, fmt.Errorf("electronContact: %w", impactErr)
 		}

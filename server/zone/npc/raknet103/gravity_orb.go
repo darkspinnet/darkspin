@@ -65,6 +65,28 @@ func GravityOrbEffectRemoval(objectID uint32) ([]byte, error) {
 	return packet, nil
 }
 
+func GravityOrbFeedBeam(objectID uint32, ownerObjectID uint32) ([]byte, error) {
+	if objectID == 0 || ownerObjectID == 0 {
+		return nil, errors.New("gravity orb feed beam endpoint unavailable")
+	}
+	packet, err := raknet.MarshalApplication(raknet.AttachedEffectMessage{
+		Slot: 2, Asset: util.HashID("zelem_feed_beam.ServerEventDef"), ObjectID: objectID,
+		SecondaryObjectID: ownerObjectID, IsForceAttached: true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("gravityFeedAttach: %w", err)
+	}
+	return packet, nil
+}
+
+func GravityOrbFeedRemoval(objectID uint32) ([]byte, error) {
+	packet, err := ForcedMovementEffect(objectID, 1, "", true)
+	if err != nil {
+		return nil, fmt.Errorf("gravityFeedRemove: %w", err)
+	}
+	return packet, nil
+}
+
 func GravityOrbEffect(
 	assetName string, position game.Vec3,
 ) ([]byte, error) {

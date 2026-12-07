@@ -22,6 +22,9 @@ func (e heroInfectionSchedule) acceptPrimary(entry heroInfectionEntry, cancel ra
 	// partially accepted target. Instance zero is never published.
 	packets := make([][]byte, 0, 2)
 	replacedID, replacedRootID := e.run.npc.PlagueInstances(entry.objectID)
+	if entry.rootInstanceID == 0 {
+		replacedRootID = 0
+	}
 	for _, instanceID := range []uint32{replacedID, replacedRootID} {
 		if instanceID == 0 {
 			continue

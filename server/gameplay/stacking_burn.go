@@ -65,6 +65,7 @@ func (e campaignNPCActionRuntime) scheduleStackingBurnExpiryLocked(packet raknet
 	}
 	run.stackingExpiryCancel = cancel
 	run.stackingExpiryRevision = revision
+	run.stackingExpiresAt = expiry.deadlineAt
 	return nil
 }
 
@@ -76,6 +77,11 @@ func (e campaignNPCActionRuntime) refreshStackingBurnLocked(packet raknet.Packet
 		// The live DOT increments its own stack and resets its duration.
 		// A subsequent attacker does not replace the original damage snapshot.
 		plan = run.plan
+	}
+	if plan.Profile.ModifierName == "CryosBossAddFire" {
+		// Build-103 chunk503 calls ResetDuration on the live modifier.
+		// The native reset reuses that instance's admitted duration.
+		plan.Profile.ModifierDuration = run.plan.Profile.ModifierDuration
 	}
 	stackCount := min(plan.Profile.ModifierMaximumStack, run.stackCount+1)
 	created, err := effectraknet.ModifierCreate(effectraknet.ModifierCreateRequest{

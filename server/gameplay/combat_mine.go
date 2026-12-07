@@ -25,7 +25,6 @@ const (
 	scaldronMineMinimumFlight        = 400 * time.Millisecond
 	scaldronMineMaximumFlight        = 600 * time.Millisecond
 	scaldronMineTriggerPoll          = 100 * time.Millisecond
-	scaldronMineExplosionDuration    = time.Second
 )
 
 type campaignScaldronDeathMineRun struct {
@@ -36,7 +35,6 @@ type campaignScaldronDeathMineRun struct {
 
 type campaignScaldronDeathMineSchedule struct {
 	runtime    campaignNPCActionRuntime
-	packet     raknet.Packet
 	sessionKey string
 	generation uint64
 	timestamp  uint64
@@ -114,6 +112,13 @@ func (e campaignScaldronDeathMineSchedule) trigger() ([][]byte, error) {
 }
 
 func (e campaignScaldronDeathMineSchedule) explode() ([][]byte, error) {
+	explosionPacket, err := raknet.MarshalApplication(raknet.PositionedEffectMessage{
+		Asset:    util.HashID(e.profile.RetainedEffectName),
+		Position: raknet.Vector3(e.run.position),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("deathMineExplosion: %w", err)
+	}
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	if !e.isCurrent(peerSession, isFound) || peerSession.zone.NPCRandom() == nil {
@@ -121,7 +126,7 @@ func (e campaignScaldronDeathMineSchedule) explode() ([][]byte, error) {
 		return nil, nil
 	}
 	delete(peerSession.campaignNPCDeathMines, e.run.mineObjectID)
-	packets := make([][]byte, 0)
+	packets := [][]byte{explosionPacket}
 	statDelta := sporenet.PlayerStatDelta{}
 	for _, target := range campaignLobAreaTargets(
 		peerSession.zone.LiveNPCTargets(), e.run.position, e.profile.Radius,
@@ -153,12 +158,6 @@ func (e campaignScaldronDeathMineSchedule) explode() ([][]byte, error) {
 	}
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
-	explosionPacket, err := abilityraknet.TrapObjectEffect(
-		e.profile.RetainedEffectName, e.run.mineObjectID, e.source.Plan.ObjectID,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("deathMineExplosion: %w", err)
-	}
 	err = e.runtime.stats.Record(context.Background(), e.binding, statDelta)
 	if err != nil {
 		e.runtime.logger.Printf(
@@ -166,18 +165,11 @@ func (e campaignScaldronDeathMineSchedule) explode() ([][]byte, error) {
 			e.run.mineObjectID, err,
 		)
 	}
-	_, scheduleErr := scheduleNPCProducers(e.runtime.registry, e.packet, []raknet.ScheduledPacketProducer{{
-		Delay: scaldronMineExplosionDuration, Produce: e.cleanup,
-	}})
-	if scheduleErr != nil {
-		cleanupPackets, cleanupErr := e.cleanup()
-		if cleanupErr != nil {
-			return nil, fmt.Errorf("deathMineCleanupFallback: %w", cleanupErr)
-		}
-		packets = append(packets, explosionPacket)
-		return append(packets, cleanupPackets...), nil
+	cleanupPackets, cleanupErr := e.cleanup()
+	if cleanupErr != nil {
+		return nil, fmt.Errorf("deathMineCleanup: %w", cleanupErr)
 	}
-	return append(packets, explosionPacket), nil
+	return append(packets, cleanupPackets...), nil
 }
 
 func (e campaignScaldronDeathMineSchedule) cleanup() ([][]byte, error) {
@@ -312,7 +304,7 @@ func (r campaignNPCActionRuntime) spawnScaldronDeathMines(
 		}
 		peerSession.campaignNPCDeathMines[mineObjectID] = run
 		schedules = append(schedules, campaignScaldronDeathMineSchedule{
-			runtime: r, packet: packet, sessionKey: sessionKey,
+			runtime: r, sessionKey: sessionKey,
 			generation: generation, timestamp: timestamp,
 			source: source, profile: profile, binding: peerSession.binding,
 			toss: zoneability.TossPlan{

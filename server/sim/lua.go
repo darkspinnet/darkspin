@@ -1644,7 +1644,7 @@ func (c *luaCompiler) registerGlobals() {
 			c.objectiveEvent.Kind != LuaObjectiveEventDeath {
 			return nil, fmt.Errorf("marker ID arguments: %s", luaKinds(arguments))
 		}
-		return []luaValue{numberLuaValue(float64(c.objectiveEvent.TargetMarkerID))}, nil
+		return []luaValue{stringLuaValue(strconv.FormatUint(uint64(c.objectiveEvent.TargetMarkerID), 10))}, nil
 	})
 	c.setNative(nGameObject, "GetAssetNameWithType", func(arguments []luaValue) ([]luaValue, error) {
 		if len(arguments) != 1 || arguments[0].kind != luaNumber ||

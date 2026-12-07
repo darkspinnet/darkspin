@@ -563,10 +563,23 @@ func firstAggro(plan zonenpc.FirstActionPlan, timestamp uint64, cameraDuration t
 		})
 	}
 	if plan.Profile.FirstAggroEffectName != "" &&
-		plan.Profile.FirstAggroEffectDelay <= 0 {
+		plan.Profile.FirstAggroEffectDelay <= 0 && !plan.Profile.IsShadowEntranceAttachment() {
 		messages = append(messages, firstAggroEffectMessage(plan.Profile.FirstAggroEffectName, source))
 	}
-	return marshalMessages(messages, "firstAggro")
+	packets, err := marshalMessages(messages, "firstAggro")
+	if err != nil {
+		return nil, fmt.Errorf("firstAggroEncode: %w", err)
+	}
+	if plan.Profile.FirstAggroAbilityName != "FirstAggro_Lowblow" {
+		return packets, nil
+	}
+	// Lowblow waits for the current locomotion goal after Wander stops.
+	// Reconcile the accepted stopped pose ahead of the turn and animation.
+	stoppedPackets, err := StopAtPose(plan.ObjectID, plan.SourcePosition, plan.SourceFacing)
+	if err != nil {
+		return nil, fmt.Errorf("lowblowStop: %w", err)
+	}
+	return append(stoppedPackets, packets...), nil
 }
 
 func FirstAggroEffect(plan zonenpc.FirstActionPlan) ([][]byte, error) {

@@ -92,12 +92,12 @@ func (e campaignNPCActionRuntime) producePolarisMark(
 		e.registry.mutex.Unlock()
 		return nil, false, nil
 	}
-	target, isTargetFound := member.campaignNPCTarget(generation, boss.TargetObjectID)
+	target, isTargetFound := member.campaignNPCAttackTarget(generation, boss.Plan.ObjectID, boss.TargetObjectID)
 	// CheckZelemMark (chunk 842) substitutes a pet's owner before admission.
 	if isTargetFound && !target.IsHero && member.zone.Companion() != nil {
 		for _, motion := range member.zone.Companion().MotionSnapshots(e.now()) {
 			if motion.Actor.ObjectID == target.ObjectID {
-				target, isTargetFound = member.campaignNPCTarget(generation, motion.Actor.OwnerObjectID)
+				target, isTargetFound = member.campaignNPCAttackTarget(generation, boss.Plan.ObjectID, motion.Actor.OwnerObjectID)
 				break
 			}
 		}

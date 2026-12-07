@@ -67,7 +67,7 @@ func (e campaignNPCActionRuntime) produceMerakPriority(
 		melee, isMeleeKnown := zonenpc.CryosBossMeleeProfile(source.Plan.NounName)
 		cast.targetObjectID = 0
 		if isMeleeKnown && !now.Before(source.MerakReadyAt(melee.AbilityName)) {
-			targets, sampleErr := e.registry.sampleNPCTargetsLocked(member.zone, member.zone.LiveNPCTargets(), now)
+			targets, sampleErr := e.merakTargetsLocked(&member, step.objectID, now)
 			if sampleErr != nil {
 				e.registry.mutex.RUnlock()
 				return nil, fmt.Errorf("merakClosest: %w", sampleErr)
@@ -89,6 +89,22 @@ func (e campaignNPCActionRuntime) produceMerakPriority(
 		return nil, fmt.Errorf("merakCast: %w", err)
 	}
 	return packets, nil
+}
+
+func (e campaignNPCActionRuntime) merakTargetsLocked(member *gameplayPeerSession, sourceObjectID uint32, at time.Time) ([]zone.NPCTarget, error) {
+	// Closest and Chain Lightning use the same native hostile validator.
+	targets := member.zone.LiveNPCTargetsForNPC(sourceObjectID)
+	eligibleTargets := targets[:0]
+	for _, target := range targets {
+		if !e.isNPCTargetIntangibleLocked(member, target, at) {
+			eligibleTargets = append(eligibleTargets, target)
+		}
+	}
+	samples, err := e.registry.sampleNPCTargetsLocked(member.zone, eligibleTargets, at)
+	if err != nil {
+		return nil, fmt.Errorf("merakTargets: %w", err)
+	}
+	return samples, nil
 }
 
 func merakClosestTarget(source zonenpc.Snapshot, targets []zone.NPCTarget) uint32 {
@@ -131,7 +147,7 @@ func (e merakCast) begin(timestamp uint64) ([][]byte, error) {
 		return nil, nil
 	}
 	source, isSourceFound := member.zone.NPCs().NPC(e.step.objectID)
-	target, isTargetFound := member.campaignNPCTarget(e.step.generation, e.targetObjectID)
+	target, isTargetFound := member.campaignNPCAttackTarget(e.step.generation, e.step.objectID, e.targetObjectID)
 	now := runtime.now()
 	isMelee := e.profile.Family == zonenpc.ActionMelee
 	isUnavailable := !member.isCampaignNPCActionActiveAt(e.step.generation, e.step.objectID, now) ||

@@ -8,6 +8,8 @@ import (
 )
 
 type status struct {
+	persistentResurrectReadyAt   time.Time
+	affixResurrectionEffectEnd   time.Time
 	controlHistories             [controlCategoryCount]controlHistory
 	beastVulnerability           BeastVulnerability
 	basicModifiers               map[BasicModifierKey]BasicModifier
@@ -15,6 +17,22 @@ type status struct {
 	stealthReadyAt               time.Time
 	mendingHealReadyAt           time.Time
 	mendingEntangleReadyAt       time.Time
+	fastSwipeReadyAt             time.Time
+	ruptionMeleeReadyAt          time.Time
+	citadelHomingStunReadyAt     time.Time
+	citadelMeleeReadyAt          time.Time
+	cannonatorShotReadyAt        time.Time
+	cannonatorMeleeReadyAt       time.Time
+	nomadSnipeSlowReadyAt        time.Time
+	hasterBuffReadyAt            time.Time
+	hasterShotReadyAt            time.Time
+	grendelHeadbuttReadyAt       time.Time
+	thornDartReadyAt             time.Time
+	supportCooldownDeadlines     [supportCooldownSlotCount]time.Time
+	ghostChargerPoseReadyAt      time.Time
+	rayKillerBuffReadyAt         time.Time
+	rayKillerShotReadyAt         time.Time
+	mongrelDistractionReadyAt    time.Time
 	packCowerReadyAt             time.Time
 	swiftMovementSpeedBuff       float32
 	areaShiftExpiresAt           time.Time

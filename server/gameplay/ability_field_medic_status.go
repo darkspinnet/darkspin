@@ -153,17 +153,34 @@ func isFieldMedicStatusSupported(guid uint32) bool {
 	return guid == util.HashID("SleepModifier") ||
 		guid == util.HashID("StalkerShock") ||
 		guid == util.HashID("CitadelSpecialTwo_StunModifier") ||
-		guid == util.HashID("CitadelSpecialTwo_Snare") ||
 		guid == util.HashID("SilenceModifier") ||
 		guid == util.HashID("CitadelSpecialTwo_SilenceModifier") ||
 		guid == util.HashID("EntangleModifier") ||
 		guid == util.HashID("VerdanthBasicRootmobModifier") ||
-		guid == util.HashID("NomadSnipe_SlowDebuff")
+		isFieldMedicSlowStatus(guid)
+}
+
+func isFieldMedicSpeedTemplateStatus(guid uint32) bool {
+	return guid == util.HashID("Chilled") || guid == util.HashID("SlowNovaModifier")
+}
+
+func isFieldMedicSlowStatus(guid uint32) bool {
+	return isFieldMedicSpeedTemplateStatus(guid) || guid == util.HashID("NomadSnipe_SlowDebuff") ||
+		guid == util.HashID("CitadelSpecialTwo_Snare")
 }
 
 func applyFieldMedicNPCStatus(
 	npc *zonenpc.Session, objectID, instanceID uint32, modifier zoneeffect.Modifier, at, expiresAt time.Time,
 ) (bool, error) {
+	if isFieldMedicSlowStatus(modifier.GUID) {
+		err := npc.ApplySlowModifier(objectID, instanceID, expiresAt,
+			max(float32(0.05), 1+modifier.MovementSpeedBuff),
+			max(float32(0.05), 1+modifier.AttackSpeed))
+		if err != nil {
+			return false, fmt.Errorf("fieldMedicSlow: %w", err)
+		}
+		return true, nil
+	}
 	switch modifier.GUID {
 	case util.HashID("SleepModifier"):
 		isAdmitted, err := npc.AdmitSleepModifier(objectID, instanceID, at, expiresAt)
@@ -177,14 +194,6 @@ func applyFieldMedicNPCStatus(
 			return false, fmt.Errorf("fieldMedicRoot: %w", err)
 		}
 		return isAdmitted, nil
-	case util.HashID("NomadSnipe_SlowDebuff"), util.HashID("CitadelSpecialTwo_Snare"):
-		err := npc.ApplySlowModifier(objectID, instanceID, expiresAt,
-			max(float32(0.05), 1+modifier.MovementSpeedBuff),
-			max(float32(0.05), 1+modifier.AttackSpeed))
-		if err != nil {
-			return false, fmt.Errorf("fieldMedicSlow: %w", err)
-		}
-		return true, nil
 	default:
 		return false, errors.New("unsupported Field Medic status")
 	}
@@ -196,6 +205,10 @@ func clearFieldMedicNPCStatus(
 	if npc == nil {
 		return
 	}
+	if isFieldMedicSlowStatus(guid) {
+		npc.ClearSlowModifier(objectID, instanceID)
+		return
+	}
 	switch guid {
 	case util.HashID("SleepModifier"):
 		npc.ClearSleepModifier(objectID, instanceID)
@@ -205,13 +218,11 @@ func clearFieldMedicNPCStatus(
 		npc.ClearSilenceModifier(objectID, instanceID)
 	case util.HashID("EntangleModifier"), util.HashID("VerdanthBasicRootmobModifier"):
 		npc.ClearRootModifier(objectID, instanceID)
-	case util.HashID("NomadSnipe_SlowDebuff"), util.HashID("CitadelSpecialTwo_Snare"):
-		npc.ClearSlowModifier(objectID, instanceID)
 	}
 }
 
 func fieldMedicSlowAttributes(peerSession gameplayPeerSession, modifier zoneeffect.Modifier, at time.Time) ([]byte, error) {
-	if modifier.GUID != util.HashID("NomadSnipe_SlowDebuff") && modifier.GUID != util.HashID("CitadelSpecialTwo_Snare") {
+	if !isFieldMedicSlowStatus(modifier.GUID) {
 		return nil, nil
 	}
 	movementScale, attackScale := peerSession.zone.NPCs().SlowProfile(modifier.TargetObjectID, at)

@@ -130,7 +130,8 @@ func (r campaignAbilityCommandRuntime) handleTerrify(req campaignCharacterAbilit
 			creature: creature, definition: definition, damage: damage, binding: member.binding,
 			run: run, releaseReservation: release, releasePacket: releasePacket},
 		payment: manualAbilityPayment{abilityID: abilityID, key: cooldown, manaCost: manaCost, duration: definition.Cooldown,
-			activation: at, sourceStart: timestamp, isManaClamped: true},
+			activation: at, sourceStart: timestamp, isManaClamped: true,
+			isGlobalCooldownExempt: definition.GlobalCooldown.IsExempt},
 	}
 	producers := []raknet.ScheduledPacketProducer{{Delay: definition.HitDelay, Produce: cast.hit}, {Delay: definition.ReleaseDelay, Produce: cast.releaseCast}}
 	if member.binding.Mode != game.ModeArena {

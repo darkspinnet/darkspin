@@ -27,6 +27,7 @@ type NounNavigation struct {
 	IsLocomotionComponentPresent bool
 	LifetimeSeconds              float32
 	IsFixed                      bool
+	GraphicsScale                float32
 	MinimumX                     float32
 	MinimumY                     float32
 	MinimumZ                     float32
@@ -61,6 +62,7 @@ func decodeNounNavigation(payload []byte) (NounNavigation, error) {
 	noun := NounNavigation{
 		NounType: binary.LittleEndian.Uint32(payload), IsClientOnly: payload[4] != 0, IsFixed: payload[5] != 0,
 		LifetimeSeconds: readFloat32(payload, 12),
+		GraphicsScale:   readFloat32(payload, 20),
 		MinimumX:        readFloat32(payload, 56), MinimumY: readFloat32(payload, 60),
 		MinimumZ: readFloat32(payload, 64), MaximumX: readFloat32(payload, 68),
 		MaximumY: readFloat32(payload, 72), MaximumZ: readFloat32(payload, 76),
@@ -73,6 +75,9 @@ func decodeNounNavigation(payload []byte) (NounNavigation, error) {
 	}
 	if !isFinite(noun.LifetimeSeconds) || noun.LifetimeSeconds < 0 {
 		return NounNavigation{}, fmt.Errorf("nounLifetime: invalid %g", noun.LifetimeSeconds)
+	}
+	if !isFinite(noun.GraphicsScale) {
+		return NounNavigation{}, fmt.Errorf("nounGraphicsScale: invalid %g", noun.GraphicsScale)
 	}
 	minimums := [...]float32{noun.MinimumX, noun.MinimumY, noun.MinimumZ}
 	maximums := [...]float32{noun.MaximumX, noun.MaximumY, noun.MaximumZ}
@@ -137,8 +142,8 @@ func writeNounNavigations(ctx context.Context, transaction *sql.Tx, pkg *dbpf.Re
 			 is_click_to_open, is_click_to_close, door_initial_state, acceleration, deceleration, turn_rate,
 			 is_projectile_present, lifetime_seconds, trigger_definition, event_listener_definition,
 			 interactable_definition, combatant_definition, is_combatant_component_present, audio_definition,
-			 movement_type, is_locomotion_component_present, ai_definition_instance_id)
-			SELECT resource.id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+			 movement_type, is_locomotion_component_present, ai_definition_instance_id, graphics_scale)
+			SELECT resource.id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 			FROM content_source_resource AS resource
 			JOIN content_source_package AS package ON package.id=resource.content_source_package_id
 			WHERE package.package_name=? AND resource.ordinal=?`,
@@ -149,7 +154,7 @@ func writeNounNavigations(ctx context.Context, transaction *sql.Tx, pkg *dbpf.Re
 			noun.DoorInitialState, acceleration, deceleration, turnRate, noun.IsProjectilePresent, noun.LifetimeSeconds,
 			triggerDefinition, listenerDefinition, interactableDefinition, combatantDefinition,
 			noun.IsCombatantComponentPresent, audioDefinition, noun.MovementType, noun.IsLocomotionComponentPresent,
-			int64(noun.AIDefinitionInstanceID),
+			int64(noun.AIDefinitionInstanceID), noun.GraphicsScale,
 			lootAssetPackage, ordinal)
 		if err != nil {
 			return fmt.Errorf("nounNavigationInsert[%d]: %w", ordinal, err)
@@ -320,7 +325,7 @@ func (e *Store) NounNavigationEntries(ctx context.Context) ([]NounNavigation, er
 		       noun.is_projectile_present, noun.lifetime_seconds, noun.trigger_definition, noun.event_listener_definition,
 		       noun.interactable_definition, noun.combatant_definition, noun.is_combatant_component_present,
 		       crystal.modifier_hash, crystal.modifier_name, crystal.color, crystal.rarity,
-		       noun.movement_type, noun.is_locomotion_component_present, noun.ai_definition_instance_id
+		       noun.movement_type, noun.is_locomotion_component_present, noun.ai_definition_instance_id, noun.graphics_scale
 		FROM noun_navigation AS noun
 		JOIN content_source_resource AS resource ON resource.id=noun.content_source_resource_id
 		LEFT JOIN noun_crystal_definition AS crystal ON crystal.content_source_resource_id=noun.content_source_resource_id
@@ -346,7 +351,7 @@ func (e *Store) NounNavigationEntries(ctx context.Context) ([]NounNavigation, er
 			&doorInitialState, &acceleration, &deceleration, &turnRate, &noun.IsProjectilePresent, &noun.LifetimeSeconds,
 			&triggerDefinition, &listenerDefinition, &interactableDefinition, &combatantDefinition,
 			&noun.IsCombatantComponentPresent, &modifierHash, &modifierName, &crystalColor, &crystalRarity,
-			&noun.MovementType, &noun.IsLocomotionComponentPresent, &noun.AIDefinitionInstanceID)
+			&noun.MovementType, &noun.IsLocomotionComponentPresent, &noun.AIDefinitionInstanceID, &noun.GraphicsScale)
 		if err != nil {
 			closeErr := rows.Close()
 			return nil, fmt.Errorf("nounNavigationScan: %w", errors.Join(err, closeErr))

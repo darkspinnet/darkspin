@@ -7,7 +7,6 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
-	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 )
 
 func (e *gameplaySessionRegistry) setCompanionAttackRelease(
@@ -37,17 +36,24 @@ type rewindCompanionWake struct {
 func (e campaignProjectileSchedule) scaleCompanionCooldownsLocked(
 	sessionKey string, member gameplayPeerSession, center game.Vec3, radius float32, at time.Time,
 ) error {
+	if member.binding.Mode == game.ModeArena {
+		err := e.scaleArenaCompanionCooldownsLocked(member, center, radius, at)
+		if err != nil && e.runtime.logger != nil {
+			e.runtime.logger.Printf("Arena Rewind companion callback failed owner=%d: %v", member.deployedObjectID, err)
+		}
+		return nil
+	}
 	if member.zone == nil || member.zone.Companion() == nil {
 		return nil
 	}
 	for _, actor := range member.zone.Companion().Snapshots() {
 		if !isPartyCompanionOwner(actor, member) || !actor.IsCombatant || !actor.IsTargetable ||
 			actor.HitPoint <= 0 || actor.IsIntangible ||
-			zonegeometry.Distance(center, actor.PositionAt(at)) > radius {
+			!e.rewindContainsActor(center, actor.PositionAt(at), radius, actor.Noun, actor.ActorFootprintRadius()) {
 			continue
 		}
 		previousEnd := actor.CooldownEnd
-		changed, isChanged, err := member.zone.Companion().ScaleRemaining(actor.ObjectID, at, float32(0.33000001311302185))
+		changed, isChanged, err := member.zone.Companion().ScaleRemaining(actor.ObjectID, at, rewindCooldownScale)
 		if err != nil {
 			return fmt.Errorf("actorScale: %w", err)
 		}

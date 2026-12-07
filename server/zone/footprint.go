@@ -3,6 +3,7 @@ package zone
 import (
 	"log"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/squad"
 )
 
@@ -32,6 +33,43 @@ func (e *Zone) actorFootprintRadius(nounID uint32, fallback float32) float32 {
 	if err != nil {
 		log.Printf("hero actor footprint noun=%#x: %v", nounID, err)
 		return 0
+	}
+	return radius
+}
+
+// NPCTargetSpatialRadius is the object-tree sphere used by GetObjectsInRadius.
+func (e *Zone) NPCTargetSpatialRadius(target NPCTarget) float32 {
+	if !target.IsHero {
+		actor, isFound := e.info.Companion.Snapshot(target.ObjectID)
+		if !isFound || actor.ActorFootprint == nil {
+			return target.FootprintRadius
+		}
+		return npcTargetSpatialRadius(*actor.ActorFootprint, actor.BodyScale, target.FootprintRadius)
+	}
+	hero, isHeroFound := e.info.Hero.SnapshotByObjectID(target.ObjectID)
+	if !isHeroFound || hero.CreatureIndex >= squad.Size {
+		return target.FootprintRadius
+	}
+	e.mu.RLock()
+	member, isMemberFound := e.members[hero.UserID]
+	e.mu.RUnlock()
+	if !isMemberFound || member.PeerGeneration != hero.PeerGeneration {
+		return target.FootprintRadius
+	}
+	footprint, isFootprintFound := e.info.DirectorDefinition.NounFootprintsByNoun[member.Roster.Creatures[hero.CreatureIndex].Noun]
+	if !isFootprintFound {
+		return target.FootprintRadius
+	}
+	return npcTargetSpatialRadius(footprint, 1, target.FootprintRadius)
+}
+
+func npcTargetSpatialRadius(footprint game.NavigationFootprint, scale, fallback float32) float32 {
+	if scale == 0 {
+		scale = 1
+	}
+	radius, err := footprint.SpatialRadius(scale)
+	if err != nil {
+		return fallback
 	}
 	return radius
 }

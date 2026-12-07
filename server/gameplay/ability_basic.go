@@ -1386,11 +1386,33 @@ func (e campaignAreaHitStep) produce() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
+	if e.payment != nil && !e.payment.isPaid {
+		now := e.runtime.now()
+		if current.isEnemyStunActive(now) || current.isEnemySleepActive(now) || current.isEnemyFearActive(now) {
+			e.runtime.registry.mutex.Unlock()
+			return nil, nil
+		}
+	}
 	enemies := e.runtime.registry.abilityTargetsLocked(e.runtime, current, e.definition, e.hitTimestamp)
 	random, randomErr := e.runtime.registry.abilityRandomLocked(current)
 	if randomErr != nil {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("areaRandom: %w", randomErr)
+	}
+	var paymentPackets [][]byte
+	if e.payment != nil {
+		var err error
+		paymentPackets, err = e.payment.payAtImpact(e.runtime, &current, e.command.Common.ObjectID, e.creatureIndex)
+		if err != nil {
+			current.areaBasicGeneration++
+			e.runtime.registry.sessions[e.sessionKey] = current
+			e.runtime.registry.mutex.Unlock()
+			if e.runtime.logger != nil {
+				e.runtime.logger.Printf("RakNet %s impact payment stopped: %v", e.definition.Name, err)
+			}
+			return targetedAreaInterruptedPackets(e.command.Common.ObjectID, e.hitTimestamp, e.releasePacket)
+		}
+		e.runtime.registry.sessions[e.sessionKey] = current
 	}
 	var plan zoneability.AreaPlan
 	var err error
@@ -1436,6 +1458,12 @@ func (e campaignAreaHitStep) produce() ([][]byte, error) {
 	}
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
+		if len(paymentPackets) != 0 {
+			if e.runtime.logger != nil {
+				e.runtime.logger.Printf("RakNet %s impact omitted after payment: %v", e.definition.Name, err)
+			}
+			return paymentPackets, nil
+		}
 		return nil, fmt.Errorf("campaignAreaBasicLivePlan: %w", err)
 	}
 	dexterity := e.creature.Dexterity
@@ -1454,24 +1482,15 @@ func (e campaignAreaHitStep) produce() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("campaignTimeLapsePlan: %w", err)
 	}
-	var paymentPackets [][]byte
-	if e.payment != nil {
-		paymentPackets, err = e.payment.payAtImpact(e.runtime, &current, e.command.Common.ObjectID, e.creatureIndex)
-		if err != nil {
-			current.areaBasicGeneration++
-			e.runtime.registry.sessions[e.sessionKey] = current
-			e.runtime.registry.mutex.Unlock()
-			if e.runtime.logger != nil {
-				e.runtime.logger.Printf("RakNet %s impact payment stopped: %v", e.definition.Name, err)
-			}
-			return targetedAreaInterruptedPackets(e.command.Common.ObjectID, e.hitTimestamp, e.releasePacket)
-		}
-		e.runtime.registry.sessions[e.sessionKey] = current
-	}
 	if current.binding.Mode == game.ModeArena {
 		// A victim's cleanup can queue field/modifier removals to the caster.
 		// Publish the working source before hits and retain those queued updates.
 		e.runtime.registry.sessions[e.sessionKey] = current
+		if fieldMedicArenaDebuffSource(plan.Definition.RootModifierID) != "" || plan.Definition.Name == "TimeRavagerSupport" {
+			plan.StatusRank = uint32(max(int32(1), e.abilityRank))
+			initiatorIncrease := e.creature.PartAttribute[equipmentDebuffDurationIncrease]
+			plan.InitiatorDebuffDurationIncrease = &initiatorIncrease
+		}
 	}
 	var arenaFlakPackets [][]byte
 	if current.binding.Mode == game.ModeArena && plan.Definition.Name == "MissileTempestSupport" {
@@ -1953,7 +1972,8 @@ func (r campaignAbilityCommandRuntime) handleAreaBasic(
 			return request.reject("power unavailable")
 		}
 		remainingManaPoint -= manaCost
-		if definition.Name == binarySentinelSupportName {
+		switch definition.Name {
+		case binarySentinelSupportName, binarySentinelActiveName, "TechRandom", "TCShieldedSentinelSupport", "PlasmaRandom", "TimeRavagerActive":
 			payment = newTargetedAreaPayment(areaPlan.Definition, activeAbilityID,
 				zoneability.HeroAbilityCooldown(activeAbilityID), manaCost, abilityStartTime, packet.SourceTime)
 		}
@@ -2595,7 +2615,7 @@ func (e campaignMeleeHitStep) produce() ([][]byte, error) {
 			modifierPackets, modifierErr := runtime.damage.applyHeroHealingReduction(
 				schedule.packet, schedule.sessionKey, schedule.generation,
 				schedule.sourceObjectID, timestamp, schedule.selected,
-				areaResult.Damage.ObjectID,
+				schedule.creature, areaResult.Damage.ObjectID,
 			)
 			if modifierErr != nil {
 				return nil, fmt.Errorf("campaignBasicHealingReduction: %w", modifierErr)
@@ -2608,7 +2628,7 @@ func (e campaignMeleeHitStep) produce() ([][]byte, error) {
 		schedule.sourceObjectID, timestamp,
 		zoneability.AreaResult{
 			Snapshot: liveNPC, Damage: result.Damage, IsCritical: result.IsCritical,
-			Definition: schedule.plan.Definition,
+			Definition: schedule.plan.Definition, SourceCreature: schedule.creature,
 		},
 	)
 	if timeRavagerErr != nil {
@@ -2827,7 +2847,8 @@ func (e campaignElectronSecondaryStep) produce() ([][]byte, error) {
 		schedule.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	snapshot := schedule.run.Snapshot(schedule.runtime.now())
+	at := schedule.runtime.now()
+	snapshot := schedule.run.Snapshot(at)
 	if !snapshot.IsActive {
 		schedule.runtime.registry.mutex.Unlock()
 		return nil, nil
@@ -2840,8 +2861,17 @@ func (e campaignElectronSecondaryStep) produce() ([][]byte, error) {
 		schedule.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("electronRandom: %w", randomErr)
 	}
+	candidates := enemies.LiveSnapshots()
+	eligible := candidates[:0]
+	arenaTargets, isArena := enemies.(*arenaAbilityTargets)
+	for _, candidate := range candidates {
+		if candidate.IsIntangibleAt(at) || isArena && arenaTargets.isIntangible(candidate.Plan.ObjectID, at) {
+			continue
+		}
+		eligible = append(eligible, candidate)
+	}
 	secondaryPlan, err := zoneability.PlanElectronSphereSecondary(
-		enemies, schedule.sourceObjectID,
+		eligible, schedule.sourceObjectID,
 		projectilePosition, schedule.creature, schedule.definition,
 	)
 	if err != nil {

@@ -29,7 +29,7 @@ func (e *heroAuraAreaRun) refreshSleepingCloudControlLocked() {
 	}
 	for sessionKey, peerSession := range e.runtime.registry.sessions {
 		if peerSession.zone != e.originalZone || peerSession.generation != e.cast.generation ||
-			peerSession.binding.UserID != e.cast.userID {
+			peerSession.binding.UserID != e.cast.userID || (e.arenaGameID != 0 && peerSession.binding.GameID != e.arenaGameID) {
 			continue
 		}
 		packets, err := peerSession.refreshEnemyImmobilizedAttributes(e.runtime.now())
@@ -38,7 +38,7 @@ func (e *heroAuraAreaRun) refreshSleepingCloudControlLocked() {
 			return
 		}
 		e.runtime.registry.sessions[sessionKey] = peerSession
-		e.runtime.registry.queueProjectileRetirementLocked(e.originalZone, packets)
+		e.queuePresentationLocked(packets, true)
 		return
 	}
 }

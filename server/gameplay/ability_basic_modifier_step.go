@@ -86,7 +86,8 @@ func (e basicHitModifierStep) produce() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return packets, nil
 	}
-	if !now.Before(state.ExpiresAt) && e.run.tickCount != 7 {
+	tickAt := burnTickAt(e.run.startedAt, e.run.tickCount)
+	if state.ExpiresAt.Before(tickAt) || (!now.Before(state.ExpiresAt) && tickAt.Before(state.ExpiresAt)) {
 		deleted, err := e.runtime.registry.retireBasicHitModifierLocked(e.npc, e.effect, e.key, e.runtime.npc.modifierPool)
 		e.runtime.registry.mutex.Unlock()
 		if err != nil {
@@ -125,7 +126,7 @@ func (e basicHitModifierStep) produce() ([][]byte, error) {
 		}
 		e.runtime.registry.sessions[sessionKey] = peerSession
 	}
-	if e.run.tickCount >= 8 || result.IsDefeated {
+	if !tickAt.Before(state.ExpiresAt) || result.IsDefeated {
 		deleted, deleteErr := e.runtime.registry.retireBasicHitModifierLocked(e.npc, e.effect, e.key, e.runtime.npc.modifierPool)
 		if deleteErr != nil {
 			e.runtime.registry.mutex.Unlock()
@@ -135,7 +136,7 @@ func (e basicHitModifierStep) produce() ([][]byte, error) {
 	} else {
 		e.run.timer = time.AfterFunc(e.nextDelay(now), e.execute)
 	}
-	timestamp := e.run.timestamp + uint64(e.run.tickCount)*500
+	timestamp := e.run.timestamp + uint64(e.run.tickCount)*uint64(basicBurnInterval/time.Millisecond)
 	e.runtime.registry.mutex.Unlock()
 	if sessionKey == "" {
 		return packets, nil

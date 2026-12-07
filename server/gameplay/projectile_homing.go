@@ -85,7 +85,7 @@ func closestHeroHomingTarget(member gameplayPeerSession, enemies zoneability.Tar
 			continue
 		}
 		distance := target.Plan.Position.Sub(origin).Length()
-		if distance >= defaultProjectileHomingSearchRadius+profile.FootprintRadius {
+		if distance >= defaultProjectileHomingSearchRadius+target.Plan.SpatialRadius() {
 			continue
 		}
 		if closest.Plan.ObjectID == 0 || distance < closestDistance ||

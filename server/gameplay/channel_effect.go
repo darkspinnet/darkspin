@@ -9,6 +9,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/zone"
+	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
 type channelEffectSlot struct {
@@ -17,6 +18,11 @@ type channelEffectSlot struct {
 }
 
 var errChannelAttachmentCapacity = errors.New("channel attachment capacity unavailable")
+
+// Held NPC presentation uses wire slots 5–11, between the fixed NPC
+// presentation slots. The pool coordinates these leases with other effects.
+const npcFirstPresentationSlot = 4
+const npcPresentationSlotLimit = 11
 
 // channelEffects owns one channel's exact attachments from allocation through
 // their final recipient commits. Retire is safe while registry.mutex is held.
@@ -30,6 +36,28 @@ type channelEffects struct {
 	isPublished         bool
 	isRetired           bool
 	drainerWarningStage uint8
+	packflyBoostAsset   string
+	affixPresentation   zonenpc.AffixPresentation
+	nashiraSplitToken   uint32
+	isShadowEntrance    bool
+}
+
+func (e *gameplaySessionRegistry) allocateNPCPresentationLocked(
+	world *zone.Zone, pool *attachedEffectPool, objectID uint32,
+) (*channelEffects, error) {
+	slot, isAllocated := pool.AllocateHeldWithin(objectID, npcFirstPresentationSlot, npcPresentationSlotLimit)
+	if !isAllocated {
+		return nil, fmt.Errorf("npcSlot: %w", e.channelCapacityErrorLocked(objectID))
+	}
+	effects := &channelEffects{world: world, pool: pool,
+		slots: []channelEffectSlot{{objectID: objectID, slot: slot}}}
+	e.channelEffects = append(e.channelEffects, effects)
+	return effects, nil
+}
+
+func (e *channelEffects) isPresentationObsolete() bool {
+	return e.isDrainerWarningObsolete() || e.isPackflyBoostObsolete() ||
+		e.isAffixPresentationObsolete() || e.isNashiraSplitShaderObsolete() || e.isShadowEntranceObsolete()
 }
 
 func (e *channelEffects) Retire() {
@@ -196,7 +224,7 @@ func (e *gameplaySessionRegistry) replayChannelEffectsLocked(member *gameplayPee
 			continue
 		}
 		effects.mutex.Lock()
-		if effects.isPublished && !effects.isRetired && !effects.isDrainerWarningObsolete() {
+		if effects.isPublished && !effects.isRetired && !effects.isPresentationObsolete() {
 			member.queueChannelCreation(effects)
 			member.channelRegistry = e
 		}
@@ -259,7 +287,7 @@ func (e *gameplaySessionRegistry) commitChannelRemovalsLocked() {
 	effectsList := e.channelEffects[:0]
 	for _, effects := range e.channelEffects {
 		effects.mutex.Lock()
-		isRetired := effects.isRetired || effects.isDrainerWarningObsolete()
+		isRetired := effects.isRetired || effects.isPresentationObsolete()
 		effects.isRetired = isRetired
 		isPublished := effects.isPublished
 		effects.mutex.Unlock()

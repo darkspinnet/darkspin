@@ -21,6 +21,15 @@ const afflictionBoltScanInterval = 100 * time.Millisecond
 const afflictionBoltRetargetRange = 20
 const afflictionBoltTurnRate = 6
 
+func isAfflictionBoltReplacementInRange(plan zonenpc.SpawnPlan, projectilePosition, ownerPosition game.Vec3,
+	ownerFootprintRadius float32,
+) bool {
+	// The projectile searches the native noun spheres. The separate owner
+	// leash is GetObjectDistance, which measures the gap between footprints.
+	return zonegeometry.ContainsSphereStrict(plan.Position, projectilePosition, afflictionBoltRetargetRange+plan.SpatialRadius()) &&
+		campaignNPCSurfaceDistance(plan, ownerPosition, ownerFootprintRadius) < afflictionBoltRetargetRange
+}
+
 func (e campaignAbilityCommandRuntime) afflictionBoltCenter(nounID uint32, scale float32) (float32, error) {
 	footprint, isFound := e.program.NavigationFootprintsByNoun[nounID]
 	if !isFound {
@@ -107,6 +116,8 @@ func (e heroAfflictionBoltStep) scan() ([][]byte, error) {
 		e.schedule.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
+	projectilePosition := game.Vec3(snapshot.Position)
+	ownerFootprintRadius := peerSession.deployedCampaignActorFootprintRadius()
 	// Hero and projectile creation both publish object scale 1; noun graphics
 	// scale is separate. Validate center inputs before any curse side effects.
 	projectileCenter, err := e.schedule.runtime.afflictionBoltCenter(
@@ -135,8 +146,7 @@ func (e heroAfflictionBoltStep) scan() ([][]byte, error) {
 			continue
 		}
 		if objectID != snapshot.TargetObjectID && (!isOwnerAlive ||
-			zonegeometry.Distance(candidate.Plan.Position, ownerPosition) >= afflictionBoltRetargetRange ||
-			zonegeometry.Distance(candidate.Plan.Position, game.Vec3(snapshot.Position)) > afflictionBoltRetargetRange) {
+			!isAfflictionBoltReplacementInRange(candidate.Plan, projectilePosition, ownerPosition, ownerFootprintRadius)) {
 			// Distant unrelated nouns cannot become this scan's replacement.
 			// Swept curse contacts retain their separate contact geometry.
 			continue
@@ -150,9 +160,7 @@ func (e heroAfflictionBoltStep) scan() ([][]byte, error) {
 		}
 		centers[objectID] = center
 	}
-	previousPosition, currentPosition := e.schedule.run.advanceScanPosition(
-		game.Vec3(snapshot.Position),
-	)
+	previousPosition, currentPosition := e.schedule.run.advanceScanPosition(projectilePosition)
 	contacts := make([]heroAfflictionBoltContact, 0)
 	for _, candidate := range liveNPCs {
 		objectID := candidate.Plan.ObjectID
@@ -193,15 +201,14 @@ func (e heroAfflictionBoltStep) scan() ([][]byte, error) {
 		})
 	}
 	retarget := zonenpc.Snapshot{}
-	retargetDistance := float32(afflictionBoltRetargetRange + 1)
+	retargetDistance := float32(0)
 	for _, candidate := range liveNPCs {
 		objectID := candidate.Plan.ObjectID
-		distance := zonegeometry.Distance(
-			candidate.Plan.Position, game.Vec3(snapshot.Position),
-		)
+		_, isAimCenterFound := centers[objectID]
 		if candidate.Plan.IsFixture || !candidate.IsPublished || candidate.IsDefeated ||
 			candidate.HitPoint <= 0 ||
 			candidate.Faction != zonenpc.FactionNonPlayerAligned ||
+			!isAimCenterFound ||
 			e.schedule.run.HasSplash(objectID) ||
 			peerSession.zone.NPCs().IsStealthed(objectID) ||
 			peerSession.zone.NPCs().CurseRemaining(objectID, now) > 0 {
@@ -213,9 +220,8 @@ func (e heroAfflictionBoltStep) scan() ([][]byte, error) {
 			retarget = candidate
 			break
 		}
-		if !isOwnerAlive || zonegeometry.Distance(candidate.Plan.Position, ownerPosition) >= afflictionBoltRetargetRange ||
-			distance > afflictionBoltRetargetRange ||
-			distance >= retargetDistance {
+		distance := candidate.Plan.Position.Sub(projectilePosition).LengthSquared()
+		if retarget.Plan.ObjectID != 0 && distance >= retargetDistance {
 			continue
 		}
 		retarget = candidate

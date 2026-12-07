@@ -49,7 +49,7 @@ func (r campaignNPCActionRuntime) scheduleZelemVolleyBoundary(
 		time.Duration(0),
 		max(profile.Cooldown, profile.ReleaseDelay)-elapsed,
 	)
-	if profile.AbilityName == "SawBladeShot" {
+	if profile.AbilityName == "SawBladeShot" || profile.AbilityName == "ThornDart" {
 		nextDelay = max(time.Duration(0), profile.ReleaseDelay-elapsed)
 	}
 	schedule := campaignNPCProjectileSchedule{
@@ -89,9 +89,7 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 	isPriorityCandidate := false
 	isTurtleActive := false
 	isLob := false
-	isCryosRezMelee := false
 	isHomerMelee := false
-	isSpecialTwoMelee := false
 	isNashiraMelee := false
 	isPullerMelee := false
 	if isPeekFound && peekSession.generation == generation &&
@@ -104,30 +102,18 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		}
 		isTurtleActive = isPeekNPCFound && peekNPC.IsTurtleActive
 		peekProfile, isPeekProfileFound := zonenpc.ActionProfileForPlan(peekNPC.Plan)
-		peekTarget, isPeekTargetFound := peekSession.campaignNPCTarget(
-			generation, peekNPC.TargetObjectID,
+		peekTarget, isPeekTargetFound := peekSession.campaignNPCAttackTarget(
+			generation, objectID, peekNPC.TargetObjectID,
 		)
-		swipeProfile, isPuller := zonenpc.VerdanthSpecialThreeFastSwipeProfile(peekNPC.Plan.NounName)
-		if isPeekNPCFound && isPeekTargetFound && isPuller && volley.plan.Profile.AbilityName != "Puller" {
-			surfaceDistance := zonegeometry.Distance(peekNPC.Plan.Position, peekTarget.Position) -
-				peekNPC.Plan.ActorFootprintRadius() - peekTarget.FootprintRadius
-			isPullerMelee = surfaceDistance <= swipeProfile.Range ||
-				peekSession.campaignNPCPullReadiness[objectID] > timestamp
+		if isPeekNPCFound && isPeekTargetFound && peekProfile.AbilityName == "Puller" &&
+			volley.plan.Profile.AbilityName != "Puller" {
+			// VerdanthSpecialThree.Phase gives Puller first choice at every range it can cast.
+			isPullerMelee = peekSession.campaignNPCPullReadiness[objectID] > timestamp ||
+				peekSession.zone.NPCs().SilenceRemaining(objectID, r.now()) > 0
 		}
 		isHomerMelee = isPeekNPCFound && isPeekTargetFound && isPeekProfileFound &&
 			peekProfile.AbilityName == "NocturnaSpecialHomer" && peekNPC.IsScenarioAIEnabled() &&
 			!peekNPC.IsNocturnaHomerReady(r.now())
-		_, isSpecialTwoFamily := zonenpc.CitadelSpecialTwoMeleeProfile(
-			peekNPC.Plan.NounName,
-		)
-		if isPeekNPCFound && isPeekTargetFound && isSpecialTwoFamily {
-			selectedProfile, isSelectedFound := campaignNPCActionProfile(
-				peekNPC.Plan, peekTarget.Position, peekTarget.ActorFootprintRadius,
-			)
-			isSpecialTwoMelee = isSelectedFound &&
-				(selectedProfile.AbilityName == "CitadelSpecialTwo_Melee" ||
-					peekSession.campaignNPCNextHomingStuns[objectID] > timestamp)
-		}
 		_, isNashiraFamily := zonenpc.NashiraSwipeProfile(peekNPC.Plan.NounName)
 		if isPeekNPCFound && isPeekTargetFound && isNashiraFamily {
 			selectedProfile, isSelectedFound := campaignNPCActionProfile(
@@ -138,16 +124,6 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		}
 		isLob = isPeekNPCFound && isPeekProfileFound &&
 			zonenpc.IsTossActionProfile(peekProfile) && !isNashiraMelee
-		if isPeekNPCFound && isPeekProfileFound &&
-			peekProfile.AbilityName == "SleepMushroom" {
-			peekTarget, isPeekTargetFound := peekSession.campaignNPCTarget(
-				generation, peekNPC.TargetObjectID,
-			)
-			isCryosRezMelee = isPeekTargetFound && (campaignNPCSurfaceDistance(
-				peekNPC.Plan, peekTarget.Position, peekTarget.ActorFootprintRadius,
-			) < 10 || timestamp < peekSession.campaignNPCNextSleepMushrooms[objectID])
-			isLob = isLob && !isCryosRezMelee
-		}
 	}
 	r.registry.mutex.RUnlock()
 	if isPriorityCandidate {
@@ -167,12 +143,7 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 	if isTurtleActive {
 		return nil, nil
 	}
-	if isCryosRezMelee {
-		return r.produceCryosRezMelee(
-			packet, sessionKey, generation, objectID, timestamp,
-		)
-	}
-	if isHomerMelee || isSpecialTwoMelee || isNashiraMelee {
+	if isHomerMelee || isNashiraMelee {
 		return r.produceEnemyMelee(
 			packet, sessionKey, generation, objectID, timestamp,
 		)
@@ -337,8 +308,8 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("enemyZelemTargetPose: %w", err)
 	}
-	target, isTargetFound := peerSession.campaignNPCTarget(
-		generation, targetObjectID,
+	target, isTargetFound := peerSession.campaignNPCAttackTarget(
+		generation, objectID, targetObjectID,
 	)
 	if !isTargetFound {
 		r.registry.mutex.Unlock()
@@ -363,12 +334,50 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		return nil, nil
 	}
 	profile, isProfileFound := zonenpc.ActionProfileForPlan(enemy.Plan)
-	if profile.AbilityName == "ZelemBasicHybridProjectile" && volley.plan.Profile.AbilityName == "" {
-		profile, isProfileFound = campaignNPCActionProfile(enemy.Plan, target.Position, target.ActorFootprintRadius)
-		if isProfileFound && profile.AbilityName == "ZelemBasicHybridMelee" {
+	if isProfileFound && profile.AbilityName == "CitadelSpecialTwo_HomingStun" {
+		selectedProfile, isSelectedFound := campaignNPCActionProfile(enemy.Plan, target.Position, target.ActorFootprintRadius)
+		if isSelectedFound && (selectedProfile.AbilityName == "CitadelSpecialTwo_Melee" || !enemy.IsCitadelHomingStunReady(r.now())) {
 			r.registry.sessions[sessionKey] = peerSession
 			r.registry.mutex.Unlock()
 			return r.produceEnemyMelee(packet, sessionKey, generation, objectID, timestamp)
+		}
+	}
+	if profile.AbilityName == "ZelemBasicHybridProjectile" && volley.plan.Profile.AbilityName == "" {
+		profile, isProfileFound = campaignNPCActionProfile(enemy.Plan, target.Position, target.ActorFootprintRadius)
+		at := r.now()
+		remaining := enemy.CannonatorShotReadyAt().Sub(at)
+		if isProfileFound && (profile.AbilityName == "ZelemBasicHybridMelee" || isCannonatorMeleeFallback(enemy, target, at)) {
+			var idlePackets [][]byte
+			if remaining > 0 && !at.Before(enemy.CannonatorMeleeReadyAt()) {
+				var isWindowSet bool
+				var idleErr error
+				idlePackets, isWindowSet, idleErr = prepareNPCIdleWindow(peerSession.zone.NPCs(), enemy, at, 0, 0)
+				if idleErr != nil {
+					r.registry.mutex.Unlock()
+					return nil, fmt.Errorf("cannonatorIdleRetire: %w", idleErr)
+				}
+				if !isWindowSet {
+					r.registry.mutex.Unlock()
+					return nil, nil
+				}
+			}
+			r.registry.sessions[sessionKey] = peerSession
+			r.registry.mutex.Unlock()
+			meleePackets, meleeErr := r.produceEnemyMelee(packet, sessionKey, generation, objectID, timestamp)
+			if meleeErr != nil {
+				return idlePackets, fmt.Errorf("cannonatorMelee: %w", meleeErr)
+			}
+			return append(idlePackets, meleePackets...), nil
+		}
+		if remaining > 0 {
+			r.registry.sessions[sessionKey] = peerSession
+			r.registry.mutex.Unlock()
+			resume.plan.ActionGeneration = enemy.ActionGeneration
+			err = resume.retryCannonatorPhase(remaining)
+			if err != nil {
+				return nil, fmt.Errorf("cannonatorShotWait: %w", err)
+			}
+			return nil, nil
 		}
 	}
 	if zonenpc.ArcturusRank(enemy.Plan.NounName) != 0 && !volley.isActive {
@@ -397,6 +406,36 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 	if !isProfileFound {
 		r.registry.mutex.Unlock()
 		return nil, errors.New("enemy projectile profile unavailable")
+	}
+	if profile.AbilityName == "ThornDart" && !volley.isActive {
+		remaining := enemy.ThornDartReadyAt().Sub(r.now())
+		if remaining > 0 {
+			r.registry.mutex.Unlock()
+			resume.plan.ActionGeneration = enemy.ActionGeneration
+			err = resume.waitThornDart(remaining)
+			if err != nil {
+				return nil, fmt.Errorf("enemyThornDartRetry: %w", err)
+			}
+			return nil, nil
+		}
+	}
+	if profile.AbilityName == "ZelemSpecialThree" {
+		at := r.now()
+		shotReadyAt := enemy.RayKillerShotReadyAt()
+		if at.Before(shotReadyAt) {
+			retryAt := shotReadyAt
+			if buffReadyAt := enemy.RayKillerBuffReadyAt(); at.Before(buffReadyAt) && buffReadyAt.Before(retryAt) {
+				retryAt = buffReadyAt
+			}
+			r.registry.sessions[sessionKey] = peerSession
+			r.registry.mutex.Unlock()
+			resume.plan.ActionGeneration = enemy.ActionGeneration
+			err = resume.waitRayKiller(retryAt.Sub(at))
+			if err != nil {
+				return nil, fmt.Errorf("enemyRayKillerRetry: %w", err)
+			}
+			return nil, nil
+		}
 	}
 	if profile.AbilityName == "CitadelSpecificFour_Bolt" && enemy.IsScenarioAIEnabled() {
 		isInRange := campaignNPCSurfaceDistance(enemy.Plan, target.Position, target.ActorFootprintRadius) <= blastopodAttackDistance
@@ -549,6 +588,21 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		if marshalErr != nil {
 			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("enemyHybridPursuitMarshal: %w", marshalErr)
+		}
+		if profile.AbilityName == "ZelemBasicHybridProjectile" {
+			at := r.now()
+			if at.Before(enemy.CannonatorMeleeReadyAt()) {
+				idlePackets, isWindowSet, idleErr := prepareNPCIdleWindow(peerSession.zone.NPCs(), enemy, at, 0, 0)
+				if idleErr != nil {
+					r.registry.mutex.Unlock()
+					return nil, fmt.Errorf("cannonatorPursuitIdle: %w", idleErr)
+				}
+				if !isWindowSet {
+					r.registry.mutex.Unlock()
+					return nil, nil
+				}
+				pursuitPackets = append(idlePackets, pursuitPackets...)
+			}
 		}
 		r.registry.mutex.Unlock()
 		if isBarracudaShot {
@@ -865,12 +919,6 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		projectileRun.AddDeadline(impactDeadline)
 	}
 	lastDeadline := projectileRun.LastDeadline()
-	if profile.AbilityName == "CitadelSpecialTwo_HomingStun" {
-		if peerSession.campaignNPCNextHomingStuns == nil {
-			peerSession.campaignNPCNextHomingStuns = make(map[uint32]uint64)
-		}
-		peerSession.campaignNPCNextHomingStuns[objectID] = timestamp + uint64(profile.Cooldown/time.Millisecond)
-	}
 	if isControlProjectile {
 		if peerSession.campaignNPCPullReadiness == nil {
 			peerSession.campaignNPCPullReadiness = make(map[uint32]uint64)
@@ -938,7 +986,7 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 			}
 		} else {
 			nextDeadline = max(profile.Cooldown, profile.ReleaseDelay)
-			if profile.AbilityName == "ZelemMarkSeeker" || profile.AbilityName == "SawBladeShot" {
+			if profile.AbilityName == "ZelemMarkSeeker" || profile.AbilityName == "SawBladeShot" || profile.AbilityName == "ThornDart" {
 				nextDeadline = max(profile.HitDelay, profile.ReleaseDelay)
 			}
 		}
@@ -954,7 +1002,8 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		if profile.AbilityName == "CitadelSpecialTwo_HomingStun" || profile.AbilityName == "CitadelSpecificFour_Bolt" && enemy.IsScenarioAIEnabled() {
 			nextDelay = ability.ReleaseDelay
 		}
-		if isBarracudaShot || profile.AbilityName == "NocturnaSpecialHomer" {
+		if isBarracudaShot || profile.AbilityName == "NocturnaSpecialHomer" || profile.AbilityName == "ZelemBasicHybridProjectile" ||
+			profile.AbilityName == "ZelemSpecialThree" {
 			nextDelay = ability.ReleaseDelay
 		}
 		if isControlProjectile {

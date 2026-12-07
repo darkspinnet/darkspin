@@ -44,6 +44,16 @@ func (e Snapshot) IsIntroductionPending() bool {
 	return !e.introduction.startedAt.IsZero() && !e.introduction.isComplete
 }
 
+func (e Snapshot) ShadowEntranceEffect(at time.Time) string {
+	intro := e.introduction
+	if !e.IsPublished || e.IsBirthPending || e.IsDefeated || e.HitPoint <= 0 || !intro.isCommitted ||
+		!e.IsIntroductionPending() || !intro.profile.IsShadowEntranceAttachment() ||
+		!at.Before(intro.startedAt.Add(intro.profile.FirstAggroDelay)) {
+		return ""
+	}
+	return intro.profile.FirstAggroEffectName
+}
+
 func (e Snapshot) IsIntroductionBossActive() bool {
 	return e.introduction.startedAt.IsZero() || e.introduction.isBossActive
 }

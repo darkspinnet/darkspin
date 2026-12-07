@@ -332,8 +332,8 @@ func (m *Mesh) LayerInfo(planLayer uint8) (LayerInfo, bool) {
 	return m.layers[planLayer].info, true
 }
 
-func (m *Mesh) AttachTuning(tunings []LayerTuning) error {
-	if m == nil || len(tunings) == 0 || len(tunings) != len(m.layers) {
+func (e *Mesh) AttachTuning(tunings []LayerTuning) error {
+	if e == nil || len(tunings) == 0 || len(e.layers) == 0 {
 		return errors.New("navigation tuning or mesh layers unavailable")
 	}
 	for index, tuning := range tunings {
@@ -341,7 +341,7 @@ func (m *Mesh) AttachTuning(tunings []LayerTuning) error {
 			return fmt.Errorf("navigation tuning[%d] invalid", index)
 		}
 	}
-	m.tunings = append([]LayerTuning(nil), tunings...)
+	e.tunings = append([]LayerTuning(nil), tunings...)
 	return nil
 }
 

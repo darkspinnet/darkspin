@@ -23,17 +23,6 @@ func ghostlyShader(objectID uint32, isRemovalRequested bool) raknet.AttachedEffe
 	}
 }
 
-// Build 103 ResurrectModifier adds this effect on activation, before death.
-// Reuse the resurrection slot so its existing completion step retires it.
-func resurrectionAuraEffect(objectID uint32, isRemovalRequested bool) raknet.AttachedEffectMessage {
-	return raknet.AttachedEffectMessage{
-		Slot: 18, ObjectID: objectID,
-		Asset:           util.HashID("status_self_rezzing.ServerEventDef"),
-		IsForceAttached: !isRemovalRequested, IsRemovalRequested: isRemovalRequested,
-		IsHardStop: isRemovalRequested,
-	}
-}
-
 func affixAuraMessage(plan zonenpc.SpawnPlan, aura zonenpc.AffixAura) (raknet.ModifierCreatedMessage, error) {
 	index, isFound := zonenpc.AffixAuraIndex(aura.ModifierName)
 	if !isFound {
@@ -72,9 +61,6 @@ func AffixChanges(changes []zonenpc.AffixChange) ([][]byte, error) {
 				return nil, fmt.Errorf("auraDeleteInstance: %w", err)
 			}
 			messages = append(messages, raknet.ModifierDeletedMessage{TargetID: plan.ObjectID, InstanceID: instanceID})
-			if previous.ModifierName == "ResurrectModifier" && !change.Target.IsAffixResurrectionTriggered {
-				messages = append(messages, resurrectionAuraEffect(plan.ObjectID, true))
-			}
 		}
 		for _, aura := range plan.AffixAuras {
 			if slices.Contains(change.PreviousAuras, aura) {
@@ -85,9 +71,6 @@ func AffixChanges(changes []zonenpc.AffixChange) ([][]byte, error) {
 				return nil, fmt.Errorf("auraCreate: %w", err)
 			}
 			messages = append(messages, message)
-			if aura.ModifierName == "ResurrectModifier" {
-				messages = append(messages, resurrectionAuraEffect(plan.ObjectID, false))
-			}
 		}
 		wasGhostly := plan.BossIdentity.HasModifier("Ghostly_NPCAffixModifier")
 		for _, aura := range change.PreviousAuras {
@@ -100,13 +83,6 @@ func AffixChanges(changes []zonenpc.AffixChange) ([][]byte, error) {
 		messages = append(messages, raknet.AttributeDataUpdateMessage{
 			ObjectID: plan.ObjectID, Value: affixAttributes(change.Target),
 		})
-		if zonenpc.PackflyBoostEffectName(change.PreviousHelperCount) != zonenpc.PackflyBoostEffectName(plan.PackflyHelperCount) {
-			assetName := zonenpc.PackflyBoostEffectName(plan.PackflyHelperCount)
-			messages = append(messages, raknet.AttachedEffectMessage{
-				Slot: 19, ObjectID: plan.ObjectID, IsForceAttached: true, IsRemovalRequested: assetName == "",
-				Asset: util.HashID(assetName),
-			})
-		}
 		for index, message := range messages {
 			packet, err := raknet.MarshalApplication(message)
 			if err != nil {

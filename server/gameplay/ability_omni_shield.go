@@ -152,7 +152,8 @@ func (e *omniShieldRun) payLocked(member *gameplayPeerSession) ([][]byte, error)
 		return nil, errors.New("Omni Shield already paid")
 	}
 	payment := manualAbilityPayment{abilityID: e.abilityID, key: e.cooldownKey, manaCost: e.manaCost,
-		duration: e.definition.Cooldown, activation: e.startedAt, sourceStart: e.timestamp}
+		duration: e.definition.Cooldown, activation: e.startedAt, sourceStart: e.timestamp,
+		isGlobalCooldownExempt: e.definition.GlobalCooldown.IsExempt}
 	packets, err := payment.pay(member, e.runtime.now())
 	if err != nil {
 		return nil, fmt.Errorf("omniPayment: %w", err)

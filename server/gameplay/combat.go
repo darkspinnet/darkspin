@@ -554,11 +554,11 @@ func (r campaignDamageRuntime) admitNPCStun(
 	at := r.npc.now()
 	firstHeroID := zonehero.ObjectID(member.binding.Slot, 0)
 	isRosterHero := sourceObjectID >= firstHeroID && sourceObjectID-firstHeroID < uint32(len(member.binding.Creatures))
-	// Installed chunks 549, 605 and 901 identify these as hard controls. Other
+	// Installed chunks 549, 605, 815 and 901 identify these as hard controls. Other
 	// stun-like effects still need verification of their modifier descriptors.
 	isPlayerControl := !member.binding.IsServerBot && isRosterHero &&
 		(modifierID == util.HashID("PlasmaRandomModifier") || modifierID == util.HashID("EnergySentinelStun") ||
-			modifierID == util.HashID("ShockModifier"))
+			modifierID == util.HashID("ShockModifier") || modifierID == util.HashID("FireRavagerStunModifier"))
 	var control zonenpc.PlayerControlAdmission
 	if isPlayerControl {
 		var isAdmitted bool
@@ -1262,8 +1262,8 @@ func (r campaignDamageRuntime) startCompanionAttacks(
 	at := r.npc.now()
 	starts := make([]campaignCompanionAttackStep, 0, len(objectIDs))
 	for _, objectID := range objectIDs {
-		plan, isReserved, reserveErr := peerSession.zone.Companion().ReserveActorAttack(
-			objectID, targets, ability.Range, at, ability.HitDelay+ability.Cooldown,
+		plan, isReserved, reserveErr := r.registry.reserveCompanionAttackWithAuraLocked(
+			peerSession, peerSession.zone.Companion(), objectID, targets, ability.Range, at, ability.HitDelay+ability.Cooldown,
 		)
 		if reserveErr != nil {
 			r.registry.mutex.Unlock()
@@ -2012,7 +2012,6 @@ func (r campaignDamageRuntime) publishTransition(
 		step := campaignSelfResurrectionActionStep{
 			runtime: r.npc, packet: packet.Autonomous(), sessionKey: sessionKey,
 			generation: generation, plans: transition.selfResurrectionPlans,
-			affixResurrectionObjectIDs: transition.affixResurrectionObjectIDs,
 			timestamp: timestamp +
 				uint64(duration/time.Millisecond),
 		}
@@ -2587,35 +2586,22 @@ func (e campaignBossCompletionStep) produce() ([][]byte, error) {
 }
 
 type campaignSelfResurrectionActionStep struct {
-	runtime                    campaignNPCActionRuntime
-	packet                     raknet.Packet
-	sessionKey                 string
-	generation                 uint64
-	plans                      []zonenpc.SpawnPlan
-	affixResurrectionObjectIDs []uint32
-	timestamp                  uint64
+	runtime    campaignNPCActionRuntime
+	packet     raknet.Packet
+	sessionKey string
+	generation uint64
+	plans      []zonenpc.SpawnPlan
+	timestamp  uint64
 }
 
 func (e campaignSelfResurrectionActionStep) produce() ([][]byte, error) {
-	packets := make([][]byte, 0, len(e.affixResurrectionObjectIDs))
-	for index, objectID := range e.affixResurrectionObjectIDs {
-		removalPacket, err := raknet.MarshalApplication(raknet.AttachedEffectMessage{
-			Slot: 18, IsRemovalRequested: true, IsHardStop: true,
-			ObjectID: objectID,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("selfResurrectStatusRemove[%d]: %w", index, err)
-		}
-		packets = append(packets, removalPacket)
-	}
 	actionPackets, err := e.runtime.scheduleFirstActions(
 		e.packet, e.sessionKey, e.generation, e.plans, e.timestamp,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("selfResurrectAction: %w", err)
 	}
-	packets = append(packets, actionPackets...)
-	return packets, nil
+	return actionPackets, nil
 }
 
 // applyCampaignDamageTransition keeps non-melee damage on the same retained
@@ -2640,6 +2626,13 @@ func (s *gameplayPeerSession) applyCampaignDamageTransitionWithKill(
 		return campaignDamageTransition{}, errors.New("campaign transition unavailable")
 	}
 	transition := campaignDamageTransition{enragedObjectIDs: result.EnragedObjectIDs}
+	if result.CorruptorTauntMask != 0 {
+		packets, err := corruptorDamageTauntPackets(result.ObjectID, result.CorruptorTauntMask)
+		if err != nil {
+			return campaignDamageTransition{}, fmt.Errorf("corruptorDamageTaunt: %w", err)
+		}
+		transition.immediatePackets = append(transition.immediatePackets, packets...)
+	}
 	if result.Damage > 0 && !result.IsDamageImmune && s.zone.NPCs().IsStealthed(result.ObjectID) {
 		target, isTargetFound := s.zone.NPCs().NPC(result.ObjectID)
 		_, isStealther := zonenpc.StealtherStealthProfile(target.Plan.NounName)
@@ -2865,20 +2858,6 @@ func (s *gameplayPeerSession) applyCampaignDamageTransitionWithKill(
 				fmt.Errorf("selfResurrectMarshal: %w", marshalErr)
 		}
 		if result.AffixResurrectionFraction > 0 {
-			statusEffect, statusErr := raknet.MarshalApplication(
-				raknet.AttachedEffectMessage{
-					Slot: 18, IsForceAttached: true,
-					Asset:    util.HashID("status_self_rezzing.ServerEventDef"),
-					ObjectID: result.ObjectID,
-				},
-			)
-			if statusErr != nil {
-				return campaignDamageTransition{},
-					fmt.Errorf("affixResurrectStatus: %w", statusErr)
-			}
-			transition.immediatePackets = append(
-				transition.immediatePackets, statusEffect,
-			)
 			transition.immediatePackets = append(
 				transition.immediatePackets, resurrectionPackets...,
 			)
@@ -4507,7 +4486,6 @@ func campaignNPCActionProfile(
 		zonenpc.ZelemBasicHybridMeleeProfile(plan.NounName)
 	// Build 103 ZelemBasicHybrid.Phase checks the projectile gambit first
 	// at distance >= 8. Melee has its own shorter reach and pursues into it.
-	const cannonatorRangedDistance = 8
 	if isHybridMeleeFound && surfaceDistance < cannonatorRangedDistance {
 		return campaignAffixActionProfile(plan, hybridMeleeProfile, true)
 	}
@@ -4652,7 +4630,6 @@ type campaignNPCAttackRequest struct {
 	objectID         uint32
 	targetObjectID   uint32
 	timestamp        uint64
-	slowEndTimestamp uint64
 	isPullSuppressed bool
 	kind             campaignNPCAttackKind
 }
@@ -4675,9 +4652,8 @@ func (e campaignNPCAttackRequest) resume(timestamp uint64) ([][]byte, error) {
 			e.packet, e.sessionKey, e.generation, e.objectID, timestamp,
 		)
 	case campaignNPCAttackSnipeMelee:
-		return e.runtime.produceSnipeMelee(
+		return e.runtime.produceSnipeSlow(
 			e.packet, e.sessionKey, e.generation, e.objectID, timestamp,
-			e.slowEndTimestamp,
 		)
 	case campaignNPCAttackPlunge:
 		return e.runtime.producePlunge(
@@ -4696,7 +4672,16 @@ func (e campaignNPCAttackRequest) resume(timestamp uint64) ([][]byte, error) {
 			e.packet, e.sessionKey, e.generation, e.objectID, timestamp,
 		)
 	case campaignNPCAttackCryosChargeHeadbutt:
-		return e.runtime.produceCryosBasicChargeHeadbutt(
+		isDeferred, err := e.runtime.pursuit.deferAction(
+			e.packet, e.sessionKey, e.generation, e.objectID, timestamp, e.resume,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("grendelPhaseControl: %w", err)
+		}
+		if isDeferred {
+			return nil, nil
+		}
+		return e.runtime.produceEnemyCharge(
 			e.packet, e.sessionKey, e.generation, e.objectID, timestamp,
 		)
 	case campaignNPCAttackPickyCharging:
@@ -4730,9 +4715,10 @@ func (e campaignNPCAttackRequest) resume(timestamp uint64) ([][]byte, error) {
 }
 
 type campaignNPCAttackSchedule struct {
-	request campaignNPCAttackRequest
-	plan    zonenpc.AttackPlan
-	meteor  *campaignNPCMeteorRun
+	request   campaignNPCAttackRequest
+	plan      zonenpc.AttackPlan
+	startedAt time.Time
+	meteor    *campaignNPCMeteorRun
 }
 
 func (e campaignNPCAttackSchedule) fail(
@@ -4795,6 +4781,24 @@ func (e campaignNPCAttackSchedule) hit() ([][]byte, error) {
 	runtime := req.runtime
 	runtime.registry.mutex.Lock()
 	current, isFound := runtime.registry.sessions[req.sessionKey]
+	if isFound && (e.plan.Profile.AbilityName == "NomadRuptionMeleeAttack" || e.plan.Profile.AbilityName == "CitadelSpecialTwo_Melee" ||
+		e.plan.Profile.AbilityName == "ZelemBasicHybridMelee" || e.plan.Profile.AbilityName == "CryosBasicChargeHeadbutt") &&
+		!e.startedAt.IsZero() &&
+		current.isCampaignNPCSourceGenerationActive(req.generation, req.objectID, e.plan.ActionGeneration) &&
+		current.isCampaignNPCActionActiveAt(req.generation, req.objectID, runtime.now()) {
+		// The inherited melee Tick pays on contact timing before testing
+		// the target. Its cooldown still counts from the cast start.
+		switch e.plan.Profile.AbilityName {
+		case "NomadRuptionMeleeAttack":
+			current.zone.NPCs().PayRuptionMeleeCooldown(e.plan, e.startedAt)
+		case "CitadelSpecialTwo_Melee":
+			current.zone.NPCs().PayCitadelMeleeCooldown(e.plan, e.startedAt)
+		case "ZelemBasicHybridMelee":
+			current.zone.NPCs().PayCannonatorMeleeCooldown(e.plan, e.startedAt)
+		case "CryosBasicChargeHeadbutt":
+			current.zone.NPCs().PayGrendelHeadbuttCooldown(e.plan, e.startedAt)
+		}
+	}
 	isCurrent := isFound && current.isCampaignNPCAttackGenerationActiveAt(
 		req.generation, req.objectID, e.plan.TargetObjectID,
 		e.plan.ActionGeneration, runtime.now(),
@@ -4817,15 +4821,17 @@ func (e campaignNPCAttackSchedule) hit() ([][]byte, error) {
 		runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	currentTarget, isTargetFound := current.campaignNPCTarget(
-		req.generation, e.plan.TargetObjectID,
+	currentTarget, isTargetFound := current.campaignNPCAttackTarget(
+		req.generation, req.objectID, e.plan.TargetObjectID,
 	)
 	if !isTargetFound {
 		runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
 	if isMerakMelee {
-		if !current.zone.NPCs().PayMerakCooldown(e.plan, runtime.now()) {
+		at := runtime.now()
+		if runtime.isNPCTargetIntangibleLocked(&current, currentTarget, at) ||
+			!current.zone.NPCs().PayMerakCooldown(e.plan, at) {
 			runtime.registry.mutex.Unlock()
 			return nil, nil
 		}
@@ -4966,8 +4972,8 @@ func (e campaignNPCAttackSchedule) hit() ([][]byte, error) {
 			packets = append(packets, forcedPackets...)
 		}
 	}
-	liveTarget, isLiveTargetFound := current.campaignNPCTarget(
-		req.generation, currentPlan.TargetObjectID,
+	liveTarget, isLiveTargetFound := current.campaignNPCAttackTarget(
+		req.generation, currentPlan.SourceObjectID, currentPlan.TargetObjectID,
 	)
 	isDamageOverTimeApplied := isLiveTargetFound && liveTarget.HitPoint > 0 &&
 		liveTarget.HitPoint < currentTarget.HitPoint &&
@@ -5440,8 +5446,8 @@ func (e campaignNPCFirstActionStep) produce() ([][]byte, error) {
 	if isNPCFound && npc.Plan.IsSubsequentAggroPending {
 		npc, isNPCFound = latest.zone.NPCs().CompleteSubsequentAggro(e.objectID, e.actionGeneration)
 	}
-	target, isTargetFound := latest.campaignNPCTarget(
-		e.generation, npc.TargetObjectID,
+	target, isTargetFound := latest.campaignNPCAttackTarget(
+		e.generation, e.objectID, npc.TargetObjectID,
 	)
 	if isTargetFound && !isNomadDrone {
 		// Recovery can reserve a new first action while a hero's retained
@@ -5552,6 +5558,39 @@ func (e campaignNPCFirstActionStep) produce() ([][]byte, error) {
 	if action.IsPursuitNeeded && action.Profile.MovementSpeed <= 0 {
 		e.releaseAction(latest)
 		return nil, nil
+	}
+	if action.IsPursuitNeeded && action.Profile.Family == zonenpc.ActionZelemHaster {
+		packets, phaseErr := e.produceArrival(action.Profile.Family, actionTimestamp)
+		if phaseErr != nil {
+			e.releaseAction(latest)
+			return nil, fmt.Errorf("enemyHasterPhase: %w", phaseErr)
+		}
+		return append(activationPackets, packets...), nil
+	}
+	if action.IsPursuitNeeded && action.Profile.AbilityName == "ZelemSpecialThree" {
+		packets, phaseErr := e.projectileArrival(actionTimestamp)
+		if phaseErr != nil {
+			e.releaseAction(latest)
+			return nil, fmt.Errorf("enemyRayKillerPhase: %w", phaseErr)
+		}
+		return append(activationPackets, packets...), nil
+	}
+	if action.IsPursuitNeeded && action.Profile.AbilityName == "CryosBasicCharge" &&
+		latest.isCampaignNPCActionActiveAt(e.generation, e.objectID, e.runtime.now()) {
+		packets, phaseErr := e.chargeArrival(actionTimestamp)
+		if phaseErr != nil {
+			e.releaseAction(latest)
+			return nil, fmt.Errorf("enemyGrendelPhase: %w", phaseErr)
+		}
+		return append(activationPackets, packets...), nil
+	}
+	if action.IsPursuitNeeded && action.Profile.Family == zonenpc.ActionNomadSnipe && action.Profile.AbilityName == "NomadSnipe_Slow" {
+		packets, phaseErr := e.snipeArrival(actionTimestamp)
+		if phaseErr != nil {
+			e.releaseAction(latest)
+			return nil, fmt.Errorf("enemySnipePhase: %w", phaseErr)
+		}
+		return append(activationPackets, packets...), nil
 	}
 	if !action.IsPursuitNeeded {
 		e.runtime.logger.Printf(
@@ -5734,8 +5773,8 @@ func (r campaignNPCActionRuntime) produceDronePunch(
 		return nil, nil
 	}
 	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(objectID)
-	target, isTargetFound := peerSession.campaignNPCTarget(
-		generation, enemy.TargetObjectID,
+	target, isTargetFound := peerSession.campaignNPCAttackTarget(
+		generation, objectID, enemy.TargetObjectID,
 	)
 	r.registry.mutex.RUnlock()
 	if !isEnemyFound || enemy.IsDefeated || !isTargetFound {
@@ -5915,8 +5954,8 @@ func (r campaignNPCActionRuntime) producePlunge(
 		return nil, nil
 	}
 	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(objectID)
-	target, isTargetFound := peerSession.campaignNPCTarget(
-		generation, enemy.TargetObjectID,
+	target, isTargetFound := peerSession.campaignNPCAttackTarget(
+		generation, objectID, enemy.TargetObjectID,
 	)
 	r.registry.mutex.RUnlock()
 	if !isEnemyFound || enemy.IsDefeated || !isTargetFound {
@@ -6178,8 +6217,8 @@ func (r campaignNPCActionRuntime) scheduleFirstActionsWithIntroductions(
 		if !isNPCFound || npc.IsDefeated || npc.IsBirthPending || npc.IsSecondAggroPending() {
 			continue
 		}
-		target, isTargetFound := peerSession.campaignNPCTarget(
-			generation, npc.TargetObjectID,
+		target, isTargetFound := peerSession.campaignNPCAttackTarget(
+			generation, npc.Plan.ObjectID, npc.TargetObjectID,
 		)
 		if !isTargetFound {
 			continue
@@ -6224,6 +6263,19 @@ func (r campaignNPCActionRuntime) scheduleFirstActionsWithIntroductions(
 			continue
 		}
 		action.ActionGeneration = npc.ActionGeneration
+		if isFirstAction && action.Profile.FirstAggroAbilityName == "FirstAggro_Lowblow" {
+			// The interrupted Wander deactivation stops its current goal.
+			// Lowblow waits for that stop before playing the entrance.
+			r.registry.mutex.RLock()
+			npcSession.RetireCombatIdle(plan.ObjectID, owner, npc.ActionGeneration)
+			stopped, isStillLive := npcSession.LiveNPC(plan.ObjectID)
+			r.registry.mutex.RUnlock()
+			if !isStillLive || stopped.ActionOwner != owner || stopped.ActionGeneration != npc.ActionGeneration {
+				continue
+			}
+			action.SourcePosition = stopped.Plan.Position
+			action.SourceFacing = stopped.Facing
+		}
 		isFloorWarpIntroduction :=
 			npc.Plan.Introduction == zonenpc.SpawnIntroductionFloorWarp && !npc.Plan.IsSubsequentAggroPending
 		firstAggroDelay := time.Duration(0)
@@ -6747,6 +6799,11 @@ func (s *gameplayPeerSession) enemyMovementSpeedBuff() float32 {
 		return 0
 	}
 	movementSpeedBuff := s.deployedGraviticSlow().movement + s.arenaSphereMovementBuff()
+	if s.binding.Mode == game.ModeArena {
+		movementSpeedBuff += arenaGraspedMovementBuff(s.passiveAuraRecipients[passiveAuraRecipient{
+			objectID: s.deployedObjectID, aura: graspingDeadRecipient,
+		}])
+	}
 	statusMovement, statusAttack := s.arenaHitSlowBuffs(time.Now())
 	_ = statusAttack // Movement and attack share one status projection.
 	movementSpeedBuff += statusMovement
@@ -6888,6 +6945,7 @@ func (s *gameplayPeerSession) stopCampaignNPCModifiers(pool *modifierPool) {
 		if run.cancel != nil {
 			run.cancel()
 		}
+		run.retireThreat(s, 0)
 		if s.zone != nil && s.zone.NPCs() != nil {
 			s.zone.NPCs().ClearTaunt(
 				targetObjectID, run.sourceObjectID, run.expiresAt,
@@ -6981,12 +7039,12 @@ func (s *gameplayPeerSession) stopCampaignNPCModifiers(pool *modifierPool) {
 
 func (r campaignNPCActionRuntime) produceSnipeMelee(
 	packet raknet.Packet, sessionKey string, generation uint64,
-	objectID uint32, timestamp uint64, slowEndTimestamp uint64,
+	objectID uint32, timestamp uint64,
 ) ([][]byte, error) {
 	request := campaignNPCAttackRequest{
 		runtime: r, packet: packet, sessionKey: sessionKey,
 		generation: generation, objectID: objectID, timestamp: timestamp,
-		slowEndTimestamp: slowEndTimestamp, kind: campaignNPCAttackSnipeMelee,
+		kind: campaignNPCAttackSnipeMelee,
 	}
 	isDeferred, err := r.pursuit.deferAction(
 		packet, sessionKey, generation, objectID, timestamp,
@@ -6998,21 +7056,26 @@ func (r campaignNPCActionRuntime) produceSnipeMelee(
 	if isDeferred {
 		return nil, nil
 	}
-	if zonenpc.ShouldRefreshSnipeSlow(timestamp, slowEndTimestamp) {
-		return r.produceSnipeSlow(packet, sessionKey, generation, objectID, timestamp)
-	}
 	r.registry.mutex.RLock()
 	peerSession, isFound := r.registry.sessions[sessionKey]
 	isCurrent := isFound &&
 		peerSession.isCampaignNPCSourceActive(generation, objectID)
-	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(objectID)
-	target, isTargetFound := peerSession.campaignNPCTarget(
-		generation, enemy.TargetObjectID,
-	)
-	r.registry.mutex.RUnlock()
 	if !isCurrent {
+		r.registry.mutex.RUnlock()
 		return nil, nil
 	}
+	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(objectID)
+	target, isTargetFound := peerSession.campaignNPCAttackTarget(
+		generation, objectID, enemy.TargetObjectID,
+	)
+	if isTargetFound {
+		target, err = r.registry.sampleNPCTargetLocked(peerSession.zone, target, r.now())
+		if err != nil {
+			r.registry.mutex.RUnlock()
+			return nil, fmt.Errorf("snipeMeleeTarget: %w", err)
+		}
+	}
+	r.registry.mutex.RUnlock()
 	if !isEnemyFound || enemy.IsDefeated || !isTargetFound {
 		r.releaseAction(sessionKey, generation, objectID)
 		return nil, nil
@@ -7074,16 +7137,16 @@ func (r campaignNPCActionRuntime) produceSnipeMelee(
 }
 
 type campaignSnipeSlowSchedule struct {
-	runtime          campaignNPCActionRuntime
-	packet           raknet.Packet
-	sessionKey       string
-	generation       uint64
-	objectID         uint32
-	timestamp        uint64
-	hitTimestamp     uint64
-	slowEndTimestamp uint64
-	plan             zonenpc.AttackPlan
-	run              *campaignNPCModifierRun
+	runtime      campaignNPCActionRuntime
+	packet       raknet.Packet
+	sessionKey   string
+	generation   uint64
+	objectID     uint32
+	timestamp    uint64
+	hitTimestamp uint64
+	startedAt    time.Time
+	plan         zonenpc.AttackPlan
+	run          *campaignNPCModifierRun
 }
 
 func (e campaignSnipeSlowSchedule) resume(
@@ -7094,21 +7157,11 @@ func (e campaignSnipeSlowSchedule) resume(
 	)
 }
 
-func (e campaignSnipeSlowSchedule) meleeArrival(
-	timestamp uint64,
-) ([][]byte, error) {
-	return e.runtime.produceSnipeMelee(
-		e.packet, e.sessionKey, e.generation, e.objectID, timestamp,
-		e.slowEndTimestamp,
-	)
-}
-
 func (e campaignSnipeSlowSchedule) hit() ([][]byte, error) {
 	e.runtime.registry.mutex.RLock()
 	current, isFound := e.runtime.registry.sessions[e.sessionKey]
-	isCurrent := isFound && current.isCampaignNPCAttackActiveAt(
-		e.generation, e.objectID, e.plan.TargetObjectID, e.runtime.now(),
-	)
+	isCurrent := isFound && current.isCampaignNPCSourceGenerationActive(e.generation, e.objectID, e.plan.ActionGeneration) &&
+		current.isCampaignNPCActionActiveAt(e.generation, e.objectID, e.runtime.now())
 	if !isCurrent {
 		e.runtime.registry.mutex.RUnlock()
 		_, err := e.run.release(e.runtime.modifierPool)
@@ -7117,12 +7170,14 @@ func (e campaignSnipeSlowSchedule) hit() ([][]byte, error) {
 		}
 		return nil, nil
 	}
+	// Build 103's InstantCast template pays after the hit wait, before validating the target.
+	current.zone.NPCs().PayNomadSnipeSlowCooldown(e.plan, e.startedAt)
 	currentNPC, isNPCFound := current.zone.NPCs().NPC(e.objectID)
-	target, isTargetFound := current.campaignNPCTarget(
-		e.generation, currentNPC.TargetObjectID,
+	target, isTargetFound := current.campaignNPCAttackTarget(
+		e.generation, e.objectID, currentNPC.TargetObjectID,
 	)
-	e.runtime.registry.mutex.RUnlock()
 	if !isNPCFound || currentNPC.IsDefeated || !isTargetFound {
+		e.runtime.registry.mutex.RUnlock()
 		_, err := e.run.release(e.runtime.modifierPool)
 		if err != nil {
 			return nil, fmt.Errorf("enemySlowHitRelease: %w", err)
@@ -7132,7 +7187,10 @@ func (e campaignSnipeSlowSchedule) hit() ([][]byte, error) {
 	_, err := zonenpc.PlanSnipeSlow(
 		currentNPC, target.ObjectID, target.Position, target.ActorFootprintRadius,
 	)
-	if err != nil || target.ObjectID != e.plan.TargetObjectID {
+	isContact := err == nil && target.ObjectID == e.plan.TargetObjectID
+	isBlocked := isContact && e.runtime.isEquipmentModifierBlockedLocked(&current, target, e.plan.Profile.ModifierName)
+	e.runtime.registry.mutex.RUnlock()
+	if !isContact || isBlocked {
 		_, releaseErr := e.run.release(e.runtime.modifierPool)
 		if releaseErr != nil {
 			return nil, fmt.Errorf("enemySlowPlanRelease: %w", releaseErr)
@@ -7183,54 +7241,20 @@ func (e campaignSnipeSlowSchedule) hit() ([][]byte, error) {
 	return [][]byte{packet, attributePacket}, nil
 }
 
-func (e campaignSnipeSlowSchedule) melee() ([][]byte, error) {
+func (e campaignSnipeSlowSchedule) next() ([][]byte, error) {
 	e.runtime.registry.mutex.RLock()
 	current, isFound := e.runtime.registry.sessions[e.sessionKey]
-	isCurrent := isFound && current.isCampaignNPCAttackActiveAt(
-		e.generation, e.objectID, e.plan.TargetObjectID, e.runtime.now(),
-	)
-	if !isCurrent {
-		e.runtime.registry.mutex.RUnlock()
-		return nil, nil
-	}
-	currentNPC, isNPCFound := current.zone.NPCs().NPC(e.objectID)
-	target, isTargetFound := current.campaignNPCTarget(
-		e.generation, currentNPC.TargetObjectID,
+	isCurrent := isFound && current.isCampaignNPCSourceGenerationActive(
+		e.generation, e.objectID, e.plan.ActionGeneration,
 	)
 	e.runtime.registry.mutex.RUnlock()
-	if !isNPCFound || currentNPC.IsDefeated || !isTargetFound {
-		e.runtime.releaseAction(e.sessionKey, e.generation, e.objectID)
+	if !isCurrent || e.runtime.finishScenarioNPCManualAction(e.sessionKey, e.generation, e.objectID, e.plan.ActionGeneration) {
 		return nil, nil
 	}
-	action, err := campaignNPCActionWithProfile(
-		currentNPC.Plan, target.ObjectID, target.Position,
-		zonenpc.ApplyAffixTiming(
-			zonenpc.NomadSnipeMeleeProfile(currentNPC.Plan.NounName), currentNPC.Plan,
-		),
-		target.ActorFootprintRadius,
-	)
+	packets, err := e.resume(e.timestamp + uint64(e.plan.Profile.ReleaseDelay/time.Millisecond))
 	if err != nil {
-		return nil, fmt.Errorf("enemySlowMeleeAction: %w", err)
-	}
-	meleeTimestamp := e.timestamp +
-		uint64(e.plan.Profile.ReleaseDelay/time.Millisecond)
-	if !action.IsPursuitNeeded {
-		return e.meleeArrival(meleeTimestamp)
-	}
-	packets, err := npcraknet.Pursuit(action)
-	if err != nil {
-		return nil, fmt.Errorf("enemySlowMeleePursuit: %w", err)
-	}
-	err = e.runtime.pursuit.schedule(
-		e.packet, e.sessionKey, e.generation, e.objectID,
-		meleeTimestamp, action.TargetPosition, action.Profile, e.meleeArrival,
-	)
-	if err != nil {
-		e.runtime.releaseAction(e.sessionKey, e.generation, e.objectID)
-		e.runtime.logger.Printf(
-			"RakNet campaign Snipe melee pursuit not scheduled object=%d: %v",
-			e.objectID, err,
-		)
+		e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.objectID, e.plan.ActionGeneration)
+		return packets, fmt.Errorf("enemySnipeNext: %w", err)
 	}
 	return packets, nil
 }
@@ -7296,48 +7320,40 @@ func (r campaignNPCActionRuntime) produceSnipeSlow(
 	isCurrent := isFound &&
 		peerSession.isCampaignNPCSourceActive(generation, objectID) &&
 		peerSession.zone.NPCs() != nil
-	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(objectID)
-	target, isTargetFound := peerSession.campaignNPCTarget(
-		generation, enemy.TargetObjectID,
-	)
-	r.registry.mutex.RUnlock()
 	if !isCurrent {
+		r.registry.mutex.RUnlock()
 		return nil, nil
 	}
+	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(objectID)
+	target, isTargetFound := peerSession.campaignNPCAttackTarget(
+		generation, objectID, enemy.TargetObjectID,
+	)
 	if !isEnemyFound || enemy.IsDefeated || !isTargetFound {
+		r.registry.mutex.RUnlock()
 		r.releaseAction(sessionKey, generation, objectID)
 		return nil, nil
 	}
-	slowPlan, err := zonenpc.PlanSnipeSlow(
-		enemy, target.ObjectID, target.Position, target.ActorFootprintRadius,
-	)
+	startedAt := r.now()
+	target, err = r.registry.sampleNPCTargetLocked(peerSession.zone, target, startedAt)
 	if err != nil {
-		action, isActionFound, actionErr := campaignNPCFirstAction(
-			enemy.Plan, target.ObjectID, target.Position, target.ActorFootprintRadius,
-		)
-		if actionErr != nil {
-			return nil, fmt.Errorf("enemySlowPursuitAction: %w", actionErr)
+		r.registry.mutex.RUnlock()
+		return nil, fmt.Errorf("enemySlowTargetSample: %w", err)
+	}
+	slowPlan, isSlowSelected := r.registry.nomadSnipeSlowPlanLocked(&peerSession, enemy, target, startedAt)
+	r.registry.mutex.RUnlock()
+	if !isSlowSelected {
+		packets, meleeErr := r.produceSnipeMelee(packet, sessionKey, generation, objectID, timestamp)
+		if meleeErr != nil {
+			return packets, fmt.Errorf("snipePhaseMelee: %w", meleeErr)
 		}
-		if !isActionFound || !action.IsPursuitNeeded {
-			return nil, nil
-		}
-		pursuitPackets, marshalErr := npcraknet.Pursuit(action)
-		if marshalErr != nil {
-			return nil, fmt.Errorf("enemySlowPursuitMarshal: %w", marshalErr)
-		}
-		scheduleErr := r.pursuit.schedule(
-			packet, sessionKey, generation, objectID, timestamp,
-			action.TargetPosition, action.Profile, resume.resume,
-		)
-		if scheduleErr != nil {
-			r.releaseAction(sessionKey, generation, objectID)
-			r.logger.Printf("RakNet campaign Snipe Slow pursuit not scheduled object=%d: %v", objectID, scheduleErr)
-		}
-		return pursuitPackets, nil
+		return packets, nil
 	}
 	startPackets, err := r.startNPCAttack(sessionKey, generation, slowPlan, timestamp)
 	if err != nil {
 		return nil, fmt.Errorf("enemySlowStart: %w", err)
+	}
+	if len(startPackets) == 0 {
+		return nil, nil
 	}
 	run, err := newCampaignNPCModifierRun(r.modifierPool)
 	if err != nil {
@@ -7356,20 +7372,28 @@ func (r campaignNPCActionRuntime) produceSnipeSlow(
 	}
 	r.registry.mutex.Lock()
 	currentSession, isCurrentFound := r.registry.sessions[sessionKey]
-	isCurrent = isCurrentFound && currentSession.isCampaignNPCAttackActiveAt(
-		generation, objectID, slowPlan.TargetObjectID, r.now(),
+	isCurrent = isCurrentFound && currentSession.isCampaignNPCAttackGenerationActiveAt(
+		generation, objectID, slowPlan.TargetObjectID, slowPlan.ActionGeneration, r.now(),
 	)
-	if isCurrent {
+	isBlocked := isCurrent && r.registry.isNativeIrreplaceableModifierBlocked(&currentSession, slowPlan.TargetObjectID, slowPlan.Profile.ModifierGUID())
+	if isCurrent && !isBlocked {
 		err = currentSession.trackCampaignNPCModifier(run)
 		if err == nil {
 			r.registry.sessions[sessionKey] = currentSession
 		}
 	}
 	r.registry.mutex.Unlock()
-	if !isCurrent {
+	if !isCurrent || isBlocked {
 		_, releaseErr := run.release(r.modifierPool)
 		if releaseErr != nil {
 			return nil, fmt.Errorf("enemySlowRelease: %w", releaseErr)
+		}
+		if isBlocked {
+			packets, meleeErr := r.produceSnipeMelee(packet, sessionKey, generation, objectID, timestamp)
+			if meleeErr != nil {
+				return packets, fmt.Errorf("snipeBlockedMelee: %w", meleeErr)
+			}
+			return packets, nil
 		}
 		return nil, nil
 	}
@@ -7378,25 +7402,24 @@ func (r campaignNPCActionRuntime) produceSnipeSlow(
 		return nil, fmt.Errorf("enemySlowTrack: %w", errors.Join(err, releaseErr))
 	}
 	hitTimestamp := timestamp + uint64(slowPlan.Profile.HitDelay/time.Millisecond)
-	slowEndTimestamp := hitTimestamp + uint64(slowPlan.Profile.ModifierDuration/time.Millisecond)
 	schedule := campaignSnipeSlowSchedule{
 		runtime: r, packet: packet, sessionKey: sessionKey,
 		generation: generation, objectID: objectID, timestamp: timestamp,
-		hitTimestamp: hitTimestamp, slowEndTimestamp: slowEndTimestamp,
+		hitTimestamp: hitTimestamp, startedAt: startedAt,
 		plan: slowPlan, run: run,
 	}
 	hitProducer := raknet.ScheduledPacketProducer{
 		Delay: slowPlan.Profile.HitDelay, Produce: schedule.hit,
 	}
-	meleeProducer := raknet.ScheduledPacketProducer{
-		Delay: slowPlan.Profile.ReleaseDelay, Produce: schedule.melee,
+	nextProducer := raknet.ScheduledPacketProducer{
+		Delay: slowPlan.Profile.ReleaseDelay, Produce: schedule.next,
 	}
 	deleteProducer := raknet.ScheduledPacketProducer{
 		Delay:   slowPlan.Profile.HitDelay + slowPlan.Profile.ModifierDuration,
 		Produce: schedule.remove,
 	}
 	_, scheduleErr := scheduleNPCProducers(r.registry, packet, []raknet.ScheduledPacketProducer{
-		hitProducer, meleeProducer, deleteProducer,
+		hitProducer, nextProducer, deleteProducer,
 	})
 	if scheduleErr != nil {
 		r.registry.mutex.Lock()
@@ -7458,17 +7481,18 @@ func campaignNPCHasterProjectileAbility(
 }
 
 type campaignHasterBuffSchedule struct {
-	runtime             campaignNPCActionRuntime
-	packet              raknet.Packet
-	sessionKey          string
-	generation          uint64
-	objectID            uint32
-	timestamp           uint64
-	hitTimestamp        uint64
-	hasteReadyTimestamp uint64
-	hasteExpiresAt      time.Time
-	plan                zonenpc.AttackPlan
-	run                 *campaignNPCModifierRun
+	runtime        campaignNPCActionRuntime
+	packet         raknet.Packet
+	sessionKey     string
+	generation     uint64
+	objectID       uint32
+	timestamp      uint64
+	hitTimestamp   uint64
+	startedAt      time.Time
+	nextDelay      time.Duration
+	hasteExpiresAt time.Time
+	plan           zonenpc.AttackPlan
+	run            *campaignNPCModifierRun
 }
 
 func (e campaignHasterBuffSchedule) resume(
@@ -7490,7 +7514,11 @@ func (e campaignHasterBuffSchedule) hit() ([][]byte, error) {
 		}
 		return nil, nil
 	}
-	isCurrent := current.isCampaignNPCSourceActive(e.generation, e.objectID)
+	isCurrent := current.isCampaignNPCSourceGenerationActive(e.generation, e.objectID, e.plan.ActionGeneration) &&
+		current.isCampaignNPCActionActiveAt(e.generation, e.objectID, e.runtime.now())
+	if isCurrent {
+		isCurrent = current.zone.NPCs().PayHasterCooldown(e.plan, e.startedAt)
+	}
 	npc, isNPCFound := current.zone.NPCs().NPC(e.objectID)
 	target, isTargetFound := current.zone.NPCs().NPC(e.plan.TargetObjectID)
 	e.runtime.registry.mutex.RUnlock()
@@ -7549,12 +7577,26 @@ func (e campaignHasterBuffSchedule) hit() ([][]byte, error) {
 }
 
 func (e campaignHasterBuffSchedule) release() ([][]byte, error) {
-	timestamp := e.timestamp +
-		uint64(e.plan.Profile.ReleaseDelay/time.Millisecond)
-	return e.runtime.produceHasterProjectile(
-		e.packet, e.sessionKey, e.generation, e.objectID, timestamp,
-		e.hasteReadyTimestamp,
+	e.runtime.registry.mutex.RLock()
+	current, isFound := e.runtime.registry.sessions[e.sessionKey]
+	isCurrent := isFound && current.isCampaignNPCSourceGenerationActive(
+		e.generation, e.objectID, e.plan.ActionGeneration,
 	)
+	e.runtime.registry.mutex.RUnlock()
+	if !isCurrent {
+		return nil, nil
+	}
+	if e.plan.Profile.AbilityName != "" && e.runtime.finishScenarioNPCManualAction(
+		e.sessionKey, e.generation, e.objectID, e.plan.ActionGeneration,
+	) {
+		return nil, nil
+	}
+	packets, err := e.resume(e.timestamp + uint64(e.nextDelay/time.Millisecond))
+	if err != nil {
+		e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.objectID, e.plan.ActionGeneration)
+		return packets, fmt.Errorf("hasterPhaseResume: %w", err)
+	}
+	return packets, nil
 }
 
 func (e campaignHasterBuffSchedule) remove() ([][]byte, error) {
@@ -7625,10 +7667,28 @@ func (r campaignNPCActionRuntime) produceHasterBuff(
 		r.releaseAction(sessionKey, generation, objectID)
 		return nil, nil
 	}
-	const hasterAllyRadius = 20
-	target, isAllyFound := peerSession.zone.NPCs().FirstUnhastedAlly(objectID, hasterAllyRadius, r.now())
+	startedAt := r.now()
+	target, isAllyFound := hasterBuffTarget(peerSession.zone.NPCs(), enemy, startedAt)
 	if !isAllyFound {
-		return r.produceHasterProjectile(packet, sessionKey, generation, objectID, timestamp, timestamp+1)
+		if startedAt.Before(enemy.HasterShotReadyAt()) {
+			retryAt := enemy.HasterShotReadyAt()
+			if buffReadyAt := enemy.HasterBuffReadyAt(); startedAt.Before(buffReadyAt) && buffReadyAt.Before(retryAt) {
+				retryAt = buffReadyAt
+			}
+			resume.plan.ActionGeneration = enemy.ActionGeneration
+			resume.nextDelay = retryAt.Sub(startedAt)
+			err = scheduleNPCProducer(r.registry, packet, resume.nextDelay, resume.release)
+			if err != nil {
+				r.releaseActionGeneration(sessionKey, generation, objectID, enemy.ActionGeneration)
+				return nil, fmt.Errorf("hasterPhaseWait: %w", err)
+			}
+			return nil, nil
+		}
+		packets, shotErr := r.produceHasterProjectile(packet, sessionKey, generation, objectID, timestamp)
+		if shotErr != nil {
+			return packets, fmt.Errorf("hasterPhaseShot: %w", shotErr)
+		}
+		return packets, nil
 	}
 	plan, err := planCampaignNPCHasterBuff(enemy, target)
 	if err != nil {
@@ -7637,6 +7697,9 @@ func (r campaignNPCActionRuntime) produceHasterBuff(
 	startPackets, err := r.startNPCAttack(sessionKey, generation, plan, timestamp)
 	if err != nil {
 		return nil, fmt.Errorf("enemyHasterBuffStart: %w", err)
+	}
+	if len(startPackets) == 0 {
+		return nil, nil
 	}
 	run, err := newCampaignNPCModifierRun(r.modifierPool)
 	if err != nil {
@@ -7658,7 +7721,7 @@ func (r campaignNPCActionRuntime) produceHasterBuff(
 	r.registry.mutex.Lock()
 	currentSession, isCurrentFound := r.registry.sessions[sessionKey]
 	isCurrent = isCurrentFound &&
-		currentSession.isCampaignNPCSourceActive(generation, objectID)
+		currentSession.isCampaignNPCSourceGenerationActive(generation, objectID, plan.ActionGeneration)
 	if isCurrent {
 		err = currentSession.trackCampaignNPCModifier(run)
 		if err == nil {
@@ -7679,11 +7742,10 @@ func (r campaignNPCActionRuntime) produceHasterBuff(
 		return nil, fmt.Errorf("enemyHasterBuffTrack: %w", errors.Join(err, releaseErr))
 	}
 	hitTimestamp := timestamp + uint64(plan.Profile.HitDelay/time.Millisecond)
-	hasteReadyTimestamp := timestamp + uint64(plan.Profile.Cooldown/time.Millisecond)
 	schedule := campaignHasterBuffSchedule{
 		runtime: r, packet: packet, sessionKey: sessionKey,
 		generation: generation, objectID: objectID, timestamp: timestamp,
-		hitTimestamp: hitTimestamp, hasteReadyTimestamp: hasteReadyTimestamp,
+		hitTimestamp: hitTimestamp, startedAt: startedAt, nextDelay: plan.Profile.ReleaseDelay,
 		hasteExpiresAt: hasteExpiresAt,
 		plan:           plan, run: run,
 	}
@@ -7721,7 +7783,7 @@ func (r campaignNPCActionRuntime) produceHasterBuff(
 func isCampaignNPCSecondaryPursuit(abilityName string) bool {
 	switch abilityName {
 	case "CryosBasicChargeHeadbutt", "GhostlyBoltFlee", "DrainerMelee", "ZelemBasicHybridMelee",
-		"NomadBioSpecialTwoJumpAttack", "CitadelSpecialTwo_Melee", "PistonPunch",
+		"NomadBioSpecialTwoJumpAttack", "CitadelSpecialTwo_Melee", "PistonPunch", "NoctGhostChargerPose",
 		"Smash", "StealthAttack", "RezMelee", "FastSwipe",
 		"NomadSpecialOneCleave", "NomadSpacetimeAgent_Blink", "PositionFirePet",
 		"SupportFlee", "SupportFleeFacing", "OmicronApproach",
@@ -7971,7 +8033,7 @@ func (r campaignNPCActionRuntime) commitHeroTargetReactions(
 	if damage.HitPoint > 0 {
 		targetSession.applyPassiveDamageTaken(r.now())
 		mantlePackets, mantleErr := targetSession.presentHardenedMantle(
-			r.modifierPool, r.effectPool, timestamp,
+			r.registry, r.modifierPool, r.effectPool, timestamp,
 		)
 		if mantleErr != nil {
 			r.logger.Printf("RakNet Hardened Mantle presentation omitted object=%d: %v", targetSession.deployedObjectID, mantleErr)
@@ -8083,8 +8145,8 @@ func (r campaignNPCActionRuntime) applyEnemyDamage(
 		) {
 		return nil, sporenet.PlayerStatDelta{}, false, nil
 	}
-	target, isTargetFound := peerSession.campaignNPCTarget(
-		generation, plan.TargetObjectID,
+	target, isTargetFound := peerSession.campaignNPCAttackTarget(
+		generation, plan.SourceObjectID, plan.TargetObjectID,
 	)
 	if plan.Profile.AbilityName == "MutationAgent_AoE" && plan.Profile.IsRetainedVolumeDamage {
 		target, isTargetFound = peerSession.zone.MutationTarget(receipt.Faction, plan.TargetObjectID, r.now())
@@ -8751,8 +8813,8 @@ func (e campaignNPCPushPullSchedule) hit() ([][]byte, error) {
 		}
 		return packets, nil
 	}
-	target, isTargetFound := current.campaignNPCTarget(
-		e.generation, e.plan.TargetObjectID,
+	target, isTargetFound := current.campaignNPCAttackTarget(
+		e.generation, e.plan.SourceObjectID, e.plan.TargetObjectID,
 	)
 	if !isTargetFound || target.HitPoint <= 0 {
 		runtime.registry.mutex.Unlock()
@@ -8992,8 +9054,8 @@ func (r campaignNPCActionRuntime) producePushPull(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("enemyPushPullTargetPose: %w", err)
 	}
-	target, isTargetFound := peerSession.campaignNPCTarget(
-		generation, enemy.TargetObjectID,
+	target, isTargetFound := peerSession.campaignNPCAttackTarget(
+		generation, objectID, enemy.TargetObjectID,
 	)
 	if !isTargetFound {
 		r.registry.mutex.Unlock()

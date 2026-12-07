@@ -50,24 +50,29 @@ func arenaControlCategory(definition sim.AbilityDefinition, duration time.Durati
 		return arenaHardControl, definition.StatusKind == sim.AbilityStatusKindBanish &&
 			definition.RootModifierID == util.HashID("BanishedModifier") &&
 			(duration == 8*time.Second || duration == 6*time.Second)
-	case "TechRandom3":
-		return arenaRootControl, definition.StatusKind == sim.AbilityStatusKindTaunt &&
-			definition.RootModifierID == util.HashID("ChargedFistTaunt")
-	case "BioRandom2":
-		return arenaRootControl, definition.StatusKind == sim.AbilityStatusKindTaunt &&
-			definition.RootModifierID == util.HashID("RoarTaunt")
-	case "TCShieldedSentinelActive":
-		return arenaRootControl, definition.StatusKind == sim.AbilityStatusKindTaunt &&
-			definition.RootModifierID == 0x9a731b65
+	case "TechRandom3", "BioRandom2", "TCShieldedSentinelActive":
+		return arenaRootControl, isAuthoredHeroTaunt(definition)
 	case "PhantomCharge":
 		return arenaRootControl, definition.StatusKind == sim.AbilityStatusKindSilence &&
 			definition.RootModifierID == util.HashID("PhantomSilence")
+	case "Terrify": // Chunk 418 tags its immobilizing variant IsFear.
+		return arenaHardControl, definition.StatusKind == arenaChargeRoot &&
+			definition.RootModifierID == util.HashID("TerrifyFreezeDebuff")
 	case "EnergySentinelSupport":
 		return arenaHardControl, definition.StatusKind == sim.AbilityStatusKindStun &&
 			definition.RootModifierID == util.HashID("EnergySentinelStun")
+	case "TimeRavagerSupport": // Installed modifier 962 declares a finite IsStun.
+		return arenaHardControl, definition.StatusKind == sim.AbilityStatusKindStun &&
+			definition.RootModifierID == util.HashID("TimeRavagerSupportModifier") &&
+			(duration == 3*time.Second || duration == time.Second)
 	case "LightningRogueActive", "Loot_ShockField":
 		return arenaHardControl, definition.StatusKind == sim.AbilityStatusKindStun &&
 			definition.RootModifierID == util.HashID("ShockModifier")
+	case "QuantumStateReaction": // Chunk 1083 registers both children as native hard controls.
+		return arenaHardControl, (definition.StatusKind == sim.AbilityStatusKindStun &&
+			definition.RootModifierID == util.HashID(quantumStateStunModifier)) ||
+			(definition.StatusKind == sim.AbilityStatusKindBanish &&
+				definition.RootModifierID == util.HashID(quantumStateBanishModifier))
 	default:
 		return 0, false
 	}

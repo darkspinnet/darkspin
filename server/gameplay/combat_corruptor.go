@@ -438,6 +438,16 @@ func (r campaignNPCActionRuntime) advanceCorruptorPhase(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("phasePackets: %w", err)
 	}
+	if !state.isStageTwo {
+		taunt, tauntErr := corruptorPhaseTauntPacket(boss.Plan.ObjectID, state.phaseIndex)
+		if tauntErr != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("corruptorPhaseTaunt: %w", tauntErr)
+		}
+		if len(taunt) != 0 {
+			phasePackets = append(phasePackets, taunt)
+		}
+	}
 	plans, err = admitCorruptorPopulation(&peerSession, plans, targetObjectID)
 	if err != nil {
 		r.registry.mutex.Unlock()
@@ -470,7 +480,8 @@ func (r campaignNPCActionRuntime) advanceCorruptorPhase(
 }
 
 type campaignCorruptorSpawnPlan struct {
-	Plan zonenpc.SpawnPlan
+	Plan            zonenpc.SpawnPlan
+	isDirectorAggro bool
 }
 
 func corruptorPopulationTarget(

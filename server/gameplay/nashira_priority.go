@@ -30,7 +30,7 @@ func (e campaignNPCFirstActionStep) produceNashiraPriority() ([][]byte, error) {
 		return nil, nil
 	}
 	source, isFound := member.zone.NPCs().NPC(e.objectID)
-	target, isTargetFound := member.campaignNPCTarget(e.generation, source.TargetObjectID)
+	target, isTargetFound := member.campaignNPCAttackTarget(e.generation, e.objectID, source.TargetObjectID)
 	if !isFound || !isTargetFound {
 		runtime.registry.mutex.RUnlock()
 		runtime.releaseActionGeneration(e.sessionKey, e.generation, e.objectID, e.actionGeneration)

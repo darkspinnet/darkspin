@@ -22,6 +22,39 @@ type EnergyBuffProfile struct {
 	DamageIncrease    float32
 }
 
+func (e Snapshot) RayKillerBuffReadyAt() time.Time {
+	return e.status.rayKillerBuffReadyAt
+}
+
+func (e Snapshot) RayKillerShotReadyAt() time.Time {
+	return e.status.rayKillerShotReadyAt
+}
+
+// The build-103 InstantCast and projectile templates pay reuse at their hit steps.
+func (e *Session) PayRayKillerCooldown(plan AttackPlan, startedAt time.Time) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	actor, isFound := e.npcs[plan.SourceObjectID]
+	if !isFound || actor.IsDefeated || !actor.IsActionStarted || actor.ActionGeneration != plan.ActionGeneration {
+		return false
+	}
+	var readyAt *time.Time
+	switch plan.Profile.AbilityName {
+	case "ZelemSpecialThreeEnergyBuff":
+		readyAt = &actor.status.rayKillerBuffReadyAt
+	case "ZelemSpecialThree":
+		readyAt = &actor.status.rayKillerShotReadyAt
+	default:
+		return false
+	}
+	if startedAt.Before(*readyAt) {
+		return false
+	}
+	*readyAt = startedAt.Add(plan.Profile.Cooldown)
+	e.npcs[plan.SourceObjectID] = actor
+	return true
+}
+
 func ZelemSpecialThreeEnergyBuffProfile(
 	nounName string,
 ) (EnergyBuffProfile, bool) {

@@ -135,8 +135,8 @@ func abilityTargetProjectileGeometryLocked(
 		noun = actor.Noun
 	} else if sprite, actor, isSpriteFound := targets.sprite(target.Plan.ObjectID); isSpriteFound && sprite != nil {
 		noun = actor.Noun
-	} else if turret, isTurretFound := targets.turret(target.Plan.ObjectID); isTurretFound {
-		noun = util.HashID(turret.definition.SpawnNoun)
+	} else if trap, isTrapFound := targets.damageableTrap(target.Plan.ObjectID); isTrapFound {
+		noun = util.HashID(trap.definition.SpawnNoun)
 	} else {
 		return zonenpc.ProjectileGeometry{}, false, fmt.Errorf("arenaTargetGeometry: target %d unavailable", target.Plan.ObjectID)
 	}

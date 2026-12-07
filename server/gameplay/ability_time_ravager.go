@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
@@ -100,6 +101,20 @@ func (e campaignDamageRuntime) applyTimeRavagerSlow(
 		run = nil
 	}
 	isNew := run == nil
+	duration := timeRavagerSlowDuration
+	if isNew {
+		var err error
+		duration, err = game.ResolveModifierAttributeDuration(game.ModifierTiming{Duration: duration, IsDebuff: true},
+			game.ModifierTimingProfile{DebuffDurationIncrease: result.SourceCreature.PartAttribute[equipmentDebuffDurationIncrease]})
+		if err != nil {
+			e.registry.mutex.Unlock()
+			return nil, fmt.Errorf("timeRavagerDuration: %w", err)
+		}
+		duration = max(time.Millisecond, zonenpc.CrowdControlDuration(result.Snapshot.Plan, duration))
+	} else {
+		// The installed StackModifier callback resets the accepted instance's duration.
+		duration = run.modifier.record.Duration
+	}
 	if isNew {
 		modifier, err := newCampaignNPCModifierRun(e.npc.modifierPool)
 		if err != nil {
@@ -129,7 +144,6 @@ func (e campaignDamageRuntime) applyTimeRavagerSlow(
 	}
 	run.stackCount = min(timeRavagerSlowMaximumStack, run.stackCount+1)
 	run.revision++
-	duration := zonenpc.CrowdControlDuration(result.Snapshot.Plan, timeRavagerSlowDuration)
 	run.expiresAt = e.npc.now().Add(duration)
 	movementAdjustment := float32(run.stackCount) * timeRavagerMovementAdjustmentPerStack
 	attackAdjustment := float32(run.stackCount) * timeRavagerAttackAdjustmentPerStack

@@ -1,12 +1,14 @@
 package gameplay
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
+	"github.com/darkspinnet/darkspin/server/util"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
 	zonecompanion "github.com/darkspinnet/darkspin/server/zone/companion"
 )
@@ -40,10 +42,12 @@ type arenaCombatPetRun struct {
 	deletePacket       []byte
 	modifierPacket     []byte
 	modifierInstanceID uint32
+	teamColor          *channelEffects
 	plasmaOwner        *plasmaSentinelActiveRun
 	plasmaIndex        int
 	attackCancel       raknet.CancelSchedule
 	activeAttack       *abilityraknet.MeleeRun
+	attackRevision     uint64
 	cycleCancel        raknet.CancelSchedule
 	expireCancel       raknet.CancelSchedule
 	lifetimeCancel     func()
@@ -98,6 +102,8 @@ func (e *arenaCombatPetRun) retireLocked() {
 		return
 	}
 	delete(e.world.combatPets, e.objectID)
+	e.teamColor.Retire()
+	e.teamColor = nil
 	e.stopAttackLocked()
 	if !e.isCorpseRetained {
 		e.world.companion.Remove(e.objectID)
@@ -128,6 +134,58 @@ func (e *arenaCombatPetRun) retireLocked() {
 		packets = append(packets, e.deletePacket)
 		e.runtime.registry.queueArenaForcePulsePacketsLocked(e.gameID, packets)
 	}
+}
+
+func (e *gameplaySessionRegistry) syncArenaPetTeamColorsLocked(gameID uint32) error {
+	match := e.arenaMatches[gameID]
+	if match == nil || !match.isCombatActive || match.abilityWorld == nil || match.effectPool == nil {
+		return nil
+	}
+	for _, run := range match.abilityWorld.combatPets {
+		switch run.kind {
+		case arenaCombatPetBeast, arenaCombatPetPlasma, arenaCombatPetFire:
+		default:
+			continue
+		}
+		owner, _, isCurrent := run.currentLocked()
+		if !isCurrent || !run.isPublished {
+			continue
+		}
+		if run.teamColor != nil {
+			continue
+		}
+		var assetID uint32
+		switch owner.binding.Team {
+		case 1:
+			assetID = util.HashID("team_color_blue.ServerEventDef")
+		case 2:
+			assetID = util.HashID("team_color_red.ServerEventDef")
+		default:
+			continue
+		}
+		effects, err := e.allocateAbilityChannelEffectsLocked(owner, match.effectPool, []uint32{run.objectID})
+		if errors.Is(err, errChannelAttachmentCapacity) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("petTeamAllocate: %w", err)
+		}
+		attachment := effects.Slots()[0]
+		packet, err := raknet.MarshalApplication(raknet.AttachedEffectMessage{
+			Slot: attachment.slot + 1, ObjectID: run.objectID, Asset: assetID, IsForceAttached: true,
+		})
+		if err != nil {
+			effects.Retire()
+			return fmt.Errorf("petTeamCreate: %w", err)
+		}
+		err = e.publishChannelEffectsLocked(effects, [][]byte{packet})
+		if err != nil {
+			effects.Retire()
+			return fmt.Errorf("petTeamPublish: %w", err)
+		}
+		run.teamColor = effects
+	}
+	return nil
 }
 
 func (e *gameplaySessionRegistry) retireArenaCombatPetsLocked(gameID uint32) {

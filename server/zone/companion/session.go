@@ -48,8 +48,10 @@ type Actor struct {
 	IsAbilityControlled       bool
 	IsStationary              bool
 	IsFollowManaged           bool
+	SpawnMovementEndsAt       time.Time
 	IsIntangible              bool
 	AbilityAnimation          string
+	EntrancePhase             EntrancePhase
 	TargetObjectID            uint32
 	PursuitObjectID           uint32
 	PursuitPosition           game.Vec3
@@ -78,6 +80,7 @@ type Actor struct {
 	movementModifierBuff      float32
 	movementModifierExpiry    time.Time
 	MovementSpeed             float32
+	auraSpeedBonus            float32
 	FollowDistance            float32
 	FollowRevision            uint64
 	IsFollowing               bool
@@ -756,11 +759,22 @@ func (e *Session) ReserveActorAttack(
 	objectID uint32, targets []zonenpc.Snapshot, attackRange float32,
 	at time.Time, cooldown time.Duration,
 ) (Attack, bool, error) {
+	attack, isReserved, err := e.ReserveActorAttackWithHaste(objectID, targets, attackRange, at, cooldown, 0)
+	if err != nil {
+		return Attack{}, false, fmt.Errorf("actorAttack: %w", err)
+	}
+	return attack, isReserved, nil
+}
+
+func (e *Session) ReserveActorAttackWithHaste(
+	objectID uint32, targets []zonenpc.Snapshot, attackRange float32,
+	at time.Time, cooldown time.Duration, attackSpeedBonus float32,
+) (Attack, bool, error) {
 	if e == nil {
 		return Attack{}, false, errors.New("nil companion session")
 	}
 	if objectID == 0 || !isFinitePositive(attackRange) ||
-		at.IsZero() || cooldown <= 0 {
+		at.IsZero() || cooldown <= 0 || !isFiniteNonNegative(attackSpeedBonus) {
 		return Attack{}, false, errors.New("companion actor attack policy invalid")
 	}
 	e.mu.Lock()
@@ -806,7 +820,7 @@ func (e *Session) ReserveActorAttack(
 		actor.FollowRevision = e.nextFollowRevision()
 	}
 	actor.TargetObjectID = selected.Plan.ObjectID
-	attackSpeed := e.effectiveAttackSpeedLocked(actor, at)
+	attackSpeed := e.effectiveAttackSpeedLocked(actor, at) + attackSpeedBonus
 	actorCooldown := resolveCooldown(cooldown, attackSpeed)
 	actor.CooldownEnd = at.Add(actorCooldown)
 	e.actors[objectID] = actor

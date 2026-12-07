@@ -167,7 +167,8 @@ func (e *arenaProjectileStatusRun) scanAffliction(deadline time.Duration) ([][]b
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	previous, current := e.wrapper.advanceScanPosition(game.Vec3(snapshot.Position))
+	projectilePosition := game.Vec3(snapshot.Position)
+	previous, current := e.wrapper.advanceScanPosition(projectilePosition)
 	targets := e.runtime.registry.abilityTargetsLocked(e.runtime, member, e.definition,
 		e.packet.SourceTime+uint64(deadline/time.Millisecond)).(*arenaAbilityTargets)
 	candidates := targets.LiveSnapshots()
@@ -176,9 +177,10 @@ func (e *arenaProjectileStatusRun) scanAffliction(deadline time.Duration) ([][]b
 	})
 	retarget := uint32(0)
 	retargetPosition := game.Vec3{}
-	retargetDistance := float32(afflictionBoltRetargetRange + 1)
+	retargetDistance := float32(0)
 	ownerPosition := game.Vec3(member.playerPosition)
 	isOwnerAlive := member.deployedHitPoint() > 0
+	ownerFootprintRadius := member.deployedCampaignActorFootprintRadius()
 	for _, candidate := range candidates {
 		objectID := candidate.Plan.ObjectID
 		_, victim, isFound := targets.member(objectID)
@@ -200,11 +202,13 @@ func (e *arenaProjectileStatusRun) scanAffliction(deadline time.Duration) ([][]b
 			}
 			continue
 		}
-		distance := contactPosition.Sub(game.Vec3(snapshot.Position)).Length()
 		if objectID == snapshot.TargetObjectID {
 			retarget, retargetPosition, retargetDistance = objectID, contactPosition, 0
-		} else if isOwnerAlive && candidate.Plan.Position.Sub(ownerPosition).Length() < afflictionBoltRetargetRange &&
-			distance <= afflictionBoltRetargetRange && distance < retargetDistance {
+			continue
+		}
+		distance := candidate.Plan.Position.Sub(projectilePosition).LengthSquared()
+		if isOwnerAlive && (retarget == 0 || distance < retargetDistance) &&
+			isAfflictionBoltReplacementInRange(candidate.Plan, projectilePosition, ownerPosition, ownerFootprintRadius) {
 			retarget, retargetPosition, retargetDistance = objectID, contactPosition, distance
 		}
 	}

@@ -66,7 +66,7 @@ func (e targetedAOESchedule) produceArenaFireSupportLocked(
 			if isDefeated {
 				continue
 			}
-			statusErr := targets.applyFireSupportReductionLocked(targetObjectID, timestamp)
+			statusErr := targets.applyFireSupportReductionLocked(e.creature, targetObjectID, timestamp)
 			if statusErr != nil {
 				e.runtime.registry.mutex.Unlock()
 				return nil, fmt.Errorf("arenaFireReduction: %w", statusErr)
@@ -105,19 +105,25 @@ func fireSupportTargetIDs(targets []zonenpc.Snapshot) []uint32 {
 	return objectIDs
 }
 
-func (e *arenaAbilityTargets) applyFireSupportReductionLocked(objectID uint32, timestamp uint64) error {
+func (e *arenaAbilityTargets) applyFireSupportReductionLocked(sourceCreature game.GameplayCreature, objectID uint32, timestamp uint64) error {
 	if e.runtime.registry.timer == nil {
 		return fmt.Errorf("arenaFireTimer: timer unavailable")
 	}
 	key, target, isFound := e.member(objectID)
-	if !isFound || target.isHeroDebuffImmune(objectID) || target.isOverdriveActiveAt(e.runtime.now()) {
+	now := e.runtime.now()
+	if !isFound || target.isHeroDebuffImmune(objectID) || target.isOverdriveActiveAt(now) {
 		return nil
+	}
+	duration, err := projectRecipientModifierDuration(e.definition.StatusDuration, healingReductionDescriptors,
+		target.binding.Creatures[target.deployedCreatureIndex], sourceCreature.PartAttribute[equipmentDebuffDurationIncrease])
+	if err != nil {
+		return fmt.Errorf("arenaFireReductionDuration: %w", err)
 	}
 	statusKey := arenaHitStatusKey{modifierID: util.HashID("FireTempestHealDebuff"),
 		sourceObjectID: e.source.deployedObjectID}
 	previous := target.arenaHitStatuses[statusKey]
 	if previous != nil && previous.matches(target) && previous.kind == arenaBasicHealingReduction &&
-		e.runtime.now().Before(previous.expiresAt) {
+		previous.duration == duration && now.Before(previous.expiresAt) {
 		err := previous.updateBasic(&target, timestamp, 1)
 		if err != nil {
 			return fmt.Errorf("arenaFireRefresh: %w", err)
@@ -127,7 +133,7 @@ func (e *arenaAbilityTargets) applyFireSupportReductionLocked(objectID uint32, t
 	}
 	status, createPacket, err := e.prepareBasicStatusLocked(
 		key, target, objectID, "FireTempestHealDebuff", arenaBasicHealingReduction,
-		1, 1, e.definition.StatusDuration, timestamp,
+		1, 1, duration, timestamp,
 	)
 	if err != nil {
 		return fmt.Errorf("arenaFireStatus: %w", err)

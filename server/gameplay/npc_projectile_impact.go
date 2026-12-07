@@ -118,8 +118,8 @@ func (e campaignNPCProjectileStep) produce() ([][]byte, error) {
 		}
 		return packets, nil
 	}
-	currentTarget, isTargetFound := current.campaignNPCTarget(
-		schedule.generation, schedule.target.ObjectID,
+	currentTarget, isTargetFound := current.campaignNPCAttackTarget(
+		schedule.generation, schedule.plan.SourceObjectID, schedule.target.ObjectID,
 	)
 	if !isTargetFound || currentTarget.ObjectID != schedule.target.ObjectID {
 		runtime.registry.mutex.Unlock()

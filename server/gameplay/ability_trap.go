@@ -1,6 +1,7 @@
 package gameplay
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -32,6 +33,7 @@ type heroTrapRun struct {
 	objectID      uint32
 	ownerObjectID uint32
 	isTriggered   bool
+	isPlaced      bool
 	cancel        raknet.CancelSchedule
 }
 
@@ -97,6 +99,8 @@ type heroTrapSchedule struct {
 	releaseReservation  zoneaction.ReleaseReservation
 	releasePacket       []byte
 	detonationDelay     time.Duration
+	payment             *manualAbilityPayment
+	placementActor      *zonecompanion.Actor
 }
 
 func (e heroTrapSchedule) isCurrent(
@@ -107,6 +111,9 @@ func (e heroTrapSchedule) isCurrent(
 }
 
 func (e heroTrapSchedule) spawn() ([][]byte, error) {
+	if e.payment != nil {
+		return e.spawnManual()
+	}
 	e.runtime.registry.mutex.RLock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := e.isCurrent(peerSession, isFound)
@@ -114,6 +121,33 @@ func (e heroTrapSchedule) spawn() ([][]byte, error) {
 	if !isCurrent {
 		return nil, nil
 	}
+	var actor *zonecompanion.Actor
+	if e.definition.Name == "TurretTrap" || e.definition.Name == "PipeBomb" {
+		trap, isActorFound := peerSession.zone.Companion().Snapshot(e.objectID)
+		if isActorFound {
+			actor = &trap
+		}
+	}
+	packets, err := e.spawnPresentation(actor)
+	if err != nil {
+		return nil, fmt.Errorf("heroTrapPresentation: %w", err)
+	}
+	if e.definition.Name == "PipeBomb" {
+		tauntEffectPacket, tauntEffectErr := abilityraknet.PipeBombTauntEffect(e.objectID)
+		if tauntEffectErr != nil {
+			return nil, fmt.Errorf("heroPipeBombEffect: %w", tauntEffectErr)
+		}
+		packets = append(packets, tauntEffectPacket)
+		tauntPackets, tauntErr := e.tauntPipeBomb()
+		if tauntErr != nil {
+			return nil, fmt.Errorf("heroPipeBombTaunt: %w", tauntErr)
+		}
+		packets = append(packets, tauntPackets...)
+	}
+	return packets, nil
+}
+
+func (e heroTrapSchedule) spawnPresentation(actor *zonecompanion.Actor) ([][]byte, error) {
 	packet, err := abilityraknet.TrapSpawn(
 		e.objectID, e.sourceObjectID, e.position, e.definition,
 	)
@@ -131,15 +165,12 @@ func (e heroTrapSchedule) spawn() ([][]byte, error) {
 		packets = append(packets, muzzlePacket)
 	}
 	packets = append(packets, packet)
-	if e.definition.Name == "TurretTrap" || e.definition.Name == "PipeBomb" {
-		actor, isActorFound := peerSession.zone.Companion().Snapshot(e.objectID)
-		if isActorFound {
-			mirrorPackets, marshalErr := companionraknet.MirroredSpawnPackets(e.objectID, actor.HitPoint, actor.MirroredAttributes)
-			if marshalErr != nil {
-				return nil, fmt.Errorf("trapAttributes: %w", marshalErr)
-			}
-			packets = append(packets, mirrorPackets...)
+	if actor != nil {
+		mirrorPackets, marshalErr := companionraknet.MirroredSpawnPackets(e.objectID, actor.HitPoint, actor.MirroredAttributes)
+		if marshalErr != nil {
+			return nil, fmt.Errorf("trapAttributes: %w", marshalErr)
 		}
+		packets = append(packets, mirrorPackets...)
 	}
 	if e.definition.ActivationEffectName != "" {
 		effectPacket, effectErr := abilityraknet.TrapObjectEffect(
@@ -149,18 +180,6 @@ func (e heroTrapSchedule) spawn() ([][]byte, error) {
 			return nil, fmt.Errorf("heroTrapActivation: %w", effectErr)
 		}
 		packets = append(packets, effectPacket)
-	}
-	if e.definition.Name == "PipeBomb" {
-		tauntEffectPacket, tauntEffectErr := abilityraknet.PipeBombTauntEffect(e.objectID)
-		if tauntEffectErr != nil {
-			return nil, fmt.Errorf("heroPipeBombEffect: %w", tauntEffectErr)
-		}
-		packets = append(packets, tauntEffectPacket)
-		tauntPackets, tauntErr := e.tauntPipeBomb()
-		if tauntErr != nil {
-			return nil, fmt.Errorf("heroPipeBombTaunt: %w", tauntErr)
-		}
-		packets = append(packets, tauntPackets...)
 	}
 	return packets, nil
 }
@@ -210,6 +229,10 @@ func (e heroTrapSchedule) release() ([][]byte, error) {
 	e.runtime.registry.mutex.RLock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := e.isCurrent(peerSession, isFound)
+	if e.payment != nil {
+		isCurrent = isCurrent && e.run.isPlaced && peerSession.deployedObjectID == e.sourceObjectID &&
+			peerSession.abilityReleaseSession().IsCurrent(e.releaseReservation)
+	}
 	e.runtime.registry.mutex.RUnlock()
 	if !isCurrent {
 		return nil, nil
@@ -519,15 +542,20 @@ func (e heroTrapSchedule) fail(scheduleErr error) {
 	isCurrent := e.isCurrent(peerSession, isFound)
 	if isCurrent {
 		delete(peerSession.heroTraps, e.objectID)
+		if e.payment != nil {
+			e.run.Stop()
+		}
 		if (e.definition.Name == "TurretTrap" || e.definition.Name == "PipeBomb") &&
 			peerSession.zone != nil {
 			peerSession.zone.Companion().Remove(e.objectID)
 		}
-		_ = peerSession.setCampaignCharacterManaPoints(
-			e.creatureIndex, e.previousManaPoint,
-		)
-		peerSession.abilityCooldownSession().Rollback(e.cooldownReservation)
-		peerSession.abilityReleaseSession().Rollback(e.releaseReservation)
+		if e.payment == nil {
+			_ = peerSession.setCampaignCharacterManaPoints(e.creatureIndex, e.previousManaPoint)
+			peerSession.abilityCooldownSession().Rollback(e.cooldownReservation)
+		}
+		if e.payment == nil || !e.run.isPlaced {
+			peerSession.abilityReleaseSession().Rollback(e.releaseReservation)
+		}
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 	}
 	e.runtime.registry.mutex.Unlock()
@@ -544,6 +572,7 @@ func (r campaignAbilityCommandRuntime) handleHeroTrap(
 	creature game.GameplayCreature, definition sim.AbilityDefinition,
 	activeAbilityID uint32, sessionKey string, abilityStartTime time.Time,
 ) ([][]byte, error) {
+	isManual := isManualPlacementTrap(definition.Name)
 	if activeAbilityID == 0 || definition.Kind != sim.AbilityKindTrap ||
 		definition.SpawnNoun == "" || definition.Duration <= 0 ||
 		definition.TickDuration < 0 ||
@@ -598,6 +627,15 @@ func (r campaignAbilityCommandRuntime) handleHeroTrap(
 		r.registry.mutex.Unlock()
 		return req.reject("power unavailable")
 	}
+	cooldownKey := zoneability.HeroAbilityCooldown(activeAbilityID)
+	if isManual && !peerSession.abilityCooldownSession().IsReady(cooldownKey, abilityStartTime) {
+		r.registry.mutex.Unlock()
+		return req.reject("trap cooldown unavailable")
+	}
+	if isManual && req.packet.ScheduleGroup == nil && req.packet.ScheduleGroupResult == nil {
+		r.registry.mutex.Unlock()
+		return req.reject("trap schedule unavailable")
+	}
 	stopPackets, err := marshalZonePlayerStop(req.command.Common.ObjectID, peerSession.playerPosition)
 	if err != nil {
 		r.registry.mutex.Unlock()
@@ -610,34 +648,31 @@ func (r campaignAbilityCommandRuntime) handleHeroTrap(
 	}
 	remainingManaPoint := peerSession.deployedManaPoint() - manaCost
 	previousManaPoint := peerSession.deployedManaPoint()
+	provisionalCooldownEnd := req.packet.SourceTime
+	if !isManual {
+		provisionalCooldownEnd += uint64(projected.Cooldown / time.Millisecond)
+	}
 	ackPacket, err := abilityraknet.Acknowledge(abilityraknet.AcknowledgeRequest{
 		SyncStamp:    req.command.Common.Unknown[0],
 		ResponseType: raknet.ActionResponseAccepted,
 		ObjectID:     activeAbilityID, AbilityIndex: req.command.Ability.Index,
 		SourceStartMilliseconds:  req.packet.SourceTime,
 		SourceCommitMilliseconds: req.packet.SourceTime + uint64(projected.ReleaseDelay/time.Millisecond),
-		SourceEndMilliseconds:    req.packet.SourceTime + uint64(projected.Cooldown/time.Millisecond),
+		SourceEndMilliseconds:    provisionalCooldownEnd,
 	})
 	if err != nil {
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("heroTrapAck: %w", err)
 	}
-	cooldownPacket, err := raknet.MarshalApplication(raknet.CooldownUpdateMessage{
-		ObjectID:                req.command.Common.ObjectID,
-		AbilityKey:              uint64(activeAbilityID),
-		DurationMilliseconds:    projected.Cooldown.Milliseconds(),
-		SourceStartMilliseconds: int64(req.packet.SourceTime),
-	})
-	if err != nil {
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("heroTrapCooldown: %w", err)
-	}
-	manaPacket, err := abilityraknet.Mana(
-		req.command.Common.ObjectID, remainingManaPoint,
-	)
-	if err != nil {
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("heroTrapManaPacket: %w", err)
+	packets := [][]byte{ackPacket}
+	if !isManual {
+		spendPackets, spendErr := abilityraknet.SpendPresentation(req.command.Common.ObjectID,
+			activeAbilityID, projected.Cooldown, req.packet.SourceTime, remainingManaPoint)
+		if spendErr != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("heroTrapSpend: %w", spendErr)
+		}
+		packets = append(packets, spendPackets...)
 	}
 	var animationPacket []byte
 	if projected.AnimationName != "" {
@@ -660,14 +695,15 @@ func (r campaignAbilityCommandRuntime) handleHeroTrap(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("heroTrapRelease: %w", err)
 	}
-	cooldownReservation, isCooldownReserved :=
-		peerSession.abilityCooldownSession().Reserve(
-			zoneability.HeroAbilityCooldown(activeAbilityID),
-			abilityStartTime, projected.Cooldown,
-		)
-	if !isCooldownReserved {
-		r.registry.mutex.Unlock()
-		return req.reject("trap cooldown unavailable")
+	var cooldownReservation zoneability.CooldownReservation
+	if !isManual {
+		var isCooldownReserved bool
+		cooldownReservation, isCooldownReserved = peerSession.abilityCooldownSession().Reserve(
+			cooldownKey, abilityStartTime, projected.Cooldown)
+		if !isCooldownReserved {
+			r.registry.mutex.Unlock()
+			return req.reject("trap cooldown unavailable")
+		}
 	}
 	releaseReservation, isReleaseReserved :=
 		peerSession.abilityReleaseSession().Reserve(
@@ -679,7 +715,7 @@ func (r campaignAbilityCommandRuntime) handleHeroTrap(
 		return req.reject("trap release unavailable")
 	}
 	err = peerSession.stopPlayerMovement(abilityStartTime)
-	if err == nil {
+	if err == nil && !isManual {
 		err = peerSession.setDeployedManaPoints(remainingManaPoint)
 	}
 	if err != nil {
@@ -688,6 +724,7 @@ func (r campaignAbilityCommandRuntime) handleHeroTrap(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("heroTrapCommit: %w", err)
 	}
+	var placementActor *zonecompanion.Actor
 	if projected.Name == "TurretTrap" || projected.Name == "PipeBomb" {
 		hitPoint := r.program.NonPlayerHitPoint[util.HashID(projected.Name)]
 		if hitPoint <= 0 {
@@ -699,7 +736,7 @@ func (r campaignAbilityCommandRuntime) handleHeroTrap(
 		if footprintErr != nil || footprint <= 0 {
 			footprint = turretFallbackFootprint
 		}
-		err = peerSession.zone.Companion().Put(zonecompanion.Actor{
+		actor := zonecompanion.Actor{
 			UserID:         peerSession.binding.UserID,
 			PeerGeneration: peerSession.generation,
 			ObjectID:       objectID, OwnerObjectID: req.command.Common.ObjectID,
@@ -709,13 +746,18 @@ func (r campaignAbilityCommandRuntime) handleHeroTrap(
 			MirroredAttributes: mirror,
 			MovementSpeedBuff:  mirror.MovementSpeedBuff,
 			IsTargetable:       true, IsCombatant: false, IsStationary: true,
-		})
-		if err != nil {
-			_ = peerSession.setDeployedManaPoints(previousManaPoint)
-			peerSession.abilityCooldownSession().Rollback(cooldownReservation)
-			peerSession.abilityReleaseSession().Rollback(releaseReservation)
-			r.registry.mutex.Unlock()
-			return nil, fmt.Errorf("heroTrapCompanion: %w", err)
+		}
+		if isManual {
+			placementActor = &actor
+		} else {
+			err = peerSession.zone.Companion().Put(actor)
+			if err != nil {
+				_ = peerSession.setDeployedManaPoints(previousManaPoint)
+				peerSession.abilityCooldownSession().Rollback(cooldownReservation)
+				peerSession.abilityReleaseSession().Rollback(releaseReservation)
+				r.registry.mutex.Unlock()
+				return nil, fmt.Errorf("heroTrapCompanion: %w", err)
+			}
 		}
 	}
 	run := &heroTrapRun{
@@ -740,9 +782,15 @@ func (r campaignAbilityCommandRuntime) handleHeroTrap(
 		abilityRank:       req.command.Ability.Rank,
 		previousManaPoint: previousManaPoint, position: position,
 		creature: creature, definition: projected, binding: binding, run: run,
+		placementActor:      placementActor,
 		cooldownReservation: cooldownReservation,
 		releaseReservation:  releaseReservation, releasePacket: releasePacket,
 		detonationDelay: projected.Duration + projected.TickDuration,
+	}
+	if isManual {
+		schedule.payment = &manualAbilityPayment{abilityID: activeAbilityID, key: cooldownKey,
+			manaCost: manaCost, duration: projected.Cooldown, activation: abilityStartTime, sourceStart: req.packet.SourceTime,
+			isManaClamped: true, isGlobalCooldownExempt: projected.GlobalCooldown.IsExempt}
 	}
 	if projected.Name == "ClaymoreTrap" {
 		// The passive modifier starts on the spawned mine, arms for 0.4s,
@@ -781,17 +829,33 @@ func (r campaignAbilityCommandRuntime) handleHeroTrap(
 	} else {
 		cancel, err = req.packet.ScheduleGroup(producers)
 	}
+	if isManual && err == nil && cancel == nil {
+		err = errors.New("trap schedule cancellation unavailable")
+	}
 	if err != nil {
+		if isManual && cancel != nil {
+			cancel()
+		}
 		schedule.fail(err)
 		return nil, fmt.Errorf("heroTrapSchedule: %w", err)
 	}
-	run.cancel = cancel
+	if isManual {
+		r.registry.mutex.Lock()
+		current, isFound := r.registry.sessions[sessionKey]
+		if schedule.isCurrent(current, isFound) {
+			run.cancel = cancel
+		} else {
+			cancel()
+		}
+		r.registry.mutex.Unlock()
+	} else {
+		run.cancel = cancel
+	}
 	r.logger.Printf(
 		"RakNet hero trap accepted ability=%s source=%d trap=%d position=(%g,%g,%g)",
 		projected.Name, req.command.Common.ObjectID, objectID,
 		position.X, position.Y, position.Z,
 	)
-	packets := [][]byte{ackPacket, cooldownPacket, manaPacket}
 	packets = append(packets, stopPackets...)
 	if len(animationPacket) != 0 {
 		packets = append(packets, animationPacket)

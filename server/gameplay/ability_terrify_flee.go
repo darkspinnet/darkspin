@@ -366,59 +366,59 @@ func (r campaignAbilityCommandRuntime) applyNPCFear(
 		sourceObjectID == 0 || duration <= 0 || modifierName == "" {
 		return nil, errors.New("hero fear request invalid")
 	}
-	run, err := newCampaignNPCModifierRun(r.modifierPool)
-	if err != nil {
-		return nil, fmt.Errorf("heroFearRun: %w", err)
-	}
 	r.registry.mutex.Lock()
 	peerSession, isFound := r.registry.sessions[sessionKey]
 	isCurrent := isFound && peerSession.generation == generation &&
 		peerSession.zone != nil && peerSession.zone.NPCs() != nil
 	if !isCurrent {
 		r.registry.mutex.Unlock()
-		_, releaseErr := run.release(r.modifierPool)
-		if releaseErr != nil {
-			return nil, fmt.Errorf("heroFearStaleRelease: %w", releaseErr)
-		}
 		return nil, nil
 	}
-	target, isTargetFound := peerSession.zone.NPCs().NPC(targetObjectID)
-	isTargetAccepted := isTargetFound && !target.IsDefeated && target.HitPoint > 0
+	at := r.now()
+	npc := peerSession.zone.NPCs()
+	target, isTargetFound := npc.NPC(targetObjectID)
+	isTargetAccepted := isTargetFound && !target.IsDefeated && target.HitPoint > 0 && !target.BlocksTerrify(at)
 	if isTargetAccepted && isFriendlyCreatureOnly {
-		source, isSourceFound := peerSession.zone.NPCs().NPC(sourceObjectID)
+		source, isSourceFound := npc.NPC(sourceObjectID)
 		// ValidateFriendlyTarget uses the same-team combatant gate and checks Intangible.
-		at := r.now()
 		isTargetAccepted = isSourceFound && target.IsPublished &&
 			peerSession.zone.DirectorDefinition().NounTypeForAsset(target.Plan.NounName) == game.NounTypeCreature &&
-			target.Faction == source.Faction && !target.IsIntangibleAt(at) && !target.BlocksTerrify(at)
+			target.Faction == source.Faction && !target.IsIntangibleAt(at)
 	}
 	if !isTargetAccepted {
 		r.registry.mutex.Unlock()
-		_, releaseErr := run.release(r.modifierPool)
-		if releaseErr != nil {
-			return nil, fmt.Errorf("heroFearTargetRelease: %w", releaseErr)
-		}
 		return nil, nil
 	}
-	duration = zonenpc.CrowdControlDuration(target.Plan, duration)
-	expiresAt := r.now().Add(duration)
-	err = peerSession.zone.NPCs().ApplyFear(targetObjectID, expiresAt)
+	// The installed Death's Embrace child has a finite IsFear duration.
+	// Its player source contributes to the native hard-control history.
+	isDeathsEmbrace := modifierName == "DeathsEmbraceDebuff"
+	isPlayerControl := isDeathsEmbrace && !peerSession.binding.IsServerBot
+	var control zonenpc.PlayerControlAdmission
+	if isPlayerControl {
+		var isAdmitted bool
+		control, isAdmitted = npc.PlanPlayerControl(targetObjectID, zonenpc.HardControlCategory, at, duration)
+		if !isAdmitted {
+			r.registry.mutex.Unlock()
+			return nil, nil
+		}
+		duration = control.Duration
+	}
+	if isDeathsEmbrace {
+		projected, err := projectRecipientModifierDuration(duration, 1<<5, game.GameplayCreature{},
+			peerSession.deployedEquipmentAttribute(equipmentDebuffDurationIncrease))
+		if err != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("heroFearDuration: %w", err)
+		}
+		duration = projected
+	}
+	run, err := newCampaignNPCModifierRun(r.modifierPool)
 	if err != nil {
 		r.registry.mutex.Unlock()
-		_, releaseErr := run.release(r.modifierPool)
-		if releaseErr != nil {
-			return nil, fmt.Errorf("heroFearApplyRelease: %w", releaseErr)
-		}
-		return nil, fmt.Errorf("heroFearApply: %w", err)
+		return nil, fmt.Errorf("heroFearRun: %w", err)
 	}
-	if peerSession.zone.NPCs().FearRemaining(targetObjectID, r.now()) <= 0 {
-		r.registry.mutex.Unlock()
-		_, releaseErr := run.release(r.modifierPool)
-		if releaseErr != nil {
-			return nil, fmt.Errorf("heroFearBlockedRelease: %w", releaseErr)
-		}
-		return nil, nil
-	}
+	duration = max(time.Millisecond, zonenpc.CrowdControlDuration(target.Plan, duration))
+	expiresAt := at.Add(duration)
 	run.record = zoneeffect.Modifier{
 		InstanceID: run.instanceID, GUID: util.HashID(modifierName),
 		SourceObjectID: sourceObjectID, TargetObjectID: targetObjectID,
@@ -426,41 +426,21 @@ func (r campaignAbilityCommandRuntime) applyNPCFear(
 	}
 	run.fearTargetObjectID = targetObjectID
 	run.fearExpiresAt = expiresAt
+	modifierPacket, err := effectraknet.ModifierCreate(effectraknet.ModifierCreateRequest{
+		SourceObjectID: sourceObjectID, TargetObjectID: targetObjectID,
+		ModifierID: run.record.GUID, InstanceID: run.instanceID,
+		Duration: duration, Timestamp: timestamp,
+	})
+	if err != nil {
+		r.registry.mutex.Unlock()
+		_, releaseErr := run.release(r.modifierPool)
+		return nil, fmt.Errorf("heroFearCreate: %w", errors.Join(err, releaseErr))
+	}
 	err = peerSession.trackCampaignNPCModifier(run)
 	if err != nil {
-		peerSession.zone.NPCs().ClearFear(targetObjectID, expiresAt)
 		r.registry.mutex.Unlock()
 		_, releaseErr := run.release(r.modifierPool)
-		if releaseErr != nil {
-			return nil, fmt.Errorf("heroFearTrackRelease: %w", releaseErr)
-		}
-		return nil, fmt.Errorf("heroFearTrack: %w", err)
-	}
-	r.registry.sessions[sessionKey] = peerSession
-	r.registry.mutex.Unlock()
-
-	modifierPacket, err := effectraknet.ModifierCreate(
-		effectraknet.ModifierCreateRequest{
-			SourceObjectID: sourceObjectID, TargetObjectID: targetObjectID,
-			ModifierID: run.record.GUID, InstanceID: run.instanceID,
-			Duration: duration, Timestamp: timestamp,
-		},
-	)
-	if err != nil {
-		r.registry.mutex.Lock()
-		latest, isLatestFound := r.registry.sessions[sessionKey]
-		if isLatestFound && latest.generation == generation &&
-			latest.campaignNPCModifiers[run.instanceID] == run {
-			latest.untrackCampaignNPCModifier(run)
-			latest.zone.NPCs().ClearFear(targetObjectID, expiresAt)
-			r.registry.sessions[sessionKey] = latest
-		}
-		r.registry.mutex.Unlock()
-		_, releaseErr := run.release(r.modifierPool)
-		if releaseErr != nil {
-			return nil, fmt.Errorf("heroFearCreateRelease: %w", releaseErr)
-		}
-		return nil, fmt.Errorf("heroFearCreate: %w", err)
+		return nil, fmt.Errorf("heroFearTrack: %w", errors.Join(err, releaseErr))
 	}
 	expiry := heroNPCFearExpiryStep{
 		runtime: r, packet: packet, sessionKey: sessionKey,
@@ -468,48 +448,41 @@ func (r campaignAbilityCommandRuntime) applyNPCFear(
 		timestamp: timestamp + uint64(duration/time.Millisecond),
 		expiresAt: expiresAt, run: run,
 	}
-	producers := r.registry.producerGuard.scheduledProducers(
-		sessionKey, []raknet.ScheduledPacketProducer{{
-			Delay: duration, Produce: expiry.produce,
-		}},
+	identity := gameplayProducerIdentityFromSession(sessionKey, peerSession, true)
+	producers := r.registry.producerGuard.scheduledProducersForIdentity(
+		identity, []raknet.ScheduledPacketProducer{{Delay: duration, Produce: expiry.produce}},
 	)
-	cancel, scheduleErr := packet.ScheduleProducers(producers)
-	if scheduleErr == nil && cancel == nil {
-		scheduleErr = errors.New("hero fear cancellation unavailable")
+	cancel, err := packet.ScheduleProducers(producers)
+	if err == nil && cancel == nil {
+		err = errors.New("hero fear cancellation unavailable")
 	}
-	if scheduleErr != nil {
-		r.registry.mutex.Lock()
-		latest, isLatestFound := r.registry.sessions[sessionKey]
-		if isLatestFound && latest.generation == generation &&
-			latest.campaignNPCModifiers[run.instanceID] == run {
-			latest.untrackCampaignNPCModifier(run)
-			latest.zone.NPCs().ClearFear(targetObjectID, expiresAt)
-			r.registry.sessions[sessionKey] = latest
-		}
+	if err != nil {
+		peerSession.untrackCampaignNPCModifier(run)
 		r.registry.mutex.Unlock()
-		_, releaseErr := run.release(r.modifierPool)
-		if releaseErr != nil {
-			return nil, fmt.Errorf("heroFearScheduleRelease: %w", releaseErr)
+		if cancel != nil {
+			cancel()
 		}
-		return nil, fmt.Errorf("heroFearSchedule: %w", scheduleErr)
+		_, releaseErr := run.release(r.modifierPool)
+		return nil, fmt.Errorf("heroFearSchedule: %w", errors.Join(err, releaseErr))
 	}
-	r.registry.mutex.Lock()
-	latest, isLatestFound := r.registry.sessions[sessionKey]
-	isLatest := isLatestFound && latest.generation == generation &&
-		latest.campaignNPCModifiers[run.instanceID] == run
-	if isLatest {
-		run.cancel = cancel
-	}
-	r.registry.mutex.Unlock()
-	if !isLatest {
+	err = npc.ApplyFear(targetObjectID, expiresAt)
+	if err != nil || npc.FearRemaining(targetObjectID, at) <= 0 {
+		peerSession.untrackCampaignNPCModifier(run)
+		r.registry.mutex.Unlock()
 		cancel()
 		_, releaseErr := run.release(r.modifierPool)
-		if releaseErr != nil {
-			return nil, fmt.Errorf("heroFearStaleScheduleRelease: %w", releaseErr)
+		if err != nil || releaseErr != nil {
+			return nil, fmt.Errorf("heroFearApply: %w", errors.Join(err, releaseErr))
 		}
 		return nil, nil
 	}
+	run.cancel = cancel
 	run.create()
+	if isPlayerControl {
+		npc.RecordPlayerControl(control)
+	}
+	r.registry.sessions[sessionKey] = peerSession
+	r.registry.mutex.Unlock()
 	packets := [][]byte{modifierPacket}
 	profile, isProfileFound := zonenpc.ActionProfileForPlan(target.Plan)
 	if isProfileFound && target.IsActionStarted && profile.Family == zonenpc.ActionCharge {

@@ -7,11 +7,11 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
-	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	zoneeffect "github.com/darkspinnet/darkspin/server/zone/effect"
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
+	zonehero "github.com/darkspinnet/darkspin/server/zone/hero"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
@@ -19,6 +19,10 @@ type basicHitModifierKey struct {
 	targetID uint32
 	modifier zonenpc.BasicModifierKey
 }
+
+const basicBurnDuration = 4 * time.Second
+const basicBurnInterval = 500 * time.Millisecond
+const energyVulnerabilityDescriptors = 1 << 5 // IsDebuff in build-103 chunk 897.
 
 type basicHitModifierRun struct {
 	activationID           uint64
@@ -34,6 +38,7 @@ type basicHitModifierRun struct {
 	binding                game.GameplayBinding
 	packet                 raknet.Packet
 	timestamp              uint64
+	startedAt              time.Time
 	isMovementPending      bool
 	movementDeadline       time.Time
 	movementTimestamp      uint64
@@ -95,7 +100,42 @@ func (e campaignDamageRuntime) applyBasicHitModifier(packet raknet.Packet, sessi
 	now := e.npc.now()
 	rank := result.SourceRank
 	previousState := npc.BasicModifier(key.targetID, modifierKey)
-	state, isApplied := npc.ApplyBasicModifier(key.targetID, modifierKey, rank, now)
+	var state zonenpc.BasicModifier
+	var isApplied bool
+	var control zonenpc.PlayerControlAdmission
+	var isControlAdmitted bool
+	switch kind {
+	case zonenpc.BasicModifierBurn:
+		duration, err := projectRecipientModifierDuration(basicBurnDuration, basicBurnDefinition.DescriptorMask, game.GameplayCreature{},
+			result.SourceCreature.PartAttribute[equipmentDebuffDurationIncrease])
+		if err != nil {
+			return nil, fmt.Errorf("basicBurnDuration: %w", err)
+		}
+		state, isApplied = npc.ApplyBasicBurn(key.targetID, sourceID, rank, now, duration)
+	case zonenpc.BasicModifierEnergyVulnerability:
+		duration := zonenpc.BasicEnergyVulnerabilityDuration
+		if !now.Before(previousState.ExpiresAt) {
+			var err error
+			duration, err = projectRecipientModifierDuration(duration, energyVulnerabilityDescriptors, game.GameplayCreature{},
+				result.SourceCreature.PartAttribute[equipmentDebuffDurationIncrease])
+			if err != nil {
+				return nil, fmt.Errorf("energyVulnerabilityDuration: %w", err)
+			}
+		}
+		state, isApplied = npc.ApplyBasicEnergyVulnerability(key.targetID, rank, now, duration)
+	case zonenpc.BasicModifierPummel:
+		duration := zonenpc.PummelSilenceDuration(rank)
+		firstHeroID := zonehero.ObjectID(peerSession.binding.Slot, 0)
+		isRosterHero := sourceID >= firstHeroID && sourceID-firstHeroID < uint32(len(peerSession.binding.Creatures))
+		if !peerSession.binding.IsServerBot && isRosterHero {
+			// Build 103 chunk 309 marks only the silence child as IsSilence.
+			control, isControlAdmitted = npc.PlanPlayerControl(key.targetID, zonenpc.RootControlCategory, now, duration)
+			duration = control.Duration
+		}
+		state, isApplied = npc.ApplyPummel(key.targetID, rank, now, duration)
+	default:
+		state, isApplied = npc.ApplyBasicModifier(key.targetID, modifierKey, rank, now)
+	}
 	if !isApplied {
 		return nil, nil
 	}
@@ -171,10 +211,10 @@ func (e campaignDamageRuntime) applyBasicHitModifier(packet raknet.Packet, sessi
 	if activationDefinitionID == 0 {
 		activationDefinitionID = util.HashID(result.Definition.Name)
 	}
-	run := &basicHitModifierRun{activationID: activationID, activationDefinitionID: activationDefinitionID, modifier: modifier, state: state, sourceID: record.SourceObjectID, sourceCreature: result.SourceCreature, binding: peerSession.binding, packet: packet, timestamp: timestamp}
+	run := &basicHitModifierRun{activationID: activationID, activationDefinitionID: activationDefinitionID, modifier: modifier, state: state, sourceID: record.SourceObjectID, sourceCreature: result.SourceCreature, binding: peerSession.binding, packet: packet, timestamp: timestamp, startedAt: now}
 	if kind == zonenpc.BasicModifierBurn {
 		creature := result.SourceCreature
-		definition := sim.AbilityDefinition{Name: "FireRavagerBurn", MinimumDamage: 1, MaximumDamage: 1, DamageCoefficient: .05, DamageType: 3, DamageSource: 1, IsDamageTypeFound: true, IsDamageSourceFound: true, IsDescriptorFound: true, DescriptorMask: 36}
+		definition := basicBurnDefinition
 		run.damage, err = zoneability.ProjectDamage(creature, definition, 1, 1)
 		if err != nil {
 			return nil, fmt.Errorf("basicBurnDamage: %w", err)
@@ -232,13 +272,19 @@ func (e campaignDamageRuntime) applyBasicHitModifier(packet raknet.Packet, sessi
 	e.registry.basicHitModifiers[npc][key] = run
 	step := basicHitModifierStep{runtime: e, npc: npc, effect: effect, key: key, run: run}
 	run.timer = time.AfterFunc(step.nextDelay(now), step.execute)
+	if isControlAdmitted && run.silence != nil {
+		npc.RecordPlayerControl(control)
+	}
 	admission.isCommitted = true
 	return packets, nil
 }
 
 func (e basicHitModifierStep) nextDelay(at time.Time) time.Duration {
 	if e.key.modifier.Kind == zonenpc.BasicModifierBurn {
-		deadline := e.run.state.ExpiresAt.Add(-4 * time.Second).Add(time.Duration(e.run.tickCount+1) * 500 * time.Millisecond)
+		deadline := burnTickAt(e.run.startedAt, e.run.tickCount)
+		if e.run.state.ExpiresAt.Before(deadline) {
+			deadline = e.run.state.ExpiresAt
+		}
 		return max(time.Millisecond, deadline.Sub(at))
 	}
 	if e.run.silence != nil && at.Before(e.run.state.ActiveUntil) {
@@ -248,6 +294,10 @@ func (e basicHitModifierStep) nextDelay(at time.Time) time.Duration {
 		return max(time.Millisecond, e.run.movementDeadline.Sub(at))
 	}
 	return max(time.Millisecond, e.run.state.ExpiresAt.Sub(at))
+}
+
+func burnTickAt(startedAt time.Time, tickCount uint32) time.Time {
+	return startedAt.Add(time.Duration(tickCount+1) * basicBurnInterval)
 }
 
 func (e *gameplaySessionRegistry) retireBasicHitModifierLocked(npc *zonenpc.Session, effect *zoneeffect.Inventory, key basicHitModifierKey, pool *modifierPool) ([][]byte, error) {
