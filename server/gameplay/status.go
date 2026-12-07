@@ -139,6 +139,13 @@ func (r gameplayStatusRuntime) handle(
 		return r.handleChain(ctx, packet, peerSession, statusContext.status)
 	case game.ModeChain:
 		status := statusContext.status
+		if status.Status == 8 && peerSession.isContinuedPartyDeployment() {
+			packets, startErr := r.startContinuedCampaign(ctx, packet, peerSession)
+			if startErr != nil {
+				return nil, fmt.Errorf("statusContinueStart: %w", startErr)
+			}
+			return packets, nil
+		}
 		botPackets := make([][]byte, 0)
 		if !peerSession.binding.IsServerBot && (status.Status == 2 || status.Status == 4) {
 			botPackets, err = r.publishServerBotStatus(peerSession, status)
@@ -318,6 +325,9 @@ func (r gameplayStatusRuntime) queueMemberStatus(
 	for candidateKey, candidate := range r.registry.sessions {
 		if candidateKey == sessionKey ||
 			candidate.binding.GameID != peerSession.binding.GameID {
+			continue
+		}
+		if peerSession.binding.Mode == game.ModeChain && !isSameCampaignStage(candidate.binding, peerSession.binding) {
 			continue
 		}
 		candidate.queuePackets([][]byte{statusPacket})
@@ -536,7 +546,6 @@ func (r gameplayStatusRuntime) campaignBeamOut(
 		)
 	}
 	snapshot.RewardClassType = creature.ClassType
-	snapshot.VoteLeaders, snapshot.IsStayingInParty = r.gameplayJoin.CampaignResultGroup(currentSession.binding)
 	snapshot.RewardElementType = creature.ElementType
 	nextBinding := currentSession.binding
 	nextBinding.Level = snapshot.NextLevel
@@ -1213,36 +1222,23 @@ func (r campaignResultRuntime) handleActiveResult(
 		if resultSnapshot.IsTerminal {
 			return r.castVote(
 				ctx, packet, peerSession, resultSnapshot,
-				zoneresult.VoteChoiceCashOut,
+				zoneresult.VoteChoiceCashOut, 0,
 			)
 		}
 		selectedBinding, selectionErr := r.gameplayJoin.SelectCampaignSquad(peerSession.binding, squadID)
 		if selectionErr != nil {
 			return nil, fmt.Errorf("continueSquad: %w", selectionErr)
 		}
-		r.registry.mutex.Lock()
-		currentSession, isCurrentFound := r.registry.sessions[packet.Address.String()]
-		isCurrent := isCurrentFound && currentSession.generation == peerSession.generation &&
-			currentSession.chainResult == peerSession.chainResult
-		if isCurrent {
-			currentSession.chainSelectedSquadID = selectedBinding.SquadID
-			r.registry.sessions[packet.Address.String()] = currentSession
-			peerSession = currentSession
-		}
-		r.registry.mutex.Unlock()
-		if !isCurrent {
-			return nil, nil
-		}
 		return r.castVote(
 			ctx, packet, peerSession, resultSnapshot,
-			zoneresult.VoteChoiceContinue,
+			zoneresult.VoteChoiceContinue, selectedBinding.SquadID,
 		)
 	}
 	if resultSnapshot.Phase == zoneresult.ChainVoting &&
 		len(packet.Payload) == 1 && packet.Payload[0] == 2 {
 		return r.castVote(
 			ctx, packet, peerSession, resultSnapshot,
-			zoneresult.VoteChoiceCashOut,
+			zoneresult.VoteChoiceCashOut, 0,
 		)
 	}
 	if resultSnapshot.Phase == zoneresult.ChainCashOut &&
@@ -1291,7 +1287,7 @@ func (r campaignResultRuntime) poll(
 		return [][]byte{setupPacket}, nil
 	case zoneresult.ChainCashOut:
 		if !snapshot.CashOutReceipt.IsCommitted {
-			cashOutPacket, err := resultraknet.CashOutRoute(snapshot.IsStayingInParty)
+			cashOutPacket, err := resultraknet.CashOutRoute(false)
 			if err != nil {
 				return nil, fmt.Errorf("campaignCashOutReplay: %w", err)
 			}
@@ -1313,22 +1309,23 @@ func (r campaignResultRuntime) castVote(
 	peerSession gameplayPeerSession,
 	snapshot zoneresult.Snapshot,
 	choice zoneresult.VoteChoice,
+	squadID uint32,
 ) ([][]byte, error) {
 	if peerSession.zone == nil {
 		return nil, errors.New("campaign result vote unavailable")
 	}
 	voteSnapshot, isAccepted := peerSession.zone.CastResultVote(
-		zoneResultMember(peerSession), choice,
+		zoneResultMember(peerSession), snapshot.ResultID, choice, squadID,
 	)
 	if r.logger != nil {
 		r.logger.Printf(
-			"RakNet campaign result vote for %s result=%d accepted=%t members=%d continue=%d cashout=%d decision=%d",
+			"RakNet campaign result choice for %s result=%d accepted=%t members=%d continue=%d cashout=%d resolved=%t",
 			packet.Address, snapshot.ResultID, isAccepted,
 			voteSnapshot.MemberCount, voteSnapshot.ContinueCount,
-			voteSnapshot.CashOutCount, voteSnapshot.Decision,
+			voteSnapshot.CashOutCount, voteSnapshot.IsResolved,
 		)
 	}
-	if !isAccepted && voteSnapshot.Decision == zoneresult.VoteDecisionPending {
+	if !voteSnapshot.IsResolved {
 		return nil, nil
 	}
 	return r.consumeVote(ctx, packet, peerSession, snapshot)
@@ -1343,25 +1340,21 @@ func (r campaignResultRuntime) consumeVote(
 	if peerSession.zone == nil {
 		return nil, nil
 	}
-	decision, isFound := peerSession.zone.ResultVoteDecision(
-		zoneResultMember(peerSession),
+	outcome, isFound := peerSession.zone.ResultVoteOutcome(
+		zoneResultMember(peerSession), snapshot.ResultID,
 	)
 	if !isFound {
 		return nil, nil
 	}
-	switch decision {
-	case zoneresult.VoteDecisionContinue:
-		squadID := peerSession.chainSelectedSquadID
-		if squadID == 0 {
-			squadID = peerSession.binding.SquadID
-		}
+	switch outcome.Choice {
+	case zoneresult.VoteChoiceContinue:
 		return r.continueChain(
-			ctx, packet, peerSession, snapshot, squadID,
+			ctx, packet, peerSession, snapshot, outcome.SquadID, outcome.CashOutMask,
 		)
-	case zoneresult.VoteDecisionCashOut:
+	case zoneresult.VoteChoiceCashOut:
 		return r.cashOut(packet, peerSession, snapshot)
 	default:
-		return nil, fmt.Errorf("campaignVoteDecision: %d", decision)
+		return nil, fmt.Errorf("campaignVoteOutcome: %d", outcome.Choice)
 	}
 }
 
@@ -1370,7 +1363,7 @@ func (r campaignResultRuntime) votingData(
 	peerSession gameplayPeerSession, snapshot zoneresult.Snapshot,
 ) ([][]byte, error) {
 	remaining, isFound := peerSession.zone.ResultVoteCountdown(
-		zoneResultMember(peerSession),
+		zoneResultMember(peerSession), snapshot.ResultID,
 	)
 	if !isFound {
 		return nil, errors.New("campaign result countdown unavailable")
@@ -2037,7 +2030,7 @@ func (s *gameplayPeerSession) applyDeveloperDefeatCommand() ([][]byte, error) {
 
 func (r campaignResultRuntime) continueChain(
 	ctx context.Context, packet raknet.Packet, peerSession gameplayPeerSession,
-	snapshot zoneresult.Snapshot, squadID uint32,
+	snapshot zoneresult.Snapshot, squadID uint32, cashOutMask uint32,
 ) ([][]byte, error) {
 	if peerSession.binding.IsServerBot {
 		return nil, nil
@@ -2131,6 +2124,7 @@ func (r campaignResultRuntime) continueChain(
 			currentSnapshot.Phase == zoneresult.ChainVoting && !currentSnapshot.IsTerminal
 	}
 	var crystalInventory sim.CrystalInventory
+	var departedMask uint32
 	if isCurrent {
 		var isCrystalFound bool
 		crystalInventory, isCrystalFound = continueSession.zone.CrystalInventory(
@@ -2140,7 +2134,7 @@ func (r campaignResultRuntime) continueChain(
 			r.registry.mutex.Unlock()
 			return nil, errors.New("campaignContinueCrystal: unavailable")
 		}
-		err = r.gameplayJoin.RetainCampaignDestination(nextBinding)
+		departedMask, err = r.gameplayJoin.RetainCampaignDestination(&nextBinding, cashOutMask)
 		if err != nil {
 			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("campaignContinueDestination: %w", err)
@@ -2154,6 +2148,7 @@ func (r campaignResultRuntime) continueChain(
 		nextSession := gameplayPeerSession{
 			zoneMembership: zoneMembership{generation: nextGeneration},
 			chainPeerRuntime: chainPeerRuntime{
+				chainCashOutMask:      departedMask,
 				chainPlanetsCompleted: snapshot.PlanetsCompleted,
 				chainMedalCounts:      snapshot.MedalCounts,
 				chainStats:            snapshot.ChainStats,
@@ -2222,7 +2217,7 @@ func (r campaignResultRuntime) cashOut(
 	packet raknet.Packet, peerSession gameplayPeerSession,
 	snapshot zoneresult.Snapshot,
 ) ([][]byte, error) {
-	cashOutPacket, err := resultraknet.CashOutRoute(snapshot.IsStayingInParty)
+	cashOutPacket, err := resultraknet.CashOutRoute(false)
 	if err != nil {
 		return nil, fmt.Errorf("campaignCashOut: %w", err)
 	}
@@ -2231,7 +2226,7 @@ func (r campaignResultRuntime) cashOut(
 	isAccepted := isCashOutFound && cashOutSession.generation == peerSession.generation &&
 		cashOutSession.chainResult != nil && cashOutSession.chainResult.AcceptCashOut()
 	if isAccepted {
-		r.registry.sessions[packet.Address.String()] = cashOutSession
+		r.gameplayJoin.MarkCampaignCashOut(cashOutSession.binding)
 	}
 	r.registry.mutex.Unlock()
 	if !isAccepted {

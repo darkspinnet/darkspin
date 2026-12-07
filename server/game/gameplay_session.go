@@ -199,7 +199,6 @@ type GameplayJoin struct {
 	systemChatPublisher  SystemChatPublisher
 	kickPublisher        CampaignKickPublisher
 	kickCheckpoint       CampaignKickCheckpoint
-	partyDirectory       PartyDirectory
 	appearanceStore      AppearanceStore
 }
 
@@ -423,7 +422,7 @@ func (o *GameplayJoin) Execute(ctx context.Context, userID int64) (GameplayBindi
 		return GameplayBinding{}, fmt.Errorf("joinInstance: %w", ErrGameplayGameNotFound)
 	}
 	slot, playerMask, isFound = instance.PlayerBinding(user.Account.ID)
-	if !isFound {
+	if !isFound || playerMask&(uint32(1)<<slot) == 0 {
 		return GameplayBinding{}, fmt.Errorf("joinMember: %w", ErrGameplaySlotNotFound)
 	}
 	team, isTeamFound := instance.PlayerTeam(user.Account.ID)

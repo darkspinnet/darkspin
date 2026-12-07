@@ -126,7 +126,7 @@ func (e *Zone) forfeitMissionEquipment(userID uint64) {
 	e.missionEquipments[userID] = zoneloot.EquipmentInventory{
 		UserID: userID, IsForfeited: true,
 	}
-	if e.info.Checkpoint != nil {
+	if e.info.Checkpoint != nil && !e.isSuperseded {
 		e.info.Checkpoint.ForfeitEquipment(e.id, userID)
 	}
 }

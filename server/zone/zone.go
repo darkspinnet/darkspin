@@ -200,6 +200,7 @@ type Zone struct {
 	generation             uint64
 	completionID           uint64
 	state                  State
+	isSuperseded           bool
 	startedAt              time.Time
 	missionCompletedAt     time.Time
 	info                   ZoneInfo
@@ -487,9 +488,7 @@ func (e *Zone) Join(member Member) error {
 			e.mu.Unlock()
 			return fmt.Errorf("campaignOutcomeJoin: %w", err)
 		}
-		err = e.info.ResultVote.Join(zoneresult.Voter{
-			UserID: member.UserID, PeerGeneration: member.PeerGeneration,
-		})
+		err = e.info.ResultVote.Join(resultVoter(member))
 		if err != nil {
 			e.info.Outcome.Leave(zoneoutcome.Member{
 				UserID: member.UserID, PeerGeneration: member.PeerGeneration,
@@ -506,9 +505,7 @@ func (e *Zone) Join(member Member) error {
 		if !isFound && e.info.Objective != nil {
 			err = e.info.Objective.Join(uint8(member.Slot))
 			if err != nil {
-				e.info.ResultVote.Leave(zoneresult.Voter{
-					UserID: member.UserID, PeerGeneration: member.PeerGeneration,
-				})
+				e.info.ResultVote.Leave(resultVoter(member))
 				e.info.Outcome.Leave(zoneoutcome.Member{
 					UserID: member.UserID, PeerGeneration: member.PeerGeneration,
 				})
@@ -805,9 +802,7 @@ func (e *Zone) leave(userID uint64, peerGeneration uint64, isPlayerDeparted bool
 	e.info.Outcome.Leave(zoneoutcome.Member{
 		UserID: userID, PeerGeneration: peerGeneration,
 	})
-	e.info.ResultVote.Leave(zoneresult.Voter{
-		UserID: userID, PeerGeneration: peerGeneration,
-	})
+	e.info.ResultVote.Leave(resultVoter(current))
 	e.info.Result.Remove(zoneresult.Voter{
 		UserID: userID, PeerGeneration: peerGeneration,
 	})
@@ -955,7 +950,7 @@ func (e *Zone) Complete() bool {
 		return false
 	}
 	e.mu.Lock()
-	if e.state != StateActive {
+	if e.state != StateActive || e.isSuperseded {
 		e.mu.Unlock()
 		return false
 	}
@@ -2185,7 +2180,7 @@ func (e *Zone) restoreCheckpoint(snapshot zonecheckpoint.Snapshot) error {
 		if err != nil {
 			return fmt.Errorf("checkpointOutcomeMember[%d]: %w", index, err)
 		}
-		err = e.info.ResultVote.RestoreVoter(member.UserID)
+		err = e.info.ResultVote.RestoreVoter(resultVoter(restoredMember))
 		if err != nil {
 			return fmt.Errorf("checkpointVoteMember[%d]: %w", index, err)
 		}
@@ -2522,7 +2517,7 @@ func (e *Zone) SaveCheckpoint(reason zonecheckpoint.Reason) {
 		return
 	}
 	e.mu.Lock()
-	if e.state != StateActive || e.mutationDamageRunCount != 0 {
+	if e.state != StateActive || e.isSuperseded || e.mutationDamageRunCount != 0 {
 		e.mu.Unlock()
 		return
 	}
@@ -2741,7 +2736,7 @@ func (e *Zone) SaveCheckpoint(reason zonecheckpoint.Reason) {
 	// fence, completion could discard a checkpoint while an older capture was
 	// still being assembled and that stale capture could then recreate it.
 	e.mu.Lock()
-	if e.state == StateActive && e.generation == generation &&
+	if e.state == StateActive && !e.isSuperseded && e.generation == generation &&
 		e.isCheckpointEncounterSafe() {
 		snapshot.IsNPCSpawnCommandUsed = e.isNPCSpawnCommandUsed
 		recorder.Record(snapshot)

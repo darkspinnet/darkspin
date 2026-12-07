@@ -1088,7 +1088,6 @@ func New(options Options) (application *Server, resultErr error) {
 	}
 	gameplayJoin.UseTutorialEndPublisher(tutorialEndPublisher{servers: allBlazeServers})
 	gameplayJoin.UseCampaignKick(checkpointManager, campaignKickPublisher{servers: allBlazeServers})
-	gameplayJoin.UsePartyDirectory(partyService)
 	gameplayJoin.UseInventoryPublisher(inventoryPublisher{servers: allBlazeServers})
 	gameplayJoin.UseSystemChatPublisher(systemChatPublisher{servers: allBlazeServers})
 	gameplayJoin.SetAppearanceStore(appearancefs.Store{Root: runtimePath, Templates: webFileSystem, Logger: logger})

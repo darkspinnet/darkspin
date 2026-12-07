@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/darkspinnet/darkspin/server/game"
 )
 
 const VoteDuration = 2*time.Minute + 30*time.Second
@@ -17,17 +19,10 @@ const (
 	VoteChoiceCashOut
 )
 
-type VoteDecision uint8
-
-const (
-	VoteDecisionPending VoteDecision = iota
-	VoteDecisionContinue
-	VoteDecisionCashOut
-)
-
 type Voter struct {
 	UserID         uint64
 	PeerGeneration uint64
+	Slot           uint16
 }
 
 type VoteSnapshot struct {
@@ -35,23 +30,30 @@ type VoteSnapshot struct {
 	MemberCount   uint16
 	ContinueCount uint16
 	CashOutCount  uint16
-	Decision      VoteDecision
+	IsResolved    bool
+}
+
+type VoteOutcome struct {
+	Choice      VoteChoice
+	SquadID     uint32
+	CashOutMask uint32
 }
 
 type voteMember struct {
-	voter  Voter
-	choice VoteChoice
+	voter   Voter
+	choice  VoteChoice
+	squadID uint32
 }
 
-// VoteSession owns the shared Continue or Cash Out decision for one campaign
-// result epoch. A majority wins, with the group leader breaking a tie.
+// VoteSession waits for every human's individual choice. On expiry only
+// unanswered choices default to Cash Out.
 type VoteSession struct {
-	mu       sync.RWMutex
-	epoch    uint64
-	decision VoteDecision
-	deadline time.Time
-	voters   map[uint64]voteMember
-	leaders  []uint64
+	mu          sync.RWMutex
+	epoch       uint64
+	isResolved  bool
+	cashOutMask uint32
+	deadline    time.Time
+	voters      map[uint64]voteMember
 }
 
 func NewVoteSession() *VoteSession {
@@ -60,32 +62,31 @@ func NewVoteSession() *VoteSession {
 
 // RestoreVoter reserves one durable participant without treating an old
 // process-local transport generation as current authority.
-func (s *VoteSession) RestoreVoter(userID uint64) error {
-	if s == nil {
+func (e *VoteSession) RestoreVoter(voter Voter) error {
+	if e == nil {
 		return errors.New("nil campaign result vote")
 	}
-	if userID == 0 {
+	if voter.UserID == 0 || voter.Slot >= game.MaxGamePlayers {
 		return errors.New("campaign result voter invalid")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, isFound := s.voters[userID]; isFound {
-		return nil
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, isFound := e.voters[voter.UserID]; !isFound {
+		e.voters[voter.UserID] = voteMember{voter: Voter{UserID: voter.UserID, Slot: voter.Slot}}
 	}
-	s.voters[userID] = voteMember{voter: Voter{UserID: userID}}
 	return nil
 }
 
-func (s *VoteSession) Join(voter Voter) error {
-	if s == nil {
+func (e *VoteSession) Join(voter Voter) error {
+	if e == nil {
 		return errors.New("nil campaign result vote")
 	}
-	if voter.UserID == 0 || voter.PeerGeneration == 0 {
+	if voter.UserID == 0 || voter.PeerGeneration == 0 || voter.Slot >= game.MaxGamePlayers {
 		return errors.New("campaign result voter invalid")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	current, isFound := s.voters[voter.UserID]
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	current, isFound := e.voters[voter.UserID]
 	if isFound && current.voter.PeerGeneration != 0 &&
 		voter.PeerGeneration < current.voter.PeerGeneration {
 		return fmt.Errorf(
@@ -97,152 +98,130 @@ func (s *VoteSession) Join(voter Voter) error {
 		return nil
 	}
 	current.voter = voter
-	s.voters[voter.UserID] = current
-	if s.decision == VoteDecisionPending {
-		s.resolve()
+	if e.isResolved && !isFound {
+		current.choice = VoteChoiceCashOut
+		e.cashOutMask |= uint32(1) << voter.Slot
 	}
+	e.voters[voter.UserID] = current
 	return nil
 }
 
-func (s *VoteSession) Leave(voter Voter) bool {
-	if s == nil || voter.UserID == 0 || voter.PeerGeneration == 0 {
+func (e *VoteSession) Leave(voter Voter) bool {
+	if e == nil || voter.UserID == 0 || voter.PeerGeneration == 0 {
 		return false
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	current, isFound := s.voters[voter.UserID]
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	current, isFound := e.voters[voter.UserID]
 	if !isFound || current.voter.PeerGeneration != voter.PeerGeneration {
 		return false
 	}
-	delete(s.voters, voter.UserID)
-	if s.decision == VoteDecisionPending {
-		s.resolve()
-	}
+	delete(e.voters, voter.UserID)
+	e.resolve(time.Now())
 	return true
 }
 
-func (s *VoteSession) Begin(epoch uint64, leaders ...uint64) error {
-	if s == nil {
+func (e *VoteSession) Begin(epoch uint64) error {
+	if e == nil {
 		return errors.New("nil campaign result vote")
 	}
 	if epoch == 0 {
 		return errors.New("campaign result vote epoch invalid")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.epoch == epoch {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.epoch == epoch {
 		return nil
 	}
-	if s.epoch != 0 {
+	if e.epoch != 0 {
 		return errors.New("campaign result vote already begun")
 	}
-	s.epoch = epoch
-	s.leaders = append([]uint64(nil), leaders...)
-	s.decision = VoteDecisionPending
-	for userID, current := range s.voters {
-		current.choice = VoteChoicePending
-		s.voters[userID] = current
-	}
+	e.epoch = epoch
 	return nil
 }
 
-func (s *VoteSession) Cast(
-	voter Voter, epoch uint64, choice VoteChoice,
+func (e *VoteSession) Cast(
+	voter Voter, epoch uint64, choice VoteChoice, squadID uint32,
 ) (VoteSnapshot, bool) {
-	if s == nil || epoch == 0 ||
-		(choice != VoteChoiceContinue && choice != VoteChoiceCashOut) {
+	if e == nil || epoch == 0 ||
+		(choice != VoteChoiceContinue && choice != VoteChoiceCashOut) ||
+		(choice == VoteChoiceContinue && squadID == 0) {
 		return VoteSnapshot{}, false
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	current, isFound := s.voters[voter.UserID]
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	current, isFound := e.voters[voter.UserID]
 	if !isFound || current.voter.PeerGeneration != voter.PeerGeneration ||
-		s.epoch != epoch {
-		return s.snapshot(), false
+		e.epoch != epoch {
+		return e.snapshot(), false
 	}
 	now := time.Now()
-	if s.deadline.IsZero() && s.decision == VoteDecisionPending {
-		s.deadline = now.Add(VoteDuration)
-	}
-	s.expire(now)
-	if s.decision != VoteDecisionPending {
-		return s.snapshot(), false
-	}
-	if current.choice == choice {
-		return s.snapshot(), false
-	}
-	if current.choice != VoteChoicePending {
-		return s.snapshot(), false
+	e.startCountdown(now)
+	e.resolve(now)
+	if e.isResolved || current.choice != VoteChoicePending {
+		return e.snapshot(), false
 	}
 	current.choice = choice
-	s.voters[voter.UserID] = current
-	s.resolve()
-	return s.snapshot(), true
+	current.squadID = squadID
+	e.voters[voter.UserID] = current
+	e.resolve(now)
+	return e.snapshot(), true
 }
 
-func (s *VoteSession) Snapshot() VoteSnapshot {
-	if s == nil {
+func (e *VoteSession) Snapshot() VoteSnapshot {
+	if e == nil {
 		return VoteSnapshot{}
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.snapshot()
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.snapshot()
 }
 
-func (s *VoteSession) Decision(
-	voter Voter, epoch uint64,
-) (VoteDecision, bool) {
-	if s == nil || epoch == 0 {
-		return VoteDecisionPending, false
+func (e *VoteSession) Outcome(voter Voter, epoch uint64) (VoteOutcome, bool) {
+	if e == nil || epoch == 0 {
+		return VoteOutcome{}, false
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	current, isFound := s.voters[voter.UserID]
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	current, isFound := e.voters[voter.UserID]
 	if !isFound || current.voter.PeerGeneration != voter.PeerGeneration ||
-		s.epoch != epoch {
-		return VoteDecisionPending, false
+		e.epoch != epoch {
+		return VoteOutcome{}, false
 	}
-	s.expire(time.Now())
-	if s.decision == VoteDecisionPending {
-		return VoteDecisionPending, false
+	e.resolve(time.Now())
+	if !e.isResolved {
+		return VoteOutcome{}, false
 	}
-	return s.decision, true
+	current = e.voters[voter.UserID]
+	return VoteOutcome{Choice: current.choice, SquadID: current.squadID, CashOutMask: e.cashOutMask}, true
 }
 
-func (s *VoteSession) resolve() {
-	s.resolveAt(time.Now())
-}
-
-func (s *VoteSession) resolveAt(now time.Time) {
-	if s.decision != VoteDecisionPending || s.epoch == 0 || len(s.voters) == 0 {
+func (e *VoteSession) resolve(now time.Time) {
+	if e.isResolved || e.epoch == 0 || len(e.voters) == 0 {
 		return
 	}
-	tally := s.snapshot()
-	isExpired := !s.deadline.IsZero() && !now.Before(s.deadline)
-	isComplete := tally.ContinueCount+tally.CashOutCount == tally.MemberCount
-	if !isExpired && !isComplete && max(tally.ContinueCount, tally.CashOutCount)*2 <= tally.MemberCount {
-		return
-	}
-	switch {
-	case tally.ContinueCount > tally.CashOutCount:
-		s.decision = VoteDecisionContinue
-	case tally.CashOutCount > tally.ContinueCount:
-		s.decision = VoteDecisionCashOut
-	default:
-		s.decision = VoteDecisionCashOut
-		for _, id := range s.leaders {
-			if member, isPresent := s.voters[id]; isPresent {
-				if member.choice == VoteChoiceContinue {
-					s.decision = VoteDecisionContinue
-				}
-				break
+	isExpired := !e.deadline.IsZero() && !now.Before(e.deadline)
+	if !isExpired {
+		for _, current := range e.voters {
+			if current.choice == VoteChoicePending {
+				return
 			}
 		}
 	}
+	for userID, current := range e.voters {
+		if current.choice == VoteChoicePending {
+			current.choice = VoteChoiceCashOut
+			e.voters[userID] = current
+		}
+		if current.choice == VoteChoiceCashOut {
+			e.cashOutMask |= uint32(1) << current.voter.Slot
+		}
+	}
+	e.isResolved = true
 }
 
-// Countdown starts with the first vote or voting-data request. All members and
-// repeated requests share the same deadline rather than restarting the clock.
+// Countdown starts with the first choice or voting-data request and shares
+// the same deadline with every player.
 func (e *VoteSession) Countdown(voter Voter, epoch uint64) (time.Duration, bool) {
 	if e == nil || epoch == 0 {
 		return 0, false
@@ -255,30 +234,27 @@ func (e *VoteSession) Countdown(voter Voter, epoch uint64) (time.Duration, bool)
 		return 0, false
 	}
 	now := time.Now()
-	if e.deadline.IsZero() && e.decision == VoteDecisionPending {
-		e.deadline = now.Add(VoteDuration)
-	}
-	e.expire(now)
-	if e.decision != VoteDecisionPending {
+	e.startCountdown(now)
+	e.resolve(now)
+	if e.isResolved {
 		return 0, true
 	}
 	return e.deadline.Sub(now), true
 }
 
-func (e *VoteSession) expire(now time.Time) {
-	if e.decision == VoteDecisionPending && !e.deadline.IsZero() &&
-		!now.Before(e.deadline) {
-		e.resolveAt(now)
+func (e *VoteSession) startCountdown(now time.Time) {
+	if e.deadline.IsZero() && !e.isResolved {
+		e.deadline = now.Add(VoteDuration)
 	}
 }
 
-func (s *VoteSession) snapshot() VoteSnapshot {
+func (e *VoteSession) snapshot() VoteSnapshot {
 	snapshot := VoteSnapshot{
-		Epoch:       s.epoch,
-		MemberCount: uint16(len(s.voters)),
-		Decision:    s.decision,
+		Epoch:       e.epoch,
+		MemberCount: uint16(len(e.voters)),
+		IsResolved:  e.isResolved,
 	}
-	for _, current := range s.voters {
+	for _, current := range e.voters {
 		switch current.choice {
 		case VoteChoiceContinue:
 			snapshot.ContinueCount++

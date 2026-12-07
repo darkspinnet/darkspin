@@ -290,7 +290,7 @@ type zonePresentationRuntime struct {
 // chainPeerRuntime survives the boundary between one completed zone and the
 // next zone selected by the same connected player.
 type chainPeerRuntime struct {
-	chainSelectedSquadID  uint32
+	chainCashOutMask      uint32
 	chainResult           *zoneresult.Session
 	chainPlanetsCompleted uint8
 	chainMedalCounts      [4]zoneresult.MedalCount

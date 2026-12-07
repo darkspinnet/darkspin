@@ -3,6 +3,7 @@ package zone
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 )
 
@@ -24,13 +25,16 @@ func (r *Registry) Resolve(
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	current, isFound := r.zones[id]
-	if isFound {
-		err := current.Join(member)
+	previous, isFound := r.zones[id]
+	if isFound && previous.MatchesStage(info.Level, info.Difficulty) {
+		err := previous.Join(member)
 		if err != nil {
 			return nil, false, fmt.Errorf("instanceJoin: %w", err)
 		}
-		return current, false, nil
+		return previous, false, nil
+	}
+	if isFound && !previous.canAdvance(info) {
+		return nil, false, errors.New("campaign zone stage mismatch")
 	}
 	r.nextGeneration++
 	if r.nextGeneration == 0 {
@@ -45,8 +49,35 @@ func (r *Registry) Resolve(
 	if err != nil {
 		return nil, false, fmt.Errorf("instanceJoin: %w", err)
 	}
+	if isFound {
+		previous.supersede()
+	}
 	r.zones[id] = current
 	return current, true, nil
+}
+
+// MatchesStage prevents a continuing party from inheriting the previous
+// mission's zone or authored rules while other players collect rewards there.
+func (e *Zone) MatchesStage(level string, difficulty uint32) bool {
+	return e != nil && e.info.Difficulty == difficulty && strings.EqualFold(e.info.Level, level)
+}
+
+func (e *Zone) canAdvance(info ZoneInfo) bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.info.RunSeed == info.RunSeed &&
+		info.Difficulty == e.info.Difficulty+1 &&
+		info.ChainLevelIndex == e.info.ChainLevelIndex+1 &&
+		e.info.ResultVote.Snapshot().IsResolved
+}
+
+func (e *Zone) supersede() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.isSuperseded = true
+	if e.info.Checkpoint != nil {
+		e.info.Checkpoint.Discard(e.id)
+	}
 }
 
 func (r *Registry) Get(id uint64) (*Zone, bool) {

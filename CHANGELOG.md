@@ -2,6 +2,8 @@
 
 ### 2026-12-06
 
+- #244 Complete the original ability request when native cancellation would otherwise leave primary attacks blocked after a squad ability.
+- #244 Change Carrion Shambler's corpse-consumption cooldown from a fixed 15 seconds to the authored ranked cooldown.
 - Keep ally nameplates friendly after a hero replacement in Campaign scenarios.
 - #242 Keep projected Polaris and Corruptor gravity-orb fallback positions inside the authored cone and distance range.
 - #242 Let Arena Syndrome Shift transfer Curse of Weakness at the highest captured rank.
@@ -141,7 +143,7 @@
 - #242 Keep eligible campaign party members together when matchmaking and cancel stale party searches as a group.
 - #242 Apply build-103 limits to hero attack speed, cooldown and channel timing, and to the movement bonus from equipped parts.
 - #242 Let campaign players vote to remove a teammate, block rejoining that mission and party until ship return, and notify the remaining players.
-- #242 Resolve campaign Continue and Cash Out by group majority, use the party leader’s vote on a tie, and keep the party together when it returns to the ship.
+- #242 Let Campaign players choose individually after a mission. Wait for every choice or the timer, return players who collect rewards to their own ships, and start the next mission once all continuing players are loaded.
 - #242 Let ship party leaders remove a member and distinguish kicks and disconnects from voluntary departures.
 - #242 Restore Strangling Briars’ alternating slow strength and its 20% and 10% root chances at ranks seven and eight.
 - #242 Give replacement weapon stats to heroes missing the corresponding limbs and restore Thorns catalyst damage against melee attackers.

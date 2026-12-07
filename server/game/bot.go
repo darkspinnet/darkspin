@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/bits"
 	"math/rand/v2"
 	"sort"
 	"strings"
@@ -164,10 +165,7 @@ func (e *Instance) RosterParticipantCount() uint16 {
 		return 0
 	}
 	e.mu.RLock()
-	count := uint16(len(e.players))
-	if e.Info.Mode == ModeArena {
-		count += uint16(len(e.bots))
-	}
+	count := uint16(bits.OnesCount32(e.playerMaskLocked()))
 	e.mu.RUnlock()
 	return count
 }
@@ -179,11 +177,21 @@ func (e *Instance) CombatParticipantCount() uint16 {
 		return 1
 	}
 	e.mu.RLock()
-	count := uint16(len(e.players))
-	if e.Info.Mode == ModeChain || e.Info.Mode == ModeArena {
-		count += uint16(len(e.bots))
+	defer e.mu.RUnlock()
+	return e.combatParticipantCountLocked()
+}
+
+func (e *Instance) combatParticipantCountLocked() uint16 {
+	mask := e.playerMaskLocked()
+	count := uint16(bits.OnesCount32(mask))
+	if e.Info.Mode == ModeChain {
+		for _, bot := range e.bots {
+			ownerSlot, isFound := e.slots[int64(bot.OwnerUserID)]
+			if isFound && mask&(uint32(1)<<ownerSlot) != 0 {
+				count++
+			}
+		}
 	}
-	e.mu.RUnlock()
 	return min(max(count, 1), MaxGamePlayers)
 }
 

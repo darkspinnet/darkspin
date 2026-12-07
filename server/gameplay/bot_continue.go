@@ -56,8 +56,19 @@ func (e campaignResultRuntime) campaignContinueSetup(
 	}
 	e.registry.mutex.RUnlock()
 
+	cashOutMask := recipient.chainCashOutMask & recipient.knownPlayerMask
 	missingMask := botMask &^ recipient.knownPlayerMask
-	packets := make([][]byte, 0, bits.OnesCount32(missingMask)+1)
+	packets := make([][]byte, 0, bits.OnesCount32(cashOutMask)+bits.OnesCount32(missingMask)+1)
+	for slots := cashOutMask; slots != 0; slots &= slots - 1 {
+		slot := uint8(bits.TrailingZeros32(slots))
+		departedPacket, err := raknet.MarshalApplication(raknet.PlayerSlotMessage{
+			ID: raknet.PlayerDeparted, Slot: slot,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("continueDepart[%d]: %w", slot, err)
+		}
+		packets = append(packets, departedPacket)
+	}
 	for slots := missingMask; slots != 0; slots &= slots - 1 {
 		slot := uint8(bits.TrailingZeros32(slots))
 		joinedPacket, err := raknet.MarshalApplication(raknet.PlayerSlotMessage{
@@ -68,10 +79,10 @@ func (e campaignResultRuntime) campaignContinueSetup(
 		}
 		packets = append(packets, joinedPacket)
 	}
-	if missingMask != 0 {
+	if missingMask != 0 || cashOutMask != 0 {
 		delivery := campaignContinueRosterDelivery{
 			registry: e.registry, sessionKey: sessionKey, generation: recipient.generation,
-			transportGeneration: recipient.transportGeneration, playerMask: missingMask,
+			transportGeneration: recipient.transportGeneration, joinedMask: missingMask, departedMask: cashOutMask,
 		}
 		err := packet.AfterResponseCommit(delivery.commit)
 		if err != nil {
@@ -91,7 +102,8 @@ type campaignContinueRosterDelivery struct {
 	sessionKey          string
 	generation          uint64
 	transportGeneration uint64
-	playerMask          uint32
+	joinedMask          uint32
+	departedMask        uint32
 }
 
 func (e campaignContinueRosterDelivery) commit() {
@@ -102,6 +114,7 @@ func (e campaignContinueRosterDelivery) commit() {
 		recipient.transportGeneration != e.transportGeneration {
 		return
 	}
-	recipient.knownPlayerMask |= e.playerMask
+	recipient.knownPlayerMask = recipient.knownPlayerMask&^e.departedMask | e.joinedMask
+	recipient.chainCashOutMask &^= e.departedMask
 	e.registry.sessions[e.sessionKey] = recipient
 }

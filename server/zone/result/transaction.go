@@ -47,8 +47,7 @@ type Snapshot struct {
 	IsNextReplayRandomized bool
 	IsNextNoReplay         bool
 	IsTerminal             bool
-	VoteLeaders            [game.MaxGamePlayers]uint64
-	IsStayingInParty       bool
+	ParticipantIDs         [game.MaxGamePlayers]uint64
 	EnemyNouns             [6]uint32
 	MedalCounts            [4]MedalCount
 	DNAAwards              [4]uint32

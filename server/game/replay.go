@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/bits"
 	"strings"
 
 	"github.com/darkspinnet/darkspin/server/sim"
@@ -245,40 +246,51 @@ func (e *GameplayJoin) ResolveCampaignDestination(
 
 // RetainCampaignDestination publishes an accepted Continue choice for rejoin.
 // Repeated party acknowledgements of the same choice are idempotent.
-func (e *GameplayJoin) RetainCampaignDestination(binding GameplayBinding) error {
-	if e == nil || e.gameManager == nil || e.userFinder == nil {
-		return errors.New("campaign retention unavailable")
+func (e *GameplayJoin) RetainCampaignDestination(binding *GameplayBinding, cashOutMask uint32) (uint32, error) {
+	if e == nil || e.gameManager == nil || e.userFinder == nil || binding == nil {
+		return 0, errors.New("campaign retention unavailable")
 	}
 	user := e.userFinder.UserByID(int64(binding.UserID))
 	instance := e.gameManager.Game(binding.GameID)
 	if user == nil || instance == nil || user.CurrentGameID() != binding.GameID ||
 		!instance.HasPlayer(int64(binding.UserID)) {
-		return errors.New("campaign retention member unavailable")
+		return 0, errors.New("campaign retention member unavailable")
 	}
 	instance.mu.Lock()
 	defer instance.mu.Unlock()
 	if instance.RunSeed != binding.RunSeed || instance.Info.Mode != ModeChain {
-		return errors.New("campaign retention run mismatch")
+		return 0, errors.New("campaign retention run mismatch")
 	}
 	difficulty, err := resolveGameplayDifficulty(instance.Info)
 	if err != nil {
-		return fmt.Errorf("retentionDifficulty: %w", err)
+		return 0, fmt.Errorf("retentionDifficulty: %w", err)
 	}
 	if binding.Difficulty == difficulty {
 		if !strings.EqualFold(instance.Info.Level, binding.Level) ||
 			instance.Info.IsReplayRandomized != binding.IsReplayRandomized || instance.Info.IsNoReplay != binding.IsNoReplay {
-			return errors.New("campaign retention destination mismatch")
+			return 0, errors.New("campaign retention destination mismatch")
 		}
-		return nil
+	} else {
+		if binding.Difficulty != difficulty+1 || binding.Level == "" {
+			return 0, errors.New("campaign retention stage mismatch")
+		}
+		instance.Info.Level = binding.Level
+		instance.Info.IsReplayRandomized = binding.IsReplayRandomized
+		instance.Info.IsNoReplay = binding.IsNoReplay
+		instance.Info.Attributes["SelectedDifficulty"] = fmt.Sprintf("%d", binding.Difficulty)
 	}
-	if binding.Difficulty != difficulty+1 || binding.Level == "" {
-		return errors.New("campaign retention stage mismatch")
+	instance.campaignCashOutMask |= cashOutMask & instance.playerMaskLocked()
+	binding.PlayerMask = instance.playerMaskLocked()
+	binding.ParticipantCount = uint16(bits.OnesCount32(binding.PlayerMask))
+	binding.CombatParticipantCount = instance.combatParticipantCountLocked()
+	departedMask := cashOutMask
+	for _, bot := range instance.bots {
+		ownerSlot, isFound := instance.slots[int64(bot.OwnerUserID)]
+		if isFound && instance.campaignCashOutMask&(uint32(1)<<ownerSlot) != 0 {
+			departedMask |= uint32(1) << bot.Slot
+		}
 	}
-	instance.Info.Level = binding.Level
-	instance.Info.IsReplayRandomized = binding.IsReplayRandomized
-	instance.Info.IsNoReplay = binding.IsNoReplay
-	instance.Info.Attributes["SelectedDifficulty"] = fmt.Sprintf("%d", binding.Difficulty)
-	return nil
+	return departedMask, nil
 }
 
 // IsNoReplayEnabled uses the host's login preference for the whole party.

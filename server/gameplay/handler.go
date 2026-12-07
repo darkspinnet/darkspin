@@ -1548,6 +1548,7 @@ func newGameplayHandlerWithDependencies(
 		preparation: campaignPrepare, setup: setupRuntime,
 		chainLevels: program.ChainLevel, logger: logger,
 	}
+	pendingRuntime.status = statusRuntime
 	simpleActionRuntime := gameplaySimpleActionRuntime{
 		registry: sessionRegistry, action: campaignActionAuthority{registry: sessionRegistry},
 		program: program, now: dependency.now, logger: logger,
@@ -2485,6 +2486,9 @@ func (r gameplayJoinRuntime) synchronizeRoster(sessionKey string) ([][]byte, err
 		if peerSession.binding.GameID != joiningSession.binding.GameID {
 			continue
 		}
+		if joiningSession.binding.Mode == game.ModeChain && !isSameCampaignStage(peerSession.binding, joiningSession.binding) {
+			continue
+		}
 		if peerSession.binding.Slot >= 32 {
 			return nil, errors.New("connected gameplay slot exceeds mask width")
 		}
@@ -2670,6 +2674,7 @@ func (r gameplayJoinRuntime) retainReplacedEndpoint(
 
 type gameplayPendingRuntime struct {
 	registry             *gameplaySessionRegistry
+	status               gameplayStatusRuntime
 	action               gameplayActionRuntime
 	projection           gameplayProjectionRuntime
 	setup                gameplaySetupRuntime
@@ -2706,6 +2711,15 @@ func (r gameplayPendingRuntime) pollWorld(
 	isRejoinNeeded := isFound && peerSession.isRejoinPending &&
 		peerSession.stage.IsDungeon() && peerSession.zone != nil
 	r.registry.mutex.RUnlock()
+	if isFound && peerSession.isContinuedPartyDeployment() && !peerSession.stage.IsDungeon() {
+		packets, err := r.status.startContinuedCampaign(ctx, packet, peerSession)
+		if err != nil {
+			return nil, fmt.Errorf("continueDeployment: %w", err)
+		}
+		if len(packets) != 0 {
+			return packets, nil
+		}
+	}
 	if isRejoinNeeded {
 		packets, err := r.setup.publishRejoin(packet, peerSession)
 		if err != nil {

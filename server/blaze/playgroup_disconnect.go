@@ -54,6 +54,46 @@ func completePendingPlaygroupLeave(ctx context.Context, req *Request, personaID 
 	return nil
 }
 
+func finishGameMemberPartyLeave(ctx context.Context, req *Request, userID int64, isCampaignCashOut bool) error {
+	if isCampaignCashOut {
+		err := finishCampaignCashOutParty(ctx, req, userID)
+		if err != nil {
+			return fmt.Errorf("cashOutParty: %w", err)
+		}
+		return nil
+	}
+	err := completePendingPlaygroupLeave(ctx, req, userID)
+	if err != nil {
+		return fmt.Errorf("pendingParty: %w", err)
+	}
+	return nil
+}
+
+// A Cash Out return releases this player from the playgroup even when the
+// client still has a StayInParty attribute or has not sent its Leave yet.
+// GameManager invokes this under the shared party lifecycle gate.
+func finishCampaignCashOutParty(ctx context.Context, req *Request, userID int64) error {
+	if req.Session == nil || req.Session.server == nil {
+		return nil
+	}
+	registry := req.Session.server.registry
+	registry.mu.RLock()
+	owner := registry.playgroupDisconnect
+	registry.mu.RUnlock()
+	if owner == nil {
+		return nil
+	}
+	before, isFound := owner.partyService.PartyForMember(userID)
+	if isFound {
+		_, err := completePlaygroupLeave(ctx, req, owner.partyService, owner.networkRegistry, before, userID, playgroupLeft)
+		if err != nil {
+			return fmt.Errorf("cashOutLeave: %w", err)
+		}
+	}
+	req.Session.pendingPlaygroupLeave = nil
+	return nil
+}
+
 func (e *Registry) lockPartyLifecycle(ctx context.Context) error {
 	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()

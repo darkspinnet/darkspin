@@ -130,9 +130,14 @@ func (e *Zone) CommitResult(
 		return nil, errors.New("zone result boss mismatch")
 	}
 	snapshot.BossObjectID = bossObjectID
+	for _, participant := range e.members {
+		if !participant.IsServerBot && int(participant.Slot) < len(snapshot.ParticipantIDs) {
+			snapshot.ParticipantIDs[participant.Slot] = participant.UserID
+		}
+	}
 	voteSnapshot := e.info.ResultVote.Snapshot()
 	if voteSnapshot.Epoch == 0 {
-		err := e.info.ResultVote.Begin(snapshot.ResultID, snapshot.VoteLeaders[:]...)
+		err := e.info.ResultVote.Begin(snapshot.ResultID)
 		if err != nil {
 			rollbackErr := e.info.Outcome.Rollback(outcomeMember(member))
 			return nil, fmt.Errorf(
@@ -164,7 +169,7 @@ func (e *Zone) CommitResult(
 		// Keep it while any participant still needs to enter results so a process
 		// exit cannot strand that participant, then retire it at the shared
 		// completion boundary. Durable XP receipts make encounter replay safe.
-		if e.info.Checkpoint != nil {
+		if e.info.Checkpoint != nil && !e.isSuperseded {
 			e.info.Checkpoint.Discard(e.id)
 		}
 	}
@@ -172,7 +177,7 @@ func (e *Zone) CommitResult(
 }
 
 func (e *Zone) CastResultVote(
-	member Member, choice zoneresult.VoteChoice,
+	member Member, epoch uint64, choice zoneresult.VoteChoice, squadID uint32,
 ) (zoneresult.VoteSnapshot, bool) {
 	if e == nil {
 		return zoneresult.VoteSnapshot{}, false
@@ -182,30 +187,26 @@ func (e *Zone) CastResultVote(
 	if !e.isCurrentHumanMember(member) || e.info.ResultVote == nil {
 		return zoneresult.VoteSnapshot{}, false
 	}
-	voteSnapshot := e.info.ResultVote.Snapshot()
 	return e.info.ResultVote.Cast(
-		resultVoter(member), voteSnapshot.Epoch, choice,
+		resultVoter(member), epoch, choice, squadID,
 	)
 }
 
-func (e *Zone) ResultVoteDecision(
-	member Member,
-) (zoneresult.VoteDecision, bool) {
+func (e *Zone) ResultVoteOutcome(
+	member Member, epoch uint64,
+) (zoneresult.VoteOutcome, bool) {
 	if e == nil {
-		return zoneresult.VoteDecisionPending, false
+		return zoneresult.VoteOutcome{}, false
 	}
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	if !e.isCurrentHumanMember(member) || e.info.ResultVote == nil {
-		return zoneresult.VoteDecisionPending, false
+		return zoneresult.VoteOutcome{}, false
 	}
-	voteSnapshot := e.info.ResultVote.Snapshot()
-	return e.info.ResultVote.Decision(
-		resultVoter(member), voteSnapshot.Epoch,
-	)
+	return e.info.ResultVote.Outcome(resultVoter(member), epoch)
 }
 
-func (e *Zone) ResultVoteCountdown(member Member) (time.Duration, bool) {
+func (e *Zone) ResultVoteCountdown(member Member, epoch uint64) (time.Duration, bool) {
 	if e == nil {
 		return 0, false
 	}
@@ -214,8 +215,7 @@ func (e *Zone) ResultVoteCountdown(member Member) (time.Duration, bool) {
 	if !e.isCurrentHumanMember(member) || e.info.ResultVote == nil {
 		return 0, false
 	}
-	voteSnapshot := e.info.ResultVote.Snapshot()
-	return e.info.ResultVote.Countdown(resultVoter(member), voteSnapshot.Epoch)
+	return e.info.ResultVote.Countdown(resultVoter(member), epoch)
 }
 
 // CompleteForDeveloper advances the ordinary boss authority to its completed
@@ -258,6 +258,6 @@ func outcomeMember(member Member) zoneoutcome.Member {
 
 func resultVoter(member Member) zoneresult.Voter {
 	return zoneresult.Voter{
-		UserID: member.UserID, PeerGeneration: member.PeerGeneration,
+		UserID: member.UserID, PeerGeneration: member.PeerGeneration, Slot: member.Slot,
 	}
 }

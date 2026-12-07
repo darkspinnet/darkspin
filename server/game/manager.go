@@ -161,6 +161,7 @@ type Instance struct {
 	dnaUpdates                 map[int64]PlayerDNAUpdate
 	itemPresentations          map[int64]sporenet.Part
 	campaignDestinations       map[uint32]CampaignDestination
+	campaignCashOutMask        uint32
 	kickBallot                 campaignKickBallot
 	kickedMembers              map[int64]struct{}
 }
@@ -744,7 +745,7 @@ func (g *Instance) playerMaskLocked() uint32 {
 			}
 		}
 	}
-	return mask
+	return mask &^ g.campaignCashOutMask
 }
 
 func (g *Instance) RemovePlayer(id int64) {
@@ -758,6 +759,9 @@ func (g *Instance) RemovePlayer(id int64) {
 
 func (g *Instance) removePlayerLocked(id int64) *sporenet.User {
 	user := g.players[id]
+	if slot, isFound := g.slots[id]; isFound {
+		g.campaignCashOutMask &^= uint32(1) << slot
+	}
 	if user != nil && g.kickBallot.targetID != 0 {
 		// A changed human roster invalidates the electorate. Preserve the
 		// dialog deadline so a late unnumbered answer cannot start a new vote.

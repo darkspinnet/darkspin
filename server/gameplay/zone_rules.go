@@ -15,7 +15,7 @@ import (
 func (e campaignPreparation) zoneRules(ctx context.Context, binding game.GameplayBinding) (game.ZoneRules, error) {
 	if e.zone != nil {
 		instance, isFound := e.zone.Get(uint64(binding.GameID))
-		if isFound {
+		if isFound && instance.MatchesStage(binding.Level, binding.Difficulty) {
 			rules := instance.DirectorDefinition().ZoneRules
 			if rules.Key != "" {
 				return rules, nil

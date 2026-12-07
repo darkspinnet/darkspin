@@ -423,7 +423,7 @@ func restoreGameCheckpoint(
 func destroyGameHandler(
 	gameManager *game.Manager, resumeSource game.ResumeSource,
 ) Handler {
-	return func(_ context.Context, request *Request) (*Response, error) {
+	return func(ctx context.Context, request *Request) (*Response, error) {
 		gameID := uint32(fieldInteger(request.Fields, "GID"))
 		instance := gameManager.Game(gameID)
 		user := requestUser(request)
@@ -443,6 +443,24 @@ func destroyGameHandler(
 		if instance != nil {
 			players = instance.Players()
 		}
+		isCampaignCashOut := instance != nil && user != nil && instance.IsCampaignCashOut(user.Account.ID)
+		if isCampaignCashOut && len(players) > 1 {
+			gameManager.RemoveMember(gameID, user.Account.ID)
+			err := queueGameNotification(request, players, 0x28, []tdf.Field{
+				tdf.FieldNamed("CNTX", tdf.IntegerValue(0)),
+				tdf.FieldNamed("GID", tdf.IntegerValue(uint64(gameID))),
+				tdf.FieldNamed("PID", tdf.IntegerValue(uint64(user.Account.ID))),
+				tdf.FieldNamed("REAS", tdf.IntegerValue(returnToShipReason)),
+			})
+			if err != nil {
+				return nil, fmt.Errorf("destroyCashOutMember: %w", err)
+			}
+			err = finishCampaignCashOutParty(ctx, request, user.Account.ID)
+			if err != nil {
+				return nil, fmt.Errorf("destroyCashOutParty: %w", err)
+			}
+			return &Response{Fields: gameIDFields(gameID)}, nil
+		}
 		account := ""
 		if user != nil {
 			account = user.LoginName
@@ -460,6 +478,12 @@ func destroyGameHandler(
 		})
 		if err != nil {
 			return nil, fmt.Errorf("destroyNotify: %w", err)
+		}
+		if isCampaignCashOut {
+			err = finishCampaignCashOutParty(ctx, request, user.Account.ID)
+			if err != nil {
+				return nil, fmt.Errorf("destroySoloParty: %w", err)
+			}
 		}
 		return &Response{Fields: gameIDFields(gameID)}, nil
 	}
@@ -543,10 +567,12 @@ func removePlayerHandler(
 		instance := gameManager.Game(gameID)
 		var players []*sporenet.User
 		isGameDestroyed := false
+		isCampaignCashOut := false
 		if instance != nil {
 			players = instance.Players()
 			user := requestUser(request)
-			isLaunchHandoffRemoval := reason == returnToShipReason && user != nil &&
+			isCampaignCashOut = user != nil && user.Account.ID == personaID && instance.IsCampaignCashOut(personaID)
+			isLaunchHandoffRemoval := !isCampaignCashOut && reason == returnToShipReason && user != nil &&
 				user.Account.ID == personaID &&
 				instance.ConsumeLaunchHandoffRemoval(personaID)
 			if isLaunchHandoffRemoval {
@@ -565,7 +591,7 @@ func removePlayerHandler(
 				user.Account.ID == personaID && instance.HostUserID() == personaID &&
 				instance.Info.Mode != game.ModeArena &&
 				(instance.Info.Mode != game.ModeChain || len(players) <= 1)
-			if reason == returnToShipReason && user != nil &&
+			if !isCampaignCashOut && reason == returnToShipReason && user != nil &&
 				user.Account.ID == personaID &&
 				gameManager.CanResumeDefeatedMember(gameID, personaID) {
 				logGameRequest(request,
@@ -608,7 +634,7 @@ func removePlayerHandler(
 			if err != nil {
 				return nil, fmt.Errorf("removeDestroyNotify: %w", err)
 			}
-			err = completePendingPlaygroupLeave(ctx, request, personaID)
+			err = finishGameMemberPartyLeave(ctx, request, personaID, isCampaignCashOut)
 			if err != nil {
 				return nil, fmt.Errorf("removeAbortParty: %w", err)
 			}
@@ -623,7 +649,7 @@ func removePlayerHandler(
 		if err != nil {
 			return nil, fmt.Errorf("removeNotify: %w", err)
 		}
-		err = completePendingPlaygroupLeave(ctx, request, personaID)
+		err = finishGameMemberPartyLeave(ctx, request, personaID, isCampaignCashOut)
 		if err != nil {
 			return nil, fmt.Errorf("removeMemberParty: %w", err)
 		}

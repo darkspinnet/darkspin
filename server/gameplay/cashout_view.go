@@ -1,8 +1,6 @@
 package gameplay
 
 import (
-	"slices"
-
 	"github.com/darkspinnet/darkspin/server/game"
 	zoneresult "github.com/darkspinnet/darkspin/server/zone/result"
 	resultraknet "github.com/darkspinnet/darkspin/server/zone/result/raknet103"
@@ -44,7 +42,7 @@ func addCashOutPartyMember(members *[4]resultraknet.CashOutParticipant,
 	if candidate.chainResult == nil || candidate.zone != recipient.zone ||
 		binding.Mode != game.ModeChain || binding.GameID != snapshot.GameID || binding.UserID == 0 ||
 		binding.UserID == snapshot.UserID || slot == recipient.binding.Slot || int(slot) >= len(members) ||
-		members[slot].Receipt.IsCommitted || !slices.Contains(snapshot.VoteLeaders[:], binding.UserID) {
+		members[slot].Receipt.IsCommitted || snapshot.ParticipantIDs[slot] != binding.UserID {
 		return
 	}
 	otherResult := candidate.chainResult.Snapshot()
