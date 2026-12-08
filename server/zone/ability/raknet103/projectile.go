@@ -76,7 +76,7 @@ type ProjectileRun struct {
 	distance           float32
 	retargetID         uint32
 	afflictionTurnAt   time.Time
-	afflictionMotion   *afflictionMotion
+	homingMotion       *homingMotion
 	motionMutex        sync.Mutex
 	motionPosition     sim.Position
 	motionUpdated      time.Time
@@ -373,8 +373,8 @@ func (r *ProjectileRun) advanceMotionLocked(now time.Time) {
 		r.motionRemaining <= 0 {
 		return
 	}
-	if r.afflictionMotion != nil && !r.isGravityDeflected {
-		r.advanceAfflictionMotionLocked(now)
+	if r.homingMotion != nil && !r.isGravityDeflected {
+		r.advanceHomingMotionLocked(now)
 		return
 	}
 	startedAt := r.motionUpdated
@@ -455,7 +455,7 @@ func (e *ProjectileRun) CommitFreeze(reservation ProjectileFreezeReservation) bo
 		reservation.revision == 0 || reservation.revision != e.freezeRevision {
 		return false
 	}
-	e.checkpointAfflictionMotionLocked()
+	e.checkpointHomingMotionLocked()
 	e.frozenUntil = reservation.frozenUntil
 	e.freezeRevision++
 	return true
@@ -470,7 +470,7 @@ func (e *ProjectileRun) RollbackFreeze(reservation ProjectileFreezeReservation) 
 	if e.isFinished || reservation.revision == 0 || reservation.revision != e.freezeRevision {
 		return false
 	}
-	e.checkpointAfflictionMotionLocked()
+	e.checkpointHomingMotionLocked()
 	e.frozenUntil = reservation.previousFrozenUntil
 	e.freezeRevision++
 	return true
@@ -487,7 +487,7 @@ func (r *ProjectileRun) SetSpeedScale(now time.Time, scale float32) bool {
 	if r.motionRemaining <= 0 {
 		return false
 	}
-	r.checkpointAfflictionMotionLocked()
+	r.checkpointHomingMotionLocked()
 	r.motionSpeedScale = scale
 	return true
 }
@@ -501,9 +501,9 @@ func (r *ProjectileRun) Thaw(now time.Time) {
 	if now.Before(r.frozenUntil) {
 		return
 	}
-	if r.afflictionMotion != nil {
+	if r.homingMotion != nil {
 		r.advanceMotionLocked(now)
-		r.checkpointAfflictionMotionLocked()
+		r.checkpointHomingMotionLocked()
 	}
 	if r.motionUpdated.Before(r.frozenUntil) {
 		r.motionUpdated = r.frozenUntil
@@ -694,7 +694,7 @@ func (r *ProjectileRun) ApplyGravity(
 	r.motionUpdated = now
 	r.motionRemaining = remainingDistance
 	r.isGravityDeflected = true
-	r.afflictionMotion = nil
+	r.homingMotion = nil
 	// Retain the integrated velocity in both simulations. Keeping the old
 	// speed here discarded acceleration towards/away from the gravity source.
 	r.speed = velocityLength / r.effectiveSpeedScaleLocked()
@@ -910,6 +910,9 @@ func (o *poisonCloudOutbox) Launch(
 ) error {
 	if o.affliction != nil {
 		return o.launchAffliction(ctx, meta, intent)
+	}
+	if o.deferredHomingObjectID != 0 && intent.IsHoming {
+		return o.launchDeferredHoming(ctx, meta, intent)
 	}
 	return o.Encode(ctx, meta, intent)
 }

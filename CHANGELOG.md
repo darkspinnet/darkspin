@@ -2,6 +2,9 @@
 
 ### 2026-12-08
 
+- #247 Restore the floor models for passive Cryos fire geysers while preserving their eruption timing and damage.
+- #247 Give Homing Blaster shots their native homing mover and use bounded turns for server collision.
+- #247 Send the hero's locomotion stop when an enemy knockback lands.
 - #246 Complete campaign teleporter transfers and release movement while the server is sending the portal's movement-lock updates.
 
 ### 2026-12-06

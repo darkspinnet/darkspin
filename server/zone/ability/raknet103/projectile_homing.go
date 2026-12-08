@@ -1,6 +1,7 @@
 package raknet103
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -9,6 +10,27 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 )
+
+func (e *poisonCloudOutbox) launchDeferredHoming(
+	ctx context.Context, meta sim.EventMeta, intent sim.ProjectileLaunchIntent,
+) error {
+	// Build 103 A2EBA0 selects mover 3 even while the validator has no
+	// target. The locomotion reflection alone leaves the shot ballistic.
+	movementType := uint8(3)
+	packet, err := raknet.MarshalApplication(raknet.ObjectUpdateContractMessage{
+		ObjectID: e.deferredHomingObjectID,
+		Object:   raknet.ObjectReflection{MovementType: &movementType},
+	})
+	if err != nil {
+		return fmt.Errorf("deferredHomingMover: %w", err)
+	}
+	err = e.Encode(ctx, meta, intent)
+	if err != nil {
+		return fmt.Errorf("deferredHomingLaunch: %w", err)
+	}
+	e.Append(packet)
+	return nil
+}
 
 // SteerHomingTarget preserves travelled segments before changing direction.
 // The native projectile already tracks this target; collision must follow the
@@ -70,8 +92,14 @@ func (e *ProjectileRun) SetDeferredHomingTarget(now time.Time, objectID uint32, 
 	}
 	e.targetObjectID = objectID
 	if objectID != 0 {
-		e.steerHomingLocked(target)
+		e.targetPosition = target
+		if e.homingMotion == nil {
+			// Native A30450 defaults to pi radians per second when no
+			// turn rate is authored on the projectile.
+			e.homingMotion = &homingMotion{turnRate: math.Pi}
+		}
 	}
+	e.checkpointHomingMotionLocked()
 	return packet, nil
 }
 

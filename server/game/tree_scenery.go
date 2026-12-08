@@ -52,9 +52,11 @@ func isServerSceneryNoun(nounName string) bool {
 		// Passive-only network owners need their visual without fixture health.
 		"dest_prefab_citadel_factoryvent.noun",
 		"dest_citadel_factoryvent_boss.noun",
-		// The network-owned CryosGeyserPassive prefab has no combatant.
-		// Its hole still needs a create after removal from fixture spawning.
+		// Passive Cryos geysers still need their authored floor models once
+		// removed from fixture spawning. Use the marker ID that owns the hazard.
+		"dest_prefab_cryos_ice_crack1.noun",
 		"dest_prefab_cryos_ice_crack2.noun",
+		"dest_prefab_cryos2_ice_crack1.noun",
 		"phys_nocturna2_lvl2_herotree_yellow_1.noun",
 		"phys_design_object_block_1x1.noun",
 		"phys_design_object_block_3x3.noun",

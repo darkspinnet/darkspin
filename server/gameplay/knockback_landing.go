@@ -11,11 +11,13 @@ import (
 )
 
 type heroKnockbackLanding struct {
-	objectID     uint32
-	readyAt      time.Time
-	holdUntil    time.Time
-	isNativeJump bool
-	isLanded     bool
+	objectID       uint32
+	readyAt        time.Time
+	holdUntil      time.Time
+	motionRevision uint64
+	isNativeJump   bool
+	isLanded       bool
+	isStopRequired bool
 }
 
 func (e *gameplayPeerSession) retainKnockbackLanding(
@@ -32,6 +34,7 @@ func (e *gameplayPeerSession) retainKnockbackLanding(
 	e.heroKnockbackLanding = heroKnockbackLanding{
 		objectID: plan.TargetObjectID, readyAt: now.Add(duration),
 		holdUntil: now.Add(duration + jump.Outro), isNativeJump: isNativeJump,
+		motionRevision: e.playerMotionRevision(), isStopRequired: isNativeJump && !plan.Profile.IsPull,
 	}
 }
 
@@ -91,6 +94,17 @@ func (e gameplayPendingRuntime) pollKnockbackLanding(packet raknet.Packet) ([][]
 	err = publishCampaignPeersAfterCommit(e.registry, packet, packets)
 	if err != nil {
 		return nil, fmt.Errorf("landingPublish: %w", err)
+	}
+	// Build 103's knockback template stops locomotion after resetting the
+	// reaction. A00610 sends that stop snapshot only to the hero's owner.
+	if landing.isStopRequired && landing.motionRevision == member.playerMotionRevision() {
+		stopPacket, err := raknet.MarshalApplication(raknet.ObjectPlayerMoveMessage{
+			ObjectID: landing.objectID, GoalFlags: 0x20, GoalPosition: member.playerPosition,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("landingStop: %w", err)
+		}
+		packets = append(packets, stopPacket)
 	}
 	return packets, nil
 }

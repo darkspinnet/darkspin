@@ -145,63 +145,12 @@ func (e *ProjectileRun) RetargetAffliction(now time.Time, targetID uint32, targe
 	e.outbox.affliction.targetID = targetID
 	e.targetPosition = target
 	e.afflictionTurnAt = now
-	if e.afflictionMotion == nil {
-		e.afflictionMotion = &afflictionMotion{}
+	if e.homingMotion == nil {
+		e.homingMotion = &homingMotion{}
 	}
-	e.afflictionMotion.turnRate = turnRate
-	e.checkpointAfflictionMotionLocked()
+	e.homingMotion.turnRate = turnRate
+	e.checkpointHomingMotionLocked()
 	// Steer the existing native mover. Rewriting its position at every sample
 	// makes delivery jitter visible as repeated miniature teleports.
 	return [][]byte{locomotionPacket}, nil
-}
-
-// afflictionDirection follows build 103 A30450 -> A2E8B0 -> 44BE50.
-// The upright projectile basis has positive local-up Z; only that sign enters
-// 7B1640's planar signed-angle branch. Native center operands and frame-step
-// cadence remain separate from this turning rule.
-func afflictionDirection(direction, delta sim.Position, speed float32, maximumAngle float64) sim.Position {
-	if maximumAngle <= 0 || speed <= 0 {
-		return direction
-	}
-	const epsilon = float64(float32(1e-8))
-	targetLength := math.Sqrt(float64(delta.X)*float64(delta.X) +
-		float64(delta.Y)*float64(delta.Y) + float64(delta.Z)*float64(delta.Z) + epsilon)
-	targetX := float64(delta.X) / targetLength
-	targetY := float64(delta.Y) / targetLength
-	targetZ := float64(delta.Z) / targetLength
-	velocityX := float64(direction.X) * float64(speed)
-	velocityY := float64(direction.Y) * float64(speed)
-	currentLength := math.Sqrt(velocityX*velocityX + velocityY*velocityY + epsilon)
-	currentX := velocityX / currentLength
-	currentY := velocityY / currentLength
-	planarLength := math.Sqrt(targetX*targetX + targetY*targetY + epsilon)
-	desiredX := targetX / planarLength
-	desiredY := targetY / planarLength
-	dot := currentX*desiredX + currentY*desiredY
-	if dot > float64(float32(0.99)) {
-		// Native leaves physical Z unchanged inside its planar deadzone too.
-		return direction
-	}
-	angle := math.Acos(max(-1.0, min(1.0, dot)))
-	if currentX*desiredY-currentY*desiredX <= 0 {
-		angle = float64(float32(2*math.Pi)) - angle
-	}
-	angle = min(angle, maximumAngle)
-	// Preserve the native current x desired axis and zero-axis behavior.
-	// Substituting a shortest arc or a fabricated opposite-direction axis
-	// changes the authored mover's orbit.
-	axisZ := currentX*desiredY - currentY*desiredX
-	axisZ /= math.Sqrt(axisZ*axisZ + epsilon)
-	quaternionZ := axisZ * math.Sin(angle*0.5)
-	quaternionW := math.Cos(angle * 0.5)
-	rotationScale := 1 - 2*quaternionZ*quaternionZ
-	rotationCross := 2 * quaternionZ * quaternionW
-	turnedX := rotationScale*currentX - rotationCross*currentY
-	turnedY := rotationCross*currentX + rotationScale*currentY
-	length := math.Sqrt(turnedX*turnedX + turnedY*turnedY + targetZ*targetZ + epsilon)
-	return sim.Position{
-		X: float32(turnedX / length),
-		Y: float32(turnedY / length),
-		Z: float32(targetZ / length),
-	}
 }

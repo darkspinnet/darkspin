@@ -30,7 +30,7 @@ func (e *ProjectileRun) AcquireTimeBubble(now time.Time) *ProjectileTimeBubbleLe
 		e.timeBubbleLeases = make(map[*ProjectileTimeBubbleLease]struct{})
 	}
 	e.timeBubbleLeases[lease] = struct{}{}
-	e.checkpointAfflictionMotionLocked()
+	e.checkpointHomingMotionLocked()
 	return lease
 }
 
@@ -72,5 +72,5 @@ func (e *ProjectileTimeBubbleLease) Release(now time.Time) {
 	}
 	e.run.advanceMotionLocked(now)
 	delete(e.run.timeBubbleLeases, e)
-	e.run.checkpointAfflictionMotionLocked()
+	e.run.checkpointHomingMotionLocked()
 }
