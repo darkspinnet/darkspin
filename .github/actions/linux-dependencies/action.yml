@@ -8,11 +8,11 @@ runs:
       run: |
         set -euo pipefail
 
-        # Regional EC2 mirrors can stall an entire build. ARM runners use the
-        # separate Ubuntu Ports archive and must retain their existing sources.
+        # Hosted amd64 runners can select the regional EC2 mirror through
+        # apt-mirrors.txt. ARM runners use the separate Ubuntu Ports archive.
         if [[ "$(dpkg --print-architecture)" == amd64 ]]; then
           shopt -s nullglob
-          sources=(/etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources)
+          sources=(/etc/apt/apt-mirrors.txt /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources)
           for source in "${sources[@]}"; do
             [[ -f "$source" ]] || continue
             sudo sed -E -i \
@@ -34,5 +34,6 @@ runs:
           build-essential \
           libgtk-3-dev \
           libwebkit2gtk-4.1-dev \
-          gcc-mingw-w64-i686 \
+          gcc-mingw-w64-i686-win32 \
           pkg-config
+        i686-w64-mingw32-gcc --version
