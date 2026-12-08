@@ -1,5 +1,9 @@
 # Changelog
 
+### 2026-12-08
+
+- #246 Complete campaign teleporter transfers and release movement while the server is sending the portal's movement-lock updates.
+
 ### 2026-12-06
 
 - #244 Complete the original ability request when native cancellation would otherwise leave primary attacks blocked after a squad ability.

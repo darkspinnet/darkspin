@@ -3018,6 +3018,8 @@ func (r gameplayPendingRuntime) pollWorld(
 		r.now().Sub(peerSession.arenaLobbyTransitionAt) >= arenaLobbyTransitionRetryInterval
 	isArenaTransitionRetry := isArenaRetryDue && !peerSession.isArenaLobbyEntered
 	isArenaPreparationRetry := isArenaRetryDue && peerSession.isArenaPreparationSent
+	isPortalAdvanceDue := isFound && peerSession.isCampaignPortalTransferActive() &&
+		!r.now().Before(peerSession.campaignTunnelTransfer.readyAt)
 	if isArenaTransitionRetry {
 		peerSession.isArenaLobbyTransitionSent = true
 		peerSession.arenaLobbyTransitionCount++
@@ -3086,10 +3088,12 @@ func (r gameplayPendingRuntime) pollWorld(
 		if err != nil {
 			return nil, fmt.Errorf("pendingCommit: %w", err)
 		}
-		return append(rootHazardPackets, queuedPackets...), nil
 	}
-	if len(rootHazardPackets) != 0 {
-		return rootHazardPackets, nil
+	worldPackets := append(rootHazardPackets, queuedPackets...)
+	// A portal's own immobilization updates fill every poll until the
+	// transfer advances. Let due transfers run even when updates are queued.
+	if len(worldPackets) != 0 && !isPortalAdvanceDue {
+		return worldPackets, nil
 	}
 	if isArenaTransitionRetry || isArenaPreparationRetry {
 		var responses [][]byte
@@ -3131,8 +3135,8 @@ func (r gameplayPendingRuntime) pollWorld(
 	if err != nil {
 		return nil, fmt.Errorf("teleporterPoll: %w", err)
 	}
-	if len(teleporterPackets) != 0 {
-		return teleporterPackets, nil
+	if len(worldPackets) != 0 || len(teleporterPackets) != 0 {
+		return append(worldPackets, teleporterPackets...), nil
 	}
 	// Spawn projections can be queued by the autonomous boss trigger between
 	// player requests. Deliver those creates before recovery starts an action;
