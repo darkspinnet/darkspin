@@ -1,8 +1,7 @@
 name: Unstable artifacts
 
 on:
-  pull_request:
-    types: [closed]
+  push:
     branches:
       - main
 
@@ -10,18 +9,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: unstable-artifacts-${{ github.event.pull_request.merged == true && 'merged' || github.run_id }}
+  group: unstable-artifacts-main
   cancel-in-progress: true
 
 jobs:
   lua-wasm:
     name: Prepare Lua build inputs
-    if: github.event.pull_request.merged == true
     uses: ./.github/workflows/lua-wasm.yml
 
   version:
     name: Resolve unstable version
-    if: github.event.pull_request.merged == true
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
