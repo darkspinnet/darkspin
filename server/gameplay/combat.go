@@ -8167,6 +8167,13 @@ func (r campaignNPCActionRuntime) applyEnemyDamage(
 	if target.IsHero && targetSession == nil {
 		return nil, sporenet.PlayerStatDelta{}, false, nil
 	}
+	damageEventSourceID := plan.SourceObjectID
+	if plan.Profile.AbilityName == "PlasmaWall" && plan.Profile.IsRetainedVolumeDamage && plan.InitiatorObjectID != 0 {
+		// Build 103's damage display dereferences the source's NPC class.
+		// FireWallSegment has none, so credit the Blazer on the wire and
+		// retain the segment as the source of the authoritative burn.
+		damageEventSourceID = plan.InitiatorObjectID
+	}
 	defenseReq := enemyDefenseRequest(plan.Profile, result.Damage, isAreaAttack, isRetainedStatus)
 	defenseReq.IsDirectAttack = plan.SourceObjectID != 0 && plan.Profile.IsDamageProfileKnown &&
 		!isDefeatedSourceAllowed && !plan.Profile.IsRetainedVolumeDamage
@@ -8188,7 +8195,7 @@ func (r campaignNPCActionRuntime) applyEnemyDamage(
 		}
 	}
 	if defenseFlags != 0 {
-		feedbackPacket, feedbackErr := defenseFeedback(plan.SourceObjectID, target.ObjectID, defenseFlags)
+		feedbackPacket, feedbackErr := defenseFeedback(damageEventSourceID, target.ObjectID, defenseFlags)
 		if feedbackErr != nil {
 			return nil, sporenet.PlayerStatDelta{}, false,
 				fmt.Errorf("enemyDefenseFeedback: %w", feedbackErr)
@@ -8212,7 +8219,7 @@ func (r campaignNPCActionRuntime) applyEnemyDamage(
 		if plan.Profile.AbilityName == "CryosGeyserPassive" && plan.SourceObjectID == 0 {
 			immunePacket, immunityErr = geyserImmunePacket(target.ObjectID)
 		} else {
-			immunePacket, immunityErr = npcraknet.Immune(plan.SourceObjectID, target.ObjectID)
+			immunePacket, immunityErr = npcraknet.Immune(damageEventSourceID, target.ObjectID)
 		}
 		if immunityErr != nil {
 			return nil, sporenet.PlayerStatDelta{}, false,
@@ -8262,7 +8269,7 @@ func (r campaignNPCActionRuntime) applyEnemyDamage(
 	if target.IsHero {
 		result.Damage = combat.ReduceIncomingDamage(result.Damage, targetSession.equipmentDefense(), defenseReq)
 		if result.Damage <= 0 {
-			feedbackPacket, feedbackErr := defenseFeedback(plan.SourceObjectID, target.ObjectID, 0x40)
+			feedbackPacket, feedbackErr := defenseFeedback(damageEventSourceID, target.ObjectID, 0x40)
 			if feedbackErr != nil {
 				return nil, sporenet.PlayerStatDelta{}, false, fmt.Errorf("blockedFeedback: %w", feedbackErr)
 			}
@@ -8314,7 +8321,7 @@ func (r campaignNPCActionRuntime) applyEnemyDamage(
 		shieldPackets = append(shieldPackets, shield.Packets...)
 		if result.Damage <= 0 {
 			absorbPacket, absorbErr := shieldCombatEvent(
-				plan.SourceObjectID, target.ObjectID, 0, shield.Absorbed,
+				damageEventSourceID, target.ObjectID, 0, shield.Absorbed,
 				target.HitPoint, result.IsCritical,
 			)
 			if absorbErr != nil {
@@ -8436,8 +8443,10 @@ func (r campaignNPCActionRuntime) applyEnemyDamage(
 		}
 		energyVulnerabilityPackets = append(energyVulnerabilityPackets, supportPackets...)
 	}
+	damageEventPlan := plan
+	damageEventPlan.SourceObjectID = damageEventSourceID
 	hitPackets, err := npcraknet.AttackHit(
-		plan, result, damage.HitPoint,
+		damageEventPlan, result, damage.HitPoint,
 	)
 	if err != nil {
 		return nil, sporenet.PlayerStatDelta{}, false,
@@ -8445,7 +8454,7 @@ func (r campaignNPCActionRuntime) applyEnemyDamage(
 	}
 	if absorbedAmount > 0 {
 		hitPackets, err = replaceShieldCombatEvent(
-			hitPackets, plan.SourceObjectID, target.ObjectID,
+			hitPackets, damageEventSourceID, target.ObjectID,
 			result.Damage, absorbedAmount, damage.HitPoint, result.IsCritical,
 		)
 		if err != nil {

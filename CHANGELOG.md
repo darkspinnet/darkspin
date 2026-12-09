@@ -1,5 +1,9 @@
 # Changelog
 
+### 2026-12-09
+
+- #248 Prevent a client crash during Merak's fight by attributing Plasma Wall damage feedback to the Blazer that created the wall.
+
 ### 2026-12-08
 
 - #247 Restore the floor models for passive Cryos fire geysers while preserving their eruption timing and damage.
