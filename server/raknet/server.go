@@ -800,6 +800,10 @@ func (s *Server) HandleAndWriteDatagrams(ctx context.Context, address *net.UDPAd
 		s.outboundMu.RUnlock()
 		return nil, errors.New("datagramPeer: changed")
 	}
+	stage := ObservationDatagram
+	if len(packet) != 0 && packet[0] == 0xa0 {
+		stage = ObservationRetransmit
+	}
 	for index, response := range responses {
 		_, writeErr := conn.WriteToUDP(response, address)
 		if writeErr != nil {
@@ -810,7 +814,7 @@ func (s *Server) HandleAndWriteDatagrams(ctx context.Context, address *net.UDPAd
 		}
 		s.observeDatagram(
 			managedContext, ObservationServerToClient,
-			ObservationDatagram, address, response,
+			stage, address, response,
 		)
 	}
 	s.outboundMu.RUnlock()

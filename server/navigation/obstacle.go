@@ -18,7 +18,7 @@ type Obstacle struct {
 	IsInitiallyDisabled       bool
 	IsStaticProjectileBlocker bool
 	IsNavigationOnly          bool
-	// Selected Nocturna wall proxies permit bounded projection to free faces.
+	// Selected wall and horde fence proxies permit bounded projection to free faces.
 	// Other obstacles retain strict rejection of an obstructed projection.
 	IsBoundaryProjectionEnabled bool
 	isDisabled                  *atomic.Bool

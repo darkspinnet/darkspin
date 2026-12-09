@@ -87,6 +87,15 @@ func (e *Motion) setGoal(
 	for _, point := range path.Points[:pointCount] {
 		points = append(points, sim.Position(point))
 	}
+	// A closing fence can overlap the route origin. Start on the recovered
+	// clear point so the first path segment does not begin inside collision.
+	start := navigation.Vec3(position)
+	if start != path.Start.Position && !e.navigation.IsSegmentClear(start, start, planLayer) {
+		err = movement.Teleport(at, sim.Position(path.Start.Position))
+		if err != nil {
+			return sim.Position{}, fmt.Errorf("routeOrigin: %w", err)
+		}
+	}
 	result, err := movement.SetPath(at, points, speed)
 	if err != nil {
 		return sim.Position{}, fmt.Errorf("routeSet: %w", err)

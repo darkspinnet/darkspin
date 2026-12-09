@@ -37,7 +37,7 @@ func (e *Session) ConfigureNavigation(director game.CampaignDirector, mesh *navi
 			obstacles = append(obstacles, navigation.Obstacle{
 				MarkerID: box.MarkerID, Position: navigation.Vec3(box.Position),
 				Minimum: navigation.Vec3(box.Minimum), Maximum: navigation.Vec3(box.Maximum),
-				Yaw: box.Yaw, IsInitiallyDisabled: true,
+				Yaw: box.Yaw, IsInitiallyDisabled: true, IsBoundaryProjectionEnabled: true,
 			})
 			barrierMarkerIDs = append(barrierMarkerIDs, box.MarkerID)
 		}

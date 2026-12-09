@@ -2,9 +2,9 @@ package navigation
 
 import "math"
 
-// projectObstacleBoundary is enabled only on the selected Nocturna wall
-// proxies. Their native collision can stop a hero slightly inside the server's
-// expanded navigation clearance. All other obstacles keep strict rejection.
+// Selected walls and horde fences can leave an actor inside the server's
+// expanded navigation clearance. Recover a nearby clear point on the same
+// terrain component while keeping collision enabled for subsequent paths.
 func (e *Mesh) projectObstacleBoundary(
 	point Vec3, blocked Projection, options ProjectionOptions,
 ) (Projection, error) {

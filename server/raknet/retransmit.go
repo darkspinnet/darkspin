@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"time"
 )
 
@@ -13,15 +14,25 @@ const (
 	retransmissionMinimumDelay = 100 * time.Millisecond
 	retransmissionMaximumDelay = time.Second
 	retransmissionSweepDelay   = 100 * time.Millisecond
+	maxRetransmissionsPerSweep = 64
 	reliablePeerTimeout        = 20 * time.Second
 	peerIdleTimeout            = 2 * time.Minute
 )
 
 type outboundDatagram struct {
-	sequence uint32
-	payload  []byte
-	lastSent time.Time
-	isResent bool
+	sequence   uint32
+	payload    []byte
+	lastSent   time.Time
+	retryCount uint8
+}
+
+func (e outboundDatagram) isDue(now time.Time, delay time.Duration) bool {
+	return now.Sub(e.lastSent) >= min(retransmissionMaximumDelay, delay<<e.retryCount)
+}
+
+func (e *outboundDatagram) markResent(now time.Time) {
+	e.lastSent = now
+	e.retryCount = min(e.retryCount+1, 4)
 }
 
 type retransmissionPublication struct {
@@ -89,7 +100,7 @@ func (s *Server) handleAcknowledgement(
 		sample := time.Duration(0)
 		for _, sequence := range sequences {
 			datagram, isPending := currentPeer.pendingDatagrams[sequence]
-			if isPending && !datagram.isResent {
+			if isPending && datagram.retryCount == 0 {
 				roundTrip := now.Sub(datagram.lastSent)
 				if roundTrip > 0 && (sample == 0 || roundTrip < sample) {
 					sample = roundTrip
@@ -106,19 +117,16 @@ func (s *Server) handleAcknowledgement(
 		}
 		return nil, nil
 	}
-	responses := make([][]byte, 0, len(sequences))
-	handledSequence := make(map[uint32]struct{}, len(sequences))
+	responses := make([][]byte, 0, min(len(sequences), maxRetransmissionsPerSweep))
 	for _, sequence := range sequences {
-		if _, isHandled := handledSequence[sequence]; isHandled {
-			continue
+		if len(responses) == maxRetransmissionsPerSweep {
+			break
 		}
-		handledSequence[sequence] = struct{}{}
 		datagram, isFound := currentPeer.pendingDatagrams[sequence]
-		if !isFound {
+		if !isFound || datagram.retryCount != 0 && now.Sub(datagram.lastSent) < retransmissionMinimumDelay {
 			continue
 		}
-		datagram.lastSent = now
-		datagram.isResent = true
+		datagram.markResent(now)
 		currentPeer.pendingDatagrams[sequence] = datagram
 		responses = append(responses, append([]byte(nil), datagram.payload...))
 	}
@@ -164,19 +172,30 @@ func (s *Server) collectDueRetransmissions(
 			continue
 		}
 		resendDelay := currentPeer.retransmissionDelay()
-		for sequence, datagram := range currentPeer.pendingDatagrams {
-			if now.Sub(datagram.lastSent) < resendDelay {
-				continue
+		var dueDatagrams []outboundDatagram
+		for _, datagram := range currentPeer.pendingDatagrams {
+			if datagram.isDue(now, resendDelay) {
+				dueDatagrams = append(dueDatagrams, datagram)
 			}
-			address := *currentPeer.address
-			address.IP = append(net.IP(nil), currentPeer.address.IP...)
+		}
+		// Prioritize the oldest attempt so each pending packet gets a turn
+		// even while new traffic arrives.
+		slices.SortFunc(dueDatagrams, compareRetransmission)
+		for _, datagram := range dueDatagrams[:min(len(dueDatagrams), maxRetransmissionsPerSweep)] {
 			publications = append(publications, retransmissionPublication{
-				address: &address,
-				peer:    currentPeer, sequence: sequence,
+				address: currentPeer.address,
+				peer:    currentPeer, sequence: datagram.sequence,
 			})
 		}
 	}
 	return publications, expired
+}
+
+func compareRetransmission(left, right outboundDatagram) int {
+	if order := left.lastSent.Compare(right.lastSent); order != 0 {
+		return order
+	}
+	return int(left.sequence) - int(right.sequence)
 }
 
 func (s *Server) removeExpiredPeer(
@@ -222,10 +241,9 @@ func (s *Server) runRetransmission(
 					s.conn == conn && s.connGeneration == generation
 				datagram, isPending := publication.peer.pendingDatagrams[publication.sequence]
 				sendTime := time.Now()
-				isDue := isPending && sendTime.Sub(datagram.lastSent) >= publication.peer.retransmissionDelay()
+				isDue := isPending && datagram.isDue(sendTime, publication.peer.retransmissionDelay())
 				if isCurrent && isDue {
-					datagram.lastSent = sendTime
-					datagram.isResent = true
+					datagram.markResent(sendTime)
 					publication.peer.pendingDatagrams[publication.sequence] = datagram
 					publication.payload = append([]byte(nil), datagram.payload...)
 				}
