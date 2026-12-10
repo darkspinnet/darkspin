@@ -519,8 +519,19 @@ func (r campaignDamageRuntime) publishNPCStuns(
 	}
 	packets := make([][]byte, 0, len(results))
 	for _, result := range results {
-		if result.Damage.IsDefeated || result.Damage.IsDamageImmune ||
-			result.Damage.IsShieldStarted || result.Damage.IsTurtleStarted {
+		if result.Damage.IsDefeated || result.Damage.IsDamageImmune {
+			continue
+		}
+		if result.Damage.IsShieldStarted || result.Damage.IsTurtleStarted {
+			r.registry.mutex.Lock()
+			member, isFound := r.registry.sessions[sessionKey]
+			if isFound && member.generation == generation && member.zone != nil {
+				target, isTargetFound := member.zone.NPCs().LiveNPC(result.Damage.ObjectID)
+				if isTargetFound && target.BlocksControlModifier("stun", r.npc.now()) {
+					r.registry.queueControlImmunityLocked(&member, sourceObjectID, result.Damage.ObjectID)
+				}
+			}
+			r.registry.mutex.Unlock()
 			continue
 		}
 		createPacket, err := r.admitNPCStun(packet, sessionKey, generation,
@@ -608,7 +619,7 @@ func (r campaignDamageRuntime) admitNPCStun(
 		return nil, fmt.Errorf("stunSchedule: %w", err)
 	}
 	reaction, isAdmitted, err := r.registry.admitLaserControlModifierLocked(
-		&member, targetID, run.instanceID, sim.AbilityStatusKindStun, at, expiresAt)
+		&member, sourceObjectID, targetID, run.instanceID, sim.AbilityStatusKindStun, at, expiresAt)
 	if err != nil || !isAdmitted {
 		cancel()
 		member.untrackCampaignNPCModifier(run)
@@ -4133,7 +4144,7 @@ func (r campaignDamageRuntime) publishPlasmaModifier(
 	if isCurrent && plan.Kind == zoneability.PlasmaModifierShock {
 		var isAdmitted bool
 		reaction, isAdmitted, err = r.registry.admitLaserControlModifierLocked(&currentSession,
-			targetObjectID, modifier.instanceID, sim.AbilityStatusKindStun, r.npc.now(), run.expiresAt)
+			sourceObjectID, targetObjectID, modifier.instanceID, sim.AbilityStatusKindStun, r.npc.now(), run.expiresAt)
 		isCurrent = err == nil && isAdmitted
 	}
 	if isCurrent {
@@ -7188,12 +7199,22 @@ func (e campaignSnipeSlowSchedule) hit() ([][]byte, error) {
 		currentNPC, target.ObjectID, target.Position, target.ActorFootprintRadius,
 	)
 	isContact := err == nil && target.ObjectID == e.plan.TargetObjectID
-	isBlocked := isContact && e.runtime.isEquipmentModifierBlockedLocked(&current, target, e.plan.Profile.ModifierName)
+	var isBlocked, isImmune bool
+	if isContact {
+		isBlocked, isImmune = e.runtime.equipmentModifierBlockLocked(&current, target, e.plan.Profile.ModifierName)
+	}
 	e.runtime.registry.mutex.RUnlock()
 	if !isContact || isBlocked {
 		_, releaseErr := e.run.release(e.runtime.modifierPool)
 		if releaseErr != nil {
 			return nil, fmt.Errorf("enemySlowPlanRelease: %w", releaseErr)
+		}
+		if isImmune && target.HitPoint > 0 {
+			packet, marshalErr := npcraknet.Immune(e.objectID, target.ObjectID)
+			if marshalErr != nil {
+				return nil, fmt.Errorf("enemySlowImmune: %w", marshalErr)
+			}
+			return [][]byte{packet}, nil
 		}
 		return nil, nil
 	}
@@ -8910,6 +8931,7 @@ func (r campaignNPCActionRuntime) applyEnemyForcedMovement(
 		return nil, nil
 	}
 	if target.IsHero && targetSession.isEquipmentForcedMovementBlocked(plan.Profile) {
+		r.registry.queueControlImmunityLocked(peerSession, plan.SourceObjectID, target.ObjectID)
 		return nil, nil
 	}
 	jump, isNativeJump := plan.Profile.NativeForcedJump()

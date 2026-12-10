@@ -44,9 +44,9 @@ func (e *gameplayPeerSession) rollsSurefooted(random *sim.SimulatorRandom) bool 
 }
 
 // The caller holds registry.mutex while resolving the recipient of the effect.
-func (e campaignNPCActionRuntime) isEquipmentModifierBlockedLocked(
+func (e campaignNPCActionRuntime) equipmentModifierBlockLocked(
 	session *gameplayPeerSession, target zone.NPCTarget, modifierName string,
-) bool {
+) (isBlocked, isImmune bool) {
 	var attribute int
 	switch modifierName {
 	case "StalkerShock", "CryosBossShock", "CitadelSpecialTwo_StunModifier":
@@ -65,18 +65,18 @@ func (e campaignNPCActionRuntime) isEquipmentModifierBlockedLocked(
 	case "PullModifier":
 		attribute = equipmentPullImmunity
 	default:
-		return false
+		return false, false
 	}
 	if !target.IsHero {
-		return false
+		return false, false
 	}
 	recipient, recipientKey := e.heroTargetSession(session, target)
 	_ = recipientKey // Admission only reads the recipient.
 	if recipient.hasChainEquipmentImmunity(attribute) {
-		return true
+		return true, true
 	}
 	return modifierName != "VerdanthMeleeSlow" && (attribute == equipmentRootImmunity || attribute == equipmentSlowImmunity) &&
-		recipient.rollsSurefooted(session.zone.NPCRandom())
+		recipient.rollsSurefooted(session.zone.NPCRandom()), false
 }
 
 func (e *gameplayPeerSession) isEquipmentForcedMovementBlocked(profile zonenpc.ActionProfile) bool {

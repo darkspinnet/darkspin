@@ -12,7 +12,7 @@ import (
 // Prepare the existing controller's deletes before accepting a new control
 // modifier. A different status already present is never proof of admission.
 func (e *gameplaySessionRegistry) admitLaserControlModifierLocked(member *gameplayPeerSession,
-	objectID, instanceID uint32, kind sim.AbilityStatusKind, at, expiresAt time.Time,
+	sourceObjectID, objectID, instanceID uint32, kind sim.AbilityStatusKind, at, expiresAt time.Time,
 ) (laserModifierReaction, bool, error) {
 	reaction, err := e.prepareLaserControlReactionLocked(member, objectID)
 	if err != nil {
@@ -34,6 +34,12 @@ func (e *gameplaySessionRegistry) admitLaserControlModifierLocked(member *gamepl
 	}
 	if err != nil {
 		return laserModifierReaction{}, false, fmt.Errorf("controlAdmission: %w", err)
+	}
+	if !isAdmitted {
+		target, isFound := member.zone.NPCs().NPC(objectID)
+		if isFound && target.HitPoint > 0 && target.BlocksControlModifier(string(kind), at) {
+			e.queueControlImmunityLocked(member, sourceObjectID, objectID)
+		}
 	}
 	return reaction, isAdmitted, nil
 }

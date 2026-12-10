@@ -2308,6 +2308,7 @@ type gameplaySessionRegistry struct {
 	companionDeaths          map[companionDeathKey]*companionDeathRun
 	drainerDeaths            map[companionDeathKey]*drainerDeathRun
 	memberMutexes            [64]sync.Mutex
+	controlImmunityFeedback  controlImmunityFeedback
 	mutex                    sync.RWMutex
 	isClosed                 bool
 	activeRequest            int

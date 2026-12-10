@@ -26,6 +26,7 @@ type CreatureUnlockRun struct {
 type creatureUnlockOutbox struct {
 	binding           game.GameplayBinding
 	position          raknet.Vector3
+	abilityCount      uint32
 	packets           [][]byte
 	appliedEventKinds map[sim.EventID]string
 }
@@ -99,7 +100,7 @@ func validateSecondCreatureUnlockProgram(program sim.Program) error {
 	return nil
 }
 
-func (r *CreatureUnlockRun) Advance(ctx context.Context, deadline time.Duration) ([][]byte, error) {
+func (r *CreatureUnlockRun) Advance(ctx context.Context, deadline time.Duration, abilityCount uint32) ([][]byte, error) {
 	if r == nil || r.session == nil || r.outbox == nil {
 		return nil, errors.New("nil creature unlock run")
 	}
@@ -110,6 +111,7 @@ func (r *CreatureUnlockRun) Advance(ctx context.Context, deadline time.Duration)
 	if deadline < now {
 		return nil, fmt.Errorf("deadlineBeforeNow: %s < %s", deadline, now)
 	}
+	r.outbox.abilityCount = abilityCount
 	err := r.session.AdvanceBy(ctx, deadline-now)
 	if err != nil {
 		return nil, fmt.Errorf("sessionAdvance: %w", err)
@@ -155,7 +157,7 @@ func (o *creatureUnlockOutbox) Unlock(
 	if isDuplicate {
 		return nil
 	}
-	packets, err := MarshalSageUnlock(o.binding, o.position)
+	packets, err := MarshalSageUnlock(o.binding, o.position, o.abilityCount)
 	if err != nil {
 		return fmt.Errorf("unlockMarshal: %w", err)
 	}

@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sporenet"
+	"github.com/darkspinnet/darkspin/server/util"
 	"github.com/darkspinnet/darkspin/server/zone"
 	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	zonecheckpoint "github.com/darkspinnet/darkspin/server/zone/checkpoint"
@@ -332,6 +334,18 @@ func (e *campaignEquipmentPickupStep) produce() ([][]byte, error) {
 		}
 	}
 	responsePackets := make([][]byte, 0, 3)
+	if sourceSession.binding.Mode == game.ModeTutorial {
+		voicePacket, voiceErr := raknet.MarshalApplication(raknet.ServerEventMessage{
+			Asset: util.HashID("loot_acquiredFirstTime.ServerEventDef"), ObjectID: e.actorObjectID,
+		})
+		if voiceErr != nil {
+			if e.runtime.logger != nil {
+				e.runtime.logger.Printf("RakNet tutorial first loot voice unavailable user=%d: %v", sourceSession.binding.UserID, voiceErr)
+			}
+		} else if sourceSession.zone.MarkTutorialLootPickedUp() {
+			responsePackets = append(responsePackets, voicePacket)
+		}
+	}
 	for candidateSessionKey, candidate := range e.runtime.registry.sessions {
 		if candidate.zone != sourceSession.zone {
 			continue

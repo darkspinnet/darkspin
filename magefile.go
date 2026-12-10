@@ -44,14 +44,6 @@ const wasmAuthBinaryName = "wasmauth.wasm"
 
 const darkSpinVersionVariable = "main.Version"
 
-const darkSpinAuthURLVariable = "github.com/darkspinnet/darkspin/app/darkspin.authServiceURL"
-
-const darkSpinPatchURLVariable = "github.com/darkspinnet/darkspin/app/darkspin.patchManifestURL"
-
-const darkSpinnerAuthURLVariable = "github.com/darkspinnet/darkspin/app/darkspinner.authServiceURL"
-
-const darkSpinnerPatchURLVariable = "github.com/darkspinnet/darkspin/app/darkspinner.patchManifestURL"
-
 const darkSpinnerUpdateURLVariable = "main.launcherUpdateManifestURL"
 
 const darkSpinnerVersionVariable = "main.Version"
@@ -210,14 +202,14 @@ func buildVersionLinkerFlags() string {
 }
 
 func launcherLinkerFlags(base string) (string, error) {
-	flags, err := desktopLinkerFlags(base, darkSpinAuthURLVariable, darkSpinPatchURLVariable)
+	flags, err := desktopLinkerFlags(base)
 	if err != nil {
 		return "", fmt.Errorf("desktopFlags: %w", err)
 	}
 	return flags + " -X " + darkSpinVersionVariable + "=" + buildVersion(), nil
 }
 
-func desktopLinkerFlags(base, authVariable, patchVariable string) (string, error) {
+func desktopLinkerFlags(base string) (string, error) {
 	authURL := strings.TrimSpace(os.Getenv("DARKRUN_AUTH_URL"))
 	if authURL != "" && strings.ContainsAny(authURL, " \t\r\n") {
 		return "", errors.New("DARKRUN_AUTH_URL cannot contain whitespace")
@@ -228,16 +220,16 @@ func desktopLinkerFlags(base, authVariable, patchVariable string) (string, error
 	}
 	flags := base
 	if authURL != "" {
-		flags += " -X " + authVariable + "=" + authURL
+		flags += " -X main.authServiceURL=" + authURL
 	}
 	if patchURL != "" {
-		flags += " -X " + patchVariable + "=" + patchURL
+		flags += " -X main.patchManifestURL=" + patchURL
 	}
 	return flags, nil
 }
 
 func darkSpinnerLinkerFlags(base, buildChannel, version string) (string, error) {
-	flags, err := desktopLinkerFlags(base, darkSpinnerAuthURLVariable, darkSpinnerPatchURLVariable)
+	flags, err := desktopLinkerFlags(base)
 	if err != nil {
 		return "", fmt.Errorf("desktopFlags: %w", err)
 	}
@@ -891,32 +883,21 @@ func runVersionedWailsBuild(projectPath string, arguments ...string) error {
 	return runVersionedWailsBuildEnvironment(projectPath, nil, arguments...)
 }
 
-func runVersionedWailsBuildEnvironment(projectPath string, environment map[string]string, arguments ...string) error {
+func runVersionedWailsBuildEnvironment(projectPath string, environment map[string]string, arguments ...string) (resultErr error) {
 	mg.SerialDeps((Darkrun{}).PrepareLua)
+	projectPath, err := filepath.Abs(projectPath)
+	if err != nil {
+		return fmt.Errorf("projectPath: %w", err)
+	}
 	configurationPath := filepath.Join(projectPath, "wails.json")
 	contents, err := os.ReadFile(configurationPath)
 	if err != nil {
 		return fmt.Errorf("configRead: %w", err)
 	}
-	fi, err := os.Stat(configurationPath)
-	if err != nil {
-		return fmt.Errorf("configStat: %w", err)
-	}
 	projectFields := make(map[string]any)
 	err = json.Unmarshal(contents, &projectFields)
 	if err != nil {
 		return fmt.Errorf("configDecode: %w", err)
-	}
-	projectName, isName := projectFields["name"].(string)
-	if !isName || projectName == "" {
-		return errors.New("config name must be a nonempty string")
-	}
-	// Wails generates bindings with the host architecture before it recreates
-	// its target resource. An interrupted cross-build can leave this file behind.
-	resourcePath := filepath.Join(projectPath, strings.ReplaceAll(projectName, " ", "_")+"-res.syso")
-	err = os.Remove(resourcePath)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("resourceRemove: %w", err)
 	}
 	infoFields := make(map[string]any)
 	configuredInfo, isFound := projectFields["info"]
@@ -933,27 +914,86 @@ func runVersionedWailsBuildEnvironment(projectPath string, environment map[strin
 	}
 	infoFields["productVersion"] = productVersion
 	projectFields["info"] = infoFields
+	// Keep Wails' existing packaging output and generated bindings in their
+	// usual locations while it reads a private project configuration.
+	projectFields["build:dir"] = filepath.Join(projectPath, "build")
+	projectFields["wailsjsdir"] = filepath.Join(projectPath, "frontend")
 	configuredContents, err := json.Marshal(projectFields)
 	if err != nil {
 		return fmt.Errorf("configEncode: %w", err)
 	}
-	err = os.WriteFile(configurationPath, configuredContents, fi.Mode())
+	cachePath, err := filepath.Abs(filepath.Join("bin", "cache", "wails"))
+	if err != nil {
+		return fmt.Errorf("cachePath: %w", err)
+	}
+	err = os.MkdirAll(cachePath, 0o755)
+	if err != nil {
+		return fmt.Errorf("cacheMkdir: %w", err)
+	}
+	buildProject, err := os.MkdirTemp(cachePath, filepath.Base(projectPath)+"-")
+	if err != nil {
+		return fmt.Errorf("projectTemp: %w", err)
+	}
+	defer func() {
+		cleanupErr := os.RemoveAll(buildProject)
+		if cleanupErr != nil {
+			resultErr = errors.Join(resultErr, fmt.Errorf("projectCleanup: %w", cleanupErr))
+		}
+	}()
+	err = prepareWailsProject(projectPath, buildProject)
+	if err != nil {
+		return fmt.Errorf("projectCopy: %w", err)
+	}
+	err = os.WriteFile(filepath.Join(buildProject, "wails.json"), configuredContents, 0o644)
 	if err != nil {
 		return fmt.Errorf("configWrite: %w", err)
 	}
-	buildErr := runCommandWithEnvironment(projectPath, environment, "wails", arguments...)
-	restoreErr := os.WriteFile(configurationPath, contents, fi.Mode())
-	if buildErr != nil && restoreErr != nil {
-		return errors.Join(
-			fmt.Errorf("commandRun: %w", buildErr),
-			fmt.Errorf("configRestore: %w", restoreErr),
-		)
+	err = runCommandWithEnvironment(buildProject, environment, "wails", arguments...)
+	if err != nil {
+		return fmt.Errorf("commandRun: %w", err)
 	}
-	if restoreErr != nil {
-		return fmt.Errorf("configRestore: %w", restoreErr)
+	return nil
+}
+
+func prepareWailsProject(projectPath, buildProject string) error {
+	entries, err := os.ReadDir(projectPath)
+	if err != nil {
+		return fmt.Errorf("sourceList: %w", err)
 	}
-	if buildErr != nil {
-		return fmt.Errorf("commandRun: %w", buildErr)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		switch filepath.Ext(name) {
+		case ".go", ".dll", ".exe":
+		default:
+			if name != "integrity.json" {
+				continue
+			}
+		}
+		err = copyFile(filepath.Join(projectPath, name), filepath.Join(buildProject, name))
+		if err != nil {
+			return fmt.Errorf("sourceCopy[%s]: %w", name, err)
+		}
+	}
+	// These paths are relative to //go:embed directives in the main packages.
+	assetPaths := []string{"frontend/index.html", "build/appicon.png", "build/windows/icon.ico"}
+	for _, assetPath := range assetPaths {
+		targetPath := filepath.Join(buildProject, assetPath)
+		err = os.MkdirAll(filepath.Dir(targetPath), 0o755)
+		if err != nil {
+			return fmt.Errorf("assetMkdir[%s]: %w", assetPath, err)
+		}
+		err = copyFile(filepath.Join(projectPath, assetPath), targetPath)
+		if err != nil {
+			return fmt.Errorf("assetCopy[%s]: %w", assetPath, err)
+		}
+	}
+	distPath := filepath.Join("frontend", "dist")
+	err = os.CopyFS(filepath.Join(buildProject, distPath), os.DirFS(filepath.Join(projectPath, distPath)))
+	if err != nil {
+		return fmt.Errorf("frontendCopy: %w", err)
 	}
 	return nil
 }

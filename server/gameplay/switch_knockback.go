@@ -101,7 +101,15 @@ func (r gameplaySwitchRuntime) heroSwapArrivalKnockback(
 		if !isHeroSwapKnockbackTarget(target, hero.Position) {
 			continue
 		}
-		if peerSession.zone.NPCs().BlocksTemplateKnockback(target.Plan.ObjectID, r.now(), peerSession.binding.Mode == game.ModeChain) {
+		if target.IsMutationKnockbackImmune() || target.Plan.IsBoss || target.HasAffixModifier(surefootedNPCAffixModifierName) {
+			r.registry.queueControlImmunityLocked(&peerSession, targetObjectID, target.Plan.ObjectID)
+			continue
+		}
+		isBlocked, isImmune := peerSession.zone.NPCs().TemplateKnockbackBlock(target.Plan.ObjectID, r.now(), peerSession.binding.Mode == game.ModeChain)
+		if isBlocked {
+			if isImmune {
+				r.registry.queueControlImmunityLocked(&peerSession, targetObjectID, target.Plan.ObjectID)
+			}
 			continue
 		}
 		var destination game.Vec3
@@ -213,9 +221,7 @@ func isHeroSwapKnockbackTarget(
 	target zonenpc.Snapshot, center game.Vec3,
 ) bool {
 	if target.Faction != zonenpc.FactionNonPlayerAligned ||
-		!target.IsPublished || target.IsDefeated || target.Plan.IsFixture ||
-		target.IsMutationKnockbackImmune() || target.Plan.IsBoss ||
-		target.HasAffixModifier(surefootedNPCAffixModifierName) {
+		!target.IsPublished || target.IsDefeated || target.Plan.IsFixture {
 		return false
 	}
 	contactRadius := heroSwapKnockbackRadius +

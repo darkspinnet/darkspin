@@ -328,14 +328,23 @@ func (e fieldMedicActiveSchedule) transferDebuffLocked(
 	switch modifier.GUID {
 	case util.HashID("StalkerShock"), util.HashID("CitadelSpecialTwo_StunModifier"):
 		reaction, isAdmitted, err = e.runtime.registry.admitLaserControlModifierLocked(
-			peerSession, targetObjectID, run.instanceID, sim.AbilityStatusKindStun, e.runtime.now(), expiresAt)
+			peerSession, e.sourceObjectID, targetObjectID, run.instanceID, sim.AbilityStatusKindStun, e.runtime.now(), expiresAt)
 	case util.HashID("SilenceModifier"), util.HashID("CitadelSpecialTwo_SilenceModifier"):
 		reaction, isAdmitted, err = e.runtime.registry.admitLaserControlModifierLocked(
-			peerSession, targetObjectID, run.instanceID, sim.AbilityStatusKindSilence, e.runtime.now(), expiresAt)
+			peerSession, e.sourceObjectID, targetObjectID, run.instanceID, sim.AbilityStatusKindSilence, e.runtime.now(), expiresAt)
 	default:
 		isAdmitted, err = applyFieldMedicNPCStatus(
 			peerSession.zone.NPCs(), targetObjectID, run.instanceID, modifier, e.runtime.now(), expiresAt,
 		)
+		if err == nil && !isAdmitted && target.HitPoint > 0 {
+			kind := "root"
+			if modifier.GUID == util.HashID("SleepModifier") {
+				kind = "sleep"
+			}
+			if target.BlocksControlModifier(kind, e.runtime.now()) {
+				e.runtime.registry.queueControlImmunityLocked(peerSession, e.sourceObjectID, targetObjectID)
+			}
+		}
 	}
 	if err != nil {
 		isCreated, releaseErr := run.release(e.runtime.modifierPool)

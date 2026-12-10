@@ -362,6 +362,7 @@ func (e heroProjectileStatusSchedule) isCurrent(
 func (e heroProjectileStatusSchedule) applyTerrifyLocked(peerSession gameplayPeerSession, target zonenpc.Snapshot, packets [][]byte) ([][]byte, error) {
 	impactPosition := raknet.Vector3(target.Plan.Position)
 	if target.BlocksTerrify(e.runtime.now()) {
+		e.runtime.registry.queueControlImmunityLocked(&peerSession, e.sourceObjectID, e.targetObjectID)
 		e.runtime.registry.mutex.Unlock()
 		return packets, nil
 	}
@@ -464,11 +465,16 @@ func (e heroProjectileStatusSchedule) applyTerrifySplash(
 		duration   time.Duration
 	}
 	modifiers := make([]splashModifier, 0)
+	at := e.runtime.now()
 	for _, candidate := range peerSession.zone.NPCs().LiveSnapshots() {
 		if candidate.Plan.ObjectID == e.targetObjectID || candidate.Plan.IsFixture ||
-			!candidate.IsPublished || candidate.HitPoint <= 0 || candidate.IsIntangibleAt(e.runtime.now()) || candidate.BlocksTerrify(e.runtime.now()) ||
+			!candidate.IsPublished || candidate.HitPoint <= 0 || candidate.IsIntangibleAt(at) ||
 			candidate.Faction != zonenpc.FactionNonPlayerAligned ||
 			candidate.Plan.Position.Sub(game.Vec3(center)).Length() > e.definition.Radius {
+			continue
+		}
+		if candidate.BlocksTerrify(at) {
+			e.runtime.registry.queueControlImmunityLocked(&peerSession, e.sourceObjectID, candidate.Plan.ObjectID)
 			continue
 		}
 		duration := zonenpc.CrowdControlDuration(candidate.Plan, e.definition.StatusDuration)

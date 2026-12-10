@@ -77,8 +77,11 @@ func (e heroChargeSchedule) commitRoarTauntThreatLocked(member *gameplayPeerSess
 	modifierID := e.definition.RootModifierID
 	if modifierID != util.HashID("RoarTaunt") || !npc.IsPublished || npc.IsBirthPending ||
 		npc.HitPoint <= 0 || npc.IsIntangibleAt(at) ||
-		member.binding.Mode == game.ModeChain && npc.ControlImmunity(at).Taunt > 0 ||
 		!zonegeometry.ContainsSphereStrict(npc.Plan.Position, game.Vec3(e.destination), e.definition.Radius+npc.Plan.SpatialRadius()) {
+		return
+	}
+	if member.binding.Mode == game.ModeChain && npc.ControlImmunity(at).Taunt > 0 {
+		e.runtime.registry.queueControlImmunityLocked(member, e.sourceObjectID, npc.Plan.ObjectID)
 		return
 	}
 	registry := e.runtime.registry

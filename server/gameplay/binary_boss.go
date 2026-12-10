@@ -84,10 +84,22 @@ func (e campaignDamageRuntime) applyBinaryBossDisplacementLocked(sessionKey stri
 	targetID := target.Plan.ObjectID
 	isChain := member.binding.Mode == game.ModeChain
 	if target.IsIntangibleAt(now) || world.NPCs().RootRemaining(targetID, now) > 0 ||
-		world.NPCs().BanishRemaining(targetID, now) > 0 ||
-		isPull && target.IsBinaryBossPullImmune(now, isChain) ||
-		!isPull && world.NPCs().BlocksTemplateKnockback(targetID, now, isChain) {
+		world.NPCs().BanishRemaining(targetID, now) > 0 {
 		return nil
+	}
+	if isPull {
+		if target.IsBinaryBossPullImmune(now, isChain) {
+			e.registry.queueControlImmunityLocked(member, sourceID, targetID)
+			return nil
+		}
+	} else {
+		isBlocked, isImmune := world.NPCs().TemplateKnockbackBlock(targetID, now, isChain)
+		if isBlocked {
+			if isImmune {
+				e.registry.queueControlImmunityLocked(member, sourceID, targetID)
+			}
+			return nil
+		}
 	}
 	if e.registry.timer == nil {
 		return errors.New("Binary boss displacement timer unavailable")

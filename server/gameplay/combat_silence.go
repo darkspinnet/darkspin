@@ -111,6 +111,9 @@ func (r campaignNPCActionRuntime) applyCampaignNPCSilence(
 		}
 	}
 	if peerSession.isHeroDebuffImmune(plan.TargetObjectID) || peerSession.isOverdriveActiveAt(r.now()) {
+		if target.IsHero && target.HitPoint > 0 {
+			r.registry.queueControlImmunityLocked(&peerSession, plan.SourceObjectID, plan.TargetObjectID)
+		}
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}

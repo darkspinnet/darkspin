@@ -87,8 +87,12 @@ func (e heroRepulsionPulse) hit() ([][]byte, error) {
 			continue
 		}
 		targets = append(targets, target)
-		if target.IsTurtleActive || peerSession.zone.NPCs().BlocksTemplateKnockback(target.Plan.ObjectID, e.runtime.now(), peerSession.binding.Mode == game.ModeChain) ||
-			target.HasAffixModifier(surefootedNPCAffixModifierName) {
+		isBlocked, isImmune := peerSession.zone.NPCs().TemplateKnockbackBlock(target.Plan.ObjectID, e.runtime.now(), peerSession.binding.Mode == game.ModeChain)
+		if isImmune || target.IsTurtleActive || target.HasAffixModifier(surefootedNPCAffixModifierName) {
+			e.runtime.registry.queueControlImmunityLocked(&peerSession, e.sourceObjectID, target.Plan.ObjectID)
+			continue
+		}
+		if isBlocked {
 			continue
 		}
 		desired := knockbackDestination(e.center, target.Plan.Position, repulsionKnockbackDistance)

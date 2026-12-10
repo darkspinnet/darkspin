@@ -254,10 +254,10 @@ func (e quantumStateReactionStep) produceStatusLocked(
 		)
 	case quantumStateReactionStun:
 		reaction, isAdmitted, err = runtime.registry.admitLaserControlModifierLocked(
-			&peerSession, e.targetObjectID, instanceID, sim.AbilityStatusKindStun, at, expiresAt)
+			&peerSession, e.run.quantum.ownerObjectID, e.targetObjectID, instanceID, sim.AbilityStatusKindStun, at, expiresAt)
 	case quantumStateReactionBanish:
 		reaction, isAdmitted, err = runtime.registry.admitLaserControlModifierLocked(
-			&peerSession, e.targetObjectID, instanceID, sim.AbilityStatusKindBanish, at, expiresAt)
+			&peerSession, e.run.quantum.ownerObjectID, e.targetObjectID, instanceID, sim.AbilityStatusKindBanish, at, expiresAt)
 	}
 	if err != nil {
 		_ = runtime.npc.modifierPool.Release(instanceID)

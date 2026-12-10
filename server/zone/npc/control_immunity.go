@@ -20,26 +20,27 @@ type ControlImmunity struct {
 
 // Build 103's knockback template rejects a root in every mode. Its
 // ImmuneToKnockback attribute check applies only in a chain game.
-func (e *Session) BlocksTemplateKnockback(objectID uint32, at time.Time, isChain bool) bool {
+func (e *Session) TemplateKnockbackBlock(objectID uint32, at time.Time, isChain bool) (isBlocked, isImmune bool) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	actor, isFound := e.npcs[objectID]
 	if !isFound || actor.IsDefeated {
-		return true
+		return true, false
 	}
 	status := actor.status
 	if at.Before(status.rootEnd()) || at.Before(status.bioEntangleExpiresAt) ||
 		at.Before(status.supportHealerRootExpiresAt) || at.Before(status.banishEnd()) {
-		return true
+		return true, false
 	}
 	if !isChain {
-		return false
+		return false, false
 	}
 	if actor.IsMutationKnockbackImmune() || at.Before(status.verdanthShieldExpiresAt) ||
 		at.Before(status.chargeProtectionEnd) || isStatusBlockedByShield(actor) {
-		return true
+		return true, true
 	}
-	return hasStandardBossSetup(actor.Plan)
+	isImmune = hasStandardBossSetup(actor.Plan)
+	return isImmune, isImmune
 }
 
 func (e Snapshot) ControlImmunity(at time.Time) ControlImmunity {
@@ -69,6 +70,27 @@ func (e Snapshot) ControlImmunity(at time.Time) ControlImmunity {
 
 func (e Snapshot) BlocksTerrify(at time.Time) bool {
 	return isStatusBlockedByShield(e) || e.ControlImmunity(at).Fear > 0
+}
+
+// BlocksControlModifier reports immunity independently of reapplication and
+// diminishing returns, which can also refuse a control request.
+func (e Snapshot) BlocksControlModifier(kind string, at time.Time) bool {
+	if isStatusBlockedByShield(e) {
+		return true
+	}
+	immunity := e.ControlImmunity(at)
+	switch kind {
+	case "stun":
+		return immunity.Stun > 0
+	case "silence":
+		return immunity.Silence > 0
+	case "sleep":
+		return immunity.Sleep > 0
+	case "banish":
+		return immunity.Banish > 0 || e.IsMutationBanishImmune()
+	default:
+		return false
+	}
 }
 
 func (e Snapshot) IsBinaryBossPullImmune(at time.Time, isChain bool) bool {

@@ -487,6 +487,16 @@ func (e heroAuraAreaSchedule) reconcile(
 			return nil, fmt.Errorf("auraEntryApply: %w", err)
 		}
 		if !isApplied {
+			kind := e.definition.StatusKind
+			if e.run.isSleepingCloud {
+				kind = sim.AbilityStatusKindSleep
+			}
+			if isCrowdControlStatus(kind) {
+				actor, isFound := peerSession.zone.NPCs().LiveNPC(objectID)
+				if isFound && actor.BlocksControlModifier(string(kind), now) {
+					e.runtime.registry.queueControlImmunityLocked(peerSession, e.sourceObjectID, objectID)
+				}
+			}
 			e.run.releaseAuraInstance(instanceID)
 			continue
 		}

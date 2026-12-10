@@ -1558,10 +1558,6 @@ type campaignTutorialCreatureUnlockStep struct {
 }
 
 func (s campaignTutorialCreatureUnlockStep) produce() ([][]byte, error) {
-	packets, err := s.run.Advance(s.ctx, zoneunlock.SecondCreatureDelay)
-	if err != nil {
-		return nil, fmt.Errorf("tutorialCreatureUnlockAdvance: %w", err)
-	}
 	s.runtime.registry.mutex.Lock()
 	peerSession, isFound := s.runtime.registry.sessions[s.sessionKey]
 	presentation := peerSession.campaignUnlockPresentationSession()
@@ -1570,6 +1566,16 @@ func (s campaignTutorialCreatureUnlockStep) produce() ([][]byte, error) {
 	if !isCurrent {
 		s.runtime.registry.mutex.Unlock()
 		return nil, nil
+	}
+	abilityCount, isAbilityCountFound := peerSession.zone.AbilityCount(zoneResultMember(peerSession))
+	if !isAbilityCountFound {
+		s.runtime.registry.mutex.Unlock()
+		return nil, errors.New("tutorial creature unlock ability count unavailable")
+	}
+	packets, err := s.run.Advance(s.ctx, zoneunlock.SecondCreatureDelay, abilityCount)
+	if err != nil {
+		s.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("tutorialCreatureUnlockAdvance: %w", err)
 	}
 	peerSession.binding = tutorialSageBinding(peerSession.binding)
 	passiveInstanceID := peerSession.passiveModifierInstance[1]

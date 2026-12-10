@@ -118,16 +118,14 @@ func (e *Session) admitControlModifier(objectID, instanceID uint32, at, expiresA
 	if !isFound || actor.IsDefeated {
 		return false, fmt.Errorf("controlMissing: %d", objectID)
 	}
-	immunity := actor.ControlImmunity(at)
 	banishEnd := actor.status.banishExpiresAt
 	for modifierID, contributionEnd := range actor.status.banishModifiers {
 		if modifierID != instanceID && banishEnd.Before(contributionEnd) {
 			banishEnd = contributionEnd
 		}
 	}
-	if isStatusBlockedByShield(actor) || kind == "stun" && immunity.Stun > 0 ||
-		kind == "silence" && immunity.Silence > 0 || kind == "sleep" && immunity.Sleep > 0 || kind == "banish" &&
-		(immunity.Banish > 0 || actor.IsMutationBanishImmune() || at.Before(banishEnd) || at.Before(actor.status.intangibleExpiresAt)) {
+	if actor.BlocksControlModifier(kind, at) || kind == "banish" &&
+		(at.Before(banishEnd) || at.Before(actor.status.intangibleExpiresAt)) {
 		return false, nil
 	}
 	var contributions *map[uint32]time.Time

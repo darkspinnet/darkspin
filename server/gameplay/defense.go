@@ -89,15 +89,26 @@ func (e campaignNPCActionRuntime) isTargetStatusImmuneLocked(
 }
 
 func (e campaignNPCActionRuntime) isNPCStatusRecipientImmuneLocked(session *gameplayPeerSession, target zone.NPCTarget) bool {
+	isBlocked, isImmune := e.npcStatusRecipientBlockLocked(session, target)
+	_ = isImmune // This admission check does not publish feedback.
+	return isBlocked
+}
+
+// Distinguish an unavailable recipient from a living hero with immunity.
+func (e campaignNPCActionRuntime) npcStatusRecipientBlockLocked(session *gameplayPeerSession, target zone.NPCTarget) (isBlocked, isImmune bool) {
 	if target.HitPoint <= 0 {
-		return true
+		return true, false
 	}
 	if !target.IsHero {
-		return false
+		return false, false
 	}
 	targetSession, targetSessionKey := e.heroTargetSession(session, target)
 	_ = targetSessionKey
-	return targetSession == nil || targetSession.isHeroDebuffImmune(target.ObjectID) || targetSession.isOverdriveActiveAt(time.Now())
+	if targetSession == nil {
+		return true, false
+	}
+	isImmune = targetSession.isHeroDebuffImmune(target.ObjectID) || targetSession.isOverdriveActiveAt(time.Now())
+	return isImmune, isImmune
 }
 
 func enemyDefenseRequest(profile zonenpc.ActionProfile, damage float32, isArea, isPeriodic bool) combat.DefenseRequest {

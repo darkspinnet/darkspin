@@ -150,7 +150,14 @@ func (e campaignDamageRuntime) applyHeroTaunt(
 	npcSession := peerSession.zone.NPCs()
 	target, isTargetFound := npcSession.NPC(targetObjectID)
 	now := e.npc.now()
-	if !isTargetFound || target.HasAffixModifier("Unstoppable_NPCAffixModifier") || target.ControlImmunity(now).Taunt > 0 {
+	if !isTargetFound {
+		e.registry.mutex.Unlock()
+		return nil, nil
+	}
+	if target.HasAffixModifier("Unstoppable_NPCAffixModifier") || target.ControlImmunity(now).Taunt > 0 {
+		if !target.IsDefeated && target.HitPoint > 0 {
+			e.registry.queueControlImmunityLocked(&peerSession, sourceObjectID, targetObjectID)
+		}
 		e.registry.mutex.Unlock()
 		return nil, nil
 	}

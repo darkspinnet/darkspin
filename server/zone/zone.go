@@ -226,6 +226,7 @@ type Zone struct {
 	isPickupSweepStarted   bool
 	isRestored             bool
 	isObjectiveComplete    bool
+	isTutorialLootPickedUp bool
 
 	isNPCSpawnCommandUsed bool
 }

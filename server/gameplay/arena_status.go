@@ -280,7 +280,14 @@ func (e campaignAbilityCommandRuntime) applyArenaTargetStatusLocked(sessionKey s
 	for _, objectID := range targetObjectIDs {
 		key, member, isTargetFound := targets.member(objectID)
 		now := e.now()
-		if !isTargetFound || member.isHeroDebuffImmune(objectID) || member.isOverdriveActiveAt(now) {
+		if !isTargetFound {
+			continue
+		}
+		if member.isHeroDebuffImmune(objectID) || member.isOverdriveActiveAt(now) {
+			if isCrowdControlStatus(definition.StatusKind) &&
+				(definition.StatusKind != sim.AbilityStatusKindBanish || !member.isArenaBanished(now)) {
+				e.registry.queueControlImmunityLocked(&member, sourceObjectID, objectID)
+			}
 			continue
 		}
 		if definition.StatusKind == sim.AbilityStatusKindBanish && member.isArenaBanished(now) {

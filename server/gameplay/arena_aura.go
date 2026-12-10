@@ -110,7 +110,11 @@ func (e heroAuraAreaSchedule) reconcileArenaSphereLocked(
 			continue
 		}
 		key, member, isFound := targets.member(target.Plan.ObjectID)
-		if !isFound || member.isHeroDebuffImmune(target.Plan.ObjectID) || member.isOverdriveActiveAt(e.runtime.now()) {
+		if !isFound {
+			continue
+		}
+		if member.isHeroDebuffImmune(target.Plan.ObjectID) || member.isOverdriveActiveAt(e.runtime.now()) {
+			e.runtime.registry.queueControlImmunityLocked(peerSession, e.sourceObjectID, target.Plan.ObjectID)
 			continue
 		}
 		liveTargets[target.Plan.ObjectID] = key

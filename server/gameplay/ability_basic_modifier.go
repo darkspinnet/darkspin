@@ -90,6 +90,9 @@ func (e campaignDamageRuntime) applyBasicHitModifier(packet raknet.Packet, sessi
 		return nil, nil
 	}
 	if kind == zonenpc.BasicModifierKnockback && (target.IsMutationKnockbackImmune() || target.Plan.IsBoss || target.IsTurtleActive || target.HasAffixModifier(surefootedNPCAffixModifierName)) {
+		if target.HitPoint > 0 && !result.Damage.IsDamageImmune {
+			e.registry.queueControlImmunityLocked(&peerSession, sourceID, result.Damage.ObjectID)
+		}
 		return nil, nil
 	}
 	modifierKey := zonenpc.BasicModifierKey{Kind: kind}
@@ -133,6 +136,10 @@ func (e campaignDamageRuntime) applyBasicHitModifier(packet raknet.Packet, sessi
 			duration = control.Duration
 		}
 		state, isApplied = npc.ApplyPummel(key.targetID, rank, now, duration)
+		if duration > 0 && !now.Before(previousState.ExpiresAt) && state.ActiveUntil.IsZero() &&
+			target.HitPoint > 0 && !result.Damage.IsDamageImmune && target.BlocksControlModifier("silence", now) {
+			e.registry.queueControlImmunityLocked(&peerSession, sourceID, key.targetID)
+		}
 	default:
 		state, isApplied = npc.ApplyBasicModifier(key.targetID, modifierKey, rank, now)
 	}

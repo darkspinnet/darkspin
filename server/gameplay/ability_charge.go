@@ -1009,10 +1009,16 @@ func (e heroChargeSchedule) admitStatusLocked(member *gameplayPeerSession,
 		if err != nil {
 			return laserModifierReaction{}, false, fmt.Errorf("chargeStatus: %w", err)
 		}
+		if !isAdmitted {
+			target, isFound := member.zone.NPCs().NPC(objectID)
+			if isFound && target.HitPoint > 0 && target.BlocksControlModifier("root", e.runtime.now()) {
+				e.runtime.registry.queueControlImmunityLocked(member, e.sourceObjectID, objectID)
+			}
+		}
 		return laserModifierReaction{}, isAdmitted, nil
 	}
 	reaction, isAdmitted, err := e.runtime.registry.admitLaserControlModifierLocked(member,
-		objectID, instanceID, kind, e.runtime.now(), expiresAt)
+		e.sourceObjectID, objectID, instanceID, kind, e.runtime.now(), expiresAt)
 	if err != nil {
 		return laserModifierReaction{}, false, fmt.Errorf("chargeControl: %w", err)
 	}

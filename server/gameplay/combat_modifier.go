@@ -181,18 +181,34 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 		)
 	}
 	if isCurrent {
+		var isImmune bool
 		if isFistTaunt {
 			isCurrent = !r.isTargetDebuffImmuneLocked(&peerSession, plan.TargetObjectID) &&
 				(peerSession.binding.Mode != game.ModeChain || !peerSession.isOverdriveActiveAt(r.now()))
+			recipient, recipientKey := r.heroTargetSession(&peerSession, target)
+			_ = recipientKey // Admission only reads the recipient.
+			isImmune = !isCurrent && target.HitPoint > 0 && recipient != nil
 		} else {
-			isCurrent = !r.isNPCStatusRecipientImmuneLocked(&peerSession, target)
+			var isBlocked bool
+			isBlocked, isImmune = r.npcStatusRecipientBlockLocked(&peerSession, target)
+			isCurrent = !isBlocked
+			isImmune = isImmune && (isStun || isRoot || profile.MovementSpeedBuff < 0 ||
+				profile.ModifierName == "SleepModifier" || profile.ModifierName == "SilenceModifier" ||
+				profile.ModifierName == "CitadelMinionSuicide_Daze" || zonenpc.IsOperativeCage(profile.ModifierName))
+		}
+		if isImmune {
+			r.registry.queueControlImmunityLocked(&peerSession, plan.SourceObjectID, plan.TargetObjectID)
 		}
 	}
 	if isCurrent && r.registry.isNativeIrreplaceableModifierBlocked(&peerSession, plan.TargetObjectID, profile.ModifierGUID()) {
 		isCurrent = false
 	}
-	if isCurrent && r.isEquipmentModifierBlockedLocked(&peerSession, target, profile.ModifierName) {
-		isCurrent = false
+	if isCurrent {
+		isBlocked, isImmune := r.equipmentModifierBlockLocked(&peerSession, target, profile.ModifierName)
+		isCurrent = !isBlocked
+		if isImmune {
+			r.registry.queueControlImmunityLocked(&peerSession, plan.SourceObjectID, plan.TargetObjectID)
+		}
 	}
 	if isCurrent {
 		profile.ModifierDuration, err = projectCampaignTimedModifierDuration(

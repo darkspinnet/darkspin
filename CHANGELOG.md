@@ -4,6 +4,9 @@
 
 - Fill in missing German, French, Polish, and Russian translations for Darkspinner and Fang.
 - Fix the tutorial loading stall by resolving the finale trigger and using its full authored enemy roster.
+- #251 Play Helix’s first-item tutorial line once when the player collects their first equipment drop.
+- #251 Send Sage’s portrait data before the tutorial unlock and preserve the current ability count when she joins.
+- Show native Immune combat text when an existing immunity blocks Ride the Lightning’s Shock or other crowd control.
 
 ### 2026-12-09
 

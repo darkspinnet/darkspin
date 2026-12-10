@@ -75,9 +75,15 @@ func (e quantumStateReactionStep) produceKnockbackLocked(member *gameplayPeerSes
 	npc := member.zone.NPCs()
 	now := runtime.now()
 	target, isFound := npc.LiveNPC(e.targetObjectID)
-	if !isFound || target.IsMutationKnockbackImmune() || target.IsTurtleActive ||
-		target.HasAffixModifier(surefootedNPCAffixModifierName) ||
-		npc.BlocksTemplateKnockback(e.targetObjectID, now, member.binding.Mode == game.ModeChain) {
+	if !isFound {
+		return nil, nil
+	}
+	isBlocked, isImmune := npc.TemplateKnockbackBlock(e.targetObjectID, now, member.binding.Mode == game.ModeChain)
+	if isImmune || target.IsMutationKnockbackImmune() || target.IsTurtleActive || target.HasAffixModifier(surefootedNPCAffixModifierName) {
+		runtime.registry.queueControlImmunityLocked(member, e.run.quantum.ownerObjectID, e.targetObjectID)
+		return nil, nil
+	}
+	if isBlocked {
 		return nil, nil
 	}
 	plan := quantumKnockbackPlan(e.run.quantum.ownerObjectID, e.targetObjectID, game.Vec3(member.playerPosition), target.Plan.Position)

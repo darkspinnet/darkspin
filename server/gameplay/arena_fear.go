@@ -78,7 +78,11 @@ func (e campaignAbilityCommandRuntime) applyArenaFearStatusLocked(source gamepla
 	targets := arenaAbilityTargets{runtime: e, source: source}
 	key, member, isFound := targets.member(targetObjectID)
 	now := e.now()
-	if !isFound || member.isHeroDebuffImmune(targetObjectID) || member.isOverdriveActiveAt(now) {
+	if !isFound {
+		return nil, nil
+	}
+	if member.isHeroDebuffImmune(targetObjectID) || member.isOverdriveActiveAt(now) {
+		e.registry.queueControlImmunityLocked(&member, source.deployedObjectID, targetObjectID)
 		return nil, nil
 	}
 	descriptors, isNativeFear := arenaFearDurationDescriptors(modifierID)

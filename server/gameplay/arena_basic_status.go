@@ -54,6 +54,9 @@ func (e *arenaAbilityTargets) applyBasicStatusLocked(result zonenpc.DamageResult
 	}
 	if kind != arenaBasicHaste && (target.isHeroDebuffImmune(result.ObjectID) ||
 		target.isOverdriveActiveAt(e.runtime.now())) {
+		if isCrowdControlStatus(kind) {
+			e.runtime.registry.queueControlImmunityLocked(&target, e.source.deployedObjectID, result.ObjectID)
+		}
 		return nil
 	}
 	isStackingSlow := kind == sim.AbilityStatusKindSlow
@@ -183,12 +186,16 @@ func (e *arenaAbilityTargets) applyPummelStatusLocked(result zonenpc.DamageResul
 	}
 	key, target, isFound := e.member(result.ObjectID)
 	now := e.runtime.now()
-	if !isFound || target.isHeroDebuffImmune(result.ObjectID) || target.isOverdriveActiveAt(now) {
+	if !isFound {
 		return nil
 	}
 	markerKey := arenaHitStatusKey{modifierID: util.HashID("PummelDebuff")}
 	previous := target.arenaHitStatuses[markerKey]
 	if previous != nil && previous.matches(target) && now.Before(previous.expiresAt) {
+		return nil
+	}
+	if target.isHeroDebuffImmune(result.ObjectID) || target.isOverdriveActiveAt(now) {
+		e.runtime.registry.queueControlImmunityLocked(&target, e.source.deployedObjectID, result.ObjectID)
 		return nil
 	}
 	// The UniqueIrreplaceable marker is independent of the root-category

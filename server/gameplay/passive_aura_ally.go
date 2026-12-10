@@ -90,7 +90,7 @@ func (e gameplayPendingRuntime) refreshNativeAllySilenceLocked(member *gameplayP
 	if err == nil && isNPC {
 		var isAdmitted bool
 		reaction, isAdmitted, err = e.registry.admitLaserControlModifierLocked(
-			member, targetObjectID, current.instanceID, sim.AbilityStatusKindSilence, now, record.ExpiresAt)
+			member, source.Plan.ObjectID, targetObjectID, current.instanceID, sim.AbilityStatusKindSilence, now, record.ExpiresAt)
 		if err == nil && !isAdmitted {
 			return e.rejectNativeAllySilenceLocked(member, current, isNew)
 		}

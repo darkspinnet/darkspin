@@ -27,8 +27,13 @@ func (e heroAuraAreaSchedule) reconcileArenaControlAuraLocked(
 		}
 		key, member, isFound := targets.member(target.Plan.ObjectID)
 		at := e.runtime.now()
-		if !isFound || member.isHeroDebuffImmune(target.Plan.ObjectID) || member.isOverdriveActiveAt(at) ||
-			(e.definition.Name == "Psistorm" && member.isHeroIntangible(at)) {
+		if !isFound || e.definition.Name == "Psistorm" && member.isHeroIntangible(at) {
+			continue
+		}
+		if member.isHeroDebuffImmune(target.Plan.ObjectID) || member.isOverdriveActiveAt(at) {
+			if _, isAttempted := e.run.sleepAttempts[target.Plan.ObjectID]; !e.run.isSleepingCloud || !isAttempted {
+				e.runtime.registry.queueControlImmunityLocked(peerSession, e.sourceObjectID, target.Plan.ObjectID)
+			}
 			continue
 		}
 		liveTargets[target.Plan.ObjectID] = key

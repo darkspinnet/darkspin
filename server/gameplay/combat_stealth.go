@@ -634,13 +634,18 @@ func (r campaignNPCActionRuntime) applyCampaignNPCFear(
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
-	if r.isTargetStatusImmuneLocked(&peerSession, target.ObjectID) {
+	isBlocked, isImmune := r.npcStatusRecipientBlockLocked(&peerSession, latestTarget)
+	if isBlocked {
+		if isImmune {
+			r.registry.queueControlImmunityLocked(&peerSession, source.Plan.ObjectID, target.ObjectID)
+		}
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
 	// All supported variants inherit the build-103 Fear template's guard.
 	recipient, recipientKey := r.heroTargetSession(&peerSession, latestTarget)
 	if recipient.hasChainEquipmentImmunity(equipmentFearImmunity) {
+		r.registry.queueControlImmunityLocked(&peerSession, source.Plan.ObjectID, target.ObjectID)
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}

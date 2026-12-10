@@ -277,6 +277,10 @@ func (e targetedAOESchedule) applySupportHealerRootsLocked(peerSession gameplayP
 			if err != nil || releaseErr != nil {
 				return packets, fmt.Errorf("briarRootApply: %w", errors.Join(err, releaseErr))
 			}
+			actor, isFound := npc.LiveNPC(targetID)
+			if isFound && actor.BlocksControlModifier("root", at) {
+				e.runtime.registry.queueControlImmunityLocked(&peerSession, e.sourceObjectID, targetID)
+			}
 			continue
 		}
 		if previous != nil {

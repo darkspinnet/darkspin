@@ -10,7 +10,7 @@ import (
 )
 
 func MarshalSageUnlock(
-	binding game.GameplayBinding, position raknet.Vector3,
+	binding game.GameplayBinding, position raknet.Vector3, abilityCount uint32,
 ) ([][]byte, error) {
 	playerObjectID := zonehero.ObjectID(binding.Slot, 0)
 	sageObjectID := zonehero.ObjectID(binding.Slot, 1)
@@ -31,7 +31,7 @@ func MarshalSageUnlock(
 		HeroVersion: int32(max(uint32(1), blitz.AppearanceVersion)), HeroType: 2,
 		SecondHeroNoun: sage.Noun, SecondHeroAsset: zonehero.AppearanceAsset(sage),
 		SecondHeroVersion: int32(max(uint32(1), sage.AppearanceVersion)), SecondHeroType: 2,
-		AbilityCount: 3, LockedDeckMinimum: 2,
+		AbilityCount: abilityCount, LockedDeckMinimum: 2,
 		CharacterResources: [3]raknet.LabsCharacterResource{
 			tutorialCreatureResources(blitz), tutorialCreatureResources(sage),
 		},

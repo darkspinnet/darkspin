@@ -41,7 +41,13 @@ func (e *arenaAbilityTargets) applyPlasmaModifierLocked(result zonenpc.DamageRes
 		return nil
 	}
 	key, target, isFound := e.member(result.ObjectID)
-	if !isFound || target.isHeroDebuffImmune(result.ObjectID) || target.isOverdriveActiveAt(e.runtime.now()) {
+	if !isFound {
+		return nil
+	}
+	if target.isHeroDebuffImmune(result.ObjectID) || target.isOverdriveActiveAt(e.runtime.now()) {
+		if plan.Kind == zoneability.PlasmaModifierShock {
+			e.runtime.registry.queueControlImmunityLocked(&target, e.source.deployedObjectID, result.ObjectID)
+		}
 		return nil
 	}
 	if e.runtime.registry.timer == nil {

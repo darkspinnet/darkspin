@@ -29,12 +29,23 @@ func (e campaignNPCProjectileStep) selectStatusLocked(
 	if !isEligible || plan.Profile.ModifierName == "" {
 		return nil
 	}
-	if e.schedule.runtime.isTargetStatusImmuneLocked(current, plan.TargetObjectID) {
-		return nil
-	}
 	isTimedControl := isTimedProjectileControl(plan.Profile.ModifierName)
 	isSilence := plan.Profile.ModifierName == "NocturnaBasicRanged_SilenceModifier"
 	isFear := plan.Profile.ModifierName == "NocturnaSpecialHomerFear"
+	target, isFound := current.campaignNPCTarget(current.generation, plan.TargetObjectID)
+	if !isFound {
+		return nil
+	}
+	runtime := e.schedule.runtime
+	isBlocked, isImmune := runtime.npcStatusRecipientBlockLocked(current, target)
+	if isBlocked {
+		// Keep the original random stream. A chance-based status that never
+		// rolled cannot be reported as a blocked application.
+		if isImmune && (isSilence || isFear || isTimedControl && plan.Profile.ModifierChance >= 100) {
+			runtime.registry.queueControlImmunityLocked(current, plan.SourceObjectID, plan.TargetObjectID)
+		}
+		return nil
+	}
 	if !isTimedControl && !isSilence && !isFear && !isCampaignNPCDamageOverTimeProfile(plan.Profile) {
 		return nil
 	}

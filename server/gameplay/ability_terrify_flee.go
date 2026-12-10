@@ -377,7 +377,7 @@ func (r campaignAbilityCommandRuntime) applyNPCFear(
 	at := r.now()
 	npc := peerSession.zone.NPCs()
 	target, isTargetFound := npc.NPC(targetObjectID)
-	isTargetAccepted := isTargetFound && !target.IsDefeated && target.HitPoint > 0 && !target.BlocksTerrify(at)
+	isTargetAccepted := isTargetFound && !target.IsDefeated && target.HitPoint > 0
 	if isTargetAccepted && isFriendlyCreatureOnly {
 		source, isSourceFound := npc.NPC(sourceObjectID)
 		// ValidateFriendlyTarget uses the same-team combatant gate and checks Intangible.
@@ -386,6 +386,11 @@ func (r campaignAbilityCommandRuntime) applyNPCFear(
 			target.Faction == source.Faction && !target.IsIntangibleAt(at)
 	}
 	if !isTargetAccepted {
+		r.registry.mutex.Unlock()
+		return nil, nil
+	}
+	if target.BlocksTerrify(at) {
+		r.registry.queueControlImmunityLocked(&peerSession, sourceObjectID, targetObjectID)
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}

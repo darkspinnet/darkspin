@@ -1927,6 +1927,12 @@ func marshalCampaignPlayer(
 	isResourceFallbackAllowed, isStatusPreserved bool,
 ) ([]byte, error) {
 	creatures := binding.Creatures
+	secondHeroType := uint32(2)
+	if binding.Mode == game.ModeTutorial && creatures[1].Noun == 0 {
+		// Send Sage's appearance in the locked slot before the creature unlock.
+		creatures[1] = tutorialSageBinding(binding).Creatures[1]
+		secondHeroType = 6
+	}
 	if creatures[0].Noun == 0 {
 		creatures[0] = game.GameplayCreature{Noun: util.HashID("PC_EL_Rogue.Noun"), Version: 1}
 	}
@@ -1947,7 +1953,7 @@ func marshalCampaignPlayer(
 		HeroNoun: creatures[0].Noun, HeroAsset: zonehero.AppearanceAsset(creatures[0]),
 		HeroVersion: int32(max(uint32(1), creatures[0].AppearanceVersion)), HeroType: 2,
 		SecondHeroNoun: creatures[1].Noun, SecondHeroAsset: zonehero.AppearanceAsset(creatures[1]),
-		SecondHeroVersion: int32(max(uint32(1), creatures[1].AppearanceVersion)), SecondHeroType: 2,
+		SecondHeroVersion: int32(max(uint32(1), creatures[1].AppearanceVersion)), SecondHeroType: secondHeroType,
 		ThirdHeroNoun: creatures[2].Noun, ThirdHeroAsset: zonehero.AppearanceAsset(creatures[2]),
 		ThirdHeroVersion: int32(max(uint32(1), creatures[2].AppearanceVersion)), ThirdHeroType: 2,
 		AbilityCount:        zoneunlock.InitialAbilityCount(binding),

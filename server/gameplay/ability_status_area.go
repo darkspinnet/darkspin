@@ -164,7 +164,7 @@ func (r campaignAbilityCommandRuntime) applyTargetStatus(
 		isLaserControl := definition.StatusKind == sim.AbilityStatusKindStun || definition.StatusKind == sim.AbilityStatusKindSilence
 		if isLaserControl {
 			reaction, isAdmitted, err = r.registry.admitLaserControlModifierLocked(&peerSession,
-				targetObjectID, instanceID, definition.StatusKind, r.now(), expiresAt)
+				sourceObjectID, targetObjectID, instanceID, definition.StatusKind, r.now(), expiresAt)
 		} else {
 			err = applyAcceptedHitNPCStatus(run.npc, targetObjectID, instanceID, expiresAt, definition)
 		}
@@ -450,7 +450,7 @@ func (e heroStatusAreaSchedule) apply() ([][]byte, error) {
 		case sim.AbilityStatusKindBanish:
 			var isAdmitted bool
 			reaction, isAdmitted, err = e.runtime.registry.admitLaserControlModifierLocked(
-				&peerSession, target.Plan.ObjectID, instanceID, sim.AbilityStatusKindBanish, at, expiresAt,
+				&peerSession, e.sourceObjectID, target.Plan.ObjectID, instanceID, sim.AbilityStatusKindBanish, at, expiresAt,
 			)
 			if err == nil && !isAdmitted {
 				releaseErr := e.runtime.modifierPool.Release(instanceID)
