@@ -347,7 +347,16 @@ func (e campaignNPCLobSchedule) landing() ([][]byte, error) {
 	reflection := thornBarkReflection{}
 	isStatusEligible := false
 	statDelta := sporenet.PlayerStatDelta{}
-	if isCollision && e.plan.Profile.DescriptorMask&(1<<13) != 0 && e.runtime.isGhostFormTarget(&peerSession, target) {
+	isShadowToss := e.plan.Profile.AbilityName == "ShadowToss"
+	if isShadowToss {
+		var err error
+		damagePackets, statDelta, isCollision, err = e.shadowTossImpact(&peerSession)
+		if err != nil {
+			e.runtime.registry.mutex.Unlock()
+			return e.fail("enemyShadowToss", err)
+		}
+	}
+	if !isShadowToss && isCollision && e.plan.Profile.DescriptorMask&(1<<13) != 0 && e.runtime.isGhostFormTarget(&peerSession, target) {
 		packet, err := ghostFormPassthroughPacket(target.ObjectID)
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
@@ -356,7 +365,7 @@ func (e campaignNPCLobSchedule) landing() ([][]byte, error) {
 		damagePackets = append(damagePackets, packet)
 		isCollision = false
 	}
-	if isCollision {
+	if !isShadowToss && isCollision {
 		isLocalTarget := target.IsHero &&
 			target.UserID == peerSession.binding.UserID &&
 			target.PeerGeneration == e.generation
@@ -379,16 +388,12 @@ func (e campaignNPCLobSchedule) landing() ([][]byte, error) {
 			isLiveTargetFound && liveTarget.HitPoint > 0
 	}
 	landing := e.toss
-	if e.plan.Profile.AbilityName == "ShadowToss" && !isCollision {
+	if isShadowToss && !isCollision {
 		landing.Definition.Toss.ImpactEffectName = "shadow_lob_impact_spawn_creature"
+		position := game.Vec3(e.toss.Destination)
+		position.X += 0.1
 		var spawnErr error
-		nashiraPlans, nashiraPackets, spawnErr = e.runtime.planCampaignNashiraFiend(
-			&peerSession, e.objectID,
-			game.Vec3{
-				X: e.toss.Destination.X, Y: e.toss.Destination.Y,
-				Z: e.toss.Destination.Z,
-			},
-		)
+		nashiraPlans, nashiraPackets, spawnErr = e.runtime.planCampaignNashiraFiend(&peerSession, e.objectID, position)
 		if spawnErr != nil {
 			e.runtime.registry.mutex.Unlock()
 			return e.fail("enemyNashiraFiend", spawnErr)

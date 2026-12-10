@@ -115,6 +115,19 @@ func (e *Passive) Definition() sim.SummonPassiveDefinition {
 	return e.definition
 }
 
+func (e *Passive) ReduceRank(rank uint32) []uint32 {
+	if e.definition.AtRank(rank).MaximumCompanion >= e.definition.MaximumCompanion {
+		return nil
+	}
+	roles := e.behavior.ReduceRank(rank)
+	e.definition = e.definition.AtRank(rank)
+	objectIDs := make([]uint32, 0, len(roles))
+	for _, role := range roles {
+		objectIDs = append(objectIDs, e.outbox.objectIDByRole[role])
+	}
+	return objectIDs
+}
+
 func (e *Passive) Advance(deadline time.Duration) ([]PassiveRequest, error) {
 	if e == nil || e.simulator == nil || e.session == nil ||
 		e.behavior == nil || e.outbox == nil {

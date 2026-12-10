@@ -8,11 +8,55 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/sporenet"
 	zonedifficulty "github.com/darkspinnet/darkspin/server/zone/difficulty"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 	zoneprojection "github.com/darkspinnet/darkspin/server/zone/projection"
 )
+
+// Build 103's toss continuation (chunk 630) resolves the blast before
+// ShadowToss's callback (chunk 689) decides whether to summon a fiend.
+func (e campaignNPCLobSchedule) shadowTossImpact(member *gameplayPeerSession) ([][]byte, sporenet.PlayerStatDelta, bool, error) {
+	stats := sporenet.PlayerStatDelta{}
+	var packets [][]byte
+	world := member.zone
+	source, isFound := world.NPCs().LiveNPC(e.objectID)
+	if !isFound {
+		return nil, stats, false, nil
+	}
+	now := e.runtime.now()
+	targets := world.LiveNPCTargetsForAttack(e.objectID, e.plan.TargetObjectID)
+	targets, err := e.runtime.registry.sampleNPCTargetsLocked(world, targets, now)
+	if err != nil {
+		return nil, stats, false, fmt.Errorf("shadowTossTargets: %w", err)
+	}
+	isHit := false
+	for _, target := range campaignLobAreaTargets(targets, game.Vec3(e.toss.Destination), e.plan.Profile.Radius) {
+		if e.runtime.isNPCTargetIntangibleLocked(member, target, now) {
+			continue
+		}
+		isHit = true
+		plan, err := zonenpc.PlanAreaAttackWithProfile(source, target.ObjectID, target.Position, e.plan.Profile)
+		if err != nil {
+			return packets, stats, isHit, fmt.Errorf("shadowTossPlan: %w", err)
+		}
+		result := e.result
+		if target.ObjectID != e.plan.TargetObjectID {
+			result, err = zonenpc.CommitAttack(world.NPCRandom(), plan, source.EffectiveCriticalRating(), e.runtime.program.Critical)
+			if err != nil {
+				return packets, stats, isHit, fmt.Errorf("shadowTossRoll: %w", err)
+			}
+		}
+		hitPackets, hitStats, _, err := e.runtime.applyEnemyAreaAttackDamage(member, e.generation, plan, result, e.landingTimestamp())
+		if err != nil {
+			return packets, stats, isHit, fmt.Errorf("shadowTossDamage: %w", err)
+		}
+		packets = append(packets, hitPackets...)
+		stats.PVEDamageTaken += hitStats.PVEDamageTaken
+	}
+	return packets, stats, isHit, nil
+}
 
 type campaignNashiraPanicStep struct {
 	runtime          campaignNPCActionRuntime

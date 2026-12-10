@@ -67,7 +67,7 @@ func (e *gameplaySessionRegistry) pollFightHistoryLocked(member *gameplayPeerSes
 }
 
 func (e *gameplaySessionRegistry) recordFightDamageLocked(member *gameplayPeerSession, npc zonenpc.Snapshot, result zonenpc.DamageResult, at time.Time) {
-	if e == nil || member.zone == nil || !npc.Plan.IsBoss || member.binding.Mode != game.ModeChain {
+	if e == nil || member.zone == nil || (!npc.Plan.IsBoss && !npc.Plan.IsCaptain) || member.binding.Mode != game.ModeChain {
 		return
 	}
 	// A co-op hit is shared encounter evidence, regardless of who dealt it.
@@ -82,11 +82,19 @@ func (e *gameplaySessionRegistry) recordFightDamageLocked(member *gameplayPeerSe
 		observedUserIDs = append(observedUserIDs, observer.binding.UserID)
 		history := e.fightHistoryLocked(observer.binding.UserID, at)
 		fight := observeRecentFight(history, &observer, npc, at)
+		if fight.HitCount == 0 && fight.FirstObservedAt.Equal(at) {
+			fight.FirstHitPoint = result.PreviousHealth
+		}
 		fight.HitCount++
 		fight.TotalDamage += float64(result.Damage)
 		fight.AbsorbedDamage += float64(result.AbsorbedDamage)
 		if result.IsDamageImmune {
 			fight.ImmuneHitCount++
+		}
+		if result.IsDefeated && npc.IsDefeated && fight.DefeatingHit == nil {
+			fight.DefeatingHit = &chat.BugFightHit{
+				PreviousHitPoint: result.PreviousHealth, Damage: result.Damage, AbsorbedDamage: result.AbsorbedDamage,
+			}
 		}
 		if result.Damage > 0 || result.AbsorbedDamage > 0 {
 			if fight.FirstDamageAt.IsZero() {
@@ -110,7 +118,8 @@ func observeRecentFight(history *recentFightHistory, member *gameplayPeerSession
 			RunSeed: binding.RunSeed, GameID: binding.GameID, EncounterID: encounterID,
 			ObjectID: npc.Plan.ObjectID, NounName: npc.Plan.NounName, DisplayName: npc.Plan.BossIdentity.DisplayName,
 			MarkerSetName: npc.Plan.MarkerSetName, Position: vec3(npc.Plan.Position),
-			IsCaptain: npc.Plan.IsCaptain, IsReplayRandomized: binding.IsReplayRandomized, IsNoReplay: binding.IsNoReplay,
+			IsBoss: npc.Plan.IsBoss, IsCaptain: npc.Plan.IsCaptain,
+			IsReplayRandomized: binding.IsReplayRandomized, IsNoReplay: binding.IsNoReplay,
 			IsGodModeEnabled: member.isGodModeEnabled, PartyCount: binding.CombatParticipantCount,
 			HeroLevel: binding.AvatarLevel, NPCRank: npc.Plan.NPCProfile.NPCRank, NPCType: npc.Plan.NPCProfile.NPCType,
 			PreModifierMaximumHitPoint: npc.Plan.NPCProfile.BaseHitPoint,
@@ -122,10 +131,20 @@ func observeRecentFight(history *recentFightHistory, member *gameplayPeerSession
 				fight.AffixNames = append(fight.AffixNames, name)
 			}
 		}
-		history.fights = append(history.fights, fight)
-		if len(history.fights) > maximumRecentFightCount {
-			history.fights = slices.Delete(history.fights, 0, 1)
+		// Field captains have their own quota so they cannot evict a recent
+		// end-of-mission boss or captain.
+		count := 0
+		for previousIndex := len(history.fights) - 1; previousIndex >= 0; previousIndex-- {
+			if history.fights[previousIndex].IsBoss != fight.IsBoss {
+				continue
+			}
+			count++
+			if count == maximumRecentFightCount {
+				history.fights = slices.Delete(history.fights, previousIndex, previousIndex+1)
+				break
+			}
 		}
+		history.fights = append(history.fights, fight)
 		index = len(history.fights) - 1
 	}
 	fight := &history.fights[index]
@@ -135,6 +154,7 @@ func observeRecentFight(history *recentFightHistory, member *gameplayPeerSession
 	}
 	if !npc.IsDefeated {
 		fight.DefeatedAt = time.Time{}
+		fight.DefeatingHit = nil
 	}
 	fight.LastObservedAt = at
 	fight.HitPoint, fight.MaximumHitPoint = npc.HitPoint, npc.Plan.NPCProfile.HitPoint
@@ -167,6 +187,10 @@ func (e *gameplaySessionRegistry) recentFightsLocked(userID uint64) []chat.BugFi
 	for index := range fights {
 		fights[index].AffixNames = slices.Clone(fights[index].AffixNames)
 		fights[index].Samples = slices.Clone(fights[index].Samples)
+		if fights[index].DefeatingHit != nil {
+			hit := *fights[index].DefeatingHit
+			fights[index].DefeatingHit = &hit
+		}
 	}
 	return fights
 }

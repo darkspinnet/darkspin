@@ -30,47 +30,63 @@ func (e *sagePassivePoll) stopOwner(member *gameplayPeerSession) ([][]byte, erro
 	}
 	at := e.runtime.now()
 	packets := make([][]byte, 0)
-	for _, req := range requests {
-		activation := member.sagePassiveActivations[req.ObjectID]
-		if activation.Attack != nil {
-			activation.Attack.Stop()
-		}
-		delete(member.sagePassiveActivations, req.ObjectID)
-		actor, isFound := e.zone.Companion().Snapshot(req.ObjectID)
-		if !isFound || actor.HitPoint <= 0 || actor.OwnerObjectID != e.ownerObjectID ||
-			actor.UserID != e.userID || actor.PeerGeneration != e.generation {
-			continue
-		}
-		err = e.zone.Companion().Recall(actor.ObjectID, at, at.Add(sageBurrowDuration), sageBurrowAnimation)
+	for _, objectID := range e.burrowIDs {
+		recallPackets, err := e.burrowPet(member, objectID, at)
 		if err != nil {
-			return packets, fmt.Errorf("sageRecall: %w", err)
+			return packets, fmt.Errorf("sagePendingBurrow: %w", err)
 		}
-		stopPacket, marshalErr := raknet.MarshalApplication(raknet.ObjectPlayerMoveMessage{
-			ObjectID: actor.ObjectID, GoalFlags: 0x20,
-		})
-		if marshalErr != nil {
-			return packets, fmt.Errorf("sageRecallStop: %w", marshalErr)
+		packets = append(packets, recallPackets...)
+	}
+	e.burrowIDs = nil
+	for _, req := range requests {
+		recallPackets, err := e.burrowPet(member, req.ObjectID, at)
+		if err != nil {
+			return packets, fmt.Errorf("sageStopBurrow: %w", err)
 		}
-		animation, marshalErr := raknet.MarshalApplication(raknet.SetAnimationStateMessage{
-			ObjectID: actor.ObjectID, State: util.HashID(sageBurrowAnimation),
-			Timestamp: advanceHeroArrivalTimestamp(e.sourceTime, e.startedAt, at), Scale: 1,
-		})
-		if marshalErr != nil {
-			return packets, fmt.Errorf("sageRecallAnimation: %w", marshalErr)
-		}
-		step := sageBurrowStep{runtime: e.runtime, zone: e.zone, actor: actor}
-		cancel, timerErr := e.runtime.npc.timer.Schedule(sageBurrowDuration, step.execute)
-		if timerErr != nil {
-			return packets, fmt.Errorf("sageRecallTimer: %w", timerErr)
-		}
-		if cancel == nil {
-			return packets, fmt.Errorf("sageRecallCancel: unavailable")
-		}
-		// This deletion belongs to the old pet, independently of the replacement
-		// passive or its owner's transport. Its identity guard handles zone leave.
-		packets = append(packets, stopPacket, animation)
+		packets = append(packets, recallPackets...)
 	}
 	return packets, nil
+}
+
+func (e *sagePassivePoll) burrowPet(member *gameplayPeerSession, objectID uint32, at time.Time) ([][]byte, error) {
+	activation := member.sagePassiveActivations[objectID]
+	if activation.Attack != nil {
+		activation.Attack.Stop()
+	}
+	delete(member.sagePassiveActivations, objectID)
+	delete(e.spawnReleases, objectID)
+	actor, isFound := e.zone.Companion().Snapshot(objectID)
+	if !isFound || actor.HitPoint <= 0 || actor.OwnerObjectID != e.ownerObjectID ||
+		actor.UserID != e.userID || actor.PeerGeneration != e.generation {
+		return nil, nil
+	}
+	stopPacket, err := raknet.MarshalApplication(raknet.ObjectPlayerMoveMessage{
+		ObjectID: objectID, GoalFlags: 0x20,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("sageRecallStop: %w", err)
+	}
+	animation, err := raknet.MarshalApplication(raknet.SetAnimationStateMessage{
+		ObjectID: objectID, State: util.HashID(sageBurrowAnimation),
+		Timestamp: advanceHeroArrivalTimestamp(e.sourceTime, e.startedAt, at), Scale: 1,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("sageRecallAnimation: %w", err)
+	}
+	step := sageBurrowStep{runtime: e.runtime, zone: e.zone, actor: actor}
+	cancel, err := e.runtime.npc.timer.Schedule(sageBurrowDuration, step.execute)
+	if err != nil {
+		return nil, fmt.Errorf("sageRecallTimer: %w", err)
+	}
+	if cancel == nil {
+		return nil, fmt.Errorf("sageRecallCancel: unavailable")
+	}
+	err = e.zone.Companion().Recall(objectID, at, at.Add(sageBurrowDuration), sageBurrowAnimation)
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("sageRecall: %w", err)
+	}
+	return [][]byte{stopPacket, animation}, nil
 }
 
 func (e sageBurrowStep) execute() {

@@ -14,6 +14,7 @@ type BugFight struct {
 	MarkerSetName              string           `json:"marker_set_name,omitempty"`
 	Position                   [3]float32       `json:"position"`
 	DisplayName                string           `json:"display_name,omitempty"`
+	IsBoss                     bool             `json:"is_boss"`
 	IsCaptain                  bool             `json:"is_captain"`
 	IsReplayRandomized         bool             `json:"is_replay_randomized"`
 	IsNoReplay                 bool             `json:"is_noreplay"`
@@ -34,11 +35,18 @@ type BugFight struct {
 	FirstDamageAt              time.Time        `json:"first_damage_at,omitempty"`
 	LastDamageAt               time.Time        `json:"last_damage_at,omitempty"`
 	DefeatedAt                 time.Time        `json:"defeated_at,omitempty"`
+	DefeatingHit               *BugFightHit     `json:"defeating_hit,omitempty"`
 	TotalDamage                float64          `json:"total_damage"`
 	AbsorbedDamage             float64          `json:"absorbed_damage"`
 	HitCount                   uint64           `json:"hit_count"`
 	ImmuneHitCount             uint64           `json:"immune_hit_count"`
 	Samples                    []BugFightSample `json:"samples"`
+}
+
+type BugFightHit struct {
+	PreviousHitPoint float32 `json:"previous_hit_point"`
+	Damage           float32 `json:"damage"`
+	AbsorbedDamage   float32 `json:"absorbed_damage"`
 }
 
 type BugFightSample struct {

@@ -36,6 +36,7 @@ type sagePassivePoll struct {
 	cancel        func()
 	missingSince  time.Time
 	spawnReleases map[uint32]time.Time
+	burrowIDs     []uint32
 }
 
 func (e gameplaySwitchPassiveSchedule) prepareWorldPoll(packet raknet.Packet) (*sagePassivePoll, error) {
@@ -213,6 +214,18 @@ func (e *sagePassivePoll) advance(member *gameplayPeerSession, at time.Time) ([]
 	if member.deployedHitPoint() <= 0 || member.isZoneTerminal() {
 		return member.stopCampaignSagePassive()
 	}
+	packets := make([][]byte, 0)
+	if !member.isOverdriveActiveAt(at) {
+		e.burrowIDs = append(e.burrowIDs, e.run.ReduceRank(1)...)
+	}
+	for len(e.burrowIDs) > 0 {
+		recallPackets, err := e.burrowPet(member, e.burrowIDs[0], at)
+		if err != nil {
+			return packets, fmt.Errorf("sageOverdriveBurrow: %w", err)
+		}
+		e.burrowIDs = e.burrowIDs[1:]
+		packets = append(packets, recallPackets...)
+	}
 	for objectID, releaseAt := range e.spawnReleases {
 		if at.Before(releaseAt) {
 			continue
@@ -227,7 +240,6 @@ func (e *sagePassivePoll) advance(member *gameplayPeerSession, at time.Time) ([]
 	for _, snapshot := range e.zone.Companion().MotionSnapshots(at) {
 		actors[snapshot.Actor.ObjectID] = snapshot.Actor
 	}
-	packets := make([][]byte, 0)
 	for _, slot := range e.run.Slots() {
 		if !slot.IsAlive {
 			continue

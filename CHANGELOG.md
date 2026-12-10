@@ -5,6 +5,9 @@
 - #248 Prevent a client crash during Merak's fight by attributing Plasma Wall damage feedback to the Blazer that created the wall.
 - #249 Limit RakNet retry bursts and back off repeated sends so a client stall does not flood recovery traffic.
 - #249 Recover heroes to clear ground when a closing horde fence overlaps their movement origin.
+- #250 Make Sage's extra Dendrones burrow when Overdrive ends and return the passive to its two-pet limit.
+- #250 Resolve Nashira's Shadow Toss splash against all nearby targets before deciding whether the lob summons a Shadow Fiend.
+- Include field captain fights and the damage from defeating hits in campaign bug reports.
 
 ### 2026-12-08
 

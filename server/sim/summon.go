@@ -171,6 +171,27 @@ func (e *SummonPassiveBehavior) IsAlive(role Role) bool {
 	return e != nil && !e.isStopped && e.isAliveByRole[role]
 }
 
+// ReduceRank preserves the baseline slots and retires the Overdrive slots.
+func (e *SummonPassiveBehavior) ReduceRank(rank uint32) []Role {
+	definition := e.input.Definition.AtRank(rank)
+	if definition.MaximumCompanion >= e.input.Definition.MaximumCompanion {
+		return nil
+	}
+	var retiredRoles []Role
+	for _, role := range e.input.CompanionRoles[definition.MaximumCompanion:] {
+		if e.isAliveByRole[role] {
+			retiredRoles = append(retiredRoles, role)
+			e.isAliveByRole[role] = false
+		}
+	}
+	e.input.Definition = definition
+	e.refillDelay = definition.SpawnDelay
+	if e.isFull {
+		e.refillDelay = definition.RespawnDelay
+	}
+	return retiredRoles
+}
+
 // Tick is chunk 270's shared refill accumulator. Death does not reset it or
 // clear the full-population latch; every empty slot joins the same refill.
 func (e *SummonPassiveBehavior) Tick(delta time.Duration) error {
@@ -196,7 +217,7 @@ func (e *SummonPassiveBehavior) Tick(delta time.Duration) error {
 	if e.elapsed <= e.refillDelay {
 		return nil
 	}
-	for _, role := range e.input.CompanionRoles {
+	for _, role := range e.input.CompanionRoles[:e.input.Definition.MaximumCompanion] {
 		if e.isAliveByRole[role] {
 			continue
 		}
