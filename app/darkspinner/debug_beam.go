@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/scenario/control"
 )
 
@@ -156,6 +157,11 @@ func beamOutDebugMission(ctx context.Context, host *debugHost, clientManager *de
 			return result, debugBeamContext("beamReadyWait", waitContext.Err())
 		case <-ticker.C:
 		}
+	}
+	// Tutorial completion leaves the game instead of committing a campaign result.
+	// Return the native request receipt so the scenario can observe the ship transition.
+	if game.IsTutorialLevel(owner.profile.Mission.Asset) {
+		return result, nil
 	}
 	for {
 		world, worldErr := readDebugBeamWorld(waitContext, host, clientManager, owner, initial, worldPayload)

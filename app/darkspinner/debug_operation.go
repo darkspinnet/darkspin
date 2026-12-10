@@ -42,6 +42,7 @@ type debugProfileCreateRequest struct {
 	IsPVPEnabled         bool                       `json:"is_pvp_enabled"`
 	IsOverdriveUnlocked  bool                       `json:"is_overdrive_unlocked"`
 	IsAdmin              bool                       `json:"is_admin"`
+	IsTutorialFresh      bool                       `json:"is_tutorial_fresh"`
 	EquippedParts        []debugEquippedPartRequest `json:"equipped_parts"`
 }
 
@@ -300,7 +301,11 @@ func (e *debugSupervisor) executeSerializedDebugOperation(ctx context.Context, o
 			return nil, fmt.Errorf("profileRequest: %w", err)
 		}
 		var heroNouns [3]uint32
-		if req.SourceLoginName == "" {
+		if req.IsTutorialFresh {
+			if len(req.HeroNouns) != 0 {
+				return nil, errors.New("fresh tutorial profile cannot supply hero nouns")
+			}
+		} else if req.SourceLoginName == "" {
 			if len(req.HeroNouns) != len(heroNouns) {
 				return nil, errors.New("profile seed requires exactly three hero nouns")
 			}
@@ -311,6 +316,7 @@ func (e *debugSupervisor) executeSerializedDebugOperation(ctx context.Context, o
 		profileReq := sporenet.DebugProfileRequest{RunID: e.id, ClientName: req.Name, HeroNouns: heroNouns, ChainProgression: req.ChainProgression, SourceLoginName: req.SourceLoginName, IsSourceCloneAllowed: req.IsSourceCloneAllowed, IsPVPEnabled: req.IsPVPEnabled}
 		profileReq.IsOverdriveUnlocked = req.IsOverdriveUnlocked
 		profileReq.IsAdmin = req.IsAdmin
+		profileReq.IsTutorialFresh = req.IsTutorialFresh
 		for _, part := range req.EquippedParts {
 			profileReq.EquippedParts = append(profileReq.EquippedParts, sporenet.DebugEquippedPart{
 				SquadCategory: part.SquadCategory, HeroIndex: part.HeroIndex,

@@ -2,6 +2,7 @@ package game
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -30,31 +31,41 @@ func (e CampaignDirector) TutorialFinale() (TutorialFinale, error) {
 				marker.EventListener.Handles(eventName, "HordeSpawner_Register") {
 				finale.SpawnPoints = append(finale.SpawnPoints, marker.Position)
 			}
-			if marker.MarkerID != markerID || marker.SpawnTrigger == nil || marker.SpawnTrigger.TriggerVolume == nil {
+			if marker.MarkerID == markerID && marker.SpawnTrigger != nil {
+				finale.trigger = CampaignDirectorTrigger{Position: marker.Position,
+					Rotation: marker.Rotation, SpawnTrigger: marker.SpawnTrigger}
+			}
+		}
+		for _, trigger := range set.Triggers {
+			if trigger.MarkerID != markerID || trigger.SpawnTrigger == nil {
 				continue
 			}
-			spawn := marker.SpawnTrigger
-			volume := spawn.TriggerVolume
-			if volume.OnEnterHash != util.HashID("DirectorTrigger_SpawnBoss") ||
-				volume.OnEnterEvent == nil || !strings.EqualFold(*volume.OnEnterEvent, eventName) ||
-				volume.Shape != uint32(TriggerSphere) || volume.SphereRadius <= 0 || volume.TimeToActivate <= 0 ||
-				volume.TriggerActivationType != uint32(TriggerAnyObject) || !volume.IsTriggerOnceOnly ||
-				volume.IsPersistentTimer || volume.IsTriggerIfNotBeaten || volume.IsUsingObjectDimensions ||
-				volume.IsKinematic || spawn.ChallengeOverride != 0 || spawn.WaveOverride <= 0 {
-				return TutorialFinale{}, errors.New("tutorial finale trigger unsupported")
-			}
-			finale.Position = marker.Position
-			finale.WaveCount = int(spawn.WaveOverride)
-			finale.Dwell = time.Duration(float64(volume.TimeToActivate) * float64(time.Second))
-			finale.trigger = CampaignDirectorTrigger{Position: marker.Position,
-				Rotation: marker.Rotation, SpawnTrigger: spawn}
+			finale.trigger = trigger
 		}
 	}
-	if finale.WaveCount == 0 || len(finale.SpawnPoints) != 2 {
-		return TutorialFinale{}, errors.New("tutorial finale markers unavailable")
+	spawn := finale.trigger.SpawnTrigger
+	if spawn == nil || spawn.TriggerVolume == nil {
+		return TutorialFinale{}, errors.New("tutorial finale trigger unavailable")
 	}
+	if len(finale.SpawnPoints) != 2 {
+		return TutorialFinale{}, fmt.Errorf("tutorial finale requires two spawn points, found %d", len(finale.SpawnPoints))
+	}
+	volume := spawn.TriggerVolume
+	if volume.OnEnterHash != util.HashID("DirectorTrigger_SpawnBoss") ||
+		volume.OnEnterEvent == nil || !strings.EqualFold(*volume.OnEnterEvent, eventName) ||
+		volume.Shape != uint32(TriggerSphere) || volume.SphereRadius <= 0 || volume.TimeToActivate <= 0 ||
+		volume.TriggerActivationType != uint32(TriggerAnyObject) || !volume.IsTriggerOnceOnly ||
+		volume.IsPersistentTimer || volume.IsTriggerIfNotBeaten || volume.IsUsingObjectDimensions ||
+		volume.IsKinematic || spawn.ChallengeOverride != 0 || spawn.WaveOverride <= 0 {
+		return TutorialFinale{}, errors.New("tutorial finale trigger unsupported")
+	}
+	finale.Position = finale.trigger.Position
+	finale.WaveCount = int(spawn.WaveOverride)
+	finale.Dwell = time.Duration(float64(volume.TimeToActivate) * float64(time.Second))
 	difficulty := max(e.Difficulty, 1)
-	for _, pool := range e.Pools {
+	// The ordinary director samples the first-time roster. The authored
+	// tutorial finale needs its full roster to populate all four waves.
+	for _, pool := range e.LocalPools {
 		if !strings.EqualFold(pool.ConfigurationName, "firstTimeConfig") ||
 			(pool.ConfigKind != "minion" && pool.ConfigKind != "special") {
 			continue

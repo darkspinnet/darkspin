@@ -43,6 +43,7 @@ func buildNativeFang(isDiagnostics, isScenario bool, linkerFlags string) error {
 			return fmt.Errorf("catalogDecode: %w", err)
 		}
 		fmt.Fprintf(&generated, "if (!_wcsnicmp(code,L%q,2) && (code[2]==0 || code[2]=='-' || code[2]=='_')) {\n", code[:2])
+		generated.WriteString("static const struct { const char* source; const char* translation; } translations[] = {\n")
 		sources := make([]string, 0, len(catalog.Messages))
 		for source := range catalog.Messages {
 			sources = append(sources, source)
@@ -53,8 +54,12 @@ func buildNativeFang(isDiagnostics, isScenario bool, linkerFlags string) error {
 			if translation == "" || translation == source {
 				continue
 			}
-			fmt.Fprintf(&generated, "if (!fang_set_translation(%s,%s)) OutputDebugStringA(\"Fang: translation allocation failed\\n\");\n", strconv.QuoteToASCII(source), strconv.QuoteToASCII(translation))
+			fmt.Fprintf(&generated, "{%s, %s},\n", strconv.QuoteToASCII(source), strconv.QuoteToASCII(translation))
 		}
+		generated.WriteString(" {NULL, NULL}\n};\n")
+		generated.WriteString("for (size_t entry = 0; translations[entry].source != NULL; entry++) {\n")
+		generated.WriteString(" if (!fang_set_translation(translations[entry].source, translations[entry].translation)) OutputDebugStringA(\"Fang: translation allocation failed\\n\");\n")
+		generated.WriteString("}\n")
 		generated.WriteString("}\n")
 	}
 	generated.WriteString("LocalFree(args);\n}\n#endif\n")

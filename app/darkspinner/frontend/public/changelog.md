@@ -1,5 +1,19 @@
 # Changelog
 
+### 2026-12-10
+
+- Fill in missing German, French, Polish, and Russian translations for Darkspinner and Fang.
+- Fix the tutorial loading stall by resolving the finale trigger and using its full authored enemy roster.
+
+### 2026-12-09
+
+- [#248](https://github.com/darkspinnet/darkspin/issues/248) Prevent a client crash during Merak's fight by attributing Plasma Wall damage feedback to the Blazer that created the wall.
+- [#249](https://github.com/darkspinnet/darkspin/issues/249) Limit RakNet retry bursts and back off repeated sends so a client stall does not flood recovery traffic.
+- [#249](https://github.com/darkspinnet/darkspin/issues/249) Recover heroes to clear ground when a closing horde fence overlaps their movement origin.
+- [#250](https://github.com/darkspinnet/darkspin/issues/250) Make Sage's extra Dendrones burrow when Overdrive ends and return the passive to its two-pet limit.
+- [#250](https://github.com/darkspinnet/darkspin/issues/250) Resolve Nashira's Shadow Toss splash against all nearby targets before deciding whether the lob summons a Shadow Fiend.
+- Include field captain fights and the damage from defeating hits in campaign bug reports.
+
 ### 2026-12-08
 
 - [#247](https://github.com/darkspinnet/darkspin/issues/247) Restore the floor models for passive Cryos fire geysers while preserving their eruption timing and damage.

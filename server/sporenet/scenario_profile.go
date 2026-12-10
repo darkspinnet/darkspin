@@ -25,6 +25,7 @@ type DebugProfileRequest struct {
 	IsPVPEnabled         bool
 	IsOverdriveUnlocked  bool
 	IsAdmin              bool
+	IsTutorialFresh      bool
 	EquippedParts        []DebugEquippedPart
 }
 
@@ -60,6 +61,11 @@ func (e *UserManager) CreateDebugProfile(ctx context.Context, req DebugProfileRe
 	if err != nil {
 		return DebugProfile{}, fmt.Errorf("debugOwner: %w", err)
 	}
+	if req.IsTutorialFresh && (req.HeroNouns != [3]uint32{} || req.ChainProgression != 0 ||
+		req.SourceLoginName != "" || req.IsSourceCloneAllowed || req.IsPVPEnabled ||
+		req.IsOverdriveUnlocked || req.IsAdmin || len(req.EquippedParts) != 0) {
+		return DebugProfile{}, errors.New("fresh tutorial profile cannot include scenario seeds")
+	}
 	if req.SourceLoginName != "" {
 		if !req.IsSourceCloneAllowed {
 			return DebugProfile{}, errors.New("existing-profile derivation requires explicit opt-in")
@@ -83,6 +89,16 @@ func (e *UserManager) CreateDebugProfile(ctx context.Context, req DebugProfileRe
 		return DebugProfile{}, errors.New("debug profile identity random source returned a short read")
 	}
 	loginName := req.RunID + "." + req.ClientName + "." + hex.EncodeToString(nonce) + "@scenario.invalid"
+	if req.IsTutorialFresh {
+		user, err := e.createUser(ctx, "Scenario "+req.ClientName, loginName, req.Password, nil)
+		if err != nil {
+			return DebugProfile{}, fmt.Errorf("debugTutorialCreate: %w", err)
+		}
+		return DebugProfile{RunID: req.RunID, ClientName: req.ClientName,
+			LoginName: user.LoginName, UserID: user.Account.ID, ActualSquadID: user.Account.DefaultDeckPVEID,
+			OnboardingProgress: user.Account.OnboardingProgress, AccountLevel: user.Account.Level,
+			AccountXP: user.Account.XP}, nil
+	}
 	profileReq := ScenarioProfileRequest{LoginName: loginName, Password: req.Password,
 		ProgressionID: req.RunID, SquadID: req.ClientName, HeroNouns: req.HeroNouns}
 	err = validateScenarioProfile(profileReq)

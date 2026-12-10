@@ -26,7 +26,11 @@
 ---@field source_login_name string Existing account in this owned isolated server; main-save import is unavailable.
 ---@field is_source_clone_allowed true Explicit permission to derive selected squad templates and progression; missing ordinary-login starter heroes are supplied in the new inventory without changing that squad.
 
----@alias ProfileRequest SeedProfileRequest|CloneProfileRequest
+---@class FreshTutorialProfileRequest
+---@field name string Unique profile alias in the isolated session.
+---@field is_tutorial_fresh true Creates a pristine account with the normal tutorial enabled and no seeded squad or progress.
+
+---@alias ProfileRequest SeedProfileRequest|CloneProfileRequest|FreshTutorialProfileRequest
 ---@alias ReportedLocation ReportedScene
 
 ---@class ProfileIdentity
