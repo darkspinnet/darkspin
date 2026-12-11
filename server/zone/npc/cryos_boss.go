@@ -14,6 +14,15 @@ func IsMerakNoun(nounName string) bool {
 	return cryosBossRank(nounName) != 0
 }
 
+// Merak's gambit can be re-entered by pursuit and by the cast's own release.
+// The current action's recovery window starts when its cast releases.
+func (e Snapshot) IsMerakCasting(at time.Time) bool {
+	state := e.combatIdle
+	return e.IsActionStarted && state.lifeGeneration == e.Mutation.Generation &&
+		state.windowOwner == e.ActionOwner && state.windowGeneration == e.ActionGeneration &&
+		at.Before(state.windowStartsAt)
+}
+
 func (e Snapshot) MerakReadyAt(abilityName string) time.Time {
 	if abilityName == "ChainLightningBolt" {
 		return e.merakBoltReadyAt

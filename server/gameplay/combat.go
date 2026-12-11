@@ -5686,7 +5686,7 @@ func (e campaignNPCFirstActionStep) produce() ([][]byte, error) {
 	err = e.runtime.pursuit.scheduleActionCorrection(
 		e.packet, e.sessionKey, e.generation, e.actionGeneration, e.objectID,
 		0, actionTimestamp, action.TargetPosition, actionTimestamp,
-		action.Profile, arrival, e.runtime.now(), true, false,
+		action.Profile, arrival, e.runtime.now(), true, false, nil,
 	)
 	if err != nil {
 		e.releaseAction(latest)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
@@ -87,6 +88,7 @@ type campaignNPCPursuitStep struct {
 	onArrival                campaignNPCArrival
 	isMovementPaused         bool
 	isCorridorActive         bool
+	route                    *zoneaction.PursuitRoute
 }
 
 func (s campaignNPCPursuitStep) produce() ([][]byte, error) {
@@ -95,7 +97,7 @@ func (s campaignNPCPursuitStep) produce() ([][]byte, error) {
 		s.objectID, s.timestamp,
 		s.targetObjectID, s.publishedGoal, s.lastPublicationTimestamp,
 		s.profile, s.onArrival, s.movementAt, s.isMovementPaused,
-		s.isCorridorActive,
+		s.isCorridorActive, s.route,
 	)
 }
 
@@ -209,7 +211,7 @@ func (r campaignNPCPursuitRuntime) scheduleTargetCorrection(
 	return r.scheduleActionCorrection(
 		packet, sessionKey, generation, actionGeneration, objectID,
 		targetObjectID, timestamp, publishedGoal, lastPublicationTimestamp,
-		profile, onArrival, r.now(), false, false,
+		profile, onArrival, r.now(), false, false, nil,
 	)
 }
 
@@ -218,10 +220,13 @@ func (r campaignNPCPursuitRuntime) scheduleActionCorrection(
 	actionGeneration uint64, objectID uint32, targetObjectID uint32,
 	timestamp uint64, publishedGoal game.Vec3, lastPublicationTimestamp uint64,
 	profile zonenpc.ActionProfile, onArrival campaignNPCArrival, movementAt time.Time,
-	isMovementPaused bool, isCorridorActive bool,
+	isMovementPaused bool, isCorridorActive bool, route *zoneaction.PursuitRoute,
 ) error {
 	if onArrival == nil {
 		return errors.New("enemy pursuit arrival unavailable")
+	}
+	if route == nil {
+		route = zoneaction.NewCombatPursuitRoute()
 	}
 	step := campaignNPCPursuitStep{
 		runtime: r, packet: packet, sessionKey: sessionKey,
@@ -234,6 +239,7 @@ func (r campaignNPCPursuitRuntime) scheduleActionCorrection(
 		onArrival:                onArrival,
 		isMovementPaused:         isMovementPaused,
 		isCorridorActive:         isCorridorActive,
+		route:                    route,
 	}
 	producer := raknet.ScheduledPacketProducer{
 		Delay: campaignPursuitFallbackTick, Produce: step.produce,
@@ -258,7 +264,7 @@ func (r campaignNPCPursuitRuntime) produceStep(
 	lastPublicationTimestamp uint64,
 	profile zonenpc.ActionProfile,
 	onArrival campaignNPCArrival, movementAt time.Time,
-	isMovementPaused bool, isCorridorActive bool,
+	isMovementPaused bool, isCorridorActive bool, route *zoneaction.PursuitRoute,
 ) ([][]byte, error) {
 	if profile.AbilityName == "Burrow" || profile.AbilityName == "Flee" || profile.AbilityName == "NomadSpacetimeAgent_Blink" {
 		defer r.retireInterruptedMovement(sessionKey, generation, objectID, actionGeneration)
@@ -323,7 +329,7 @@ func (r campaignNPCPursuitRuntime) produceStep(
 			targetObjectID, nextTimestamp,
 			publishedGoal, lastPublicationTimestamp,
 			profile, onArrival, advancedAt, isMovementPaused,
-			isCorridorActive,
+			isCorridorActive, route,
 		)
 		if err != nil {
 			npcSession.ReleaseActionGeneration(objectID, owner, actionGeneration)
@@ -487,7 +493,7 @@ func (r campaignNPCPursuitRuntime) produceStep(
 			packet, sessionKey, generation, actionGeneration, objectID,
 			targetObjectID, nextTimestamp, publishedGoal,
 			lastPublicationTimestamp, profile, onArrival, advancedAt, true,
-			false,
+			false, route,
 		)
 		if err != nil {
 			npcSession.ReleaseActionGeneration(objectID, owner, actionGeneration)
@@ -498,7 +504,7 @@ func (r campaignNPCPursuitRuntime) produceStep(
 	step, err := npcSession.AdvancePursuit(
 		peerSession.zone.Navigation(), objectID, targetPosition, profile.Range,
 		movementSpeed, enemy.Plan.ActorFootprintRadius(),
-		elapsed,
+		elapsed, route,
 	)
 	if err != nil {
 		npcSession.ReleaseActionGeneration(objectID, owner, actionGeneration)
@@ -747,7 +753,7 @@ func (r campaignNPCPursuitRuntime) produceStep(
 		packet, sessionKey, generation, actionGeneration, objectID,
 		targetObjectID, nextTimestamp,
 		publishedGoal, lastPublicationTimestamp,
-		profile, onArrival, advancedAt, false, isCorridorActive,
+		profile, onArrival, advancedAt, false, isCorridorActive, route,
 	)
 	if err != nil {
 		npcSession.ReleaseActionGeneration(objectID, owner, actionGeneration)

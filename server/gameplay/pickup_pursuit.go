@@ -18,10 +18,11 @@ type campaignPickupTimeout struct {
 	generation     uint64
 	motionRevision uint64
 	command        raknet.ActionCommandData
+	kind           zoneinteract.PickupKind
 }
 
 func (e campaignInteractionRuntime) schedulePickupTimeout(
-	packet raknet.Packet, sessionKey string, command raknet.ActionCommandData,
+	packet raknet.Packet, sessionKey string, command raknet.ActionCommandData, kind zoneinteract.PickupKind,
 ) error {
 	e.registry.mutex.Lock()
 	session, isFound := e.registry.sessions[sessionKey]
@@ -31,7 +32,7 @@ func (e campaignInteractionRuntime) schedulePickupTimeout(
 	}
 	step := &campaignPickupTimeout{
 		runtime: e, sessionKey: sessionKey, generation: session.generation,
-		command: command, motionRevision: session.playerMotionRevision(),
+		command: command, kind: kind, motionRevision: session.playerMotionRevision(),
 	}
 	session.pickupPursuit = step
 	e.registry.sessions[sessionKey] = session
@@ -70,16 +71,32 @@ func (e gameplayPendingRuntime) pollPickupPursuit(ctx context.Context, packet ra
 		e.registry.mutex.Unlock()
 		return nil, nil
 	}
-	pickup, isPickupFound := session.zone.Pickups().Pickup(pursuit.command.Value)
+	now := e.now()
+	var pickup zoneinteract.Pickup
+	var isPickupFound bool
+	var maximumDistance float32
+	if pursuit.kind == zoneinteract.PickupQuestCrystal {
+		crystal, isFound := session.zone.QuestCrystals().Crystal(pursuit.command.Value, now)
+		isPickupFound = isFound
+		pickup.Position = game.Vec3(crystal.Flight.Position)
+		maximumDistance = questCrystalDistance(session)
+	} else {
+		pickup, isPickupFound = session.zone.Pickups().Pickup(pursuit.command.Value)
+		maximumDistance = session.campaignPickupMaximumDistance()
+	}
 	if !isPickupFound {
 		session.pickupPursuit = nil
 		e.registry.sessions[packet.Address.String()] = session
 		e.registry.mutex.Unlock()
-		return nil, nil
+		packets, err := pursuit.runtime.rejectPickup(pursuit.command, "pursuit target unavailable")
+		if err != nil {
+			return nil, fmt.Errorf("pickupPursuitReject: %w", err)
+		}
+		return packets, nil
 	}
 	position := game.Vec3(session.playerPosition)
 	if session.playerMotion != nil {
-		sampledPosition, err := session.playerMotion.SamplePosition(e.now())
+		sampledPosition, err := session.playerMotion.SamplePosition(now)
 		if err != nil {
 			e.registry.mutex.Unlock()
 			return nil, fmt.Errorf("pickupPursuitPosition: %w", err)
@@ -87,12 +104,8 @@ func (e gameplayPendingRuntime) pollPickupPursuit(ctx context.Context, packet ra
 		position = game.Vec3(sampledPosition)
 	}
 	distance := zoneability.Distance(position, pickup.Position)
-	if pickup.IsSourcePositionKnown && pickup.Kind != zoneinteract.PickupQuestCrystal {
+	if pickup.IsSourcePositionKnown {
 		distance = min(distance, zoneability.Distance(position, pickup.SourcePosition))
-	}
-	maximumDistance := session.campaignPickupMaximumDistance()
-	if pickup.Kind == zoneinteract.PickupQuestCrystal {
-		maximumDistance = questCrystalDistance(session)
 	}
 	if distance > maximumDistance {
 		e.registry.mutex.Unlock()

@@ -246,7 +246,7 @@ func (r campaignInteractionRuntime) pursuePickup(
 	}
 	r.registry.sessions[sessionKey] = session
 	r.registry.mutex.Unlock()
-	err = r.schedulePickupTimeout(packet, sessionKey, command)
+	err = r.schedulePickupTimeout(packet, sessionKey, command, pickup.Kind)
 	if err != nil {
 		return r.rejectPickup(command, "pursuit scheduling unavailable")
 	}

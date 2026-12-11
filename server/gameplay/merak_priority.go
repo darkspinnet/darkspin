@@ -32,6 +32,9 @@ func (e campaignNPCActionRuntime) produceMerakPriority(
 	if !isBoltKnown {
 		return nil, errors.New("Merak bolt profile unavailable")
 	}
+	if source.IsMerakCasting(e.now()) {
+		return nil, nil
+	}
 	step := campaignNPCFirstActionStep{runtime: e, packet: packet, sessionKey: sessionKey,
 		generation: generation, objectID: source.Plan.ObjectID, actionGeneration: source.ActionGeneration, timestamp: timestamp}
 	isDeferred, err := e.pursuit.deferAction(packet, sessionKey, generation, step.objectID, timestamp, step.resumeMerak)
@@ -61,6 +64,10 @@ func (e campaignNPCActionRuntime) produceMerakPriority(
 		return nil, nil
 	}
 	now := e.now()
+	if source.IsMerakCasting(now) {
+		e.registry.mutex.RUnlock()
+		return nil, nil
+	}
 	isBoltReady := !now.Before(source.MerakReadyAt(bolt.AbilityName)) && member.zone.NPCs().SilenceRemaining(step.objectID, now) == 0
 	cast := merakCast{step: step, profile: bolt, targetObjectID: source.TargetObjectID}
 	if !isBoltReady {
@@ -158,6 +165,10 @@ func (e merakCast) begin(timestamp uint64) ([][]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("merakUnavailable: %w", err)
 		}
+		return nil, nil
+	}
+	if source.IsMerakCasting(now) {
+		runtime.registry.mutex.RUnlock()
 		return nil, nil
 	}
 	target, err := runtime.registry.sampleNPCTargetLocked(member.zone, target, now)

@@ -364,7 +364,7 @@ func (e *campaignFollowStrafeRun) finishToPursuitLocked() ([][]byte, error) {
 	// same blocked pose. Ordinary pursuit retains its existing release/backoff.
 	err = e.runtime.scheduleActionCorrection(e.packet, e.sessionKey, e.generation,
 		e.run.ActionGeneration, e.run.ObjectID, 0, e.timestamp, game.Vec3{},
-		e.timestamp, e.profile, e.onArrival, e.runtime.now(), false, false)
+		e.timestamp, e.profile, e.onArrival, e.runtime.now(), false, false, nil)
 	if err != nil {
 		return packets, fmt.Errorf("followFallbackSchedule: %w", err)
 	}

@@ -237,6 +237,11 @@ type PursuitRoute struct {
 	topologyRevision uint64
 	pointIndex       int
 	planLayer        uint8
+	isCombatPursuit  bool
+}
+
+func NewCombatPursuitRoute() *PursuitRoute {
+	return &PursuitRoute{isCombatPursuit: true}
 }
 
 // Return the same next corridor point used to advance the server actor, so
@@ -298,7 +303,7 @@ func advancePathStep(
 	maxObstacleEdges := pursuitObstacleEdgeLimit
 	if route == nil {
 		route = &PursuitRoute{}
-	} else {
+	} else if !route.isCombatPursuit {
 		// A discretionary behavior can finish when it cannot find a short
 		// detour. Its route query runs while gameplay commands wait on the lock.
 		maxObstacleEdges = behaviorObstacleEdgeLimit
@@ -322,6 +327,7 @@ func advancePathStep(
 		*route = PursuitRoute{
 			mesh: mesh, path: path, source: source, target: target,
 			planLayer: planLayer, topologyRevision: topologyRevision,
+			isCombatPursuit: route.isCombatPursuit,
 		}
 	}
 
@@ -333,7 +339,7 @@ func advancePathStep(
 		if pointIndex > 0 {
 			traversal := route.path.TraversalAt(pointIndex - 1)
 			if traversal.MarkerID != 0 {
-				*route = PursuitRoute{}
+				route.mesh = nil
 				current := mesh.TraversalSegment(traversal.Source, traversal.Destination)
 				if !current.IsEnabled {
 					return PursuitPathStep{Position: game.Vec3(position), Waypoint: game.Vec3(position)}, nil
@@ -356,7 +362,7 @@ func advancePathStep(
 			if isTraversalAllowed {
 				traversal := mesh.TraverseSegment(position, point)
 				if traversal.MarkerID != 0 {
-					*route = PursuitRoute{}
+					route.mesh = nil
 					if !mesh.IsSegmentClear(position, traversal.Source, planLayer) {
 						return PursuitPathStep{Position: game.Vec3(position), Waypoint: game.Vec3(position)}, nil
 					}
@@ -379,7 +385,7 @@ func advancePathStep(
 		if isTraversalAllowed {
 			traversal := mesh.TraverseSegment(position, next)
 			if traversal.MarkerID != 0 {
-				*route = PursuitRoute{}
+				route.mesh = nil
 				if !mesh.IsSegmentClear(position, traversal.Source, planLayer) {
 					return PursuitPathStep{Position: game.Vec3(position), Waypoint: game.Vec3(position)}, nil
 				}

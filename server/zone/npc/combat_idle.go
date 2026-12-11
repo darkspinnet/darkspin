@@ -165,6 +165,9 @@ func (e *Session) MarkCombatIdleWindow(objectID uint32, owner ActionOwner, actio
 	if !isFound || !isCombatIdleOwnerValid(actor, owner, actionGeneration) {
 		return false
 	}
+	if actor.IsMerakCasting(now) && IsMerakNoun(actor.Plan.NounName) {
+		return false
+	}
 	state := actor.combatIdle
 	if state.lifeGeneration != actor.Mutation.Generation {
 		state = combatIdleState{lifeGeneration: actor.Mutation.Generation}

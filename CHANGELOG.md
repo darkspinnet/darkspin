@@ -2,6 +2,9 @@
 
 ### 2026-12-10
 
+- #254 Finish quest crystal pickups after walking into range and clear the action if the crystal disappears.
+- #254 Prevent Merak from starting another attack before his current cast releases.
+- #254 Reuse enemy pursuit paths while the target stays in place to reduce horde stutter.
 - #253 Restore Ride the Lightning’s rank-based Shock duration in campaign.
 - #253 Reduce repeat obstacle collision work during enemy pursuit to ease horde stutter.
 - Fill in missing German, French, Polish, and Russian translations for Darkspinner and Fang.

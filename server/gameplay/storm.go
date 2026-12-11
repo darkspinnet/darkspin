@@ -73,6 +73,10 @@ func (e campaignNPCActionRuntime) produceMerakStorm(
 		run.retire()
 		return nil, true, fmt.Errorf("stormStart: %w", err)
 	}
+	if len(packets) == 0 {
+		run.retire()
+		return nil, true, nil
+	}
 	producers := []raknet.ScheduledPacketProducer{{Delay: profile.ReleaseDelay, Produce: run.release}}
 	for second := 8; second <= 15; second++ {
 		hit := campaignMerakStormHit{run: run, delay: time.Duration(second) * time.Second}
