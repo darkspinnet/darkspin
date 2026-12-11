@@ -2,6 +2,8 @@
 
 ### 2026-12-10
 
+- #253 Restore Ride the Lightning’s rank-based Shock duration in campaign.
+- #253 Reduce repeat obstacle collision work during enemy pursuit to ease horde stutter.
 - Fill in missing German, French, Polish, and Russian translations for Darkspinner and Fang.
 - Fix the tutorial loading stall by resolving the finale trigger and using its full authored enemy roster.
 - #251 Play Helix’s first-item tutorial line once when the player collects their first equipment drop.

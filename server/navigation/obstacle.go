@@ -22,6 +22,8 @@ type Obstacle struct {
 	// Other obstacles retain strict rejection of an obstructed projection.
 	IsBoundaryProjectionEnabled bool
 	isDisabled                  *atomic.Bool
+	yawCosine                   float32
+	yawSine                     float32
 }
 
 func (e *Mesh) WithObstacles(obstacles []Obstacle) (*Mesh, error) {
@@ -43,8 +45,11 @@ func (e *Mesh) WithObstacles(obstacles []Obstacle) (*Mesh, error) {
 	}
 	result.obstacles = append([]Obstacle(nil), obstacles...)
 	for index := range result.obstacles {
-		result.obstacles[index].isDisabled = new(atomic.Bool)
-		result.obstacles[index].isDisabled.Store(result.obstacles[index].IsInitiallyDisabled)
+		obstacle := &result.obstacles[index]
+		angle := float64(obstacle.Yaw) * math.Pi / 180
+		obstacle.yawCosine, obstacle.yawSine = float32(math.Cos(angle)), float32(math.Sin(angle))
+		obstacle.isDisabled = new(atomic.Bool)
+		obstacle.isDisabled.Store(obstacle.IsInitiallyDisabled)
 	}
 	return &result, nil
 }
@@ -125,8 +130,12 @@ func (e Obstacle) local(point Vec3) Vec3 {
 }
 
 func (e Obstacle) localDirection(direction Vec3) Vec3 {
-	angle := float64(e.Yaw) * math.Pi / 180
-	cosine, sine := float32(math.Cos(angle)), float32(math.Sin(angle))
+	cosine, sine := e.yawCosine, e.yawSine
+	if e.isDisabled == nil {
+		// Unattached obstacle definitions have not cached their rotation.
+		angle := float64(e.Yaw) * math.Pi / 180
+		cosine, sine = float32(math.Cos(angle)), float32(math.Sin(angle))
+	}
 	return Vec3{X: cosine*direction.X + sine*direction.Y, Y: -sine*direction.X + cosine*direction.Y, Z: direction.Z}
 }
 
@@ -139,7 +148,10 @@ func (e Obstacle) segmentEntry(start, end Vec3, radius, height float32) (float32
 	if e.isDisabled != nil && e.isDisabled.Load() {
 		return 0, false
 	}
-	start, end = e.local(start), e.local(end)
+	return e.localSegmentEntry(e.local(start), e.local(end), radius, height)
+}
+
+func (e Obstacle) localSegmentEntry(start, end Vec3, radius, height float32) (float32, bool) {
 	minimums := [3]float32{e.Minimum.X - radius, e.Minimum.Y - radius, e.Minimum.Z - height}
 	maximums := [3]float32{e.Maximum.X + radius, e.Maximum.Y + radius, e.Maximum.Z}
 	starts := [3]float32{start.X, start.Y, start.Z}
@@ -182,14 +194,24 @@ func (e *Mesh) firstObstruction(point Vec3, planLayer uint8) *Obstacle {
 }
 
 func (e *Mesh) pathObstacles(path Path, planLayer uint8) []int {
+	if len(path.Points) < 2 {
+		return nil
+	}
 	info := e.layers[planLayer].info
-	indexes := make([]int, 0)
+	var indexes []int
 	for index, obstacle := range e.obstacles {
+		if obstacle.isDisabled != nil && obstacle.isDisabled.Load() {
+			continue
+		}
+		start := obstacle.local(path.Points[0])
 		for pointIndex := 1; pointIndex < len(path.Points); pointIndex++ {
-			if obstacle.intersects(path.Points[pointIndex-1], path.Points[pointIndex], info.Radius, info.Height) {
+			end := obstacle.local(path.Points[pointIndex])
+			_, isHit := obstacle.localSegmentEntry(start, end, info.Radius, info.Height)
+			if isHit {
 				indexes = append(indexes, index)
 				break
 			}
+			start = end
 		}
 	}
 	return indexes
@@ -330,8 +352,7 @@ func (e *obstacleRoute) addCorners() bool {
 		}
 		e.areObstaclesAdded[index] = true
 		isAddedAny = true
-		angle := float64(obstacle.Yaw) * math.Pi / 180
-		cosine, sine := float32(math.Cos(angle)), float32(math.Sin(angle))
+		cosine, sine := obstacle.yawCosine, obstacle.yawSine
 		corners := [4]Vec3{
 			{X: obstacle.Minimum.X - padding, Y: obstacle.Minimum.Y - padding},
 			{X: obstacle.Maximum.X + padding, Y: obstacle.Minimum.Y - padding},

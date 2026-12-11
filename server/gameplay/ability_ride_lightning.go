@@ -334,7 +334,7 @@ func (r campaignAbilityCommandRuntime) handleRideLightning(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("campaignRidePosition: %w", err)
 	}
-	definition := specialTwoAbility.Definition
+	definition := projectHeroAbilityRank(specialTwoAbility.Definition, command.Ability.Rank)
 	cooldownKey := zoneability.HeroAbilityCooldown(specialTwoAbility.ID)
 	isCooldownReady := peerSession.abilityCooldownSession().IsReady(
 		cooldownKey, abilityStartTime,
