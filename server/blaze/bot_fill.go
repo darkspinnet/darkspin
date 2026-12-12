@@ -320,7 +320,6 @@ func formBotFilledArena(
 	if isAvailable {
 		templates = templateSource.CreatureTemplates()
 	}
-	usedNames := make(map[string]bool)
 	for teamIndex, members := range teamMembers {
 		for memberIndex := len(members); memberIndex < int(criteria.TeamSize); memberIndex++ {
 			slot := uint16(teamIndex)*criteria.TeamSize + uint16(memberIndex)
@@ -328,37 +327,16 @@ func formBotFilledArena(
 			if len(teamMembers[teamIndex]) != 0 {
 				owner = teamMembers[teamIndex][0].player
 			}
-			name := fmt.Sprintf("AI Opponent %d", slot)
-			if teamIndex == 0 {
-				name = fmt.Sprintf("AI Ally %d", slot)
-			}
-			roster := game.GameplayRoster{}
-			choices := game.AvailableBotSquads(templates, owner.Account.Level)
-			eligible := make([]game.BotSquadChoice, 0, len(choices))
-			for _, choice := range choices {
-				if !usedNames[strings.ToLower(choice.DisplayName)] {
-					eligible = append(eligible, choice)
-				}
-			}
-			if len(eligible) != 0 {
-				choice := eligible[rand.IntN(len(eligible))]
-				selected, isComplete := game.BotSquadTemplates(templates, choice, owner.Account.Level)
-				if isComplete {
-					var rosterErr error
-					roster, rosterErr = game.BotSquadRoster(selected, owner.Account.Level, float32(owner.Account.XP))
-					if rosterErr != nil {
-						gameManager.Remove(instance.ID)
-						return nil, fmt.Errorf("arenaBotSquad[%d]: %w", slot, rosterErr)
-					}
-					name = choice.DisplayName
-					usedNames[strings.ToLower(name)] = true
-				}
+			crew, name, err := arenaBotCrew(templates, owner.Account.Level, occupiedNames)
+			if err != nil {
+				gameManager.Remove(instance.ID)
+				return nil, fmt.Errorf("arenaBotCrew[%d]: %w", slot, err)
 			}
 			name = uniqueBotDisplayName(name, occupiedNames)
 			occupiedNames[strings.ToLower(name)] = true
 			bot, botErr := instance.AddBot(game.BotRequest{
 				OwnerUserID: uint64(owner.Account.ID), Slot: slot, Team: uint16(teamIndex + 1),
-				DisplayName: name, Roster: roster, AvatarID: randomBotAvatarID(instance, owner.Account.AvatarID),
+				DisplayName: name, ArenaCrew: crew, AvatarID: randomBotAvatarID(instance, owner.Account.AvatarID),
 			})
 			if botErr != nil {
 				gameManager.Remove(instance.ID)

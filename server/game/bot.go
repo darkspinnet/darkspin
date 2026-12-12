@@ -27,6 +27,7 @@ type BotRequest struct {
 	SourceSquadID            uint32
 	IsSquadMirroringDisabled bool
 	Roster                   GameplayRoster
+	ArenaCrew                [3]*sporenet.TemplateCreature
 	IsAppearanceResolved     bool
 }
 
@@ -233,6 +234,18 @@ func (e *GameplayJoin) BotBindings(
 			binding.IsOverdriveUnlocked = bot.Roster.IsOverdriveUnlocked
 			binding.DNA = bot.Roster.DNA
 			binding.Creatures = bot.Roster.Creatures
+		}
+		if binding.Mode == ModeArena {
+			if bot.ArenaCrew[0] != nil {
+				creatures, err := e.arenaBotCreatures(bot.ArenaCrew, binding.RunSeed^bot.UserID)
+				if err != nil {
+					return nil, fmt.Errorf("arenaBotCrew[%d]: %w", bot.Slot, err)
+				}
+				binding.Creatures = creatures
+			} else if bot.Roster.Creatures[0].Noun == 0 {
+				return nil, fmt.Errorf("arena bot crew missing for slot %d", bot.Slot)
+			}
+			binding.SquadID = bot.SessionID
 		}
 		isAppearanceResolved := bot.IsAppearanceResolved
 		if binding.Mode == ModeChain && bot.Roster.Creatures[0].Noun == 0 && bot.IsSquadMirroringDisabled {

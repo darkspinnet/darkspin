@@ -3,7 +3,6 @@ package blaze
 import (
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"net"
 	"strconv"
 	"strings"
@@ -81,42 +80,19 @@ func formLocalArenaBotGame(
 		gameManager.Remove(instance.ID)
 		return nil, errors.New("local bot owner team unavailable")
 	}
-	choices := game.AvailableBotSquads(templates, owner.Account.Level)
-	usedNames := make(map[string]bool)
 	occupiedNames := map[string]bool{strings.ToLower(owner.DisplayName): true}
 	for slot := uint16(1); slot < criteria.ExpectedPlayerCount; slot++ {
 		team := slot/criteria.TeamSize + 1
-		role := "Opponent"
-		if team == 1 {
-			role = "Ally"
-		}
-		name := fmt.Sprintf("AI %s %d", role, slot)
-		roster := game.GameplayRoster{}
-		eligible := make([]game.BotSquadChoice, 0, len(choices))
-		for _, choice := range choices {
-			if !usedNames[strings.ToLower(choice.DisplayName)] {
-				eligible = append(eligible, choice)
-			}
-		}
-		if len(eligible) != 0 {
-			choice := eligible[rand.IntN(len(eligible))]
-			selected, isComplete := game.BotSquadTemplates(templates, choice, owner.Account.Level)
-			if isComplete {
-				var rosterErr error
-				roster, rosterErr = game.BotSquadRoster(selected, owner.Account.Level, float32(owner.Account.XP))
-				if rosterErr != nil {
-					gameManager.Remove(instance.ID)
-					return nil, fmt.Errorf("botSquad[%d]: %w", slot, rosterErr)
-				}
-				name = choice.DisplayName
-				usedNames[strings.ToLower(name)] = true
-			}
+		crew, name, err := arenaBotCrew(templates, owner.Account.Level, occupiedNames)
+		if err != nil {
+			gameManager.Remove(instance.ID)
+			return nil, fmt.Errorf("botCrew[%d]: %w", slot, err)
 		}
 		name = uniqueBotDisplayName(name, occupiedNames)
 		occupiedNames[strings.ToLower(name)] = true
 		bot, botErr := instance.AddBot(game.BotRequest{
 			OwnerUserID: uint64(owner.Account.ID), Slot: slot, Team: team,
-			DisplayName: name, Roster: roster, AvatarID: randomBotAvatarID(instance, owner.Account.AvatarID),
+			DisplayName: name, ArenaCrew: crew, AvatarID: randomBotAvatarID(instance, owner.Account.AvatarID),
 		})
 		if botErr != nil {
 			gameManager.Remove(instance.ID)
@@ -128,6 +104,14 @@ func formLocalArenaBotGame(
 		}
 	}
 	return instance, nil
+}
+
+func arenaBotCrew(templates []*sporenet.TemplateCreature, level uint32, occupiedNames map[string]bool) ([3]*sporenet.TemplateCreature, string, error) {
+	crew, name, isFound := game.SelectArenaBotCrew(templates, level, occupiedNames)
+	if !isFound {
+		return crew, "", errors.New("no complete Arena bot crew")
+	}
+	return crew, name, nil
 }
 
 func uniqueBotDisplayName(name string, occupiedNames map[string]bool) string {

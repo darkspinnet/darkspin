@@ -1,5 +1,9 @@
 # Changelog
 
+### 2026-12-11
+
+- #255 Generate equipped PvP bot crews from the preset Arena lineup list.
+
 ### 2026-12-10
 
 - #254 Finish quest crystal pickups after walking into range and clear the action if the crystal disappears.

@@ -101,3 +101,28 @@ func BotSquadTemplates(templates []*sporenet.TemplateCreature, choice BotSquadCh
 	}
 	return selected, true
 }
+
+// SelectArenaBotCrew prefers distinct preset crews available at the player's
+// level. The preset stays usable if the player hasn't unlocked a complete trio.
+func SelectArenaBotCrew(templates []*sporenet.TemplateCreature, level uint32, occupiedNames map[string]bool) ([3]*sporenet.TemplateCreature, string, bool) {
+	choices := AvailableBotSquads(templates, level)
+	if len(choices) == 0 {
+		level = ^uint32(0)
+		choices = AvailableBotSquads(templates, level)
+	}
+	if len(choices) == 0 {
+		return [3]*sporenet.TemplateCreature{}, "", false
+	}
+	eligible := make([]BotSquadChoice, 0, len(choices))
+	for _, choice := range choices {
+		if !occupiedNames[strings.ToLower(choice.DisplayName)] {
+			eligible = append(eligible, choice)
+		}
+	}
+	if len(eligible) != 0 {
+		choices = eligible
+	}
+	choice := choices[rand.IntN(len(choices))]
+	crew, isComplete := BotSquadTemplates(templates, choice, level)
+	return crew, choice.DisplayName, isComplete
+}
