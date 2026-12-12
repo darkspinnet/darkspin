@@ -42,7 +42,6 @@ type basicHitModifierRun struct {
 	isMovementPending      bool
 	movementDeadline       time.Time
 	movementTimestamp      uint64
-	movementGeneration     uint64
 	movementRevision       uint64
 }
 
@@ -254,7 +253,6 @@ func (e campaignDamageRuntime) applyBasicHitModifier(packet raknet.Packet, sessi
 				travel := time.Duration(float64(moved.Plan.Position.Sub(target.Plan.Position).Length()/25) * float64(time.Second))
 				run.movementDeadline = e.npc.now().Add(travel)
 				run.movementTimestamp = timestamp + uint64(travel/time.Millisecond)
-				run.movementGeneration = moved.ActionGeneration
 				run.movementRevision = moved.PositionRevision
 			}
 		}

@@ -1123,7 +1123,7 @@ func (s *Session) StunRemaining(objectID uint32, at time.Time) time.Duration {
 		transformRemaining = max(time.Nanosecond, npc.Mutation.Transform.CompleteAt.Sub(at))
 	}
 	if isStatusBlockedByShield(npc) {
-		return transformRemaining
+		return max(transformRemaining, npc.status.forcedJumpExpiresAt.Sub(at))
 	}
 	expiresAt := npc.status.stunEnd()
 	if expiresAt.Before(npc.status.banishEnd()) {

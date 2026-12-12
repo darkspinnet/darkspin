@@ -4319,11 +4319,14 @@ func campaignProjectileAimPosition(
 	footprintRadius float32,
 	geometry zonenpc.ProjectileGeometry,
 ) game.Vec3 {
-	targetHeight := max(
-		footprintRadius,
-		(geometry.TargetMinimum.Z+geometry.TargetMaximum.Z)*0.5,
-	)
-	targetPosition.Z += max(float32(0), targetHeight)
+	centerHeight := (geometry.TargetMinimum.Z + geometry.TargetMaximum.Z) * 0.5
+	targetHeight := max(float32(0), footprintRadius, centerHeight)
+	// Navigation footprints can be taller than the projectile collision box
+	// when interpreted as an aim height, as with the tutorial Quadra Killer.
+	if targetHeight >= geometry.TargetMaximum.Z || targetHeight <= geometry.TargetMinimum.Z {
+		targetHeight = centerHeight
+	}
+	targetPosition.Z += targetHeight
 	return targetPosition
 }
 

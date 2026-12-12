@@ -13,6 +13,8 @@ import (
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 )
 
+const mutationWanderObstacleEdgeLimit = 32
+
 // MutationMovementState is the private table of one admitted Wander behavior.
 // Its lifecycle owner retains this value; it is not a second actor registry.
 type MutationMovementState struct {
@@ -29,6 +31,7 @@ type MutationMovementState struct {
 	IsFleeing         bool
 	IsPaused          bool
 	IsApproaching     bool
+	route             zoneaction.PursuitRoute
 }
 
 // approachMutationCandidate owns movement until the selected friendly actor is
@@ -75,7 +78,7 @@ func (e *Session) approachMutationCandidate(source *Snapshot, target Snapshot, r
 		travel := min(speed*float32(elapsed.Seconds()), max(float32(0), distance-stopDistance+
 			pursuitArrivalMargin(candidate.Plan.Position, target.Plan.Position, stopDistance)))
 		if travel > 0 {
-			step, stepErr := zoneaction.AdvanceTraversalPathStep(e.navigationMesh, candidate.Plan.Position,
+			step, stepErr := state.route.Advance(e.navigationMesh, candidate.Plan.Position,
 				target.Plan.Position, candidate.NavigationRadius(), travel, candidate.Navigation)
 			if stepErr != nil {
 				isBlocked = true
@@ -94,7 +97,8 @@ func (e *Session) approachMutationCandidate(source *Snapshot, target Snapshot, r
 	state.Waypoint = candidate.Plan.Position
 	state.MovementSpeed = 0
 	if !state.IsPaused {
-		waypoint, isPathFound := e.mutationWaypointLocked(candidate, target.Plan.Position)
+		waypoint, isPathFound := state.route.Waypoint(e.navigationMesh, candidate.Plan.Position,
+			target.Plan.Position, candidate.NavigationRadius(), candidate.Navigation)
 		state.IsPaused = !isPathFound
 		if isPathFound {
 			// The endpoint carries the same stop distance as server advancement.
@@ -277,7 +281,7 @@ func (e *Session) advanceMutationMovementLocked(source *Snapshot, req MutationMo
 	speed *= max(float32(0.05), slowScale)
 	elapsed := req.At.Sub(state.UpdatedAt)
 	if elapsed > 0 && speed > 0 && actor.Plan.Position != state.Destination {
-		step, err := zoneaction.AdvanceTraversalPathStep(e.navigationMesh, actor.Plan.Position,
+		step, err := state.route.Advance(e.navigationMesh, actor.Plan.Position,
 			state.Destination, actor.NavigationRadius(), speed*float32(elapsed.Seconds()), actor.Navigation)
 		if err != nil {
 			// An unavailable corridor owns no straight-line fallback through walls.
@@ -340,7 +344,11 @@ func (e *Session) advanceMutationMovementLocked(source *Snapshot, req MutationMo
 			speed -= fleeSpeed
 		}
 	}
-	waypoint, isPathFound := e.mutationWaypointLocked(actor, state.Destination)
+	waypoint, isPathFound := actor.Plan.Position, false
+	if (!result.IsBlocked || state.Destination != req.State.Destination) && actor.Plan.Position != state.Destination {
+		waypoint, isPathFound = state.route.Waypoint(e.navigationMesh, actor.Plan.Position,
+			state.Destination, actor.NavigationRadius(), actor.Navigation)
+	}
 	state.Waypoint = waypoint
 	state.MovementSpeed = speed
 	state.IsPaused = !isPathFound || actor.Plan.Position == state.Destination
@@ -378,41 +386,12 @@ func isMutationWanderActor(actor Snapshot) bool {
 		strings.EqualFold(graph.CombatIdle, "nBehavior_MutationAgent_Wander")
 }
 
-func (e *Session) mutationWaypointLocked(actor Snapshot, destination game.Vec3) (game.Vec3, bool) {
-	if e.navigationMesh == nil {
-		return actor.Plan.Position, false
-	}
-	planLayer, isLayerFound := e.navigationMesh.ActorLayer(actor.NavigationRadius(), actor.Navigation)
-	if !isLayerFound {
-		return actor.Plan.Position, false
-	}
-	path, err := e.navigationMesh.CreatePath(navigation.Vec3(actor.Plan.Position), navigation.Vec3(destination), navigation.PathOptions{
-		ProjectionOptions: navigation.ProjectionOptions{PlanLayer: planLayer, MaxDistance: 12}, MaxVisitedPolygon: 2048,
-		IsTraversalAllowed: true,
-	})
-	if err != nil {
-		return actor.Plan.Position, false
-	}
-	for index, point := range path.Points {
-		if index > 0 && path.TraversalAt(index-1).MarkerID != 0 {
-			// The movement sampler owns the jump. Native locomotion approaches
-			// its entry and waits for the separately published teleport.
-			return game.Vec3(path.Points[index-1]), true
-		}
-		waypoint := game.Vec3(point)
-		if waypoint != actor.Plan.Position {
-			return waypoint, true
-		}
-	}
-	return actor.Plan.Position, false
-}
-
 // Mirror RootRemaining/StunRemaining under the caller's lock. Cinematic and
 // navigation holds remain effective independently of shield-suppressed debuffs.
 func isMutationMovementBlocked(actor Snapshot, at time.Time) bool {
 	if !actor.IsNavigationCollisionEnabled || actor.IsIntroductionPending() ||
 		actor.cinematic.isPending || at.Before(actor.cinematic.immobilizedUntil) ||
-		at.Before(actor.cinematic.intangibleUntil) {
+		at.Before(actor.cinematic.intangibleUntil) || at.Before(actor.status.forcedJumpExpiresAt) {
 		return true
 	}
 	isStatusSuppressed := at.Before(actor.status.chargeProtectionEnd) || actor.IsTurtleActive
@@ -448,6 +427,7 @@ func (e *Session) mutationDestinationLocked(actor Snapshot, origin game.Vec3) (g
 		destination = game.Vec3{X: origin.X + float32(math.Cos(angle)*8), Y: origin.Y + float32(math.Sin(angle)*8), Z: origin.Z}
 		path, err := e.navigationMesh.CreatePath(navigation.Vec3(actor.Plan.Position), navigation.Vec3(destination), navigation.PathOptions{
 			ProjectionOptions: navigation.ProjectionOptions{PlanLayer: planLayer, MaxDistance: 0.01}, MaxVisitedPolygon: 2048,
+			MaxObstacleEdges: mutationWanderObstacleEdgeLimit,
 		})
 		if err == nil && len(path.Points) > 0 {
 			return destination, nil

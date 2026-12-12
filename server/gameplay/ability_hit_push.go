@@ -9,6 +9,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
+	"github.com/darkspinnet/darkspin/server/zone"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
@@ -37,11 +38,11 @@ func cometKnockbackPlan(sourceObjectID, targetObjectID uint32, center, target ga
 
 type campaignAcceptedHitPushResetStep struct {
 	runtime          campaignDamageRuntime
+	world            *zone.Zone
 	sessionKey       string
 	generation       uint64
 	objectID         uint32
 	timestamp        uint64
-	actionGeneration uint64
 	positionRevision uint64
 	effects          *channelEffects
 }
@@ -50,10 +51,9 @@ func (e campaignAcceptedHitPushResetStep) produce() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := isFound && peerSession.generation == e.generation &&
-		peerSession.zone != nil && peerSession.zone.NPCs() != nil
-	// Kinetic Wave's retained effect owns the reaction until its reset. AI
-	// can reserve a new action while movement is held, without presenting it.
-	// Preserve Comet's separate generation fence; it has no retained effect.
+		peerSession.zone == e.world && e.world != nil && e.world.NPCs() != nil
+	// AI can reserve an action during the hold. Only a newer displacement or
+	// replacement Kinetic Wave effect supersedes this landing.
 	isPushOwner := isCurrent && e.effects != nil &&
 		e.effects.world == peerSession.zone &&
 		peerSession.campaignAcceptedHitPushEffects[e.objectID] == e.effects
@@ -68,8 +68,7 @@ func (e campaignAcceptedHitPushResetStep) produce() ([][]byte, error) {
 	e.runtime.registry.commitChannelRemovalsLocked()
 	if isCurrent {
 		target, isTargetFound := peerSession.zone.NPCs().LiveNPC(e.objectID)
-		isCurrent = isTargetFound && (isPushOwner || target.ActionGeneration == e.actionGeneration) &&
-			target.PositionRevision == e.positionRevision
+		isCurrent = isTargetFound && target.PositionRevision == e.positionRevision
 	}
 	e.runtime.registry.mutex.Unlock()
 	if !isCurrent {
@@ -246,22 +245,18 @@ func (e campaignDamageRuntime) applyAcceptedHitPushes(
 		resetDelay := movementDuration + pushOutro
 		// JumpInDirection owns locomotion until landing and the modifier's
 		// outro completes; do not let AI pursuit overwrite that client mover.
-		err = peerSession.zone.NPCs().ApplyStun(
+		peerSession.zone.NPCs().HoldForcedJump(
 			target.Plan.ObjectID, e.npc.now().Add(resetDelay),
 		)
-		if err != nil {
-			return packets, fmt.Errorf("heroPushMotionHold[%d]: %w", target.Plan.ObjectID, err)
-		}
 		if isComet {
 			latestTarget, isLatestTargetFound := peerSession.zone.NPCs().NPC(target.Plan.ObjectID)
 			if !isLatestTargetFound {
 				continue
 			}
 			reset := campaignAcceptedHitPushResetStep{
-				runtime: e, sessionKey: sessionKey, generation: generation,
+				runtime: e, world: peerSession.zone, sessionKey: sessionKey, generation: generation,
 				objectID:         target.Plan.ObjectID,
 				timestamp:        timestamp + uint64(movementDuration/time.Millisecond),
-				actionGeneration: latestTarget.ActionGeneration,
 				positionRevision: latestTarget.PositionRevision,
 			}
 			err = packet.ScheduleFunc(movementDuration, reset.produce)
@@ -287,7 +282,7 @@ func (e campaignDamageRuntime) applyAcceptedHitPushes(
 			return packets, fmt.Errorf("heroPushEffectMarshal[%d]: %w", target.Plan.ObjectID, err)
 		}
 		reset := campaignAcceptedHitPushResetStep{
-			runtime: e, sessionKey: sessionKey, generation: generation,
+			runtime: e, world: peerSession.zone, sessionKey: sessionKey, generation: generation,
 			objectID: target.Plan.ObjectID, effects: effects,
 			timestamp: timestamp + uint64(resetDelay/time.Millisecond),
 		}
@@ -297,7 +292,6 @@ func (e campaignDamageRuntime) applyAcceptedHitPushes(
 			e.registry.commitChannelRemovalsLocked()
 			continue
 		}
-		reset.actionGeneration = latestTarget.ActionGeneration
 		reset.positionRevision = latestTarget.PositionRevision
 		err = packet.ScheduleFunc(resetDelay, reset.produce)
 		if err != nil {

@@ -281,15 +281,26 @@ func (e *PursuitRoute) Advance(
 	return step, nil
 }
 
+func (e *PursuitRoute) Waypoint(mesh *basenavigation.Mesh, source, target game.Vec3,
+	footprintRadius float32, actor basenavigation.ActorNavigation,
+) (game.Vec3, bool) {
+	step, err := advancePathStep(mesh, source, target, footprintRadius, 0, true, e, actor)
+	if err != nil {
+		return source, false
+	}
+	return step.Waypoint, step.Waypoint != source
+}
+
 func advancePathStep(
 	mesh *basenavigation.Mesh, source game.Vec3, target game.Vec3,
 	footprintRadius float32, travel float32, isTraversalAllowed bool,
 	route *PursuitRoute, actors ...basenavigation.ActorNavigation,
 ) (PursuitPathStep, error) {
+	isPreview := travel == 0 && route != nil
 	if mesh == nil || !zonegeometry.IsFinite(source) ||
 		!zonegeometry.IsFinite(target) ||
 		(!zonegeometry.IsFiniteScalar(footprintRadius) || footprintRadius < 0) ||
-		!zonegeometry.IsFinitePositiveScalar(travel) {
+		(!isPreview && !zonegeometry.IsFinitePositiveScalar(travel)) {
 		return PursuitPathStep{}, errors.New("invalid campaign pursuit path")
 	}
 	planLayer, isLayerFound := mesh.ActorLayer(footprintRadius, actors...)
@@ -333,12 +344,18 @@ func advancePathStep(
 
 	position := basenavigation.Vec3(source)
 	waypoint := target
+	if isPreview {
+		waypoint = source
+	}
 	for route.pointIndex < len(route.path.Points) {
 		pointIndex := route.pointIndex
 		point := route.path.Points[pointIndex]
 		if pointIndex > 0 {
 			traversal := route.path.TraversalAt(pointIndex - 1)
 			if traversal.MarkerID != 0 {
+				if isPreview {
+					break
+				}
 				route.mesh = nil
 				current := mesh.TraversalSegment(traversal.Source, traversal.Destination)
 				if !current.IsEnabled {
@@ -357,6 +374,10 @@ func advancePathStep(
 		if distance == 0 {
 			route.pointIndex++
 			continue
+		}
+		if isPreview {
+			waypoint = game.Vec3(point)
+			break
 		}
 		if travel >= distance {
 			if isTraversalAllowed {

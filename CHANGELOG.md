@@ -3,6 +3,10 @@
 ### 2026-12-11
 
 - #255 Generate equipped PvP bot crews from the preset Arena lineup list.
+- #256 Reuse Mutation Agent navigation routes and bound detour searches to reduce combat stalls.
+- #256 Restore enemy knockback landing animations and keep enemies from resuming pursuit mid-jump.
+- #256 Aim targeted projectiles inside the collision bounds so Sage can hit the tutorial Quadra Killer at range.
+- #256 Enforce the tutorial’s current ability unlocks for both heroes.
 
 ### 2026-12-10
 

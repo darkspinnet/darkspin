@@ -43,10 +43,7 @@ func (e campaignDamageRuntime) applyBasicKnockbackLocked(sessionKey string, peer
 		return nil, fmt.Errorf("basicKnockbackMove: %w", err)
 	}
 	travel := basicKnockbackTravel(plan, destination)
-	err = peerSession.zone.NPCs().ApplyStun(target.Plan.ObjectID, e.npc.now().Add(travel))
-	if err != nil {
-		return nil, fmt.Errorf("basicKnockbackHold: %w", err)
-	}
+	peerSession.zone.NPCs().HoldForcedJump(target.Plan.ObjectID, e.npc.now().Add(travel))
 	return append(interrupts, packets...), nil
 }
 

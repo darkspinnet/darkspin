@@ -1119,6 +1119,13 @@ func (r campaignAbilityCommandRuntime) handle(
 			commandSession.binding.Mode != game.ModeTutorial) {
 		return nil, nil
 	}
+	if commandSession.binding.Mode == game.ModeTutorial && command.Ability != nil && command.Ability.Index != 0 {
+		abilityCount, isAbilityCountFound := commandSession.zone.AbilityCount(zoneResultMember(commandSession))
+		if !isAbilityCountFound || command.Ability.Index >= abilityCount {
+			req := campaignCharacterAbilityRequest{runtime: r, command: command, targetObjectID: command.Ability.TargetID}
+			return req.reject("tutorial ability locked")
+		}
+	}
 	if command.Common.Type == raknet.ActionUseSquadAbility &&
 		command.Ability != nil {
 		isSupportCreatureFound := command.Ability.Index >= 6 && command.Ability.Index <= 8

@@ -143,20 +143,21 @@ func (e heroRepulsionPulse) hit() ([][]byte, error) {
 			return nil, fmt.Errorf("heroRepulsionMove: %w", err)
 		}
 		packets = append(packets, movementPackets...)
-		movementDistance := destination.Sub(target.Plan.Position).Length()
-		movementDuration := time.Duration(
-			float64(movementDistance/repulsionKnockbackSpeed) * float64(time.Second),
-		)
-		resetDelay := movementDuration + repulsionKnockbackOutro
-		resetTimestamp := e.timestamp() + uint64(resetDelay/time.Millisecond)
+		movementDuration := basicKnockbackTravel(plan, destination)
+		peerSession.zone.NPCs().HoldForcedJump(target.Plan.ObjectID, e.runtime.now().Add(movementDuration+repulsionKnockbackOutro))
+		moved, isMovedFound := peerSession.zone.NPCs().LiveNPC(target.Plan.ObjectID)
+		if !isMovedFound {
+			continue
+		}
 		reset := campaignAcceptedHitPushResetStep{
-			runtime: e.runtime.damage, sessionKey: e.sessionKey,
+			runtime: e.runtime.damage, world: peerSession.zone, sessionKey: e.sessionKey,
 			generation: e.generation, objectID: target.Plan.ObjectID,
-			timestamp: resetTimestamp,
+			timestamp:        e.timestamp() + uint64(movementDuration/time.Millisecond),
+			positionRevision: moved.PositionRevision,
 		}
 		resetScheduleErr := errors.New("schedule unavailable")
 		if e.packet.ScheduleFunc != nil {
-			resetScheduleErr = e.packet.ScheduleFunc(resetDelay, reset.produce)
+			resetScheduleErr = e.packet.ScheduleFunc(max(time.Millisecond, movementDuration), reset.produce)
 		}
 		if resetScheduleErr == nil {
 			continue

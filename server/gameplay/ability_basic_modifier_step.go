@@ -63,8 +63,8 @@ func (e basicHitModifierStep) produce() ([][]byte, error) {
 	}
 	if e.run.isMovementPending {
 		e.run.isMovementPending = false
-		moved, isMovedFound := e.npc.NPC(e.key.targetID)
-		if isMovedFound && moved.ActionGeneration == e.run.movementGeneration && moved.PositionRevision == e.run.movementRevision {
+		moved, isMovedFound := e.npc.LiveNPC(e.key.targetID)
+		if isMovedFound && moved.PositionRevision == e.run.movementRevision {
 			packet, err := npcraknet.ResetAnimation(e.key.targetID, e.run.movementTimestamp)
 			if err != nil {
 				e.runtime.registry.mutex.Unlock()

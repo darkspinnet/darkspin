@@ -7,6 +7,7 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/zone"
 	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
@@ -16,7 +17,6 @@ import (
 const heroSwapKnockbackRadius = float32(3)
 const heroSwapKnockbackDistance = float32(4)
 const heroSwapKnockbackSpeed = float32(20)
-const heroSwapKnockbackOutro = time.Second
 const surefootedNPCAffixModifierName = "Surefooted_NPCAffixModifier"
 
 type gameplaySwitchLandingStep struct {
@@ -46,29 +46,32 @@ func (e gameplaySwitchArrivalStep) scheduleLanding() {
 }
 
 type gameplaySwitchKnockbackResetStep struct {
-	runtime    gameplaySwitchRuntime
-	sessionKey string
-	generation uint64
-	objectID   uint32
-	timestamp  uint64
+	runtime          gameplaySwitchRuntime
+	world            *zone.Zone
+	sessionKey       string
+	generation       uint64
+	positionRevision uint64
+	landing          zonenpc.ForcedMovementEvent
 }
 
 func (e gameplaySwitchKnockbackResetStep) produce() ([][]byte, error) {
 	e.runtime.registry.mutex.RLock()
+	defer e.runtime.registry.mutex.RUnlock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := isFound && peerSession.generation == e.generation &&
-		peerSession.zone != nil && peerSession.zone.NPCs() != nil
-	if isCurrent {
-		_, isCurrent = peerSession.zone.NPCs().LiveNPC(e.objectID)
-	}
-	e.runtime.registry.mutex.RUnlock()
+		peerSession.zone == e.world && e.world != nil && e.world.NPCs() != nil
 	if !isCurrent {
 		return nil, nil
 	}
-	packet, err := npcraknet.ResetAnimation(e.objectID, e.timestamp)
+	target, isTargetFound := peerSession.zone.NPCs().LiveNPC(e.landing.Plan.TargetObjectID)
+	if !isTargetFound || target.PositionRevision != e.positionRevision {
+		return nil, nil
+	}
+	packet, err := npcraknet.ResetAnimation(e.landing.Plan.TargetObjectID, e.landing.Timestamp)
 	if err != nil {
 		return nil, fmt.Errorf("swapKnockbackResetMarshal: %w", err)
 	}
+	peerSession.zone.PublishNPCForcedMovement(e.landing, peerSession.binding.UserID, e.generation)
 	return [][]byte{packet}, nil
 }
 
@@ -180,19 +183,26 @@ func (r gameplaySwitchRuntime) heroSwapArrivalKnockback(
 			peerSession.binding.UserID, generation,
 		)
 		packets = append(packets, movementPackets...)
-		movementDistance := destination.Sub(target.Plan.Position).Length()
-		movementDuration := time.Duration(
-			float64(movementDistance/heroSwapKnockbackSpeed) * float64(time.Second),
-		)
-		resetDelay := movementDuration + heroSwapKnockbackOutro
-		resetTimestamp := timestamp + uint64(resetDelay/time.Millisecond)
+		movementDuration := basicKnockbackTravel(plan, destination)
+		jump, isNativeJump := plan.Profile.NativeForcedJump()
+		if isNativeJump {
+			peerSession.zone.NPCs().HoldForcedJump(target.Plan.ObjectID, r.now().Add(movementDuration+jump.Outro))
+		}
+		moved, isMovedFound := peerSession.zone.NPCs().LiveNPC(target.Plan.ObjectID)
+		if !isMovedFound {
+			continue
+		}
+		landing := zonenpc.ForcedMovementEvent{
+			Plan: plan, Destination: destination, IsLanding: true,
+			Timestamp: timestamp + uint64(movementDuration/time.Millisecond),
+		}
 		reset := gameplaySwitchKnockbackResetStep{
-			runtime: r, sessionKey: sessionKey, generation: generation,
-			objectID: target.Plan.ObjectID, timestamp: resetTimestamp,
+			runtime: r, world: peerSession.zone, sessionKey: sessionKey, generation: generation,
+			positionRevision: moved.PositionRevision, landing: landing,
 		}
 		resetScheduleErr := errors.New("schedule unavailable")
 		if packet.ScheduleFunc != nil {
-			resetScheduleErr = packet.ScheduleFunc(resetDelay, reset.produce)
+			resetScheduleErr = packet.ScheduleFunc(max(time.Millisecond, movementDuration), reset.produce)
 		}
 		if resetScheduleErr == nil {
 			continue
@@ -207,6 +217,8 @@ func (r gameplaySwitchRuntime) heroSwapArrivalKnockback(
 			)
 		}
 		packets = append(packets, resetPacket)
+		landing.Timestamp = timestamp
+		peerSession.zone.PublishNPCForcedMovement(landing, peerSession.binding.UserID, generation)
 		if r.logger != nil {
 			r.logger.Printf(
 				"RakNet hero swap knockback reset sent immediately target=%d schedule_error=%v",
