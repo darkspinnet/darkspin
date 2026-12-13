@@ -229,9 +229,10 @@ type PursuitPathStep struct {
 }
 
 // PursuitRoute retains the corridor for one movement toward a fixed goal.
+// Snapshots share the immutable corridor and copy the cursor by value.
 type PursuitRoute struct {
 	mesh             *basenavigation.Mesh
-	path             basenavigation.Path
+	path             *basenavigation.Path
 	source           game.Vec3
 	target           game.Vec3
 	topologyRevision uint64
@@ -319,7 +320,7 @@ func advancePathStep(
 		// detour. Its route query runs while gameplay commands wait on the lock.
 		maxObstacleEdges = behaviorObstacleEdgeLimit
 	}
-	if route.mesh != mesh || route.source != source || route.target != target ||
+	if route.path == nil || route.mesh != mesh || route.source != source || route.target != target ||
 		route.planLayer != planLayer || route.topologyRevision != topologyRevision {
 		path, err := mesh.CreatePath(
 			basenavigation.Vec3(source), basenavigation.Vec3(target),
@@ -336,7 +337,7 @@ func advancePathStep(
 			return PursuitPathStep{}, fmt.Errorf("campaignPursuitCreate: %w", err)
 		}
 		*route = PursuitRoute{
-			mesh: mesh, path: path, source: source, target: target,
+			mesh: mesh, path: &path, source: source, target: target,
 			planLayer: planLayer, topologyRevision: topologyRevision,
 			isCombatPursuit: route.isCombatPursuit,
 		}

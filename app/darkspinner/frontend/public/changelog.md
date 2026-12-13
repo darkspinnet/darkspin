@@ -1,7 +1,24 @@
 # Changelog
 
+### 2026-12-12
+
+- [#257](https://github.com/darkspinnet/darkspin/issues/257) Prevent Polaris’s Gravity Orbs from accelerating his own seeker projectiles.
+
+### 2026-12-11
+
+- [#255](https://github.com/darkspinnet/darkspin/issues/255) Generate equipped PvP bot crews from the preset Arena lineup list.
+- [#256](https://github.com/darkspinnet/darkspin/issues/256) Reuse Mutation Agent navigation routes and bound detour searches to reduce combat stalls.
+- [#256](https://github.com/darkspinnet/darkspin/issues/256) Restore enemy knockback landing animations and keep enemies from resuming pursuit mid-jump.
+- [#256](https://github.com/darkspinnet/darkspin/issues/256) Aim targeted projectiles inside the collision bounds so Sage can hit the tutorial Quadra Killer at range.
+- [#256](https://github.com/darkspinnet/darkspin/issues/256) Enforce the tutorial’s current ability unlocks for both heroes.
+
 ### 2026-12-10
 
+- [#254](https://github.com/darkspinnet/darkspin/issues/254) Finish quest crystal pickups after walking into range and clear the action if the crystal disappears.
+- [#254](https://github.com/darkspinnet/darkspin/issues/254) Prevent Merak from starting another attack before his current cast releases.
+- [#254](https://github.com/darkspinnet/darkspin/issues/254) Reuse enemy pursuit paths while the target stays in place to reduce horde stutter.
+- [#253](https://github.com/darkspinnet/darkspin/issues/253) Restore Ride the Lightning’s rank-based Shock duration in campaign.
+- [#253](https://github.com/darkspinnet/darkspin/issues/253) Reduce repeat obstacle collision work during enemy pursuit to ease horde stutter.
 - Fill in missing German, French, Polish, and Russian translations for Darkspinner and Fang.
 - Fix the tutorial loading stall by resolving the finale trigger and using its full authored enemy roster.
 - [#251](https://github.com/darkspinnet/darkspin/issues/251) Play Helix’s first-item tutorial line once when the player collects their first equipment drop.
