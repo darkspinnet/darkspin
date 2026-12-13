@@ -262,8 +262,9 @@ func (e campaignNPCGravityOrbSchedule) pullProjectiles() ([][]byte, error) {
 	}
 	packets := make([][]byte, 0)
 	now := e.runtime.now()
+	npc := peerSession.zone.NPCs()
 	for _, orb := range e.run.orbs {
-		_, isOrbLive := peerSession.zone.NPCs().LiveNPC(orb.objectID)
+		actor, isOrbLive := npc.LiveNPC(orb.objectID)
 		if !isOrbLive {
 			continue
 		}
@@ -276,6 +277,12 @@ func (e campaignNPCGravityOrbSchedule) pullProjectiles() ([][]byte, error) {
 					Z: snapshot.Position.Z,
 				},
 			) > e.run.profile.Radius {
+				continue
+			}
+			// Build 103's gravity field tick skips movers on the field's team.
+			// NPC projectile movers inherit the faction of their caster.
+			faction := npc.Faction(snapshot.SourceObjectID)
+			if faction == zonenpc.FactionUnknown || faction == actor.Faction {
 				continue
 			}
 			gravityPackets, err := run.ApplyGravity(

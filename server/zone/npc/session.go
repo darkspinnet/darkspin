@@ -2247,6 +2247,12 @@ func (s *Session) LiveNPC(objectID uint32) (Snapshot, bool) {
 	return npc, true
 }
 
+func (e *Session) Faction(objectID uint32) Faction {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.npcs[objectID].Faction
+}
+
 func (s *Session) SetPosition(objectID uint32, position game.Vec3) error {
 	if s == nil || objectID == 0 || !zonegeometry.IsFinite(position) {
 		return errors.New("npc position invalid")

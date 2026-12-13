@@ -1,5 +1,9 @@
 # Changelog
 
+### 2026-12-12
+
+- #257 Prevent Polaris’s Gravity Orbs from accelerating his own seeker projectiles.
+
 ### 2026-12-11
 
 - #255 Generate equipped PvP bot crews from the preset Arena lineup list.
