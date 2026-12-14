@@ -9,18 +9,18 @@ import (
 	"time"
 )
 
-// ScenarioEquipmentCount observes available, unexpired equipment registrations
-// without advancing drop flight or copying item payloads.
-func (e *PickupRegistry) ScenarioEquipmentCount(ctx context.Context, elapsed time.Duration) (int, error) {
+// ScenarioEquipment returns the lowest available ID and total without advancing flight.
+func (e *PickupRegistry) ScenarioEquipment(ctx context.Context, elapsed time.Duration) (Pickup, int, error) {
+	var first Pickup
 	if e == nil || ctx == nil {
-		return 0, errors.New("equipment observation requires a registry and context")
+		return first, 0, errors.New("equipment observation requires a registry and context")
 	}
 	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()
 	for !e.mu.TryLock() {
 		select {
 		case <-ctx.Done():
-			return 0, fmt.Errorf("equipmentLock: %w", ctx.Err())
+			return first, 0, fmt.Errorf("equipmentLock: %w", ctx.Err())
 		case <-ticker.C:
 		}
 	}
@@ -30,7 +30,10 @@ func (e *PickupRegistry) ScenarioEquipmentCount(ctx context.Context, elapsed tim
 		if pickup.Kind != PickupEquipment || (pickup.ExpiresAt > 0 && elapsed >= pickup.ExpiresAt) || !e.set.IsAvailable(objectID) {
 			continue
 		}
+		if count == 0 || objectID < first.ObjectID {
+			first = pickup
+		}
 		count++
 	}
-	return count, nil
+	return first, count, nil
 }

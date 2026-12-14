@@ -36,6 +36,7 @@ func (e *Zone) ScenarioWorldState(ctx context.Context, userID, generation uint64
 		return result, nil
 	}
 	result.ZoneGeneration = e.generation
+	result.MissionEquipmentCount = len(e.missionEquipments[userID].Equipments)
 	result.IsMissionComplete = e.state == StateComplete
 	result.IsZoneTerminal = e.state == StateComplete
 	outcome := e.info.Outcome.ScenarioOutcome(outcomeMember(member))
@@ -54,11 +55,13 @@ func (e *Zone) ScenarioWorldState(ctx context.Context, userID, generation uint64
 	if e.startedAt.IsZero() || capturedAt.Before(e.startedAt) {
 		result.PickupUnavailableReason = "zone simulation clock is unavailable"
 	} else {
-		equipmentCount, equipmentErr := e.info.Pickups.ScenarioEquipmentCount(ctx, capturedAt.Sub(e.startedAt))
+		first, equipmentCount, equipmentErr := e.info.Pickups.ScenarioEquipment(ctx, capturedAt.Sub(e.startedAt))
 		if equipmentErr != nil {
 			return result, fmt.Errorf("worldEquipment: %w", equipmentErr)
 		}
 		result.EquipmentDropCount = equipmentCount
+		result.EquipmentDropID = first.ObjectID
+		result.EquipmentDropPosition = scenario.WorldPosition(first.Position)
 		pickups, pickupErr := e.info.Orbs.ScenarioPickups(ctx, e.info.Pickups, result.Hero.Position, capturedAt, capturedAt.Sub(e.startedAt))
 		if pickupErr != nil {
 			return result, fmt.Errorf("worldPickup: %w", pickupErr)

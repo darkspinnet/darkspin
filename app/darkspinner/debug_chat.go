@@ -64,6 +64,13 @@ func executeDebugChatOperation(ctx context.Context, host *debugHost, clientManag
 	if err != nil {
 		return nil, fmt.Errorf("chatOwner: %w", err)
 	}
+	if operation == "client.chat_command" {
+		err = host.server.DebugCommand(ctx, owner.profile.UserID, owner.profile.SessionID, req.Command)
+		if err != nil {
+			return nil, fmt.Errorf("chatCommand: %w", err)
+		}
+		return map[string]any{"is_dispatched": true, "source": "scenario_server"}, nil
+	}
 	if operation == "client.chat_artifacts" {
 		result, artifactErr := observeDebugChatArtifacts(ctx, host, owner)
 		if artifactErr != nil {

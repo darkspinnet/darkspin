@@ -26,8 +26,14 @@
 ---@class ClientChat
 local ClientChat = {}
 
----Capture immediately before UI:Press('Enter'), UI:Type(command), UI:Press('Enter').
----No command dispatch shortcut is exposed. Only this owned client's accepted login is observed.
+---Dispatch one slash command through the owned server login without native chat input.
+---Dispatch alone does not establish acceptance. Use Snapshot before and Wait after, then observe the effect.
+---@param command string
+---@return table|nil receipt
+---@return ScenarioError|nil err
+function ClientChat:SendCommand(command) end
+
+---Capture before sending a command or typing it into the native client.
 ---@return ChatSnapshot|nil result
 ---@return ScenarioError|nil err
 function ClientChat:Snapshot() end

@@ -5,6 +5,9 @@ package main
 import "github.com/darkspinnet/darkspin/server/scenario"
 
 func debugWorldHeroMotionDTO(hero *debugWorldHero, snapshot *scenario.WorldHero) {
+	hero.PickupTargetID = snapshot.PickupTargetID
+	hero.PickupRange = snapshot.PickupRange
+	hero.MotionRevision = snapshot.MotionRevision
 	hero.FlakStackCount = snapshot.FlakStackCount
 	hero.FlakAttackSpeed = snapshot.FlakAttackSpeed
 	hero.IsStunned = snapshot.IsStunned

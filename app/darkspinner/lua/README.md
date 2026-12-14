@@ -8,6 +8,7 @@ After a script finishes or is stopped, its server and clients stay available for
 
 ## Utility
 
+- `local/pickup_distance.lua` — PR #258. Repeat single native clicks on out-of-range equipment without enemies. Compare the pending target, motion revision, native and server distances, and mission bag count across runs. Uses `client.Chat:SendCommand("/drop create weapon")` for setup through the authenticated server handler. Use native chat input when testing Fang or the chat UI.
 - `local/commands.lua` — Native slash-command regression for diagnostics, account mutations, normalization, resources, teleport, spawning, God mode, effects and equipment drops.
 - `local/commands_events.lua` — Numeric/named event aliases and numeric warp normalization with independent mission effects.
 - `local/commands_terminal.lua` — Separate owned missions for kill, reset, recap, victory, defeat and process exit, including ordinary-role denial checks.

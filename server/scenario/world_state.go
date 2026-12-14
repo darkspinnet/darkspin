@@ -26,6 +26,9 @@ type WorldState struct {
 	Pickups                 []WorldPickup
 	PickupTotal             int
 	EquipmentDropCount      int
+	EquipmentDropID         uint32
+	MissionEquipmentCount   int
+	EquipmentDropPosition   WorldPosition
 	IsPickupTruncated       bool
 	IsPickupAvailable       bool
 	PickupUnavailableReason string
@@ -101,6 +104,9 @@ type WorldOutcome struct {
 type WorldPosition struct{ X, Y, Z float32 }
 
 type WorldHero struct {
+	PickupTargetID            uint32
+	PickupRange               float32
+	MotionRevision            uint64
 	FlakStackCount            uint32
 	FlakAttackSpeed           float32
 	IsSilenced                bool

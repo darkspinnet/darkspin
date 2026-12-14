@@ -6,6 +6,8 @@ import "github.com/yuin/gopher-lua"
 
 func debugLuaChatIndex(state *lua.LState, name string) int {
 	switch name {
+	case "SendCommand":
+		state.Push(state.NewFunction(debugLuaSendCommand))
 	case "Snapshot":
 		state.Push(state.NewFunction(debugLuaChatSnapshot))
 	case "Wait":
@@ -18,6 +20,11 @@ func debugLuaChatIndex(state *lua.LState, name string) int {
 		state.Push(lua.LNil)
 	}
 	return 1
+}
+
+func debugLuaSendCommand(state *lua.LState) int {
+	client := debugLuaScopeSelf(state).client
+	return client.invoke(state, "client.chat_command", map[string]any{"client_id": client.id, "command": state.CheckString(2)}, true)
 }
 
 func debugLuaChatWaitNative(state *lua.LState) int {

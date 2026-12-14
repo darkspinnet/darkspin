@@ -105,6 +105,9 @@
 ---@field z number
 
 ---@class WorldHero
+---@field pickup_target_id integer Pending server pickup pursuit target, or zero.
+---@field pickup_range number Server equipment collection radius in world units.
+---@field motion_revision integer Server motion revision, including pose and speed updates.
 ---@field flak_stack_count integer Current retained Flak Cannon upgrade stacks on the deployed actor.
 ---@field flak_attack_speed number Current Flak Cannon contribution to attack-speed scaling.
 ---@field is_stunned boolean Current authoritative stun input gate, including other forced-control guards checked by that gate; only populated for the deployed actor.
@@ -211,6 +214,9 @@
 ---@field pickups WorldPickup[] Nearest 64 health/mana orb records, with stable object-ID distance ties; includes temporarily unavailable or reserved records.
 ---@field pickup_total integer Total joined health/mana orb records, including unavailable, reserved and awaiting-expiry records.
 ---@field equipment_drop_count integer Current available unexpired equipment pickup registrations, without copying item data; server effect evidence only. Require is_pickup_available before comparing.
+---@field equipment_drop_id integer Lowest available equipment object ID, or zero.
+---@field mission_equipment_count integer Equipment collected in this user's mission bag.
+---@field equipment_drop_position WorldPosition Registered destination for equipment_drop_id.
 ---@field is_pickup_truncated boolean More than 64 records exist; absence from this bounded sample does not prove absence from the world.
 ---@field is_pickup_available boolean True distinguishes a valid empty sample from missing, contended or inconsistent pickup producers.
 ---@field pickup_unavailable_reason? string Check when is_pickup_available is false; do not treat unknown as an empty world.

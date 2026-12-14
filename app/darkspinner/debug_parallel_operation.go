@@ -12,7 +12,7 @@ import (
 
 func isIndependentDebugOperation(operation string) bool {
 	switch operation {
-	case "client.chat_snapshot", "client.chat_wait", "client.chat_artifacts", "client.chat_wait_native":
+	case "client.chat_command", "client.chat_snapshot", "client.chat_wait", "client.chat_artifacts", "client.chat_wait_native":
 		return true
 	case "profile.create", "profile.logout", "client.launch", "client.close", "scenario.log":
 		return true
@@ -89,7 +89,7 @@ func (e *debugSupervisor) executeIndependentDebugOperation(ctx context.Context, 
 	}
 	e.operationMutex.Unlock()
 	switch operation {
-	case "client.chat_snapshot", "client.chat_wait", "client.chat_artifacts", "client.chat_wait_native":
+	case "client.chat_command", "client.chat_snapshot", "client.chat_wait", "client.chat_artifacts", "client.chat_wait_native":
 		result, chatErr := executeDebugChatOperation(ctx, host, clientManager, operation, payload)
 		if chatErr != nil {
 			return result, fmt.Errorf("chatOperation: %w", chatErr)

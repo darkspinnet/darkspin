@@ -26,6 +26,9 @@ type debugWorldSceneryHazard struct {
 	Position debugWorldPosition `json:"position"`
 }
 type debugWorldHero struct {
+	PickupTargetID            uint32             `json:"pickup_target_id"`
+	PickupRange               float32            `json:"pickup_range"`
+	MotionRevision            uint64             `json:"motion_revision"`
 	FlakStackCount            uint32             `json:"flak_stack_count"`
 	FlakAttackSpeed           float32            `json:"flak_attack_speed"`
 	IsSilenced                bool               `json:"is_silenced"`
@@ -117,6 +120,9 @@ type debugWorldState struct {
 	Pickups                 []debugWorldPickup        `json:"pickups"`
 	PickupTotal             int                       `json:"pickup_total"`
 	EquipmentDropCount      int                       `json:"equipment_drop_count"`
+	EquipmentDropID         uint32                    `json:"equipment_drop_id"`
+	MissionEquipmentCount   int                       `json:"mission_equipment_count"`
+	EquipmentDropPosition   debugWorldPosition        `json:"equipment_drop_position"`
 	IsPickupTruncated       bool                      `json:"is_pickup_truncated"`
 	IsPickupAvailable       bool                      `json:"is_pickup_available"`
 	PickupUnavailableReason string                    `json:"pickup_unavailable_reason,omitempty"`
@@ -199,6 +205,9 @@ func observeDebugWorld(ctx context.Context, host *debugHost, clientManager *debu
 	result.IsNPCTruncated = world.IsNPCTruncated
 	result.PickupTotal = world.PickupTotal
 	result.EquipmentDropCount = world.EquipmentDropCount
+	result.EquipmentDropID = world.EquipmentDropID
+	result.MissionEquipmentCount = world.MissionEquipmentCount
+	result.EquipmentDropPosition = debugWorldPositionDTO(world.EquipmentDropPosition)
 	result.IsPickupTruncated = world.IsPickupTruncated
 	result.IsPickupAvailable = world.IsPickupAvailable
 	result.PickupUnavailableReason = world.PickupUnavailableReason

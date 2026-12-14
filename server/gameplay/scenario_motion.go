@@ -15,6 +15,11 @@ func (e gameplayPeerSession) fillScenarioHeroMotion(hero *scenario.WorldHero, at
 		return
 	}
 	hero.HostileMovementModifier = e.enemyMovementSpeedBuff()
+	hero.PickupRange = e.campaignPickupMaximumDistance()
+	hero.MotionRevision = e.playerMotionRevision()
+	if e.pickupPursuit != nil {
+		hero.PickupTargetID = e.pickupPursuit.command.Value
+	}
 	hero.IsStunned = e.isEnemyStunActive(at)
 	hero.IsSilenced = e.isEnemySilenceActive(at)
 	if run := e.missileFlakRun; run != nil && !run.isReleased && run.matches(e) {
