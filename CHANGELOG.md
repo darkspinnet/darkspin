@@ -1,5 +1,9 @@
 # Changelog
 
+### 2026-12-14
+
+- Fix heroes freezing for several seconds without collecting a clicked catalyst, part, or quest crystal that was just out of reach during combat.
+
 ### 2026-12-12
 
 - #257 Prevent Polaris’s Gravity Orbs from accelerating his own seeker projectiles.
