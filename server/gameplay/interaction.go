@@ -288,6 +288,10 @@ func (r campaignInteractionRuntime) handlePickup(
 		r.registry.mutex.Unlock()
 		return r.rejectPickup(command, "actor unavailable")
 	}
+	if currentSession.pickupPursuit != nil {
+		// The newer pickup command carries the client's pending action now.
+		currentSession.pickupPursuit.isAnswered = true
+	}
 	currentSession.pickupPursuit = nil
 	r.registry.sessions[sessionKey] = currentSession
 	positionErr := currentSession.advancePlayerPosition(
