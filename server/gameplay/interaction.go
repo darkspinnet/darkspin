@@ -289,7 +289,7 @@ func (r campaignInteractionRuntime) handlePickup(
 		return r.rejectPickup(command, "actor unavailable")
 	}
 	if currentSession.pickupPursuit != nil {
-		// The newer pickup command carries the client's pending action now.
+		// Suppress the old timeout so it cannot reject the replacement pickup.
 		currentSession.pickupPursuit.isAnswered = true
 	}
 	currentSession.pickupPursuit = nil

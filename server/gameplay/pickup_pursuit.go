@@ -14,14 +14,9 @@ import (
 	zoneinteract "github.com/darkspinnet/darkspin/server/zone/interact"
 )
 
-// Unanswered pickup approaches leave the native client waiting on its action,
-// so every approach that does not arrive must end with a rejection. Retiming,
-// pose reconciliation and other observers keep the approach goal; only a new
-// goal, a stop or the arrival deadline ends it early.
 const campaignPickupArrivalGrace = time.Second
 
-// The timeout runs just after the arrival deadline so it still answers the
-// client when no poll observes the approach.
+// Give polling the first chance to finish the pickup before the fallback rejection.
 const campaignPickupTimeoutMargin = 250 * time.Millisecond
 
 type campaignPickupTimeout struct {
@@ -32,8 +27,7 @@ type campaignPickupTimeout struct {
 	arrivalDeadline time.Time
 	command         raknet.ActionCommandData
 	kind            zoneinteract.PickupKind
-	// isAnswered is guarded by the registry mutex. It records that the client
-	// received, or no longer needs, an answer for this pickup command.
+	// The registry mutex guards this flag even after the session drops the pursuit.
 	isAnswered bool
 }
 
@@ -175,8 +169,6 @@ func (e gameplayPendingRuntime) pollPickupPursuit(ctx context.Context, packet ra
 	session.pickupPursuit = nil
 	var stopPackets [][]byte
 	if isApproachCurrent {
-		// The approach still owns the hero but cannot reach the pickup. Stop
-		// it here so the rejection does not leave the hero walking on.
 		err := session.stopPlayerMovement(now)
 		if err != nil {
 			e.registry.sessions[sessionKey] = session
@@ -203,8 +195,6 @@ func (e gameplayPendingRuntime) pollPickupPursuit(ctx context.Context, packet ra
 	return append(stopPackets, packets...), nil
 }
 
-// pickupApproach returns the goal of the approach movement just started for a
-// pickup and the time by which the hero should have walked it.
 func (e *gameplayPeerSession) pickupApproach(now time.Time) (sim.Position, time.Time) {
 	deadline := now.Add(campaignPickupArrivalGrace)
 	if e.playerMotion == nil {
@@ -219,8 +209,7 @@ func (e *gameplayPeerSession) pickupApproach(now time.Time) (sim.Position, time.
 	return movement.Goal, now.Add(min(travel+campaignPickupArrivalGrace, zoneaction.PursuitTimeout))
 }
 
-// isPickupApproachCurrent reports whether the hero is still on the approach
-// started for the pickup. A stop or a newly commanded goal replaces it.
+// Speed and pose updates can change the motion revision without changing the goal.
 func (e *gameplayPeerSession) isPickupApproachCurrent(goal sim.Position) bool {
 	if e.playerMotion == nil {
 		return false
@@ -243,7 +232,7 @@ func (e *campaignPickupTimeout) produce() ([][]byte, error) {
 	}
 	e.runtime.registry.mutex.Unlock()
 	if !isRecordCurrent {
-		// Nothing answered this command, yet the session no longer holds it.
+		// The client can still be waiting for a response after the pursuit is lost.
 		e.runtime.logger.Printf(
 			"RakNet campaign pickup pursuit record lost source=%d target=%d sync=%d",
 			e.command.Common.ObjectID, e.command.Value, e.command.Common.Unknown[0],
