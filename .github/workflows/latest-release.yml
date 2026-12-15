@@ -38,8 +38,9 @@ jobs:
           - name: windows-win32
             os: windows-2022
             arch: 386
+          # Build both targets on Apple Silicon to avoid Intel Homebrew source builds.
           - name: darwin-amd64
-            os: macos-15-intel
+            os: macos-15
             arch: amd64
           - name: darwin-arm64
             os: macos-15
@@ -118,6 +119,13 @@ jobs:
 
       - name: Build native release archive
         run: mage darkspinner:buildcinative
+
+      - name: Verify macOS launcher architecture
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          arch="${DARKSPINNER_GOARCH/amd64/x86_64}"
+          lipo bin/darkspinnerci/darkspinner.app/Contents/MacOS/darkspinner -verify_arch "$arch"
 
       - name: Generate Windows update manifest
         if: runner.os == 'Windows'
