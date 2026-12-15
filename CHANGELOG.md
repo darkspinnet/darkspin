@@ -2,6 +2,7 @@
 
 ### 2026-12-15
 
+- #261 Let the Hero Editor check item availability when only hidden parts match the item, while keeping active parts and their attachments reserved.
 - #260 Prevent repeated movement and basic attack commands from pulling heroes back as Fear ends.
 - #259 Reduce hero movement jitter when chasing a fast enemy affected by Fear.
 

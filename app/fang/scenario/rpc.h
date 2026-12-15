@@ -109,6 +109,11 @@ typedef struct fang_rpc_control_window_result { fang_rpc_header header;
  uint32_t request_id;
  fang_control_window_receipt receipt;
 } fang_rpc_control_window_result;
+typedef struct fang_rpc_control_window_drag {
+    fang_rpc_header header;
+    uint32_t request_id;
+    int32_t x, y, end_x, end_y;
+} fang_rpc_control_window_drag;
 typedef struct fang_rpc_control_window_right_click { fang_rpc_header header;
  uint32_t request_id;
  int32_t x;

@@ -1,5 +1,8 @@
 #include "editor/editor.h"
 #include "hook.h"
+#if FANG_SCENARIO
+#include "scenario/control_input.h"
+#endif
 
 #include <stdint.h>
 #include <string.h>
@@ -17,14 +20,8 @@ static editor_entry_fn native_editor_entry;
 static editor_active_fn native_editor_active;
 static uint64_t editor_last_reserved_id;
 
-/* sub_4CC100 matches physical item IDs against the live creature's parts
- * and their active attachment children. sub_69C050/sub_69D010 expose the creature's
- * pointer vector at [24,28); placed-part IDs live at [40,48). Use that live
- * geometry at editor +176, as passed by native callers to sub_4CC100, rather
- * than the separate editor +156 field or the last saved equipment set.
- * Only a new palette placement is rejected; existing mirrored hands/feet
- * and ordinary manipulation of the attached geometry remain native. */
-// Reads: checks a live part's item ID, returning an error indicator for unreadable memory.
+/* Build 103 sub_69C050/sub_69D010 expose the part vector at [24,28)
+ * on the live model at editor +176. Physical IDs occupy [40,48). */
 static int editor_part_has_item(const BYTE* part, uint64_t item_id) {
     uint64_t attached_id;
     if (!readable_range(part, 48)) {
@@ -34,10 +31,14 @@ static int editor_part_has_item(const BYTE* part, uint64_t item_id) {
     return attached_id == item_id;
 }
 
-// Reads: searches live parts and active attachment children for an item ID, reporting unreadable geometry.
-static int editor_model_has_item(const BYTE* model, uint64_t item_id) {
+enum { editor_root_match = 1, editor_attachment_match = 2 };
+
+static int editor_model_match(const BYTE* model, uint64_t item_id) {
     const BYTE* const* parts;
     const BYTE* const* end;
+#if FANG_SCENARIO
+    int has_hidden_match = 0;
+#endif
     if (model == NULL) {
         return 0;
     }
@@ -60,18 +61,24 @@ static int editor_model_has_item(const BYTE* model, uint64_t item_id) {
         if (part == NULL) {
             continue;
         }
-        is_present = editor_part_has_item(part, item_id);
-        if (is_present != 0) {
-            return is_present;
-        }
         if (!readable_range(part, 61)) {
             return -1;
         }
-        /* Build 103 sub_6A2470 reads active/visible byte +60. Counterpart
-         * symmetry uses the separate +992 link, not this child-vector gate. */
+        /* Build 103 sub_4BEC30 skips hidden parts before resolving IDs.
+         * sub_6CAFC0 can hide a +992 counterpart without unequipping it. */
         if (!native_editor_active(part)) {
+#if FANG_SCENARIO
+            if (editor_part_has_item(part, item_id) > 0) {
+                has_hidden_match = 1;
+            }
+#endif
             continue;
         }
+        is_present = editor_part_has_item(part, item_id);
+        if (is_present != 0) {
+            return is_present < 0 ? -1 : editor_root_match;
+        }
+        /* sub_4CC100 checks children of active parents without a child visibility test. */
         if (!readable_range(part, 844)) {
             return -1;
         }
@@ -89,10 +96,15 @@ static int editor_model_has_item(const BYTE* model, uint64_t item_id) {
             }
             is_present = editor_part_has_item(*children, item_id);
             if (is_present != 0) {
-                return is_present;
+                return is_present < 0 ? -1 : editor_attachment_match;
             }
         }
     }
+#if FANG_SCENARIO
+    if (has_hidden_match && fang_control_editor_dragging()) {
+        trace_client_state("scenario_editor_hidden_only", (unsigned int)item_id);
+    }
+#endif
     return 0;
 }
 
@@ -113,7 +125,7 @@ static int FANG_THISCALL editor_available(BYTE* collection, const BYTE* item, BY
     const BYTE* entry;
     void* account;
     uint64_t item_id;
-    int is_reserved;
+    int match;
     if (!readable_range(collection, 60) || !readable_range(item, 124)) {
         return editor_item_locked(error);
     }
@@ -133,22 +145,38 @@ static int FANG_THISCALL editor_available(BYTE* collection, const BYTE* item, BY
     if (!readable_range(editor, 180)) {
         return native_editor_available(collection, item, error);
     }
-    is_reserved = editor_model_has_item(*(const BYTE**)(editor + 176), item_id);
-    if (is_reserved != 0) {
+    match = editor_model_match(*(const BYTE**)(editor + 176), item_id);
+    if (match != 0) {
+#if FANG_SCENARIO
+        if (fang_control_editor_dragging()) {
+            const char* reason = match < 0 ? "scenario_editor_unknown" :
+                match == editor_attachment_match ? "scenario_editor_attachment" : "scenario_editor_active";
+            trace_client_state(reason, (unsigned int)item_id);
+        }
+#endif
         if (editor_last_reserved_id != item_id) {
-            trace_client_state(is_reserved < 0 ? "editor_item_model_invalid" :
+            trace_client_state(match < 0 ? "editor_item_model_invalid" :
                 "editor_item_reserved", (unsigned int)item_id);
             editor_last_reserved_id = item_id;
         }
         /* An unreadable model is not evidence that this item is equipped.
          * Keep the native stock/eligibility result in that case. */
-        if (is_reserved < 0) {
+        if (match < 0) {
             return native_editor_available(collection, item, error);
         }
         return editor_item_locked(error);
     }
     editor_last_reserved_id = 0;
+#if FANG_SCENARIO
+    int result = native_editor_available(collection, item, error);
+    if (fang_control_editor_dragging()) {
+        trace_client_state("scenario_editor_item_id", (unsigned int)item_id);
+        trace_client_state("scenario_editor_native_result", (unsigned int)result);
+    }
+    return result;
+#else
     return native_editor_available(collection, item, error);
+#endif
 }
 
 // Modifies: binds editor helpers and replaces the native item availability callback.

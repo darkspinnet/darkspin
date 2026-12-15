@@ -47,6 +47,7 @@ type controlEnvelope struct {
 }
 
 type controlCommand struct {
+	DragTo                  *[2]int32          `json:"drag_to,omitempty"`
 	AbilityID               uint32             `json:"ability_id,omitempty"`
 	HeroNoun                uint32             `json:"hero_noun,omitempty"`
 	IsImportEditor          bool               `json:"is_import_editor,omitempty"`

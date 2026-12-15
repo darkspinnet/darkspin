@@ -1,8 +1,15 @@
 # Changelog
 
+### 2026-12-15
+
+- [#261](https://github.com/darkspinnet/darkspin/issues/261) Let the Hero Editor check item availability when only hidden parts match the item, while keeping active parts and their attachments reserved.
+- [#260](https://github.com/darkspinnet/darkspin/issues/260) Prevent repeated movement and basic attack commands from pulling heroes back as Fear ends.
+- [#259](https://github.com/darkspinnet/darkspin/issues/259) Reduce hero movement jitter when chasing a fast enemy affected by Fear.
+
 ### 2026-12-14
 
-- Fix heroes freezing for several seconds without collecting a clicked catalyst, part, or quest crystal that was just out of reach during combat.
+- Unify stable and nightly Windows launcher updates on GitHub Latest and publish the same builds through both download paths.
+- [#258](https://github.com/darkspinnet/darkspin/issues/258) Fix heroes freezing for several seconds without collecting a clicked catalyst, part, or quest crystal that was just out of reach during combat.
 
 ### 2026-12-12
 

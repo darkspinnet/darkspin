@@ -246,6 +246,8 @@ func debugLuaScopeIndex(state *lua.LState) int {
 		state.Push(state.NewFunction(debugLuaUIWindow))
 	case "Click":
 		state.Push(state.NewFunction(debugLuaUIClick))
+	case "Drag":
+		state.Push(state.NewFunction(debugLuaUIDrag))
 	case "Press":
 		state.Push(state.NewFunction(debugLuaUIPress))
 	case "Type":
@@ -385,6 +387,18 @@ func debugLuaUIClick(state *lua.LState) int {
 		return 0
 	}
 	return scope.client.invoke(state, "client.click", map[string]any{"client_id": scope.client.id, "x": state.CheckInt(2), "y": state.CheckInt(3), "button": state.OptString(4, "left")}, true)
+}
+
+func debugLuaUIDrag(state *lua.LState) int {
+	scope := debugLuaScopeSelf(state)
+	if scope == nil {
+		return 0
+	}
+	return scope.client.invoke(state, "client.click", map[string]any{
+		"client_id": scope.client.id, "button": "left",
+		"x": state.CheckInt(2), "y": state.CheckInt(3),
+		"drag_to": [2]int{state.CheckInt(4), state.CheckInt(5)},
+	}, true)
 }
 
 func debugLuaUIScreenshot(state *lua.LState) int {

@@ -65,6 +65,8 @@ Each phase writes CPU, heap, mutex, block and goroutine `.pprof` files plus `sum
 - `local/focused_combat.lua` — Native basic attack damage and target death.
 - `local/focused_spawn.lua` — Seeded solo mission boss population.
 - `local/hero_switch.lua` — Native target defeat followed by a squad switch.
+- `local/editor_drag.lua` — #261 stock editor comparison at 1280×720 and 100% UI scale. Compare the Defense palette, hero and stats before the first drop, replacement and retry. A processed `client.UI:Drag(x, y, to_x, to_y)` confirms input delivery only. Check the screenshots and client trace for placement and reservation decisions.
+  - During a drag, `scenario_editor_hidden_only` means only hidden model entries matched and Fang deferred to native validation. `scenario_editor_active` or `scenario_editor_attachment` means a matching part still reserves the item. `scenario_editor_unknown` means Fang could not read the model. These palette queries do not establish which item was dropped or whether the client accepted it.
 - `local/import_editor.lua` — Import Editor entry and visual capture.
 - `local/missile_barrage_render.lua` — Missile Barrage native rendering and cast.
 - `local/mission_cinematic.lua` — Mission victory, Beam Out, and ship cinematic.

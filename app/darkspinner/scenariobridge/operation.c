@@ -262,6 +262,19 @@ if (is_ok && receipt) *receipt=req->receipt;
 int result=is_ok ? req->header.result : 0; free(req);
 return result;
 }
+int fang_control_window_drag(uint32_t request_id, int32_t x, int32_t y, int32_t end_x, int32_t end_y, uint32_t timeout_ms) {
+    fang_rpc_control_window_drag req = {0};
+    req.header.version = 1;
+    req.header.size = sizeof(req);
+    req.header.operation = 31;
+    req.header.deadline_tick_ms = GetTickCount64() + timeout_ms;
+    req.request_id = request_id;
+    req.x = x;
+    req.y = y;
+    req.end_x = end_x;
+    req.end_y = end_y;
+    return fang_proxy_call(&req.header) ? req.header.result : 0;
+}
 int fang_control_window_right_click(uint32_t request_id, int32_t x, int32_t y, uint32_t timeout_ms) {
  fang_rpc_control_window_right_click* req = calloc(1,sizeof(*req));
  if (!req) return 0;

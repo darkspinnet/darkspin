@@ -13,8 +13,9 @@ type debugWindowTextRequest struct {
 }
 
 type debugWindowClickRequest struct {
-	ClientID string `json:"client_id"`
-	X        int32  `json:"x"`
-	Y        int32  `json:"y"`
-	Button   string `json:"button,omitempty"`
+	ClientID string    `json:"client_id"`
+	X        int32     `json:"x"`
+	Y        int32     `json:"y"`
+	Button   string    `json:"button,omitempty"`
+	DragTo   *[2]int32 `json:"drag_to,omitempty"`
 }

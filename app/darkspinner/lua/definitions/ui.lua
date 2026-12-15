@@ -13,6 +13,7 @@
 ---@field Screen ClientScreen Native overlays, independent of ship Scene and reported presence.
 ---@field InspectWindow fun(self:ClientUI):WindowCommandResult|nil,ScenarioError|nil
 ---@field Click fun(self:ClientUI,x:integer,y:integer,button?:'left'|'right'):WindowCommandResult|nil,ScenarioError|nil Defaults to left. Paired owned-window input; processing does not establish the resulting UI action.
+---@field Drag fun(self:ClientUI,x:integer,y:integer,to_x:integer,to_y:integer):WindowCommandResult|nil,ScenarioError|nil Left-button drag in client coordinates. A receipt confirms input processing only.
 ---@field Press fun(self:ClientUI,key:'Escape'|'Enter'):WindowCommandResult|nil,ScenarioError|nil Sends a finite paired key event through the owned window; proves processing only.
 ---@field Type fun(self:ClientUI,text:string):WindowCommandResult|nil,ScenarioError|nil Sends 1 through 256 printable ASCII characters to the owned window's current text control. No submit, clipboard or desktop focus change. Inspect processed_character_count on partial failure; never replay an unknown outcome.
 ---@field Screenshot fun(self:ClientUI,label:string):ScreenshotArtifact|nil,ScenarioError|nil Partial artifact metadata may accompany an error.

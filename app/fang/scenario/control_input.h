@@ -2,6 +2,8 @@
 #define DARKSPIN_CONTROL_INPUT_H
 #include "scenario/control.h"
 #if FANG_SCENARIO
+void fang_control_editor_cursor(int32_t x, int32_t y, uint64_t deadline, int is_pressed);
+int fang_control_editor_dragging(void);
 int fang_control_input_install(HMODULE executable);
 int fang_control_input_press(void* caller, int key, int is_pressed);
 int fang_control_input_begin(uint32_t request_id, uint32_t scene, uint32_t handle, int32_t x, int32_t y, uint64_t deadline, uint32_t hold_ms);

@@ -1,5 +1,6 @@
 #include "mod/mod.h"
 #include "scenario/control.h"
+#include "scenario/control_input.h"
 #if FANG_SCENARIO
 #include <windows.h>
 #include <string.h>
@@ -11,6 +12,12 @@ static HWND control_window;
 static UINT control_message;
 static uint32_t control_request;
 static int32_t control_x, control_y;
+static int32_t control_end_x, control_end_y;
+enum { control_drag = 24 };
+static UINT_PTR drag_timer;
+static int drag_step;
+static int is_drag_canceled;
+static int is_editor_drag;
 static uint64_t control_deadline;
 static int is_executing;
 static int control_kind; /* 0 click, 1 responsiveness, 2 scene setter, 3 scene ready, 4 key, 5 map state */
@@ -103,7 +110,7 @@ static int control_click_window(HWND window, int32_t x, int32_t y) {
 
 // Modifies: queues a validated Fang window command and snapshots, then posts its owner-thread wake-up message.
 static int submit_control_window_with_owner(uint32_t request_id, int32_t x, int32_t y, uint32_t timeout_ms, int kind,
-    const char* text, uint32_t length, uint64_t expected_owner_generation) {
+    const char* text, uint32_t length, uint64_t expected_owner_generation, int32_t end_x, int32_t end_y) {
     int is_posted = 0;
     DWORD process_id = 0;
     fang_control_snapshot boundary;
@@ -116,13 +123,17 @@ static int submit_control_window_with_owner(uint32_t request_id, int32_t x, int3
     fang_control_read(&boundary);
     AcquireSRWLockExclusive(&window_lock);
     if (!is_executing && (!control_request || control_receipt.status != 0) && control_message &&
-        ((kind != 0 && kind != 16) ? (control_window && IsWindow(control_window) &&
+        (kind != control_drag || control_click_window(control_window, end_x, end_y)) &&
+        ((kind != 0 && kind != 16 && kind != control_drag) ? (control_window && IsWindow(control_window) &&
             GetWindowThreadProcessId(control_window, &process_id) != 0 && process_id == GetCurrentProcessId()) :
             control_click_window(control_window, x, y))) {
         control_request = request_id;
         control_x = x;
         control_y = y;
+        control_end_x = end_x;
+        control_end_y = end_y;
         control_kind = kind;
+        is_drag_canceled = 0;
         control_screen_owner_generation = expected_owner_generation;
         is_screen_canceled = 0;
         is_editor_canceled = 0;
@@ -154,7 +165,11 @@ static int submit_control_window_with_owner(uint32_t request_id, int32_t x, int3
 // Modifies: queues a Fang window command without an expected UI owner generation and posts its wake-up.
 static int submit_control_window(uint32_t request_id, int32_t x, int32_t y, uint32_t timeout_ms, int kind,
     const char* text, uint32_t length) {
-    return submit_control_window_with_owner(request_id, x, y, timeout_ms, kind, text, length, 0);
+    return submit_control_window_with_owner(request_id, x, y, timeout_ms, kind, text, length, 0, 0, 0);
+}
+
+int fang_control_window_drag(uint32_t request_id, int32_t x, int32_t y, int32_t end_x, int32_t end_y, uint32_t timeout_ms) {
+    return submit_control_window_with_owner(request_id, x, y, timeout_ms, control_drag, NULL, 0, 0, end_x, end_y);
 }
 
 // Modifies: queues a finite left click in Fang and posts its owner-thread wake-up.
@@ -192,7 +207,7 @@ int fang_control_window_cinematic_result(uint32_t request_id, fang_control_cinem
 int fang_control_window_screen(uint32_t request_id, uint32_t screen, int is_action, uint64_t expected_owner_generation, uint32_t timeout_ms) {
     if ((screen > 5 && screen != 7) || (is_action && !expected_owner_generation)) return 0;
     return submit_control_window_with_owner(request_id, (int32_t)screen, 0, timeout_ms,
-        is_action ? 18 : 17, NULL, 0, expected_owner_generation);
+        is_action ? 18 : 17, NULL, 0, expected_owner_generation, 0, 0);
 }
 
 // Reads/modifies: copies the matching completed Fang screen snapshot into the caller's output.
@@ -362,6 +377,7 @@ int fang_control_window_result(uint32_t request_id, fang_control_window_receipt*
 // Modifies: marks pending Fang window work canceled and clears text or records uncertain in-flight delivery.
 void fang_control_window_cancel(uint32_t request_id) {
     AcquireSRWLockExclusive(&window_lock);
+    if (control_request == request_id && control_kind == control_drag) is_drag_canceled = 1;
     if (control_request == request_id && (control_kind == 17 || control_kind == 18) && control_receipt.status == 0)
         is_screen_canceled = 1;
     if (control_request == request_id && control_kind == 21) is_editor_canceled = 1;
@@ -384,7 +400,48 @@ void fang_control_window_cancel(uint32_t request_id) {
     ReleaseSRWLockExclusive(&window_lock);
 }
 
-// Reads/modifies: consumes Fang owner-thread commands, invokes requested native UI/input actions, and records receipts/snapshots.
+/* The editor needs frames between button down, placement preview and release. */
+static void CALLBACK drag_tick(HWND unused, UINT message, UINT_PTR timer, DWORD tick) {
+    fang_control_snapshot boundary;
+    (void)unused; (void)message; (void)tick;
+    AcquireSRWLockExclusive(&window_lock);
+    if (timer != drag_timer || !is_executing || control_kind != control_drag) {
+        ReleaseSRWLockExclusive(&window_lock);
+        return;
+    }
+    HWND window = control_window;
+    DWORD pid = 0;
+    int owned = GetWindowThreadProcessId(window, &pid) == GetCurrentThreadId() && pid == GetCurrentProcessId();
+    WNDPROC proc = owned ? (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC) : NULL;
+    fang_control_read(&boundary);
+    int canceled = is_drag_canceled || !proc || GetTickCount64() >= control_deadline ||
+        boundary.scene_load_return_count != control_scene || !control_click_window(window, control_end_x, control_end_y) ||
+        (GetAsyncKeyState(VK_LBUTTON) & 0x8000);
+    if (!canceled) ++drag_step;
+    int release = canceled || drag_step >= 25;
+    int finished = canceled || drag_step >= 28;
+    int step = max(0, min(drag_step, 20));
+    int x = control_x + (control_end_x - control_x) * step * step / 400;
+    int y = control_y + (control_end_y - control_y) * step * step / 400;
+    if (finished) {
+        KillTimer(NULL, timer);
+        drag_timer = 0;
+    }
+    ReleaseSRWLockExclusive(&window_lock);
+    if (is_editor_drag) fang_control_editor_cursor(x, y, control_deadline, !release && drag_step >= 0);
+    if (proc && (!release || (drag_step >= 0 && drag_step <= (canceled ? 24 : 25)))) {
+        UINT event = release ? WM_LBUTTONUP : drag_step == 0 ? WM_LBUTTONDOWN : WM_MOUSEMOVE;
+        CallWindowProcA(proc, window, event, release || drag_step < 0 ? 0 : MK_LBUTTON, MAKELPARAM((WORD)x, (WORD)y));
+    }
+    if (!finished) return;
+    if (is_editor_drag) fang_control_editor_cursor(0, 0, 0, 0);
+    AcquireSRWLockExclusive(&window_lock);
+    control_receipt.status = canceled ? 6 : 1;
+    control_receipt.completed_tick_ms = GetTickCount64();
+    is_executing = 0;
+    ReleaseSRWLockExclusive(&window_lock);
+}
+
 int fang_control_window_message(HWND window, UINT message, WPARAM wparam, LPARAM lparam, WNDPROC original) {
     DWORD process_id = 0;
     LPARAM point;
@@ -410,7 +467,8 @@ int fang_control_window_message(HWND window, UINT message, WPARAM wparam, LPARAM
         GetWindowThreadProcessId(window, &process_id) != GetCurrentThreadId() || process_id != GetCurrentProcessId() ||
         (((control_kind >= 2 && control_kind <= 4) || control_kind == 6 || control_kind >= 8) &&
             control_kind != 23 && (!IsWindowVisible(window) || !IsWindowEnabled(window) || IsIconic(window))) ||
-        ((control_kind == 0 || is_right_click) && (!original || !control_click_window(window, control_x, control_y) ||
+        (control_kind == control_drag && (GetCapture() || !control_click_window(window, control_end_x, control_end_y))) ||
+        ((control_kind == 0 || is_right_click || control_kind == control_drag) && (!original || !control_click_window(window, control_x, control_y) ||
             boundary.scene_load_return_count != control_scene ||
             (GetAsyncKeyState(is_right_click ? VK_RBUTTON : VK_LBUTTON) & 0x8000) != 0))) control_receipt.status = 2;
     if (control_receipt.status) {
@@ -652,14 +710,19 @@ int fang_control_window_message(HWND window, UINT message, WPARAM wparam, LPARAM
     point = MAKELPARAM((WORD)control_x, (WORD)control_y);
     is_executing = 1;
     ReleaseSRWLockExclusive(&window_lock);
-    /* Always pair release within this finite callback. No desktop cursor or
-     * focus API, direct menu/gameplay method, or packaged resource is changed. */
-    CallWindowProcA(original, window, WM_MOUSEMOVE, 0, point);
-    CallWindowProcA(original, window, is_right_click ? WM_RBUTTONDOWN : WM_LBUTTONDOWN,
-        is_right_click ? MK_RBUTTON : MK_LBUTTON, point);
-    CallWindowProcA(original, window, is_right_click ? WM_RBUTTONUP : WM_LBUTTONUP, 0, point);
+    if (control_kind == control_drag) {
+        drag_step = -4;
+        is_editor_drag = fang_control_editor_ready() == 1;
+        drag_timer = SetTimer(NULL, 0, 22, drag_tick);
+        if (drag_timer) return 1;
+    } else {
+        CallWindowProcA(original, window, WM_MOUSEMOVE, 0, point);
+        CallWindowProcA(original, window, is_right_click ? WM_RBUTTONDOWN : WM_LBUTTONDOWN,
+            is_right_click ? MK_RBUTTON : MK_LBUTTON, point);
+        CallWindowProcA(original, window, is_right_click ? WM_RBUTTONUP : WM_LBUTTONUP, 0, point);
+    }
     AcquireSRWLockExclusive(&window_lock);
-    control_receipt.status = 1;
+    control_receipt.status = control_kind == control_drag ? 6 : 1;
     control_receipt.completed_tick_ms = GetTickCount64();
     is_executing = 0;
     ReleaseSRWLockExclusive(&window_lock);

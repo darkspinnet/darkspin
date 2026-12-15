@@ -521,6 +521,9 @@ func (e *controlConnection) windowCommand(req controlEnvelope, response controlE
 		} else {
 			isAccepted = C.fang_control_window_scene(C.uint32_t(nativeID), C.uint32_t(room), C.uint32_t(timeoutMS))
 		}
+	} else if end := req.Command.DragTo; end != nil && req.Operation == "window.click" && req.Command.Button == "left" {
+		isAccepted = C.fang_control_window_drag(C.uint32_t(nativeID), C.int32_t(req.Command.X), C.int32_t(req.Command.Y),
+			C.int32_t(end[0]), C.int32_t(end[1]), C.uint32_t(timeoutMS))
 	} else if req.Command.Button == "right" {
 		isAccepted = C.fang_control_window_right_click(C.uint32_t(nativeID), C.int32_t(req.Command.X), C.int32_t(req.Command.Y), C.uint32_t(timeoutMS))
 	} else {

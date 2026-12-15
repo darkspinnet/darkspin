@@ -52,6 +52,32 @@ static fang_control_gameplay_click input_snapshot;
 static fang_control_gameplay_click ground_snapshot;
 static uint32_t ground_request;
 static int is_aim_only;
+static DWORD editor_thread;
+static uint64_t editor_deadline;
+static int32_t editor_cursor[4];
+static unsigned int editor_samples;
+
+static int is_editor_pressed;
+
+int fang_control_editor_dragging(void) {
+    AcquireSRWLockShared(&input_lock);
+    int active = editor_thread == GetCurrentThreadId() && GetTickCount64() < editor_deadline;
+    ReleaseSRWLockShared(&input_lock);
+    return active;
+}
+
+void fang_control_editor_cursor(int32_t x, int32_t y, uint64_t deadline, int is_pressed) {
+    AcquireSRWLockExclusive(&input_lock);
+    is_editor_pressed = is_pressed;
+    editor_thread = deadline ? GetCurrentThreadId() : 0;
+    editor_deadline = deadline;
+    editor_cursor[2] = x;
+    editor_cursor[3] = y;
+    unsigned int samples = editor_samples;
+    if (!deadline) editor_samples = 0;
+    ReleaseSRWLockExclusive(&input_lock);
+    if (!deadline) trace_client_state("scenario_editor_cursor_samples", samples);
+}
 
 // Reads: validates the armed request's native window, scene, player, and owner thread.
 static int is_input_identity_current(void) {
@@ -120,7 +146,13 @@ static int32_t* INPUT_FASTCALL scoped_input_cursor(void* owner, void* ignored) {
     DWORD last_error = GetLastError();
     (void)ignored;
     AcquireSRWLockExclusive(&input_lock);
-    if (is_input_armed && is_cursor_scope && input_thread == GetCurrentThreadId() &&
+    if (editor_thread && editor_thread == GetCurrentThreadId() && GetTickCount64() < editor_deadline &&
+        readable_range(cursor, sizeof(editor_cursor)) && editor_cursor[2] < cursor[0] && editor_cursor[3] < cursor[1]) {
+        editor_cursor[0] = cursor[0];
+        editor_cursor[1] = cursor[1];
+        result = editor_cursor;
+        editor_samples++;
+    } else if (is_input_armed && is_cursor_scope && input_thread == GetCurrentThreadId() &&
         readable_range(cursor, sizeof(input_cursor))) {
         if (cursor[0] > 0 && cursor[1] > 0 && input_x >= 0 && input_y >= 0 && input_x < cursor[0] && input_y < cursor[1]) {
             memcpy(input_cursor, cursor, sizeof(input_cursor));
@@ -208,9 +240,17 @@ static unsigned char __cdecl scoped_input_ground(float* ray_point, float* ground
 // Reads/modifies: substitutes an eligible synthetic press and records its deadline, phase, ground sample, and trace.
 int fang_control_input_press(void* caller, int key, int is_pressed) {
     int result = is_pressed;
-    if (!InterlockedCompareExchange(&is_input_installed, 0, 0) ||
-        caller != input_image + 0x50323 || key != 1000) return result;
+    if (!InterlockedCompareExchange(&is_input_installed, 0, 0) || key != 1000) return result;
     AcquireSRWLockExclusive(&input_lock);
+    if (editor_thread == GetCurrentThreadId() && GetTickCount64() < editor_deadline) {
+        result = is_pressed || is_editor_pressed;
+        ReleaseSRWLockExclusive(&input_lock);
+        return result;
+    }
+    if (caller != input_image + 0x50323) {
+        ReleaseSRWLockExclusive(&input_lock);
+        return result;
+    }
     if (!is_aim_only && is_input_armed && input_thread == GetCurrentThreadId() && input_phase == 0 && is_ray_observed) {
         if (is_pressed || GetTickCount64() >= input_deadline || !is_input_boundary_ready()) {
             is_input_armed = 0;

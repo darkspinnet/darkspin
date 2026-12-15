@@ -67,6 +67,7 @@ uint32_t fang_control_beam_out(uint32_t scene, uint64_t deadline, int is_action,
 int fang_control_window_mission(uint32_t request_id, uint32_t kind, uint32_t timeout_ms);
 int fang_control_window_deployment_result(uint32_t request_id, fang_control_deployment_state* snapshot);
 int fang_control_window_submit(uint32_t request_id, int32_t x, int32_t y, uint32_t timeout_ms);
+int fang_control_window_drag(uint32_t request_id, int32_t x, int32_t y, int32_t end_x, int32_t end_y, uint32_t timeout_ms);
 int fang_control_window_right_click(uint32_t request_id, int32_t x, int32_t y, uint32_t timeout_ms);
 int fang_control_window_ready(uint32_t request_id, uint32_t timeout_ms);
 int fang_control_window_scene(uint32_t request_id, uint32_t room, uint32_t timeout_ms);

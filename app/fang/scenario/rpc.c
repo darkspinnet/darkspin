@@ -95,6 +95,15 @@ if (req->length > sizeof(req->text)) return 3;
 header->result=fang_control_window_text(req->request_id, req->text, req->length, req->timeout_ms); break; }
 case 30: { fang_rpc_control_gameplay_input_gate_result* req = parameter; if(header->size != sizeof(*req)) return 2;
 header->result=fang_control_gameplay_input_gate_result(req->request_id, &req->snapshot); break; }
+case 31: {
+    fang_rpc_control_window_drag* req = parameter;
+    uint64_t remaining = header->deadline_tick_ms - GetTickCount64();
+    if (header->size != sizeof(*req)) return 2;
+    if (!remaining || remaining > 2000) return 5;
+    header->result = fang_control_window_drag(req->request_id, req->x, req->y,
+        req->end_x, req->end_y, (uint32_t)remaining);
+    break;
+}
 default: return 4;
  } return 0;
 }

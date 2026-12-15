@@ -191,6 +191,9 @@ func (e *controlPipe) Request(ctx context.Context, operation string, command con
 			return controlCommandResult{}, &controlCommandFailure{Code: "invalid_request", Message: "observational window commands require an empty command"}
 		}
 	case "window.click":
+		if end := command.DragTo; end != nil && (command.Button != "left" || end[0] < 0 || end[1] < 0 || end[0] > 32767 || end[1] > 32767) {
+			return controlCommandResult{}, &controlCommandFailure{Code: "invalid_request", Message: "invalid drag endpoint or button"}
+		}
 		if command.X < 0 || command.Y < 0 || command.X > 32767 || command.Y > 32767 || command.Button != "" && command.Button != "left" && command.Button != "right" || command.Key != "" || command.Scene != "" || command.IsIntroSkipped != nil || command.IsCinematicSkipped != nil {
 			return controlCommandResult{}, &controlCommandFailure{Code: "invalid_request", Message: "window.click requires coordinates from 0 to 32767 and a left or right button"}
 		}
@@ -730,6 +733,7 @@ type controlEnvelope struct {
 }
 
 type controlCommand struct {
+	DragTo                  *[2]int32          `json:"drag_to,omitempty"`
 	AbilityID               uint32             `json:"ability_id,omitempty"`
 	HeroNoun                uint32             `json:"hero_noun,omitempty"`
 	IsImportEditor          bool               `json:"is_import_editor,omitempty"`

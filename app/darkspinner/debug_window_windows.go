@@ -53,7 +53,7 @@ func (e *debugClientManager) ReadyScene(ctx context.Context, clientID, scene str
 }
 
 func (e *debugClientManager) ClickWindow(ctx context.Context, req debugWindowClickRequest) (any, error) {
-	return e.requestWindow(ctx, req.ClientID, "window.click", controlCommand{X: req.X, Y: req.Y, Button: req.Button})
+	return e.requestWindow(ctx, req.ClientID, "window.click", controlCommand{X: req.X, Y: req.Y, Button: req.Button, DragTo: req.DragTo})
 }
 
 func (e *debugClientManager) PressWindow(ctx context.Context, req debugWindowPressRequest) (any, error) {
