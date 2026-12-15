@@ -1,4 +1,4 @@
-name: Unstable artifacts
+name: Main release
 
 on:
   push:
@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: unstable-artifacts-main
-  cancel-in-progress: true
+  group: main-release
+  queue: max
 
 jobs:
   lua-wasm:
@@ -18,7 +18,7 @@ jobs:
     uses: ./.github/workflows/lua-wasm.yml
 
   version:
-    name: Resolve unstable version
+    name: Resolve next stable version
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -26,18 +26,31 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Resolve version
         id: version
         shell: bash
         run: |
           release_version="$(sed -n 's/^const releaseSemver = "\([^"]*\)"/\1/p' magefile.go)"
-          version_core="${release_version%%[-+]*}"
-          if [[ ! "${version_core}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+          stable='^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$'
+          if [[ ! "$release_version" =~ $stable ]]; then
             echo "Unable to resolve the Mage release version" >&2
             exit 1
           fi
-          echo "version=${version_core}-unstable.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}+${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
+          # Advance past both the Mage baseline and every existing stable tag.
+          previous="$(
+            git tag --list 'v*' --sort=-version:refname |
+              sed 's/^v//' | awk -v pattern="$stable" '$0 ~ pattern' | sed -n '1p'
+          )"
+          if [[ -n "$previous" ]] && git merge-base --is-ancestor "$GITHUB_SHA" "v$previous"; then
+            echo "::error::This commit is already covered by v$previous."
+            exit 1
+          fi
+          baseline="$(printf '%s\n' "$release_version" "$previous" | sort -V | tail -1)"
+          echo "version=${baseline%.*}.$(( ${baseline##*.} + 1 ))" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.name }}
@@ -45,7 +58,7 @@ jobs:
     env:
       DARKSPINNER_GOARCH: ${{ matrix.arch }}
       DARKSPIN_BUILD_VERSION: ${{ needs.version.outputs.version }}
-      DARKSPINNER_UPDATE_URL: https://nightly.link/darkspinnet/darkspin/workflows/main-build/main/darkspinner-update-${{ matrix.name }}-unstable.zip
+      DARKSPINNER_UPDATE_URL: https://github.com/${{ github.repository }}/releases/latest/download/darkspinner-update-${{ matrix.name }}.json
     strategy:
       fail-fast: false
       matrix:
@@ -56,12 +69,12 @@ jobs:
           - name: windows-win32
             os: windows-2022
             arch: 386
-          # - name: darwin-amd64
-          #   os: macos-15-intel
-          #   arch: amd64
-          # - name: darwin-arm64
-          #   os: macos-15
-          #   arch: arm64
+          - name: darwin-amd64
+            os: macos-15-intel
+            arch: amd64
+          - name: darwin-arm64
+            os: macos-15
+            arch: arm64
           - name: linux-amd64
             os: ubuntu-24.04
             arch: amd64
@@ -138,7 +151,6 @@ jobs:
         run: mage darkspinner:buildcinative
 
       - name: Upload branch artifact
-        id: binary
         uses: actions/upload-artifact@v4
         with:
           name: darkspinner-${{ matrix.name }}-unstable
@@ -146,29 +158,27 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Generate unstable update manifest
+      - name: Generate shared Windows update manifest
         if: runner.os == 'Windows'
         shell: pwsh
-        env:
-          BINARY_ARTIFACT_ID: ${{ steps.binary.outputs.artifact-id }}
         run: |
           $digest = (Get-FileHash -LiteralPath bin/darkspinnerci/darkspinner.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           $manifest = @{
             version = $env:DARKSPIN_BUILD_VERSION
-            url = "https://nightly.link/$env:GITHUB_REPOSITORY/actions/artifacts/$env:BINARY_ARTIFACT_ID.zip"
+            url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$env:DARKSPIN_BUILD_VERSION/darkspinner-${{ matrix.name }}.zip"
             sha256 = $digest
             format = 'zip'
           }
           $manifest | ConvertTo-Json | Set-Content -LiteralPath bin/darkspinnerci/darkspinner-update.json -Encoding utf8NoBOM
 
-      - name: Upload unstable update manifest
+      - name: Upload legacy nightly update manifest
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: darkspinner-update-${{ matrix.name }}-unstable
           path: bin/darkspinnerci/darkspinner-update.json
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 90
 
       - name: Preserve the original unstable x86 update endpoint
         if: matrix.name == 'windows-win32'
@@ -177,7 +187,7 @@ jobs:
           name: darkspinner-update-unstable
           path: bin/darkspinnerci/darkspinner-update.json
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 90
 
   darkrun:
     name: Build Darkrun ${{ matrix.platform }}-amd64
@@ -298,24 +308,73 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  notify:
-    name: Notify Discord
+  release:
+    name: Publish GitHub Latest
     needs: [version, build, darkrun, compose-setup]
-    if: success()
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
+    env:
+      VERSION_TAG: v${{ needs.version.outputs.version }}
     steps:
-      - name: Notify Discord
+      - name: Download compatibility artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: '*-unstable'
+          path: artifacts
+
+      - name: Assemble release assets
+        shell: bash
+        run: |
+          mkdir assets
+          for platform in windows-amd64 windows-win32; do
+            binary="artifacts/darkspinner-$platform-unstable/darkspinner.exe"
+            manifest="artifacts/darkspinner-update-$platform-unstable/darkspinner-update.json"
+            digest="$(sha256sum "$binary" | cut -d' ' -f1)"
+            jq -e --arg digest "$digest" --arg version "${VERSION_TAG#v}" \
+              '.sha256 == $digest and .version == $version' "$manifest"
+            zip -j "assets/darkspinner-$platform.zip" "$binary"
+            cp "$manifest" "assets/darkspinner-update-$platform.json"
+          done
+          cp assets/darkspinner-update-windows-win32.json assets/darkspinner-update.json
+          for target in darkspinner-{darwin,linux}-{amd64,arm64} darkrun-{windows,linux}-amd64; do
+            cp "artifacts/$target-unstable/$target-$VERSION_TAG.zip" "assets/$target.zip"
+          done
+          zip -j -MM assets/darkrun-compose.zip artifacts/darkrun-compose-unstable/{compose.yaml,.env.example,README.md,VERSION}
+
+      - name: Publish and verify Latest
+        shell: bash
         env:
-          DISCORD_WEBHOOK: ${{ secrets.DISCORD_UNSTABLE_WEBHOOK }}
-          BUILD_VERSION: ${{ needs.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # A failed job can be retried with an old version after newer runs finish.
+          latest="$(gh api "repos/$GH_REPO/releases/latest" --jq '.tag_name')"
+          if ! printf '%s\n' "$latest" "$VERSION_TAG" | sort -V -C -u; then
+            echo "::error::Refusing to replace $latest with $VERSION_TAG."
+            exit 1
+          fi
+          gh release create "$VERSION_TAG" assets/* \
+            --target "$GITHUB_SHA" --title "Darkspinner $VERSION_TAG" \
+            --generate-notes --latest
+          published="$(gh api "repos/$GH_REPO/releases/latest" --jq '.tag_name')"
+          if [[ "$published" != "$VERSION_TAG" ]]; then
+            echo "::error::Expected $VERSION_TAG as Latest, found $published."
+            exit 1
+          fi
+
+      - name: Notify Discord
+        continue-on-error: true
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
         shell: bash
         run: |
           if [[ -z "${DISCORD_WEBHOOK}" ]]; then
             echo "DISCORD_WEBHOOK is not configured; skipping notification."
             exit 0
           fi
-          message="🌙 Darkspinner v${BUILD_VERSION} unstable build artifacts is [now available!](<https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}>)"
+          message="🚀 Darkspinner ${VERSION_TAG} is [now available!](<https://github.com/${GITHUB_REPOSITORY}/releases/tag/${VERSION_TAG}>)"
           payload="$(jq -n --arg content "${message}" '{content: $content, allowed_mentions: {parse: []}}')"
           curl --fail --silent --show-error --connect-timeout 10 --max-time 30 \
             -H "Content-Type: application/json" \

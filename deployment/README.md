@@ -1,10 +1,10 @@
 # Darkrun with Docker Compose
 
-**Stable setup is not available yet. Use unstable.** You need Linux amd64, Docker Engine with the Compose plugin, and a complete build-103 game installation.
+You need Linux amd64, Docker Engine with the Compose plugin, and a complete build-103 game installation.
 
 ## Download and prepare
 
-[Download the unstable Compose setup ZIP](https://nightly.link/darkspinnet/darkspin/workflows/main-build/main/darkrun-compose-unstable.zip). Extract it into its own directory, such as `/srv/darkspin`. It contains `compose.yaml`, `.env.example`, this `README.md`, and `VERSION`.
+[Download the Compose setup ZIP](https://github.com/darkspinnet/darkspin/releases/latest/download/darkrun-compose.zip). Extract it into its own directory, such as `/srv/darkspin`. It contains `compose.yaml`, `.env.example`, this `README.md`, and `VERSION`.
 
 ```sh
 cd /srv/darkspin

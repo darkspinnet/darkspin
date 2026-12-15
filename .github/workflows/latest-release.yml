@@ -1,10 +1,13 @@
-name: Version release
+name: Version release (paused)
 
 on:
-  pull_request:
-    types: [closed]
-    branches:
-      - release
+  # main-build.yml owns both channels. Keep the merged-PR guard below
+  # so a manual dispatch cannot publish while this trigger is paused.
+  workflow_dispatch:
+  # pull_request:
+  #   types: [closed]
+  #   branches:
+  #     - release
 
 permissions:
   contents: write

@@ -71,7 +71,7 @@ When reusing an existing local configuration, explicitly set `DARKSPIN_IS_DEDICA
 
 ## Downloadable Compose setup
 
-Use the [Compose setup guide](deployment/README.md) for the [unstable setup ZIP](https://nightly.link/darkspinnet/darkspin/workflows/main-build/main/darkrun-compose-unstable.zip), required game mount, PostgreSQL initialization, and persistent storage. Stable setup is not available yet.
+Use the [Compose setup guide](deployment/README.md) for the [Compose setup ZIP](https://github.com/darkspinnet/darkspin/releases/latest/download/darkrun-compose.zip), required game mount, PostgreSQL initialization, and persistent storage.
 
 Compose always provisions PostgreSQL with a persistent named volume and starts `darkrun bootstrap` after database readiness. The container downloads and verifies its initial binary into the writable runtime mount. Bootstrap supervises the server, captures a compressed `pg_dump` alongside stopped-runtime file backups, and restores the matching database and files if an update fails its first boot. The infrastructure image includes PostgreSQL 18 client tools.
 
@@ -172,15 +172,11 @@ On Windows the application is `darkspinner.exe`; Linux uses the native `darkspin
 
 `mage darkspinner:run` starts the existing native application without rebuilding, with cinematics skipped for development. Use `mage darkspinner:buildrun` to rebuild and launch, or `mage darkspinner:build` to build only. Direct and CI launches play cinematics unless the player's saved setting skips them.
 
-Both workflows build six targets on native OS runners. The `windows-win32` download uses Go's `386` architecture; all other suffixes use Go's OS/architecture names. The Windows amd64 launcher embeds a small x86 loader helper so Fang still loads into the 32-bit game. Fang remains x86 on every platform. `DARKSPINNER_GOARCH` selects the launcher architecture for `mage darkspinner:buildcinative` (for example `amd64`, `386`, or `arm64`). Local Windows builds default to `386`; Linux and macOS default to the host architecture.
+The main workflow builds six targets on native OS runners. The `windows-win32` download uses Go's `386` architecture; all other suffixes use Go's OS/architecture names. The Windows amd64 launcher embeds a small x86 loader helper so Fang still loads into the 32-bit game. Fang remains x86 on every platform. `DARKSPINNER_GOARCH` selects the launcher architecture for `mage darkspinner:buildcinative` (for example `amd64`, `386`, or `arm64`). Local Windows builds default to `386`; Linux and macOS default to the host architecture.
 
-Merge into `release` after bumping `releaseSemver` in `magefile.go` to publish a stable `v<version>` release. Stable asset names omit the version; manifests pin downloads to their exact release tag. A version such as `1.1.0-rc.1` is a prerelease and does not advance the latest stable feed. The workflow publishes ZIPs and Windows update manifests, with no standalone executable asset.
+Each push to `main` queues a release. The workflow increments the patch number of the higher of `releaseSemver` in `magefile.go` and the highest stable `vX.Y.Z` tag. It publishes the same builds to GitHub Latest and the existing Actions artifact names. The `-unstable` filenames below remain for compatibility.
 
-Pushes to `main` create unstable Actions artifacts only, with no GitHub release or tag. Versions such as `1.0.0-unstable.42.1+gabcdef123456` identify the workflow run, attempt, and commit without manual version bumps. The launcher displays the full version. New pushes cancel unfinished runs; the latest-successful download links advance when the entire workflow succeeds.
-
-These permanent download links become available after the first successful run of the corresponding updated workflow:
-
-| Target | Latest stable release | Latest unstable main artifact |
+| Target | Latest stable release | Compatibility artifact |
 | --- | --- | --- |
 | `windows-amd64` | [Download ZIP](https://github.com/darkspinnet/darkspin/releases/latest/download/darkspinner-windows-amd64.zip) | [Download artifact](https://nightly.link/darkspinnet/darkspin/workflows/main-build/main/darkspinner-windows-amd64-unstable.zip) |
 | `windows-win32` | [Download ZIP](https://github.com/darkspinnet/darkspin/releases/latest/download/darkspinner-windows-win32.zip) | [Download artifact](https://nightly.link/darkspinnet/darkspin/workflows/main-build/main/darkspinner-windows-win32-unstable.zip) |
@@ -189,23 +185,23 @@ These permanent download links become available after the first successful run o
 | `linux-amd64` | [Download ZIP](https://github.com/darkspinnet/darkspin/releases/latest/download/darkspinner-linux-amd64.zip) | [Download artifact](https://nightly.link/darkspinnet/darkspin/workflows/main-build/main/darkspinner-linux-amd64-unstable.zip) |
 | `linux-arm64` | [Download ZIP](https://github.com/darkspinnet/darkspin/releases/latest/download/darkspinner-linux-arm64.zip) | [Download artifact](https://nightly.link/darkspinnet/darkspin/workflows/main-build/main/darkspinner-linux-arm64-unstable.zip) |
 
-The Windows unstable artifact contains `darkspinner.exe` directly. Linux and macOS artifacts contain an inner ZIP that preserves executable permissions and macOS bundle structure; extract that inner ZIP as well. Unstable links use [nightly.link](https://nightly.link/), require a public repository for anonymous downloads, and expire with the 14-day artifact retention period if no new successful build replaces them.
+The Windows compatibility artifact contains `darkspinner.exe` directly. Linux and macOS artifacts contain an inner ZIP that preserves executable permissions and macOS bundle structure; extract that inner ZIP as well. Compatibility links use [nightly.link](https://nightly.link/), require a public repository for anonymous downloads, and expire with the 14-day artifact retention period if no new successful build replaces them.
 
-Darkrun's standalone server/CLI is also packaged for Windows and Linux amd64, using the same stable version or unstable run version as Darkspinner. Build locally with `mage darkrun:buildci windows` or `mage darkrun:buildci linux`; archives are written beneath `bin/darkrunci/<os>-amd64`. Each ZIP contains only `darkrun.exe` or `darkrun`, with no game assets or runtime data. Unstable artifacts contain an inner ZIP, which must also be extracted. Darkrun updates are manual.
+Darkrun's standalone server/CLI is also packaged for Windows and Linux amd64, using the same version as Darkspinner. Build locally with `mage darkrun:buildci windows` or `mage darkrun:buildci linux`; archives are written beneath `bin/darkrunci/<os>-amd64`. Each ZIP contains only `darkrun.exe` or `darkrun`, with no game assets or runtime data. Darkrun Actions artifacts contain an inner ZIP, which must also be extracted. Darkrun updates are manual.
 
-| Darkrun target | Latest stable release | Latest unstable main artifact |
+| Darkrun target | Latest stable release | Compatibility artifact |
 | --- | --- | --- |
 | `windows-amd64` | [Download ZIP](https://github.com/darkspinnet/darkspin/releases/latest/download/darkrun-windows-amd64.zip) | [Download artifact](https://nightly.link/darkspinnet/darkspin/workflows/main-build/main/darkrun-windows-amd64-unstable.zip) |
 | `linux-amd64` | [Download ZIP](https://github.com/darkspinnet/darkspin/releases/latest/download/darkrun-linux-amd64.zip) | [Download artifact](https://nightly.link/darkspinnet/darkspin/workflows/main-build/main/darkrun-linux-amd64-unstable.zip) |
 
-Windows self-updates stay on their installed channel and architecture. They compare versions and verify the extracted executable's SHA-256 before replacement; failed checks are logged and startup continues. Each unstable manifest pins its binary download to a specific artifact ID, so another run cannot change an in-progress download. The unstable manifest artifact contains `darkspinner-update.json`.
+Windows launchers check for a newer version and verify the executable's SHA-256 before replacement. Both feeds serve the same manifest for each architecture, with downloads pinned to the exact GitHub release tag. Once updated, launchers check GitHub Latest directly. The nightly Windows manifests are retained for up to 90 days per successful build. If a manifest expires before you update, download the matching Windows release above.
 
-| Windows target | Stable manifest | Unstable manifest ZIP |
+| Windows target | Stable manifest | Compatibility manifest ZIP |
 | --- | --- | --- |
 | `windows-amd64` | [JSON](https://github.com/darkspinnet/darkspin/releases/latest/download/darkspinner-update-windows-amd64.json) | [ZIP](https://nightly.link/darkspinnet/darkspin/workflows/main-build/main/darkspinner-update-windows-amd64-unstable.zip) |
 | `windows-win32` | [JSON](https://github.com/darkspinnet/darkspin/releases/latest/download/darkspinner-update-windows-win32.json) | [ZIP](https://nightly.link/darkspinnet/darkspin/workflows/main-build/main/darkspinner-update-windows-win32-unstable.zip) |
 
-The original `darkspinner-update.json` stable endpoint and `darkspinner-update-unstable` artifact remain x86 aliases for existing installations. `DARKSPIN_BUILD_VERSION` and `DARKSPINNER_UPDATE_URL` are build-time overrides; ordinary builds use the source version and stable endpoint. Merging main into `release` merges source changes, not tags. Publishing a different stable commit requires a fresh stable version.
+The original `darkspinner-update.json` and `darkspinner-update-unstable` endpoints remain x86 aliases. `DARKSPIN_BUILD_VERSION` and `DARKSPINNER_UPDATE_URL` are build-time overrides.
 
 Artifacts are also available from the successful run's Artifacts section or through authenticated GitHub CLI downloads:
 

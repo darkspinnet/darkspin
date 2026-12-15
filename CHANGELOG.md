@@ -2,6 +2,7 @@
 
 ### 2026-12-14
 
+- Unify stable and nightly Windows launcher updates on GitHub Latest and publish the same builds through both download paths.
 - #258 Fix heroes freezing for several seconds without collecting a clicked catalyst, part, or quest crystal that was just out of reach during combat.
 
 ### 2026-12-12
