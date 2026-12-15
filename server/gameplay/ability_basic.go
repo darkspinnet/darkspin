@@ -615,8 +615,16 @@ func (r campaignAbilityCommandRuntime) handleBasic(
 		request.command = command
 		request.targetObjectID = targetObjectID
 	}
+	isPursuitRetry := peerSession.campaignPlayerPursuitSession().IsRetry(
+		command.Common.ObjectID, command.Ability.TargetID,
+		command.Ability.Index, command.Common.Unknown[0],
+	)
 	reportedPosition := command.Common.Position
-	if !isActiveRequest && peerSession.playerMotion != nil &&
+	if isPursuitRetry && peerSession.fearRecovery.pursuitGeneration != 0 &&
+		peerSession.fearRecovery.pursuitGeneration == peerSession.campaignPlayerPursuitSession().Snapshot().Generation {
+		// Held attacks can repeat the fear endpoint and rewind every pursuit tick.
+		reportedPosition = raknet.Vector3{}
+	} else if !isActiveRequest && peerSession.playerMotion != nil &&
 		!peerSession.playerMotion.Snapshot().Movement().IsMoving {
 		// Basic animations can displace the native rendered pose while the
 		// locomotion goal remains stopped. Adopting that pose on every repeat
@@ -628,10 +636,6 @@ func (r campaignAbilityCommandRuntime) handleBasic(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("campaignBasicPosition: %w", err)
 	}
-	isPursuitRetry := peerSession.campaignPlayerPursuitSession().IsRetry(
-		command.Common.ObjectID, command.Ability.TargetID,
-		command.Ability.Index, command.Common.Unknown[0],
-	)
 	if isPursuitRetry {
 		targetObjectID = peerSession.campaignPlayerPursuitSession().Snapshot().TargetObjectID
 	}

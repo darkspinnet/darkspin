@@ -718,7 +718,32 @@ func (r campaignMovementCommandRuntime) handle(
 		)
 		return response, nil
 	}
-	if commandSession.isEnemyFearActive(r.now()) {
+	now := r.now()
+	isBlockedRepeat := commandSession.fearRecovery.blockedCommand == command.Common &&
+		commandSession.fearRecovery.blockedMove == *command.Movement
+	// Build 103 can repeat the last blocked walk before receiving the final fear pose.
+	if isBlockedRepeat && now.Before(commandSession.fearRecovery.until) {
+		return nil, nil
+	}
+	if commandSession.isEnemyFearActive(now) {
+		if commandSession.enemyFearMovementPose.objectID == command.Common.ObjectID {
+			if isBlockedRepeat {
+				return nil, nil
+			}
+			r.registry.mutex.Lock()
+			current, isFound := r.registry.sessions[packet.Address.String()]
+			if !isFound || current.generation != commandSession.generation ||
+				current.enemyFearMovementPose != commandSession.enemyFearMovementPose ||
+				!current.isEnemyFearActive(r.now()) {
+				r.registry.mutex.Unlock()
+				return nil, nil
+			}
+			current.fearRecovery.blockedCommand = command.Common
+			current.fearRecovery.blockedMove = *command.Movement
+			r.registry.sessions[packet.Address.String()] = current
+			commandSession = current
+			r.registry.mutex.Unlock()
+		}
 		response, marshalErr := marshalHeroFearMovement(commandSession, true)
 		if marshalErr != nil {
 			return nil, fmt.Errorf("moveCampaignFearMarshal: %w", marshalErr)

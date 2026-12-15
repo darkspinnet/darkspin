@@ -73,6 +73,26 @@ func (r campaignAbilityCommandRuntime) transferPlayerAbilityPursuit(
 		r.registry.mutex.Unlock()
 		return nil, false, fmt.Errorf("campaignPursuitGoal: %w", goalErr)
 	}
+	isFearRecovery := command.Ability.Index == 0 && abilityStartTime.Before(peerSession.fearRecovery.until)
+	if isFearRecovery {
+		// The owner's reflected fear stop can outlive the pursuit acknowledgement.
+		goal := raknet.Vector3(pursuitGoal)
+		flags := uint32(0x41)
+		targetPosition := raknet.Vector3(targetEnemy.Plan.Position)
+		move, moveErr := raknet.MarshalApplication(raknet.LocomotionUpdateContractMessage{
+			ObjectID: command.Common.ObjectID,
+			Locomotion: raknet.LocomotionReflection{
+				GoalFlags: &flags, GoalPosition: &goal, PartialGoalPosition: &goal,
+				TargetObjectID: &targetObjectID, TargetPosition: &targetPosition,
+				AllowedStopDistance: &stopDistance, DesiredStopDistance: &stopDistance,
+			},
+		})
+		if moveErr != nil {
+			r.registry.mutex.Unlock()
+			return nil, false, fmt.Errorf("fearPursuitMove: %w", moveErr)
+		}
+		pursuitPackets = append(pursuitPackets, move)
+	}
 	previousPosition, currentPosition, movementErr := peerSession.advancePlayerPursuitMovement(
 		abilityStartTime, peerSession.playerPosition,
 		raknet.Vector3(pursuitGoal),
@@ -86,6 +106,9 @@ func (r campaignAbilityCommandRuntime) transferPlayerAbilityPursuit(
 		command.Common.ObjectID, targetObjectID, command.Ability.Index,
 		command.Common.Unknown[0], stopDistance,
 	)
+	if isFearRecovery {
+		peerSession.fearRecovery.pursuitGeneration = pursuitGeneration
+	}
 	pursuitSyncStamp := command.Common.Unknown[0]
 	pursuitSourceObjectID := command.Common.ObjectID
 	sessionGeneration := peerSession.generation

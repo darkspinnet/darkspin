@@ -373,6 +373,7 @@ type controlledHeroState struct {
 	enemyFearSpeedExpiresAt       time.Time
 	enemyFearTargetObjectID       uint32
 	enemyFearMovementPose         heroFearMovementPose
+	fearRecovery                  heroFearRecovery
 	graviticSlowObjectID          uint32
 	graviticSlow                  graviticSlow
 	stabilizerContacts            heroStabilizerContacts
@@ -1785,6 +1786,7 @@ func (s *gameplayPeerSession) clearEnemyHeroStatuses() {
 	s.enemyFearSpeedExpiresAt = time.Time{}
 	s.enemyFearTargetObjectID = 0
 	s.enemyFearMovementPose = heroFearMovementPose{}
+	s.fearRecovery = heroFearRecovery{}
 }
 
 // resetRetainedTransportState removes transient admission and presentation
@@ -1848,6 +1850,7 @@ func (s *gameplayPeerSession) resetRetainedTransportState() {
 	s.enemyFearSpeedExpiresAt = time.Time{}
 	s.enemyFearTargetObjectID = 0
 	s.enemyFearMovementPose = heroFearMovementPose{}
+	s.fearRecovery = heroFearRecovery{}
 	s.isHeroSelectionScheduled = false
 	s.resetTCShieldTransport()
 	s.lightspeedPassiveEpoch = 0
@@ -4215,6 +4218,7 @@ func (s *gameplayPeerSession) deployZoneCharacter(
 	s.deployedCreatureIndex = index
 	s.deployedObjectID = objectID
 	s.enemyFearMovementPose = heroFearMovementPose{}
+	s.fearRecovery = heroFearRecovery{}
 	s.resetTeleporterSample()
 	s.resetPickupContacts()
 	s.basicSequenceSession().ReleaseHeld()

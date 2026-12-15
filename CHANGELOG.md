@@ -2,6 +2,7 @@
 
 ### 2026-12-15
 
+- #260 Prevent repeated movement and basic attack commands from pulling heroes back as Fear ends.
 - #259 Reduce hero movement jitter when chasing a fast enemy affected by Fear.
 
 ### 2026-12-14

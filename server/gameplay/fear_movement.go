@@ -72,10 +72,20 @@ type heroFearMovementPose struct {
 	deathRevision  uint64
 }
 
+type heroFearRecovery struct {
+	blockedCommand    raknet.ActionCommon
+	blockedMove       raknet.ActionMovementData
+	until             time.Time
+	pursuitGeneration uint64
+}
+
 func (e *gameplayPeerSession) retainHeroFearMovementPose() error {
 	actor, isFound := e.zone.Hero().Snapshot(e.binding.UserID, e.generation)
 	if !isFound || actor.ObjectID != e.deployedObjectID || actor.HitPoint <= 0 {
 		return errors.New("fear movement hero unavailable")
+	}
+	if e.enemyFearMovementPose.objectID == 0 {
+		e.fearRecovery = heroFearRecovery{}
 	}
 	e.enemyFearMovementPose = heroFearMovementPose{zone: e.zone, userID: actor.UserID,
 		peerGeneration: actor.PeerGeneration, objectID: actor.ObjectID, deathRevision: actor.DeathRevision}
@@ -193,12 +203,14 @@ func marshalHeroFearMovement(member gameplayPeerSession, isMoving bool) ([][]byt
 	}
 	targetObjectID := uint32(0)
 	stopDistance := 1.5 * max(float32(0.1), member.deployedCampaignActorFootprintRadius())
-	// ObjectPlayerMove is ignored by the locally controlled hero. Reliable
-	// locomotion reflection changes its goal just as it does for /follow.
+	if !isMoving {
+		stopDistance = 0
+	}
+	// Build 103 can skip ObjectPlayerMove for the local hero.
 	packet, err := raknet.MarshalApplication(raknet.LocomotionUpdateContractMessage{
 		ObjectID: member.deployedObjectID, Locomotion: raknet.LocomotionReflection{
 			GoalFlags: &flags, GoalPosition: &goal, PartialGoalPosition: &goal,
-			TargetObjectID: &targetObjectID, DesiredStopDistance: &stopDistance,
+			TargetObjectID: &targetObjectID, AllowedStopDistance: &stopDistance, DesiredStopDistance: &stopDistance,
 		},
 	})
 	if err != nil {
@@ -243,6 +255,9 @@ func (e *gameplayPeerSession) stopHeroFearMovement(now time.Time) ([][]byte, err
 	// The native transform callback seeds the mover; retain the owner-capable
 	// reflected stop as the final command. This is not a periodic correction.
 	e.enemyFearMovementPose = heroFearMovementPose{}
+	if !e.isEnemyFearActive(now) {
+		e.fearRecovery.until = now.Add(heroFearMovementInterval)
+	}
 	packets = append([][]byte{posePacket}, packets...)
 	return packets, nil
 }
