@@ -1,5 +1,9 @@
 # Changelog
 
+### 2026-12-15
+
+- #259 Reduce hero movement jitter when chasing a fast enemy affected by Fear.
+
 ### 2026-12-14
 
 - Unify stable and nightly Windows launcher updates on GitHub Latest and publish the same builds through both download paths.

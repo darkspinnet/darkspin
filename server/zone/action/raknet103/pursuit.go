@@ -37,6 +37,19 @@ func PursuitStep(objectID uint32, goal game.Vec3) ([]byte, error) {
 	return packet, nil
 }
 
+// PursuitGoalUpdate preserves the active pursuit's target and stopping range.
+func PursuitGoalUpdate(objectID uint32, source, target game.Vec3, stopDistance float32) ([]byte, error) {
+	if !isFinitePosition(source) || !isFinitePosition(target) || stopDistance <= 0 ||
+		math.IsNaN(float64(stopDistance)) || math.IsInf(float64(stopDistance), 0) {
+		return nil, errors.New("invalid pursuit goal update")
+	}
+	packet, err := PursuitStep(objectID, pursuitGoal(source, target, stopDistance))
+	if err != nil {
+		return nil, fmt.Errorf("pursuitGoalStep: %w", err)
+	}
+	return packet, nil
+}
+
 func PursuitRedirect(
 	objectID uint32, source game.Vec3, targetObjectID uint32,
 	target game.Vec3, stopDistance float32,

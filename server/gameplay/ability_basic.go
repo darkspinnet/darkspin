@@ -57,6 +57,7 @@ type campaignPursuitProgressProducer struct {
 	command             raknet.ActionCommandData
 	stopDistance        float32
 	lastTargetPosition  game.Vec3
+	fearRedirectID      uint32
 	startedAt           time.Time
 }
 
@@ -246,6 +247,7 @@ func (e campaignPursuitProgressProducer) produce() ([][]byte, error) {
 		e.runtime.registry.mutex.RUnlock()
 		if isPursuitCurrent {
 			next := e
+			next.fearRedirectID = 0
 			next.lastTargetPosition = targetPosition
 			err = e.schedule(next)
 			if err != nil {
@@ -276,17 +278,33 @@ func (e campaignPursuitProgressProducer) produce() ([][]byte, error) {
 		}
 		return append(append(stopPackets, actionPackets...), cloakPackets...), nil
 	}
+	isRedirectDue := zonegeometry.Distance(e.lastTargetPosition, targetPosition) >=
+		campaignPlayerPursuitRedirectDistance
+	next := e
+	next.fearRedirectID = 0
+	if isRedirectDue && !pursuit.IsGround && peerSession.binding.Mode != game.ModeArena &&
+		peerSession.zone.NPCs().FearRemaining(pursuit.TargetObjectID, now) > 0 {
+		next.fearRedirectID = pursuit.TargetObjectID
+	}
 	e.runtime.registry.mutex.Unlock()
 
-	next := e
 	next.lastTargetPosition = targetPosition
 	err = e.schedule(next)
 	if err != nil {
 		return nil, fmt.Errorf("campaignPursuitReschedule: %w", err)
 	}
-	if zonegeometry.Distance(e.lastTargetPosition, targetPosition) <
-		campaignPlayerPursuitRedirectDistance {
+	if !isRedirectDue {
 		return nil, nil
+	}
+	// Build 103's 539810 updates both goals without restarting the mover (5393D0).
+	if next.fearRedirectID != 0 && next.fearRedirectID == e.fearRedirectID {
+		step, stepErr := actionraknet.PursuitGoalUpdate(
+			e.command.Common.ObjectID, zonePosition(playerPosition), targetPosition, e.stopDistance,
+		)
+		if stepErr != nil {
+			return nil, fmt.Errorf("campaignPursuitGoalUpdate: %w", stepErr)
+		}
+		return [][]byte{step}, nil
 	}
 	packets, err := actionraknet.PursuitRedirect(
 		e.command.Common.ObjectID,
