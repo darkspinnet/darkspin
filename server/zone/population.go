@@ -52,7 +52,7 @@ func (e *Zone) PrimePopulation(
 			if err != nil {
 				return PopulationTransition{}, fmt.Errorf("openingPrime: %w", err)
 			}
-			introducedPlans, planErr := e.planPopulation(transition.Decisions)
+			introducedPlans, planErr := e.planPopulation(transition.Decisions, req.Position)
 			if planErr != nil {
 				return PopulationTransition{}, fmt.Errorf("openingPlan: %w", planErr)
 			}
@@ -110,7 +110,7 @@ func (e *Zone) AdvancePopulation(
 		decisions[index].IsDoingWell = isDoingWell
 		decisions[index].IsPerformanceFallback = isPerformanceFallback
 	}
-	introducedPlans, err := e.planPopulation(decisions)
+	introducedPlans, err := e.planPopulation(decisions, req.Position)
 	if err != nil {
 		return PopulationTransition{}, fmt.Errorf("populationPlan: %w", err)
 	}
@@ -165,14 +165,14 @@ func (e *Zone) introduceInitialNPCs() ([]zonenpc.SpawnPlan, error) {
 }
 
 func (e *Zone) planPopulation(
-	decisions []zonepopulation.Decision,
+	decisions []zonepopulation.Decision, position game.Vec3,
 ) ([]zonenpc.SpawnPlan, error) {
 	if e.info.Population == nil || e.info.Population.Random() == nil {
 		return nil, errors.New("population random unavailable")
 	}
 	randomSnapshot := e.info.Population.Random().Snapshot()
 	mixedState := e.info.Population.MixedRandomState()
-	plans, err := e.commitPopulationPlans(decisions)
+	plans, err := e.commitPopulationPlans(decisions, position)
 	if err != nil {
 		restoreErr := e.info.Population.RestoreRandom(randomSnapshot, mixedState)
 		return nil, fmt.Errorf("populationRollback: %w", errors.Join(err, restoreErr))
@@ -183,12 +183,12 @@ func (e *Zone) planPopulation(
 // Commit the ordinary plans and their reconstructed policy draws together.
 // Rejected policy, validation, and insertion branches restore both RNG streams.
 func (e *Zone) commitPopulationPlans(
-	decisions []zonepopulation.Decision,
+	decisions []zonepopulation.Decision, position game.Vec3,
 ) ([]zonenpc.SpawnPlan, error) {
 	occupiedSpawnGroups := make(map[uint32]struct{})
-	operativeCount := 0
 	alivePartyCount := 0
-	for _, hero := range e.info.Hero.Snapshots() {
+	heroes := e.info.Hero.Snapshots()
+	for _, hero := range heroes {
 		member, isMemberFound := e.members[hero.UserID]
 		if isMemberFound && member.IsConnected && member.PeerGeneration == hero.PeerGeneration && hero.HitPoint > 0 {
 			alivePartyCount++
@@ -200,11 +200,6 @@ func (e *Zone) commitPopulationPlans(
 	snapshots := e.info.NPCs.Snapshots()
 	compositionContext := e.info.Population.GroupCompositionContext(e.info.DirectorDefinition, alivePartyCount, snapshots)
 	for _, npc := range snapshots {
-		// Defeated actors remain in durable snapshots and spend the map budget.
-		profile, isOperative := zonenpc.OperativeProfile(npc.Plan.NounName)
-		if isOperative && zonenpc.IsOperativeCage(profile.ModifierName) {
-			operativeCount++
-		}
 		if npc.Plan.LocusID != 0 {
 			occupiedSpawnGroups[npc.Plan.LocusID] = struct{}{}
 		}
@@ -225,8 +220,11 @@ func (e *Zone) commitPopulationPlans(
 	if err != nil {
 		return nil, fmt.Errorf("spawnPlan: %w", err)
 	}
-	if len(plans) == 0 {
-		return nil, nil
+	if len(plans) > 0 {
+		plans, err = e.info.Population.ApplyRules(e.info.DirectorDefinition, plans, snapshots)
+		if err != nil {
+			return nil, fmt.Errorf("populationPolicy: %w", err)
+		}
 	}
 	// Matchmaking bots join the zone as connected members. Summoned pets do not.
 	connectedCount := 0
@@ -235,12 +233,12 @@ func (e *Zone) commitPopulationPlans(
 			connectedCount++
 		}
 	}
-	plans = e.info.Population.AddOperatives(
-		e.info.DirectorDefinition, plans, connectedCount > 1, operativeCount,
-	)
-	plans, err = e.info.Population.ApplyRules(e.info.DirectorDefinition, plans, snapshots)
-	if err != nil {
-		return nil, fmt.Errorf("populationPolicy: %w", err)
+	if connectedCount > 1 && !e.info.IsAmbientPopulationSuppressed &&
+		e.info.Boss.IsDormant() && !e.info.Horde.IsActive() {
+		plans = e.info.Population.AddOperative(e.info.DirectorDefinition, plans, position, heroes, snapshots)
+	}
+	if len(plans) == 0 {
+		return nil, nil
 	}
 	firstObjectID, err := e.info.ObjectID.Reserve(uint32(len(plans)))
 	if err != nil {

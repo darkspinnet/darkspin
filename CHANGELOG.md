@@ -2,6 +2,7 @@
 
 ### 2026-12-15
 
+- Give co-op Operatives their own spawn slots so skipped or empty enemy groups no longer prevent encounters.
 - #262 Keep Orcus chasing through Ground Slam and Disease Cone approaches and synchronize Juggernaut charge detours with the client.
 - #262 Preserve the Juggernaut explosion animation on critical kills and use Dazing Shot’s cursor effect even when aiming at empty ground.
 - #261 Let the Hero Editor check item availability when only hidden parts match the item, while keeping active parts and their attachments reserved.
