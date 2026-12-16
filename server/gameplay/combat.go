@@ -2633,6 +2633,12 @@ func (s *gameplayPeerSession) applyCampaignNPCSelfDamageTransition(
 func (s *gameplayPeerSession) applyCampaignDamageTransitionWithKill(
 	result zonenpc.DamageResult, isPlayerKill bool,
 ) (campaignDamageTransition, error) {
+	return s.applyCampaignDamageTransitionWithLifeSteal(result, isPlayerKill, 0)
+}
+
+func (s *gameplayPeerSession) applyCampaignDamageTransitionWithLifeSteal(
+	result zonenpc.DamageResult, isPlayerKill bool, bonus float32,
+) (campaignDamageTransition, error) {
 	if s == nil || s.zone.NPCs() == nil {
 		return campaignDamageTransition{}, errors.New("campaign transition unavailable")
 	}
@@ -2671,7 +2677,7 @@ func (s *gameplayPeerSession) applyCampaignDamageTransitionWithKill(
 		transition.immediatePackets, merakPackets...,
 	)
 	if isPlayerKill && !result.IsDamageImmune && result.Damage > 0 {
-		lifeStealPackets, healedAmount, err := s.applyEquippedLifeSteal(result.Damage)
+		lifeStealPackets, healedAmount, err := s.applyLifeStealWithBonus(result.Damage, bonus)
 		if err != nil {
 			return campaignDamageTransition{}, fmt.Errorf("lifeSteal: %w", err)
 		}
@@ -3236,16 +3242,21 @@ func (s *gameplayPeerSession) applyCampaignDamageTransitionWithKill(
 func (s *gameplayPeerSession) applyEquippedLifeSteal(
 	damage float32,
 ) ([][]byte, float32, error) {
+	return s.applyLifeStealWithBonus(damage, 0)
+}
+
+func (s *gameplayPeerSession) applyLifeStealWithBonus(damage, bonus float32) ([][]byte, float32, error) {
 	if s == nil || damage <= 0 ||
 		s.deployedCreatureIndex >= uint32(len(s.binding.Creatures)) {
 		return nil, 0, nil
 	}
 	creature := s.binding.Creatures[s.deployedCreatureIndex]
-	if creature.LifeSteal <= 0 {
+	lifeSteal := creature.LifeSteal + bonus
+	if lifeSteal <= 0 {
 		return nil, 0, nil
 	}
 	healing, err := game.ApplyTargetHealingReduction(
-		damage*creature.LifeSteal, s.healingTargetProfile(s.deployedCreatureIndex),
+		damage*lifeSteal, s.healingTargetProfile(s.deployedCreatureIndex),
 	)
 	if err != nil {
 		return nil, 0, fmt.Errorf("itemLifeStealReduction: %w", err)
@@ -8232,6 +8243,9 @@ func (r campaignNPCActionRuntime) applyEnemyDamage(
 				fmt.Errorf("enemyDamageDodge: %w", err)
 		}
 		packets = append(packets, feedbackPacket)
+		if defenseFlags == 0x20 && !defenseReq.IsProjectileContact {
+			r.scheduleGhostFormDrainLocked(targetSession, plan, timestamp)
+		}
 		packets, statDelta, err = r.deliverHeroTargetPackets(
 			peerSession, targetSession, targetSessionKey, packets, statDelta, receipt,
 		)

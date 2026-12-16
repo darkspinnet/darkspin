@@ -576,7 +576,7 @@ type controlledHeroPresentation struct {
 	plasmaWreathRestoreObjectID  uint32
 	plasmaWreathStoppedRuns      []*abilityraknet.PlasmaWreathRun
 	enrageRuns                   map[uint32]enrageTargetRun
-	ghostFormRun                 *abilityraknet.GhostFormRun
+	ghostFormRun                 *activeGhostForm
 	heroModifierRuns             map[heroModifierKey]*heroModifierRun
 	equipmentShock               *equipmentShockResponse
 	omniShields                  map[uint32]*omniShieldRun
@@ -4944,7 +4944,7 @@ func (r gameplaySwitchRuntime) handle(
 	var startedPassive *summonPassiveRun
 	var preparedSagePoll *sagePassivePoll
 	var interruptedBasic *abilityraknet.MeleeRun
-	var stoppedGhostRun *abilityraknet.GhostFormRun
+	var stoppedGhostRun *activeGhostForm
 	var stoppedHeroModifierRuns []*heroModifierRun
 	stoppedSagePackets := [][]byte(nil)
 	stoppedWreathPackets := make([][]byte, 0)

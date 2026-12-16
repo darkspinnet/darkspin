@@ -12,6 +12,7 @@ import (
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
 	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	zonecontent "github.com/darkspinnet/darkspin/server/zone/content"
+	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
 type ghostFormCast struct {
@@ -24,7 +25,8 @@ type ghostFormCast struct {
 	releaseReservation zoneaction.ReleaseReservation
 	releasePacket      []byte
 	cancel             raknet.CancelSchedule
-	run                *abilityraknet.GhostFormRun
+	run                *activeGhostForm
+	drain              game.DamageRange
 }
 
 // The caller holds the registry lock after checking squad admission.
@@ -39,6 +41,13 @@ func (e campaignAbilityCommandRuntime) startGhostFormLocked(req campaignCharacte
 	definition, err := zoneability.ProjectTiming(req.deployedCreature, definition)
 	if err != nil {
 		return nil, fmt.Errorf("ghostFormTiming: %w", err)
+	}
+	var drain game.DamageRange
+	if rank := req.command.Ability.Rank; rank == 5 || rank == 6 {
+		drain, err = zoneability.ProjectDamage(req.deployedCreature, ghostFormDrainDefinition(), 3, 6)
+		if err != nil {
+			return nil, fmt.Errorf("ghostDrain: %w", err)
+		}
 	}
 	// Build 103 waits for the hit, pays, then starts a separate release wait.
 	definition.ReleaseDelay += definition.HitDelay
@@ -64,6 +73,7 @@ func (e campaignAbilityCommandRuntime) startGhostFormLocked(req campaignCharacte
 		return req.reject("Ghost Form release unavailable")
 	}
 	cast := &ghostFormCast{
+		drain:   drain,
 		runtime: e, identity: gameplayProducerIdentityFromSession(sessionKey, member, true),
 		objectID: member.deployedObjectID, creatureIndex: member.deployedCreatureIndex, definition: definition,
 		payment: manualAbilityPayment{abilityID: ability.ID, key: key, manaCost: manaCost,
@@ -143,9 +153,9 @@ func (e *ghostFormCast) apply() ([][]byte, error) {
 		e.runtime.releaseGhostFormInstance(previous.InstanceID())
 		packets = append(packets, cleanup...)
 	}
-	e.run = run
+	e.run = &activeGhostForm{GhostFormRun: run, drain: e.drain}
 	run.SetCancel(e.cancel)
-	member.ghostFormRun = run
+	member.ghostFormRun = e.run
 	e.runtime.registry.sessions[e.identity.sessionKey] = member
 	return append(packets, effects...), nil
 }
@@ -205,4 +215,35 @@ func (e campaignAbilityCommandRuntime) releaseGhostFormInstance(instanceID uint3
 	if err != nil {
 		e.logger.Printf("Ghost Form modifier release failed instance=%d: %v", instanceID, err)
 	}
+}
+
+type activeGhostForm struct {
+	*abilityraknet.GhostFormRun
+	drain game.DamageRange
+}
+
+// Build 103 chunk 29 adds one LifeSteal only to the rank 5–6 Dodged snapshot.
+func ghostFormDrainDefinition() sim.AbilityDefinition {
+	return sim.AbilityDefinition{
+		DamageCoefficient: .05, DescriptorMask: 1 << 7, IsDescriptorFound: true,
+		DamageType: 4, IsDamageTypeFound: true, DamageSource: 1, IsDamageSourceFound: true,
+	}
+}
+
+func (e campaignNPCActionRuntime) scheduleGhostFormDrainLocked(member *gameplayPeerSession, plan zonenpc.AttackPlan, timestamp uint64) {
+	if !member.isGhostFormActive() || member.ghostFormRun.drain.Maximum <= 0 ||
+		member.deployedObjectID != plan.TargetObjectID || plan.SourceObjectID == 0 {
+		return
+	}
+	attacker, isFound := member.zone.NPCs().NPC(plan.SourceObjectID)
+	if !isFound || attacker.Faction != zonenpc.FactionNonPlayerAligned || attacker.Plan.IsFixture ||
+		attacker.IsDefeated || attacker.HitPoint <= 0 {
+		return
+	}
+	damage, err := member.ghostFormRun.drain.Select(member.zone.NPCRandom(), 1)
+	if err != nil {
+		e.logger.Printf("Ghost Form drain failed object=%d: %v", plan.TargetObjectID, err)
+		return
+	}
+	e.scheduleHeroReactionLocked(member, plan, timestamp, []float32{damage}, ghostFormDrainDefinition(), 1)
 }

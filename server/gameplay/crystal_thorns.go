@@ -12,7 +12,7 @@ import (
 
 const crystalThornsDescriptor = 1 << 11 // nDescriptors.HitReactNone
 
-type crystalThornsReaction struct {
+type heroDamageReaction struct {
 	runtime        campaignNPCActionRuntime
 	identity       gameplayProducerIdentity
 	packet         raknet.Packet
@@ -21,6 +21,8 @@ type crystalThornsReaction struct {
 	heroPosition   game.Vec3
 	attackObjectID uint32
 	damages        []float32
+	definition     sim.AbilityDefinition
+	lifeStealBonus float32
 }
 
 func (e campaignNPCActionRuntime) scheduleCrystalThornsLocked(
@@ -34,18 +36,30 @@ func (e campaignNPCActionRuntime) scheduleCrystalThornsLocked(
 	if len(damages) == 0 {
 		return
 	}
+	definition := sim.AbilityDefinition{
+		DescriptorMask: crystalThornsDescriptor, IsDescriptorFound: true,
+		DamageType: 2, IsDamageTypeFound: true, DamageSource: 0, IsDamageSourceFound: true,
+	}
+	e.scheduleHeroReactionLocked(member, plan, timestamp, damages, definition, 0)
+}
+
+func (e campaignNPCActionRuntime) scheduleHeroReactionLocked(
+	member *gameplayPeerSession, plan zonenpc.AttackPlan, timestamp uint64,
+	damages []float32, definition sim.AbilityDefinition, lifeStealBonus float32,
+) {
 	sessionKey, isFound := e.registry.memberEndpoints[gameplaySessionMemberKey(*member)]
 	if !isFound {
 		return
 	}
 	packet := member.schedulePacket
 	if packet.ScheduleGroup == nil && packet.ScheduleGroupResult == nil {
-		e.logger.Printf("Crystal Thorns scheduler unavailable object=%d", plan.TargetObjectID)
+		e.logger.Printf("Hero reaction scheduler unavailable object=%d", plan.TargetObjectID)
 		return
 	}
 	packet.SourceTime = timestamp
 	identity := gameplayProducerIdentityFromSession(sessionKey, *member, true)
-	reaction := crystalThornsReaction{
+	reaction := heroDamageReaction{
+		definition: definition, lifeStealBonus: lifeStealBonus,
 		runtime: e, identity: identity, packet: packet, timestamp: timestamp,
 		heroObjectID: plan.TargetObjectID, heroPosition: plan.TargetPosition,
 		attackObjectID: plan.SourceObjectID, damages: damages,
@@ -63,11 +77,11 @@ func (e campaignNPCActionRuntime) scheduleCrystalThornsLocked(
 		if cancel != nil {
 			cancel()
 		}
-		e.logger.Printf("Crystal Thorns schedule failed object=%d: %v", plan.TargetObjectID, err)
+		e.logger.Printf("Hero reaction schedule failed object=%d: %v", plan.TargetObjectID, err)
 	}
 }
 
-func (e crystalThornsReaction) produce() ([][]byte, error) {
+func (e heroDamageReaction) produce() ([][]byte, error) {
 	registry := e.runtime.registry
 	registry.mutex.Lock()
 	member, isFound := registry.sessions[e.identity.sessionKey]
@@ -88,29 +102,27 @@ func (e crystalThornsReaction) produce() ([][]byte, error) {
 			SourceObjectID: e.heroObjectID, TargetObjectID: e.attackObjectID,
 			SourcePosition: &e.heroPosition, Damage: damage,
 			Metadata: zonenpc.DamageMetadata{
-				DamageType: 2, DamageSource: 0, IsDamageTypeKnown: true, DescriptorMask: crystalThornsDescriptor,
+				DamageType: e.definition.DamageType, DamageSource: e.definition.DamageSource,
+				IsDamageTypeKnown: e.definition.IsDamageTypeFound, DescriptorMask: e.definition.DescriptorMask,
 			},
 		})
 		if err != nil {
-			e.runtime.logger.Printf("Crystal Thorns damage failed attacker=%d: %v", e.attackObjectID, err)
+			e.runtime.logger.Printf("Hero reaction damage failed attacker=%d: %v", e.attackObjectID, err)
 			break
 		}
 		// A lethal hit can deploy a replacement before the reaction runs.
 		// Credit the kill without giving the replacement its attack passives.
 		isHitHeroDeployed := member.deployedObjectID == e.heroObjectID && member.deployedHitPoint() > 0
-		transition, err := member.applyCampaignDamageTransitionWithKill(result, isHitHeroDeployed)
+		transition, err := member.applyCampaignDamageTransitionWithLifeSteal(result, isHitHeroDeployed, e.lifeStealBonus)
 		if err != nil {
-			e.runtime.logger.Printf("Crystal Thorns transition failed attacker=%d: %v", e.attackObjectID, err)
+			e.runtime.logger.Printf("Hero reaction transition failed attacker=%d: %v", e.attackObjectID, err)
 		}
 		if !isHitHeroDeployed && result.IsDefeated && !attacker.Plan.IsFixture && !attacker.Plan.IsExperienceSuppressed {
 			transition.experience = attacker.Plan.Experience
 		}
 		results = append(results, zoneability.AreaResult{
 			Snapshot: attacker, Damage: result,
-			Definition: sim.AbilityDefinition{
-				DescriptorMask: crystalThornsDescriptor, IsDescriptorFound: true,
-				DamageType: 2, IsDamageTypeFound: true, DamageSource: 0, IsDamageSourceFound: true,
-			},
+			Definition: e.definition,
 		})
 		transitions = append(transitions, transition)
 	}
@@ -126,7 +138,7 @@ func (e crystalThornsReaction) produce() ([][]byte, error) {
 	packets, err := runtime.publishAreaResults(e.packet, e.identity.sessionKey, e.identity.zoneGeneration, e.heroObjectID,
 		e.timestamp, binding, results, transitions, nil, false)
 	if err != nil {
-		return nil, fmt.Errorf("thornsPublish: %w", err)
+		return nil, fmt.Errorf("reactionPublish: %w", err)
 	}
 	return packets, nil
 }

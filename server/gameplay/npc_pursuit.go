@@ -342,10 +342,14 @@ func (r campaignNPCPursuitRuntime) produceStep(
 	isMerakMelee := profile.AbilityName == "CryosBossMelee"
 	isOrcusCone := nounProfile.AbilityName == "VerdanthBossMelee" && profile.Family == zonenpc.ActionCone &&
 		(profile.AbilityName == "VerdanthBoss_GroundSlam" || profile.AbilityName == "VerdanthBossDiseaseCone")
+	isMeleeApproach := profile.Family == zonenpc.ActionMelee &&
+		((nounProfile.AbilityName == "ShadowToss" &&
+			(profile.AbilityName == "ShadowBossSwipe" || profile.AbilityName == "ShadowBossPose")) ||
+			(nounProfile.AbilityName == "NocturnaSpecialHomer" && profile.AbilityName == "NocturnaSpecialHomerMelee"))
 	isMerakBolt := profile.AbilityName == "ChainLightningBolt" && zonenpc.IsMerakNoun(enemy.Plan.NounName)
 	isPickyGambit := isPickyGambitAbility(profile.AbilityName)
 	if !isProfileFound ||
-		(nounProfile.Family != profile.Family && !isSecondaryFamily && !isMerakMelee && !isOrcusCone) {
+		(nounProfile.Family != profile.Family && !isSecondaryFamily && !isMerakMelee && !isOrcusCone && !isMeleeApproach) {
 		npcSession.ReleaseActionGeneration(objectID, owner, actionGeneration)
 		r.registry.mutex.Unlock()
 		return nil, nil

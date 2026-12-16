@@ -317,6 +317,12 @@ func (e heroBurstStep) produceImpact() ([][]byte, error) {
 	if schedule.definition.IsHoming {
 		return e.produceHomingImpactLocked(peerSession)
 	}
+	if schedule.definition.Name == "PlasmaRandom_WebbedLightning" {
+		// Build 103 applies Shock on contact. Each bolt gets its destination at launch.
+		distance := min(schedule.shotTravelDistances[e.index], schedule.definition.Distance)
+		flight := time.Duration(float64(distance) / float64(schedule.definition.Speed) * float64(time.Second))
+		e.deadline = schedule.definition.HitDelays[e.index] + max(abilityraknet.ProjectileCollisionTick, flight)
+	}
 	remaining := schedule.run.RemainingFlightDelay(e.index, schedule.runtime.now(), e.deadline)
 	if remaining > abilityraknet.ProjectileCollisionTick {
 		schedule.runtime.registry.mutex.Unlock()
@@ -1491,7 +1497,7 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileBurst(
 	}
 	for index, launchDelay := range definition.HitDelays {
 		impactDelay := launchDelay + travelDelay
-		if definition.IsHoming {
+		if definition.IsHoming || definition.Name == "PlasmaRandom_WebbedLightning" {
 			impactDelay = launchDelay + abilityraknet.ProjectileCollisionTick
 		}
 		producers = append(producers,

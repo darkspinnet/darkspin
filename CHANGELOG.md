@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-16
+
+- #263 Keep Nashira and Arachno Terror chasing when they switch to melee so they no longer snap back during the approach.
+- #263 Time Webbed Lightning impacts and Shock to each bolt’s travel distance.
+- #263 Restore Wraith’s Ghost Form life drain on dodges at ranks 5 and 6 against campaign enemies.
+
 ### 2026-12-15
 
 - Give co-op Operatives their own spawn slots so skipped or empty enemy groups no longer prevent encounters.
