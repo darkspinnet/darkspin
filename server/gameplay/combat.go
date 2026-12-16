@@ -442,7 +442,7 @@ func campaignNPCDeathDefinition(
 		isRemnantRetained:        isNightmareVine || isGraviticRemnant || isVerdanthTotem || isWarpTotem || isCryosGeyser || isBossVent || isPipe || isScaldronRemnantRetained || replacementNoun != "",
 		isImmediateDelete:        isIllusion,
 		isCollisionRetained:      isGraviticRemnant || isBossVent || isWarpTotem || replacementNoun != "",
-		isDeathAnimationAuthored: isDeathAbilityFound,
+		isDeathAnimationAuthored: isDeathAbilityFound || isDetonationFound,
 		isDeathAnimationSuppressed: isIllusion || isNightmareVine || isGraviticRemnant ||
 			isVerdanthTotem || isWarpTotem || isCryosGeyser || isBossVent || isNocturnaPlant || isToxicactusPlant || isStalagmite || isPipe || isScaldronPlant || replacementNoun != "",
 		ordinaryDeathAnimation: ordinaryDeathAnimation,

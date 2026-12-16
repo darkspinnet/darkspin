@@ -2192,7 +2192,7 @@ func loadHeroKits(
 			isTemplateRadiusScaled := definition.IsAreaRadiusScaled
 			isTargetedAreaTemplate := definition.IsTargetedAreaTemplate
 			switch active.assetName {
-			case "BinarySentinelActive", "BinarySentinelSupport",
+			case "BinarySentinelActive", "BinarySentinelSupport", "TCShieldedSentinelSupport",
 				"CastEnrage", "RootingPlague", "Sporogenesis", "FieldMedicSupport", "FireTempestActive",
 				"Psistorm", "SleepingCloud", "SoulRavagerActive", "SpacetimeRandom2", "NecroRandom",
 				"Terrify", "TimeRavagerSupport", "TurretTrap", "RepulsionWave",
@@ -2261,8 +2261,9 @@ func loadHeroKits(
 				// The channel callbacks pay after their windup.
 				definition.GlobalCooldown.IsKnown = true
 				definition.GlobalCooldown.IsManual = true
-			case "PlasmaRandom", "TimeRavagerActive":
-				// Meteor pays after its second wait, and Time Lapse pays before its creature query.
+			case "PlasmaRandom", "TimeRavagerActive", "TCShieldedSentinelSupport":
+				// Build 103 pays after Meteor's second wait, before Time Lapse's query,
+				// and at Dazing Shot's hit time before its muzzle and cursor events.
 				definition.GlobalCooldown.IsKnown = true
 				definition.GlobalCooldown.IsManual = true
 			}

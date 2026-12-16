@@ -340,10 +340,12 @@ func (r campaignNPCPursuitRuntime) produceStep(
 	nounProfile, isProfileFound := zonenpc.ActionProfileForPlan(enemy.Plan)
 	isSecondaryFamily := isCampaignNPCSecondaryPursuit(profile.AbilityName) || profile.AbilityName == "Repair"
 	isMerakMelee := profile.AbilityName == "CryosBossMelee"
+	isOrcusCone := nounProfile.AbilityName == "VerdanthBossMelee" && profile.Family == zonenpc.ActionCone &&
+		(profile.AbilityName == "VerdanthBoss_GroundSlam" || profile.AbilityName == "VerdanthBossDiseaseCone")
 	isMerakBolt := profile.AbilityName == "ChainLightningBolt" && zonenpc.IsMerakNoun(enemy.Plan.NounName)
 	isPickyGambit := isPickyGambitAbility(profile.AbilityName)
 	if !isProfileFound ||
-		(nounProfile.Family != profile.Family && !isSecondaryFamily && !isMerakMelee) {
+		(nounProfile.Family != profile.Family && !isSecondaryFamily && !isMerakMelee && !isOrcusCone) {
 		npcSession.ReleaseActionGeneration(objectID, owner, actionGeneration)
 		r.registry.mutex.Unlock()
 		return nil, nil
@@ -577,9 +579,11 @@ func (r campaignNPCPursuitRuntime) produceStep(
 	// resetting native locomotion on every waypoint. Native 539810 replaces
 	// both goal vectors while preserving the mode installed by 5393D0.
 	stepPackets := make([][]byte, 0, 4)
+	isBoomerDetour := profile.AbilityName == "BoomerCharge" &&
+		(isCorridorActive || zonegeometry.DistanceSquared(step.Waypoint, targetPosition) > profile.Range*profile.Range)
 	isCorridorPursuit := step.IsWaypointKnown &&
 		(!isSecondaryFamily || profile.AbilityName == "RezMelee" || isDrainerMelee) &&
-		profile.Family != zonenpc.ActionCharge && profile.AbilityName != "StealthAttack" &&
+		(profile.Family != zonenpc.ActionCharge || isBoomerDetour) && profile.AbilityName != "StealthAttack" &&
 		profile.AbilityName != "Flee"
 	isWaypointChanged := zonegeometry.DistanceSquared(publishedGoal, step.Waypoint) > 0.0001
 	if isCorridorPursuit && !step.IsInRange &&

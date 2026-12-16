@@ -511,7 +511,7 @@ func (r campaignNPCActionRuntime) pursueOrcusAbility(
 	}
 	err = r.pursuit.schedule(
 		request.packet, request.sessionKey, request.generation, request.objectID,
-		request.timestamp, action.TargetPosition, profile, request.resume,
+		request.timestamp, action.TargetPosition, action.Profile, request.resume,
 	)
 	if err != nil {
 		r.releaseAction(request.sessionKey, request.generation, request.objectID)
