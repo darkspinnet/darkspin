@@ -98,10 +98,7 @@ jobs:
         run: i686-w64-mingw32-gcc --version
 
       - name: Install build tools
-        run: |
-          npm install --global pnpm@10
-          go install github.com/magefile/mage@v1.15.0
-          go install github.com/wailsapp/wails/v2/cmd/wails@v2.13.0
+        uses: ./.github/actions/build-tools
 
       - name: Cache Fang compiled objects
         uses: actions/cache@v4

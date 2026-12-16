@@ -1,0 +1,32 @@
+name: Install build tools
+description: Install pnpm, Mage and Wails for native builds
+runs:
+  using: composite
+  steps:
+    - name: Install pnpm
+      shell: bash
+      run: npm install --global pnpm@10
+
+    - name: Install Mage and Wails
+      shell: bash
+      run: |
+        set -euo pipefail
+        install_go_tool() {
+          local tool="$1" delay
+          if go install "$tool"; then
+            return 0
+          fi
+
+          # Retry interrupted checksum lookups over HTTP/1.1 with verification intact.
+          for delay in 5 15; do
+            echo "::warning::Retrying $tool over HTTP/1.1 in ${delay}s"
+            sleep "$delay"
+            if GODEBUG="${GODEBUG:+$GODEBUG,}http2client=0" go install "$tool"; then
+              return 0
+            fi
+          done
+          return 1
+        }
+
+        install_go_tool github.com/magefile/mage@v1.15.0
+        install_go_tool github.com/wailsapp/wails/v2/cmd/wails@v2.13.0
