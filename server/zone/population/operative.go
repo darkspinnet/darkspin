@@ -26,7 +26,7 @@ func (e *Session) AddOperative(
 	// Defeated actors still spend the map budget after checkpoint recovery.
 	for index := range snapshots {
 		npc := &snapshots[index]
-		if _, isOperative := zonenpc.OperativeProfile(npc.Plan.NounName); !isOperative {
+		if !isOperativeParent(npc.Plan.NounName) {
 			continue
 		}
 		count++
@@ -34,7 +34,7 @@ func (e *Session) AddOperative(
 			return plans
 		}
 	}
-	plan, isFound := operativePlan(director, seed+count)
+	plan, isFound := operativePlan(director, seed, count)
 	if !isFound {
 		return plans
 	}
@@ -46,24 +46,35 @@ func (e *Session) AddOperative(
 	return append(plans, plan)
 }
 
-func operativePlan(director game.CampaignDirector, seed uint32) (zonenpc.SpawnPlan, bool) {
-	names := [...]string{"NomadCyberOne", "NomadSpacetimeAgent"}
-	if seed%2 != 0 {
-		names[0], names[1] = names[1], names[0]
+// Build 103 gives Striders and Brutes NPC types 0 and 1 despite their agent entries.
+func isOperativeParent(noun string) bool {
+	name, suffix, isFound := strings.Cut(noun, ".")
+	if !isFound || !strings.EqualFold(suffix, "noun") {
+		return false
 	}
-	suffixes := [...]string{".Noun", "_2.Noun", "_3.Noun"}
-	tier := int((max(director.Difficulty, 1) - 1) / 24)
-	for rank := min(tier, len(suffixes)-1); rank >= 0; rank-- {
-		for _, name := range names {
-			noun := name + suffixes[rank]
-			profile := director.NPCProfilesByNoun[strings.ToLower(noun)]
-			if profile.IsKnown && profile.HitPoint > 0 {
-				return zonenpc.SpawnPlan{
-					NounName: noun, NPCProfile: profile, Kind: sim.DirectorLocusWanderer,
-					Introduction: zonenpc.SpawnIntroductionDormant,
-				}, true
-			}
+	name = strings.TrimSuffix(strings.TrimSuffix(name, "_2"), "_3")
+	return strings.EqualFold(name, "NomadCyberOne") || strings.EqualFold(name, "NomadSpacetimeAgent") ||
+		strings.EqualFold(name, "NocturnaSpecialHaunt") || strings.EqualFold(name, "NomadSpecialFour") ||
+		strings.EqualFold(name, "NomadPets")
+}
+
+func operativePlan(director game.CampaignDirector, seed, count uint32) (zonenpc.SpawnPlan, bool) {
+	entries := director.PlanetAgentEntries()
+	if len(entries) == 0 {
+		return zonenpc.SpawnPlan{}, false
+	}
+	// Scaldron has all five families. Rotate through its roster without consuming encounter RNG.
+	start := (director.RunSeed ^ uint64(seed)) % uint64(len(entries))
+	for offset := range entries {
+		noun := entries[(int(start)+int(count)+offset)%len(entries)].NounName
+		profile := director.NPCProfilesByNoun[strings.ToLower(noun)]
+		if !isOperativeParent(noun) || !profile.IsKnown || profile.HitPoint <= 0 {
+			continue
 		}
+		return zonenpc.SpawnPlan{
+			NounName: noun, NPCProfile: profile, Kind: sim.DirectorLocusWanderer,
+			Introduction: zonenpc.SpawnIntroductionDormant,
+		}, true
 	}
 	return zonenpc.SpawnPlan{}, false
 }
