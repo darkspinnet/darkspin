@@ -1949,23 +1949,42 @@ func (e *Zone) applyNPCCompanionDamageState(
 		)
 	}
 	if current.HitPoint == 0 {
-		released, releaseErr := e.info.NPCs.ReplaceTarget(
-			targetObjectID, e.playerAlignedTargets(true),
-		)
+		releaseErr := e.replaceCompanionTarget(targetObjectID)
 		if releaseErr != nil {
 			return NPCTargetDamage{PreviousHitPoint: previous.HitPoint, HitPoint: current.HitPoint, IsDefeated: current.HitPoint == 0}, true,
 				fmt.Errorf("instanceCompanionRetarget: %w", releaseErr)
 		}
-		for _, npc := range released {
-			e.info.Timeline.Cancel(zonenpc.FirstActionTimelineKey(npc.Plan.ObjectID))
-		}
-		returning := e.returnUnacquiredNPCs(released, nil)
-		e.publishNPCReturns(returning)
 	}
 	return NPCTargetDamage{
 		PreviousHitPoint: previous.HitPoint, HitPoint: current.HitPoint,
 		IsDefeated: current.HitPoint == 0,
 	}, true, nil
+}
+
+// RemoveSummon redirects attackers when a summon disappears without taking lethal damage.
+func (e *Zone) RemoveSummon(objectID uint32) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.info.Companion.Remove(objectID) || e.state != StateActive {
+		return nil
+	}
+	err := e.replaceCompanionTarget(objectID)
+	if err != nil {
+		return fmt.Errorf("summonRetarget: %w", err)
+	}
+	return nil
+}
+
+func (e *Zone) replaceCompanionTarget(objectID uint32) error {
+	released, err := e.info.NPCs.ReplaceTarget(objectID, e.playerAlignedTargets(true))
+	if err != nil {
+		return fmt.Errorf("companionReplace: %w", err)
+	}
+	for _, npc := range released {
+		e.info.Timeline.Cancel(zonenpc.FirstActionTimelineKey(npc.Plan.ObjectID))
+	}
+	e.publishNPCReturns(e.returnUnacquiredNPCs(released, nil))
+	return nil
 }
 
 func (e *Zone) returnUnacquiredNPCs(

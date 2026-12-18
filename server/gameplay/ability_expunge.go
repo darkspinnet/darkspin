@@ -301,18 +301,19 @@ func consumeExpungeDamageOverTime(
 			})
 		}
 	}
-	if run := peerSession.heroPassivePoisons[targetObjectID]; run != nil &&
-		run.completedTick < poisonRavagerTickCount {
-		remainingTick := poisonRavagerTickCount - run.completedTick
-		definition := poisonRavagerDefinition(run.stackCount)
-		damages = append(damages, expungeRemainingDamage{
-			creature:       run.creature,
-			sourceObjectID: run.sourceObjectID,
-			definition: expungeDamageDefinition(
-				definition, remainingTick,
-				definition.MinimumDamage, definition.MaximumDamage,
-			),
-		})
+	if run := peerSession.heroPassivePoisons[targetObjectID]; run != nil {
+		if run.completedTick < poisonRavagerTickCount {
+			remainingTick := poisonRavagerTickCount - run.completedTick
+			definition := poisonRavagerDefinition(run.stackCount)
+			damages = append(damages, expungeRemainingDamage{
+				creature:       run.creature,
+				sourceObjectID: run.sourceObjectID,
+				definition: expungeDamageDefinition(
+					definition, remainingTick,
+					definition.MinimumDamage, definition.MaximumDamage,
+				),
+			})
+		}
 		if run.cancel != nil {
 			cancels = append(cancels, run.cancel)
 			run.cancel = nil

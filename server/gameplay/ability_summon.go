@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
@@ -123,7 +124,10 @@ func (e *heroSummonRun) expire() ([][]byte, error) {
 	}
 	companion, isCompanionFound := peerSession.zone.Companion().Snapshot(e.objectID)
 	peerSession.cancelPetPlasmaBurn(e.objectID)
-	peerSession.zone.Companion().Remove(e.objectID)
+	retargetErr := peerSession.zone.RemoveSummon(e.objectID)
+	if retargetErr != nil && e.runtime.logger != nil {
+		e.runtime.logger.Printf("Sprite expiry retarget failed object=%d: %v", e.objectID, retargetErr)
+	}
 	delete(peerSession.heroSummons, e.objectID)
 	e.cancel = nil
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
@@ -180,7 +184,10 @@ func (e *gameplayPeerSession) stopHeroSummons() ([][]byte, error) {
 			if isFound {
 				position = companion.Position
 			}
-			e.zone.Companion().Remove(objectID)
+			retargetErr := e.zone.RemoveSummon(objectID)
+			if retargetErr != nil {
+				log.Printf("Sprite removal retarget failed object=%d: %v", objectID, retargetErr)
+			}
 		}
 		if run != nil && run.definition.ImpactEffectName != "" {
 			effectPacket, err := raknet.MarshalApplication(raknet.ServerEventMessage{
@@ -373,7 +380,10 @@ func (r campaignAbilityCommandRuntime) handleHeroSummon(
 		r.registry.mutex.Lock()
 		latest, isFound := r.registry.sessions[sessionKey]
 		if run.isCurrent(latest, isFound) {
-			latest.zone.Companion().Remove(objectID)
+			retargetErr := latest.zone.RemoveSummon(objectID)
+			if retargetErr != nil {
+				err = errors.Join(err, retargetErr)
+			}
 			delete(latest.heroSummons, objectID)
 			_ = latest.setDeployedManaPoints(previousManaPoint)
 			latest.abilityCooldownSession().Rollback(cooldownReservation)

@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-18
+
+- #265 Let enemies pick another target or return home when a Healing Sprite expires.
+- #265 Keep Viper's poison ticking through rapid hits, apply stacks to base damage only, and let Expunge clear poison after its last tick.
+
 ### 2026-12-17
 
 - #264 Keep destroyed Verdanth Ancient Totems solid across reconnects and place catalyst drops clear of the wreckage.

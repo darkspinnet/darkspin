@@ -30,26 +30,29 @@ type heroPassivePoisonRun struct {
 	revision       uint64
 	stackCount     uint32
 	completedTick  uint32
+	nextTickAt     time.Time
 	cancel         raknet.CancelSchedule
 }
 
 type heroPassivePoisonStep struct {
-	runtime    campaignDamageRuntime
-	packet     raknet.Packet
-	sessionKey string
-	generation uint64
-	timestamp  uint64
-	tickIndex  uint32
-	revision   uint64
-	run        *heroPassivePoisonRun
+	runtime            campaignDamageRuntime
+	packet             raknet.Packet
+	sessionKey         string
+	generation         uint64
+	timestamp          uint64
+	tickIndex          uint32
+	isLastTickAtExpiry bool
+	revision           uint64
+	run                *heroPassivePoisonRun
 }
 
 func poisonRavagerDefinition(stackCount uint32) sim.AbilityDefinition {
 	return sim.AbilityDefinition{
 		Name: "LFPoisonRavager_PassivePoison", Kind: sim.AbilityKindModifier,
-		MinimumDamage:     2 * float32(stackCount),
-		MaximumDamage:     2 * float32(stackCount),
-		DamageCoefficient: 0.05 * float32(stackCount),
+		MinimumDamage: 2 * float32(stackCount),
+		MaximumDamage: 2 * float32(stackCount),
+		// Build 103's DOT template multiplies the base range by stacks only.
+		DamageCoefficient: 0.05,
 		DescriptorMask:    36, DamageType: 2, DamageSource: 1,
 		IsDescriptorFound: true, IsDamageTypeFound: true,
 		IsDamageSourceFound: true,
@@ -68,7 +71,7 @@ func (e heroPassivePoisonStep) produce() ([][]byte, error) {
 		return nil, nil
 	}
 	target, isTargetFound := peerSession.zone.NPCs().NPC(e.run.targetObjectID)
-	if !isTargetFound || target.IsDefeated || target.HitPoint <= 0 {
+	if e.tickIndex == 0 || !isTargetFound || target.IsDefeated || target.HitPoint <= 0 {
 		peerSession.removeHeroPassivePoison(e.run)
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 		e.runtime.registry.mutex.Unlock()
@@ -95,12 +98,13 @@ func (e heroPassivePoisonStep) produce() ([][]byte, error) {
 		return nil, fmt.Errorf("passivePoisonApply: %w", err)
 	}
 	e.run.completedTick = e.tickIndex
+	e.run.nextTickAt = e.run.nextTickAt.Add(time.Second)
 	transition, err := peerSession.applyCampaignDamageTransition(damageResult)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("passivePoisonTransition: %w", err)
 	}
-	isFinal := e.tickIndex == poisonRavagerTickCount || damageResult.IsDefeated
+	isFinal := e.isLastTickAtExpiry || damageResult.IsDefeated
 	if isFinal {
 		peerSession.removeHeroPassivePoison(e.run)
 	}
@@ -211,12 +215,18 @@ func (r campaignDamageRuntime) applyPoisonRavagerPassive(
 	previousStackCount := run.stackCount
 	previousCompletedTick := run.completedTick
 	previousCancel := run.cancel
-	run.binding = peerSession.binding
-	run.creature = creature
-	run.sourceObjectID = sourceObjectID
+	now := r.npc.now()
+	if isNew {
+		run.binding = peerSession.binding
+		run.creature = creature
+		run.sourceObjectID = sourceObjectID
+		run.nextTickAt = now.Add(time.Second)
+	}
+	// Chunk 899 resets duration on stacking while the DOT thread keeps its clock.
+	firstDelay := min(time.Second, max(time.Millisecond, run.nextTickAt.Sub(now)))
 	run.revision++
 	stackLimit, addedStack := poisonRavagerStackLimit, uint32(1)
-	if peerSession.isOverdriveActiveAt(r.npc.now()) {
+	if peerSession.isOverdriveActiveAt(now) {
 		// Root698 applies two stacks; child899 raises the cap from4 to6.
 		stackLimit, addedStack = 6, 2
 	}
@@ -243,17 +253,24 @@ func (r campaignDamageRuntime) applyPoisonRavagerPassive(
 		)
 		return nil, fmt.Errorf("passivePoisonCreate: %w", err)
 	}
-	producer := make([]raknet.ScheduledPacketProducer, 0, poisonRavagerTickCount)
+	producer := make([]raknet.ScheduledPacketProducer, 0, poisonRavagerTickCount+1)
 	for tickIndex := uint32(1); tickIndex <= poisonRavagerTickCount; tickIndex++ {
-		delay := time.Duration(tickIndex) * time.Second
+		delay := firstDelay + time.Duration(tickIndex-1)*time.Second
 		step := heroPassivePoisonStep{
 			runtime: r, packet: packet, sessionKey: sessionKey,
 			generation: generation, timestamp: timestamp + uint64(delay/time.Millisecond),
 			tickIndex: tickIndex, revision: revision, run: run,
+			isLastTickAtExpiry: delay == 3*time.Second,
 		}
 		producer = append(producer, raknet.ScheduledPacketProducer{
 			Delay: delay, Produce: step.produce,
 		})
+	}
+	if firstDelay < time.Second {
+		expiry := heroPassivePoisonStep{
+			runtime: r, sessionKey: sessionKey, generation: generation, revision: revision, run: run,
+		}
+		producer = append(producer, raknet.ScheduledPacketProducer{Delay: 3 * time.Second, Produce: expiry.produce})
 	}
 	cancel, scheduleErr := scheduleNPCProducers(r.registry, packet, producer)
 	if scheduleErr == nil && cancel == nil {
