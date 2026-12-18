@@ -73,6 +73,23 @@ func TossLaunchForTeam(
 	return marshalApplicationMessages(messages, "campaignTossLaunch")
 }
 
+// SettleGrenade mirrors build 103 A30D60's stopped mover while the fuse remains active.
+func SettleGrenade(objectID uint32, destination sim.Position) ([]byte, error) {
+	position := positionVector(destination)
+	velocity := raknet.Vector3{}
+	movementType := uint8(6)
+	packet, err := raknet.MarshalApplication(raknet.ObjectUpdateContractMessage{
+		ObjectID: objectID,
+		Object: raknet.ObjectReflection{
+			Position: &position, LinearVelocity: &velocity, MovementType: &movementType,
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("grenadeSettle: %w", err)
+	}
+	return packet, nil
+}
+
 func TossLanding(
 	plan zoneability.TossPlan, projectileObjectID uint32,
 	damagePacket [][]byte, isStrongImpact bool,

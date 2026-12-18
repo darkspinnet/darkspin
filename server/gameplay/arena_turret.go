@@ -13,8 +13,23 @@ import (
 )
 
 type arenaTurretStep struct {
-	run      *arenaClaymoreRun
-	deadline time.Duration
+	isLaserFired bool
+	run          *arenaClaymoreRun
+	deadline     time.Duration
+}
+
+func (e *arenaTurretStep) releaseLaser() ([][]byte, error) {
+	e.run.runtime.registry.mutex.Lock()
+	defer e.run.runtime.registry.mutex.Unlock()
+	_, isCurrent := e.run.isCurrentLocked()
+	if !e.isLaserFired || !isCurrent || !e.run.isPublished {
+		return nil, nil
+	}
+	packet, err := abilityraknet.TrapRemoveEffect(e.run.objectID)
+	if err != nil {
+		return nil, fmt.Errorf("arenaTurretRelease: %w", err)
+	}
+	return [][]byte{packet}, nil
 }
 
 func (e *arenaTurretStep) produce() ([][]byte, error) {
@@ -80,6 +95,7 @@ func (e *arenaTurretStep) produce() ([][]byte, error) {
 		return nil, fmt.Errorf("arenaTurretCommit: %w", err)
 	}
 	packets, err := targets.packets(results)
+	e.isLaserFired = err == nil
 	e.run.runtime.registry.mutex.Unlock()
 	targets.finish()
 	if err != nil {

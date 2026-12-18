@@ -232,6 +232,7 @@ func (e plasmaWreathSchedule) fireTarget(targetObjectID uint32, timestamp uint64
 }
 
 type areaSpecialSchedule struct {
+	payment             *targetedAreaPayment
 	runtime             campaignAbilityCommandRuntime
 	packet              raknet.Packet
 	sessionKey          string
@@ -305,10 +306,12 @@ func (e areaSpecialSchedule) fail(scheduleErr error) {
 	isCurrent := e.isCurrent(peerSession, isFound)
 	if isCurrent {
 		peerSession.queuePackets([][]byte{e.releaseAnimation, e.releaseResponse})
-		_ = peerSession.setCampaignCharacterManaPoints(
-			e.creatureIndex, e.previousManaPoint,
-		)
-		peerSession.abilityCooldownSession().Rollback(e.cooldownReservation)
+		if e.payment == nil {
+			_ = peerSession.setCampaignCharacterManaPoints(
+				e.creatureIndex, e.previousManaPoint,
+			)
+			peerSession.abilityCooldownSession().Rollback(e.cooldownReservation)
+		}
 		peerSession.abilityReleaseSession().Rollback(e.releaseReservation)
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 	}
@@ -359,8 +362,13 @@ func (e areaSpecialHitStep) produce() ([][]byte, error) {
 		return e.produceArenaShockwave()
 	}
 	livePlan := zoneability.AreaPlan{}
+	var paymentPackets [][]byte
 	var err error
 	if schedule.isArcWeld {
+		if schedule.payment != nil && e.index > 0 && !schedule.payment.isPaid {
+			schedule.runtime.registry.mutex.Unlock()
+			return nil, nil
+		}
 		livePlan, err = zoneability.ArcWeldHitPlan(schedule.plan, e.index)
 		if err != nil {
 			schedule.runtime.registry.mutex.Unlock()
@@ -369,9 +377,18 @@ func (e areaSpecialHitStep) produce() ([][]byte, error) {
 		liveTarget, isTargetFound := peerSession.zone.NPCs().NPC(
 			livePlan.Target[0].Plan.ObjectID,
 		)
-		if !isTargetFound || liveTarget.IsDefeated || liveTarget.HitPoint <= 0 {
+		if !isTargetFound || !zoneability.IsHostileMeleeTarget(liveTarget) {
 			schedule.runtime.registry.mutex.Unlock()
 			return nil, nil
+		}
+		if schedule.payment != nil && e.index == 0 {
+			paymentPackets, err = schedule.payment.payAtImpact(schedule.runtime, &peerSession,
+				schedule.sourceObjectID, schedule.creatureIndex)
+			if err != nil {
+				schedule.runtime.registry.mutex.Unlock()
+				return nil, fmt.Errorf("arcWeldPay: %w", err)
+			}
+			schedule.runtime.registry.sessions[schedule.sessionKey] = peerSession
 		}
 		livePlan.Target[0] = liveTarget
 	} else {
@@ -475,7 +492,7 @@ func (e areaSpecialHitStep) produce() ([][]byte, error) {
 		}
 		packets = append([][]byte{beamPacket}, packets...)
 	}
-	return packets, nil
+	return append(paymentPackets, packets...), nil
 }
 
 type wraithActiveSchedule struct {
@@ -1680,13 +1697,24 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 			r.registry.mutex.Unlock()
 			return request.reject("power unavailable")
 		}
+		var payment *targetedAreaPayment
+		if isArcWeldRequest {
+			// Build 103 melee template 832 validates the target before payment.
+			plan.Definition.GlobalCooldown.IsManual = true
+			payment = newTargetedAreaPayment(plan.Definition, plan.AbilityID,
+				cooldownKey, manaCost, abilityStartTime, packet.SourceTime)
+		}
+		cooldownEnd := packet.SourceTime
+		if payment == nil {
+			cooldownEnd += uint64(plan.Definition.Cooldown / time.Millisecond)
+		}
 		remainingManaPoint := peerSession.deployedManaPoint() - manaCost
 		ackPacket, marshalErr := abilityraknet.Acknowledge(abilityraknet.AcknowledgeRequest{
 			SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 			ObjectID: plan.AbilityID, AbilityIndex: command.Ability.Index,
 			SourceStartMilliseconds:  packet.SourceTime,
 			SourceCommitMilliseconds: packet.SourceTime + uint64(plan.Definition.ReleaseDelay/time.Millisecond),
-			SourceEndMilliseconds:    packet.SourceTime + uint64(plan.Definition.Cooldown/time.Millisecond),
+			SourceEndMilliseconds:    cooldownEnd,
 		})
 		if marshalErr != nil {
 			r.registry.mutex.Unlock()
@@ -1703,13 +1731,16 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 		// Spend presentation does not start an animation. Each of these
 		// abilities needs its authored animation at the server start time;
 		// the scheduled reset and release response end its authority.
-		startPackets, marshalErr := abilityraknet.SpendPresentation(
-			command.Common.ObjectID, plan.AbilityID, plan.Definition.Cooldown,
-			packet.SourceTime, remainingManaPoint,
-		)
-		if marshalErr != nil {
-			r.registry.mutex.Unlock()
-			return nil, fmt.Errorf("campaignShockwaveStart: %w", marshalErr)
+		var startPackets [][]byte
+		if payment == nil {
+			startPackets, marshalErr = abilityraknet.SpendPresentation(
+				command.Common.ObjectID, plan.AbilityID, plan.Definition.Cooldown,
+				packet.SourceTime, remainingManaPoint,
+			)
+			if marshalErr != nil {
+				r.registry.mutex.Unlock()
+				return nil, fmt.Errorf("campaignShockwaveStart: %w", marshalErr)
+			}
 		}
 		animationPacket, animationErr := abilityraknet.Animation(
 			command.Common.ObjectID, plan.Definition.AnimationName, packet.SourceTime,
@@ -1729,33 +1760,37 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 		}
 		previousManaPoint := peerSession.deployedManaPoint()
 		err = peerSession.stopPlayerMovement(abilityStartTime)
-		if err == nil {
+		if err == nil && payment == nil {
 			err = peerSession.setDeployedManaPoints(remainingManaPoint)
 		}
 		if err != nil {
 			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("campaignShockwaveCommit: %w", err)
 		}
-		cooldownReservation, isCooldownReserved :=
-			peerSession.abilityCooldownSession().Reserve(
-				cooldownKey, abilityStartTime, plan.Definition.Cooldown,
-			)
-		if !isCooldownReserved {
-			_ = peerSession.setCampaignCharacterManaPoints(
-				creatureIndex, previousManaPoint,
-			)
-			r.registry.mutex.Unlock()
-			return request.reject("cooldown unavailable")
+		var cooldownReservation zoneability.CooldownReservation
+		if payment == nil {
+			var isCooldownReserved bool
+			cooldownReservation, isCooldownReserved = peerSession.abilityCooldownSession().Reserve(
+				cooldownKey, abilityStartTime, plan.Definition.Cooldown)
+			if !isCooldownReserved {
+				_ = peerSession.setCampaignCharacterManaPoints(
+					creatureIndex, previousManaPoint,
+				)
+				r.registry.mutex.Unlock()
+				return request.reject("cooldown unavailable")
+			}
 		}
 		releaseReservation, isReleaseReserved :=
 			peerSession.abilityReleaseSession().Reserve(
 				abilityStartTime, plan.Definition.ReleaseDelay,
 			)
 		if !isReleaseReserved {
-			peerSession.abilityCooldownSession().Rollback(cooldownReservation)
-			_ = peerSession.setCampaignCharacterManaPoints(
-				creatureIndex, previousManaPoint,
-			)
+			if payment == nil {
+				peerSession.abilityCooldownSession().Rollback(cooldownReservation)
+				_ = peerSession.setCampaignCharacterManaPoints(
+					creatureIndex, previousManaPoint,
+				)
+			}
 			r.registry.mutex.Unlock()
 			return request.reject("release unavailable")
 		}
@@ -1767,6 +1802,7 @@ func (r campaignAbilityCommandRuntime) handleSpecial(
 		r.registry.mutex.Unlock()
 
 		schedule := areaSpecialSchedule{
+			payment: payment,
 			runtime: r, packet: packet, sessionKey: sessionKey,
 			generation: generation, areaGeneration: areaGeneration,
 			sourceObjectID: command.Common.ObjectID,

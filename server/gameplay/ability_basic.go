@@ -3303,7 +3303,14 @@ func (e campaignTossLandingStep) produce() ([][]byte, error) {
 	}
 	if !isDetonated {
 		schedule.runtime.registry.mutex.Unlock()
-		return nil, nil
+		if e.elapsed != 0 || impactPlan.Definition.Toss.Behavior != sim.TossAbilityBehaviorTrapper {
+			return nil, nil
+		}
+		packet, err := abilityraknet.SettleGrenade(schedule.projectileObjectID, impactPlan.Destination)
+		if err != nil {
+			return nil, fmt.Errorf("tossSettle: %w", err)
+		}
+		return [][]byte{packet}, nil
 	}
 	random, err := schedule.runtime.registry.abilityRandomLocked(peerSession)
 	if err != nil {

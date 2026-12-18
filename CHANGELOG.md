@@ -2,6 +2,9 @@
 
 ### 2026-12-18
 
+- #266 End each Auto Turret laser burst after 250 ms so consecutive shots appear separately.
+- #266 Charge Arc Weld only after its primary target passes the campaign hit check and prevent chain hits if the cast fails.
+- #266 Settle Seraph-XS's Trapper Grenade at its landing point during the fuse so it stays at the blast location.
 - #265 Let enemies pick another target or return home when a Healing Sprite expires.
 - #265 Keep Viper's poison ticking through rapid hits, apply stacks to base damage only, and let Expunge clear poison after its last tick.
 

@@ -23,7 +23,8 @@ func TurretLaser(req TurretLaserRequest) ([][]byte, error) {
 		return nil, errors.New("turret laser invalid")
 	}
 	messages := []raknet.ApplicationMessage{
-		raknet.ChainedEffectMessage{
+		raknet.AttachedEffectMessage{
+			Slot:  1,
 			Asset: util.HashID(turretLaserBeamEffect), ObjectID: req.SourceObjectID,
 			SecondaryObjectID: req.TargetObjectID,
 		},

@@ -587,6 +587,7 @@ func (e campaignAbilityCommandRuntime) handleArenaClaymore(
 		for delay := projected.HitDelay + time.Second; delay < timeout; delay += time.Second {
 			fire := &arenaTurretStep{run: run, deadline: delay}
 			producers = append(producers, raknet.ScheduledPacketProducer{Delay: delay, Produce: fire.produce})
+			producers = append(producers, raknet.ScheduledPacketProducer{Delay: delay + turretLaserDuration, Produce: fire.releaseLaser})
 		}
 	}
 	if isClaymore {

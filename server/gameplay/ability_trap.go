@@ -21,6 +21,9 @@ import (
 
 const turretFallbackHitPoint = float32(25)
 const turretFallbackFootprint = float32(0.5)
+
+// Build 103 TurretLaser removes its channel effect on instant-cast release.
+const turretLaserDuration = 250 * time.Millisecond
 const claymoreArmDelay = 400 * time.Millisecond
 const claymoreTriggerInterval = 250 * time.Millisecond
 
@@ -81,6 +84,7 @@ func (e *gameplayPeerSession) breakHeroTrap(
 }
 
 type heroTrapSchedule struct {
+	isLaserFired        bool
 	runtime             campaignAbilityCommandRuntime
 	packet              raknet.Packet
 	sessionKey          string
@@ -411,7 +415,21 @@ func (e heroTrapSchedule) detonate() ([][]byte, error) {
 	return append(packets, deletePacket), nil
 }
 
-func (e heroTrapSchedule) fireTurret() ([][]byte, error) {
+func (e *heroTrapSchedule) releaseLaser() ([][]byte, error) {
+	e.runtime.registry.mutex.Lock()
+	defer e.runtime.registry.mutex.Unlock()
+	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
+	if !e.isLaserFired || !e.isCurrent(peerSession, isFound) {
+		return nil, nil
+	}
+	packet, err := abilityraknet.TrapRemoveEffect(e.objectID)
+	if err != nil {
+		return nil, fmt.Errorf("turretRelease: %w", err)
+	}
+	return [][]byte{packet}, nil
+}
+
+func (e *heroTrapSchedule) fireTurret() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	if !e.isCurrent(peerSession, isFound) || e.definition.Name != "TurretTrap" {
@@ -512,6 +530,7 @@ func (e heroTrapSchedule) fireTurret() ([][]byte, error) {
 	}
 	binding := peerSession.binding
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
+	e.isLaserFired = true
 	e.runtime.registry.mutex.Unlock()
 	presentationPackets, err := abilityraknet.TurretLaser(
 		abilityraknet.TurretLaserRequest{
@@ -810,6 +829,8 @@ func (r campaignAbilityCommandRuntime) handleHeroTrap(
 			)
 			producers = append(producers, raknet.ScheduledPacketProducer{
 				Delay: projected.HitDelay + tick, Produce: fire.fireTurret,
+			}, raknet.ScheduledPacketProducer{
+				Delay: projected.HitDelay + tick + turretLaserDuration, Produce: fire.releaseLaser,
 			})
 		}
 	} else if projected.Name == "ClaymoreTrap" {

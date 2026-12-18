@@ -71,8 +71,8 @@ func (e gameplayActionRuntime) globalCooldownAbility(peer gameplayPeerSession, c
 	if !isFound {
 		return zonecontent.HeroAbility{}
 	}
-	if isManualPlacementTrap(ability.AssetName) {
-		// The installed trap template pays after its placement windup.
+	if isManualPlacementTrap(ability.AssetName) || (ability.AssetName == "EnergySentinelActive" && peer.binding.Mode != game.ModeArena) {
+		// Placement and Arc Weld both pay after their windup.
 		ability.Definition.GlobalCooldown.IsKnown = true
 		ability.Definition.GlobalCooldown.IsManual = true
 	}
