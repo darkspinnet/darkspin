@@ -2192,7 +2192,7 @@ func (s *gameplayPeerSession) reachableCampaignDropDestination(
 	source sim.Position,
 ) sim.Position {
 	destination := s.reachableCampaignDropDestinationWithClearance(source, 0)
-	return s.separatedCampaignDropDestination(source, destination)
+	return s.separatedCampaignDropDestination(source, destination, 0)
 }
 
 func (s *gameplayPeerSession) reachableCampaignDropDestinationWithClearance(
@@ -2266,7 +2266,7 @@ func (s *gameplayPeerSession) spawnCampaignCrystal(
 	offsets []sim.CrystalLevelOffset,
 	sourceTime uint64,
 	dropBag *campaignCrystalDropBag,
-	selectionBag *campaignCrystalSelectionBag,
+	selectionBag *campaignCrystalSelectionBag, clearance float32,
 ) ([][]byte, uint32, error) {
 	if s == nil || s.zone == nil || invocation.Challenge <= 0 {
 		return nil, 0, errors.New("campaign crystal unavailable")
@@ -2287,7 +2287,8 @@ func (s *gameplayPeerSession) spawnCampaignCrystal(
 		Y: invocation.Position.Y,
 		Z: invocation.Position.Z,
 	}
-	destination := s.reachableCampaignDropDestination(source)
+	destination := s.reachableCampaignDropDestinationWithClearance(source, clearance)
+	destination = s.separatedCampaignDropDestination(source, destination, clearance)
 	// Destination resolution belongs before the ordinary attempt. A stage
 	// below the catalyst minimum consumes neither chance nor selection draws.
 	stage, err := zoneLevelIndex(s.binding)
@@ -2647,7 +2648,7 @@ func (s campaignInteractableDropStep) produce() ([][]byte, error) {
 	case "InteractWithObelisk":
 		crystalPackets, crystalObjectIDs, crystalErr := peerSession.spawnCampaignCrystalAttempts(
 			s.use.Invocation, s.runtime.crystalDefinitions,
-			s.runtime.crystalLevelOffsets, dropSourceTime, 4, nil,
+			s.runtime.crystalLevelOffsets, dropSourceTime, 4, nil, 0,
 		)
 		dropPacket = append(dropPacket, crystalPackets...)
 		equipmentPackets, equipmentObjectID, equipmentErr := peerSession.spawnCampaignEquipment(

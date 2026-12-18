@@ -433,9 +433,12 @@ func (r campaignNPCPursuitRuntime) produceStep(
 		profile.AbilityName == "NocturnaSpecialDriftCharge" || profile.AbilityName == "NomadSpacetimeAgent_Blink" || profile.AbilityName == "PositionFirePet" || profile.AbilityName == "Burrow" {
 		targetPosition = publishedGoal
 	}
-	movementSpeed := graspingDeadMovementSpeed(
-		peerSession, enemy.Plan.Position, profile.MovementSpeed,
-	)
+	speed := profile.MovementSpeed
+	// Slasher point moves (0x01) tracked the class walk speed in #264.
+	if isCorridorActive && profile.AbilityName == "ScaldronBasicNestle_Melee" && profile.NonCombatMovementSpeed > 0 {
+		speed = min(speed, profile.NonCombatMovementSpeed)
+	}
+	movementSpeed := graspingDeadMovementSpeed(peerSession, enemy.Plan.Position, speed)
 	slowMovementScale := npcSession.SlowMovementScale(
 		objectID, r.now(),
 	)

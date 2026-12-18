@@ -56,7 +56,7 @@ func (e campaignScaldronNestleWanderStep) produce() ([][]byte, error) {
 	e.advancedAt = now
 	packets := make([][]byte, 0)
 	if e.isMoving {
-		speed := enemy.Plan.NPCProfile.BaseCombatSpeed
+		speed := enemy.Plan.NPCProfile.IdleMovementSpeed
 		if speed <= 0 {
 			speed = e.profile.MovementSpeed
 		}
@@ -71,30 +71,28 @@ func (e campaignScaldronNestleWanderStep) produce() ([][]byte, error) {
 		enemy.Plan.Position = step.Position
 		if step.IsBlocked || step.IsInRange {
 			e.isMoving = false
-			latest, isLatestFound := member.zone.NPCs().LiveNPC(e.objectID)
-			if !isLatestFound {
-				e.runtime.registry.mutex.Unlock()
-				return nil, nil
-			}
-			stops, stopErr := npcraknet.StopAtPose(e.objectID, step.Position, latest.Facing)
+			// Chunk 544 stops the native mover between legs without resetting the actor pose.
+			stop, stopErr := raknet.MarshalApplication(raknet.ObjectPlayerMoveMessage{
+				ObjectID: e.objectID, GoalFlags: 0x20, GoalPosition: raknet.Vector3(step.Position),
+			})
 			if stopErr != nil {
 				e.runtime.registry.mutex.Unlock()
 				return e.fail("nestleWanderStop", stopErr)
 			}
-			packets = append(packets, stops...)
+			packets = append(packets, stop)
 		} else {
 			waypoint := e.destination
 			if step.IsWaypointKnown {
 				waypoint = step.Waypoint
 			}
 			if waypoint != e.waypoint {
-				moves, err := npcraknet.PursuitWaypoint(e.objectID, waypoint)
+				move, err := npcraknet.MovementGoalUpdate(e.objectID, waypoint)
 				if err != nil {
 					e.runtime.registry.mutex.Unlock()
 					return e.fail("nestleWanderWaypoint", err)
 				}
 				e.waypoint = waypoint
-				packets = append(packets, moves...)
+				packets = append(packets, move)
 			}
 		}
 	}

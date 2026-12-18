@@ -17,10 +17,10 @@ func Remnants(snapshots []zonenpc.Snapshot) ([][]byte, error) {
 		isGeyser := zonenpc.IsCryosGeyser(snapshot.Plan)
 		isBossVent := strings.EqualFold(snapshot.Plan.NounName, "DEST_citadel_factoryvent_boss.Noun")
 		isPipe := zonenpc.IsFactoryPipe(snapshot.Plan.NounName)
-		isWarpTotem := zonenpc.IsWarpTotem(snapshot.Plan)
+		isTotem := zonenpc.IsWarpTotem(snapshot.Plan) || zonenpc.IsVerdanthTotem(snapshot.Plan)
 		replacementNoun := zonenpc.CryosACRemnantNoun(snapshot.Plan)
 		if !snapshot.IsPublished || !snapshot.IsDefeated ||
-			(!zonenpc.IsGraviticRemnant(snapshot.Plan) && !isGeyser && !isBossVent && !isPipe && !isWarpTotem && replacementNoun == "") {
+			(!zonenpc.IsGraviticRemnant(snapshot.Plan) && !isGeyser && !isBossVent && !isPipe && !isTotem && replacementNoun == "") {
 			continue
 		}
 		graphicsState := util.HashID("dead")

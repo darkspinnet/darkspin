@@ -441,7 +441,7 @@ func campaignNPCDeathDefinition(
 		isBoss:                   snapshot.Plan.IsBoss || isDestructor,
 		isRemnantRetained:        isNightmareVine || isGraviticRemnant || isVerdanthTotem || isWarpTotem || isCryosGeyser || isBossVent || isPipe || isScaldronRemnantRetained || replacementNoun != "",
 		isImmediateDelete:        isIllusion,
-		isCollisionRetained:      isGraviticRemnant || isBossVent || isWarpTotem || replacementNoun != "",
+		isCollisionRetained:      isGraviticRemnant || isBossVent || isWarpTotem || isVerdanthTotem || replacementNoun != "",
 		isDeathAnimationAuthored: isDeathAbilityFound || isDetonationFound,
 		isDeathAnimationSuppressed: isIllusion || isNightmareVine || isGraviticRemnant ||
 			isVerdanthTotem || isWarpTotem || isCryosGeyser || isBossVent || isNocturnaPlant || isToxicactusPlant || isStalagmite || isPipe || isScaldronPlant || replacementNoun != "",

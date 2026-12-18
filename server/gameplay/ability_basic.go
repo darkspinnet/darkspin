@@ -800,7 +800,9 @@ func (r campaignAbilityCommandRuntime) handleBasic(
 	actorFootprint := float32(0)
 	admissionRange := heroAbilityAdmissionRange(creature, definition)
 	maximumRange := admissionRange
-	if isPursuitRetry {
+	// Charged Strike spends its cooldown on admission. The redirect allowance
+	// extends past both its build-103 melee arc and its start-range latch.
+	if isPursuitRetry && definition.Name != "TechRandom3" {
 		// A target can advance between the scheduled arrival sample and the
 		// retried attack admission. Preserve the completed pursuit through one
 		// redirect quantum so moving melee targets do not trap both peers in an

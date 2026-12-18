@@ -57,7 +57,7 @@ func (e *gameplayPeerSession) fixtureDNADropDestination(source sim.Position, des
 // Sample around the source for every drop. A fixed point toward the player
 // can land under the hero, and reusing it piles up equipment and catalysts.
 func (e *gameplayPeerSession) separatedCampaignDropDestination(
-	source sim.Position, destination sim.Position,
+	source sim.Position, destination sim.Position, clearance float32,
 ) sim.Position {
 	if e == nil || e.zone == nil || e.zone.Pickups() == nil || e.zone.DropRandom() == nil {
 		return destination
@@ -65,7 +65,7 @@ func (e *gameplayPeerSession) separatedCampaignDropDestination(
 	pickups := e.zone.Pickups().Snapshots()
 	// Reuse the build-103 DropStuffForObject ring sampler rather than giving
 	// every item and catalyst the same player-directed compatibility point.
-	placement, err := zoneloot.NewPlacement(source, 0, e.zone.DropRandom())
+	placement, err := zoneloot.NewPlacement(source, clearance, e.zone.DropRandom())
 	if err != nil {
 		// Placement is cosmetic; retain the validated landing and its reward.
 		return destination
@@ -76,6 +76,9 @@ func (e *gameplayPeerSession) separatedCampaignDropDestination(
 		if placementErr != nil {
 			// A failed alternate must not discard a successfully rolled pickup.
 			return destination
+		}
+		if clearance > 0 && float32Hypot(candidate.X-source.X, candidate.Y-source.Y) < clearance {
+			continue
 		}
 		if isCampaignDropPositionClear(candidate, pickups) {
 			return candidate

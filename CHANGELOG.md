@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-17
+
+- #264 Keep destroyed Verdanth Ancient Totems solid across reconnects and place catalyst drops clear of the wreckage.
+- #264 Keep Charged Strike pursuing until the target is within melee reach so an early retry no longer wastes the strike and its Taunt.
+- #264 Reduce Darting Slasher snapping by matching waypoint travel to observed walking speed and avoiding forced position resets between wander steps.
+
 ### 2026-12-16
 
 - #263 Keep Nashira and Arachno Terror chasing when they switch to melee so they no longer snap back during the approach.

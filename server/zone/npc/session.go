@@ -349,7 +349,8 @@ func (s *Session) Restore(snapshots []Snapshot) error {
 			return fmt.Errorf("restoreMana[%d]: invalid", plan.ObjectID)
 		}
 		isDefeated := snapshot.IsDefeated || snapshot.HitPoint == 0
-		isNavigationCollisionEnabled := !isDefeated || IsGraviticRemnant(plan) || IsWarpTotem(plan) || CryosACRemnantNoun(plan) != ""
+		isNavigationCollisionEnabled := !isDefeated || IsGraviticRemnant(plan) || IsWarpTotem(plan) ||
+			IsVerdanthTotem(plan) || CryosACRemnantNoun(plan) != ""
 		if plan.IsFixture && plan.IsPlacementKnown && isDefeated && !snapshot.IsNavigationCollisionEnabled {
 			isNavigationCollisionEnabled = false
 		}

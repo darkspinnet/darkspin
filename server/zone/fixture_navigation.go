@@ -47,7 +47,7 @@ func (e *Zone) restoreFixtureNavigation(actors []zonenpc.Snapshot) {
 		// Same-object remnants can remain solid. An AC replacement is a
 		// separate object and no longer owns the original placement's box.
 		isSameObjectRemnant := zonenpc.IsGraviticRemnant(actor.Plan) || zonenpc.IsWarpTotem(actor.Plan) ||
-			strings.EqualFold(actor.Plan.NounName, "DEST_citadel_factoryvent_boss.Noun")
+			zonenpc.IsVerdanthTotem(actor.Plan) || strings.EqualFold(actor.Plan.NounName, "DEST_citadel_factoryvent_boss.Noun")
 		if !isSameObjectRemnant || !actor.IsNavigationCollisionEnabled {
 			e.info.Navigation.DisableObstacle(actor.Plan.LocusID)
 		}
