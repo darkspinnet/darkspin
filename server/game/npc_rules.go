@@ -53,6 +53,8 @@ func ApplyPopulationRules(director CampaignDirector) (CampaignDirector, error) {
 	}
 	if rules.AgentSelection == "authored_external" {
 		director.OrdinaryAgentEntries = eligiblePolicyEntries(selectedPools, "agent", director.Difficulty, true)
+	} else {
+		director.OrdinaryAgentEntries = director.PlanetAgentEntries()
 	}
 	if rules.RosterSelection != "local_and_external" {
 		return director, nil

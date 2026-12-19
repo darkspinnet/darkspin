@@ -52,7 +52,7 @@ func (e *Zone) PrimePopulation(
 			if err != nil {
 				return PopulationTransition{}, fmt.Errorf("openingPrime: %w", err)
 			}
-			introducedPlans, planErr := e.planPopulation(transition.Decisions, req.Position)
+			introducedPlans, planErr := e.planPopulation(transition.Decisions)
 			if planErr != nil {
 				return PopulationTransition{}, fmt.Errorf("openingPlan: %w", planErr)
 			}
@@ -110,7 +110,7 @@ func (e *Zone) AdvancePopulation(
 		decisions[index].IsDoingWell = isDoingWell
 		decisions[index].IsPerformanceFallback = isPerformanceFallback
 	}
-	introducedPlans, err := e.planPopulation(decisions, req.Position)
+	introducedPlans, err := e.planPopulation(decisions)
 	if err != nil {
 		return PopulationTransition{}, fmt.Errorf("populationPlan: %w", err)
 	}
@@ -165,14 +165,17 @@ func (e *Zone) introduceInitialNPCs() ([]zonenpc.SpawnPlan, error) {
 }
 
 func (e *Zone) planPopulation(
-	decisions []zonepopulation.Decision, position game.Vec3,
+	decisions []zonepopulation.Decision,
 ) ([]zonenpc.SpawnPlan, error) {
+	if len(decisions) == 0 {
+		return nil, nil
+	}
 	if e.info.Population == nil || e.info.Population.Random() == nil {
 		return nil, errors.New("population random unavailable")
 	}
 	randomSnapshot := e.info.Population.Random().Snapshot()
 	mixedState := e.info.Population.MixedRandomState()
-	plans, err := e.commitPopulationPlans(decisions, position)
+	plans, err := e.commitPopulationPlans(decisions)
 	if err != nil {
 		restoreErr := e.info.Population.RestoreRandom(randomSnapshot, mixedState)
 		return nil, fmt.Errorf("populationRollback: %w", errors.Join(err, restoreErr))
@@ -183,15 +186,20 @@ func (e *Zone) planPopulation(
 // Commit the ordinary plans and their reconstructed policy draws together.
 // Rejected policy, validation, and insertion branches restore both RNG streams.
 func (e *Zone) commitPopulationPlans(
-	decisions []zonepopulation.Decision, position game.Vec3,
+	decisions []zonepopulation.Decision,
 ) ([]zonenpc.SpawnPlan, error) {
 	occupiedSpawnGroups := make(map[uint32]struct{})
 	alivePartyCount := 0
-	heroes := e.info.Hero.Snapshots()
-	for _, hero := range heroes {
-		member, isMemberFound := e.members[hero.UserID]
-		if isMemberFound && member.IsConnected && member.PeerGeneration == hero.PeerGeneration && hero.HitPoint > 0 {
-			alivePartyCount++
+	// Build 103 9FAA40 counts each player with a surviving squad member once.
+	for _, member := range e.members {
+		if !member.IsConnected {
+			continue
+		}
+		for _, creature := range member.Roster.Creatures {
+			if creature.HitPoint > 0 {
+				alivePartyCount++
+				break
+			}
 		}
 	}
 	for spawnGroupID := range e.clearedSpawnGroups {
@@ -225,17 +233,6 @@ func (e *Zone) commitPopulationPlans(
 		if err != nil {
 			return nil, fmt.Errorf("populationPolicy: %w", err)
 		}
-	}
-	// Matchmaking bots join the zone as connected members. Summoned pets do not.
-	connectedCount := 0
-	for _, member := range e.members {
-		if member.IsConnected {
-			connectedCount++
-		}
-	}
-	if connectedCount > 1 && !e.info.IsAmbientPopulationSuppressed &&
-		e.info.Boss.IsDormant() && !e.info.Horde.IsActive() {
-		plans = e.info.Population.AddOperative(e.info.DirectorDefinition, plans, position, heroes, snapshots)
 	}
 	if len(plans) == 0 {
 		return nil, nil

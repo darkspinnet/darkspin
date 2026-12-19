@@ -1,5 +1,9 @@
 # Changelog
 
+### 2026-12-19
+
+- Starting at difficulty 7, co-op groups have a 10% chance per eligible special slot to encounter a planet-specific Operative, with limits based on surviving squads.
+
 ### 2026-12-18
 
 - #268 Let Tanglids finish their four-second animation after Entangle lands and prevent unnecessary stops between consecutive enemy retreats.

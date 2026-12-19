@@ -1,7 +1,38 @@
 # Changelog
 
+### 2026-12-19
+
+- Starting at difficulty 7, co-op groups have a 10% chance per eligible special slot to encounter a planet-specific Operative, with limits based on surviving squads.
+
+### 2026-12-18
+
+- [#268](https://github.com/darkspinnet/darkspin/issues/268) Let Tanglids finish their four-second animation after Entangle lands and prevent unnecessary stops between consecutive enemy retreats.
+- [#267](https://github.com/darkspinnet/darkspin/issues/267) Prevent a blocked enemy strafe from disconnecting gameplay and freezing combat and hero switching.
+- [#267](https://github.com/darkspinnet/darkspin/issues/267) Let Seraph-XS's Trapper Grenade bounce forward above walkable ground during its fuse and move the blast with it.
+- [#266](https://github.com/darkspinnet/darkspin/issues/266) End each Auto Turret laser burst after 250 ms so consecutive shots appear separately.
+- [#266](https://github.com/darkspinnet/darkspin/issues/266) Charge Arc Weld only after its primary target passes the campaign hit check and prevent chain hits if the cast fails.
+- [#266](https://github.com/darkspinnet/darkspin/issues/266) Settle Seraph-XS's Trapper Grenade at its landing point during the fuse so it stays at the blast location.
+- [#265](https://github.com/darkspinnet/darkspin/issues/265) Let enemies pick another target or return home when a Healing Sprite expires.
+- [#265](https://github.com/darkspinnet/darkspin/issues/265) Keep Viper's poison ticking through rapid hits, apply stacks to base damage only, and let Expunge clear poison after its last tick.
+
+### 2026-12-17
+
+- [#264](https://github.com/darkspinnet/darkspin/issues/264) Keep destroyed Verdanth Ancient Totems solid across reconnects and place catalyst drops clear of the wreckage.
+- [#264](https://github.com/darkspinnet/darkspin/issues/264) Keep Charged Strike pursuing until the target is within melee reach so an early retry no longer wastes the strike and its Taunt.
+- [#264](https://github.com/darkspinnet/darkspin/issues/264) Reduce Darting Slasher snapping by matching waypoint travel to observed walking speed and avoiding forced position resets between wander steps.
+
+### 2026-12-16
+
+- [#263](https://github.com/darkspinnet/darkspin/issues/263) Keep Nashira and Arachno Terror chasing when they switch to melee so they no longer snap back during the approach.
+- [#263](https://github.com/darkspinnet/darkspin/issues/263) Time Webbed Lightning impacts and Shock to each bolt’s travel distance.
+- [#263](https://github.com/darkspinnet/darkspin/issues/263) Restore Wraith’s Ghost Form life drain on dodges at ranks 5 and 6 against campaign enemies.
+
 ### 2026-12-15
 
+- Give co-op Operatives their own spawn slots so skipped or empty enemy groups no longer prevent encounters.
+- Match co-op Operatives to the map and difficulty, including Haunt Striders on Nocturna, Vaulting Amphiods on Verdanth, Magmatic Brutes on Cryos and all five families on Scaldron.
+- [#262](https://github.com/darkspinnet/darkspin/issues/262) Keep Orcus chasing through Ground Slam and Disease Cone approaches and synchronize Juggernaut charge detours with the client.
+- [#262](https://github.com/darkspinnet/darkspin/issues/262) Preserve the Juggernaut explosion animation on critical kills and use Dazing Shot’s cursor effect even when aiming at empty ground.
 - [#261](https://github.com/darkspinnet/darkspin/issues/261) Let the Hero Editor check item availability when only hidden parts match the item, while keeping active parts and their attachments reserved.
 - [#260](https://github.com/darkspinnet/darkspin/issues/260) Prevent repeated movement and basic attack commands from pulling heroes back as Fear ends.
 - [#259](https://github.com/darkspinnet/darkspin/issues/259) Reduce hero movement jitter when chasing a fast enemy affected by Fear.

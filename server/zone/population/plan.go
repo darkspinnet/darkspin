@@ -83,8 +83,8 @@ func (s *Session) planSpawns(
 				return nil, firstObjectID, errors.New("spawnAuthoredID: exhausted")
 			}
 			var planErr error
-			plans, nextObjectID, planErr = appendAuthoredPlans(
-				plans, director, decision, nextObjectID,
+			plans, nextObjectID, planErr = s.appendAuthoredPlans(
+				plans, director, decision, nextObjectID, &compositionContext,
 			)
 			if planErr != nil {
 				return nil, firstObjectID,
@@ -114,7 +114,7 @@ func (s *Session) planSpawns(
 		}
 		for _, member := range selectedMembers {
 			if member.isAgent {
-				compositionContext.countAgent(decision.Section)
+				compositionContext.countAgent(decision.Section, member.entry.NPCProfile.NPCType)
 			}
 		}
 		if count > int(zoneobject.ProjectileIDStart-nextObjectID) {
@@ -367,9 +367,9 @@ func validateEntryProfiles(
 	return nil
 }
 
-func appendAuthoredPlans(
+func (e *Session) appendAuthoredPlans(
 	plans []zonenpc.SpawnPlan, director game.CampaignDirector,
-	decision Decision, nextObjectID uint32,
+	decision Decision, nextObjectID uint32, context *GroupCompositionContext,
 ) ([]zonenpc.SpawnPlan, uint32, error) {
 	positions := GroupPositions(
 		decision.Positions, len(decision.ProvisionalNounNames),
@@ -379,6 +379,17 @@ func appendAuthoredPlans(
 		if !isFound {
 			return nil, nextObjectID,
 				fmt.Errorf("spawnPlanFixtureNoun[%d]: %s", index, nounName)
+		}
+		// Preplanned floor groups reserve the first slot for their special.
+		if index == 0 && decision.IsProvisionalCaptain && strings.EqualFold(configKind, "special") &&
+			director.EnemyPopulationRules.Resolved().AgentSelection == "current_coop" &&
+			context.agentLimit(decision.Section) > 0 && e.mixedRandom.draw() < agentChance {
+			agentIndex, err := e.Random().Index(uint32(len(context.agentEntries)))
+			if err != nil {
+				return nil, nextObjectID, fmt.Errorf("floorAgent: %w", err)
+			}
+			selectedEntry = context.agentEntries[agentIndex]
+			context.countAgent(decision.Section, selectedEntry.NPCProfile.NPCType)
 		}
 		// A special-roster enemy is an archetype, not an elite rank. The
 		// provisional encounter role must not add captain stats or affixes.
