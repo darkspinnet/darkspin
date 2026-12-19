@@ -1964,8 +1964,10 @@ func (s *gameplayPeerSession) collectCampaignOrbs(
 		if registry != nil && (kind == zoneHealthOrb || kind == zoneManaOrb) {
 			var allyPackets [][]byte
 			var allyErr error
+			landing := pickup.Request.Destination
 			alliedRestorations, allyPackets, alliedWorldPackets, allyErr =
-				registry.restoreAlliedZoneSquadsLocked(*s, kind, campaignOrbRestoreFraction)
+				registry.restoreAlliedZoneSquadsLocked(*s, kind, campaignOrbRestoreFraction,
+					game.Vec3{X: landing.X, Y: landing.Y, Z: landing.Z})
 			if allyErr != nil {
 				s.rollbackZoneSquadHealing(healing)
 				s.rollbackZoneSquadManaRestoration(manaRestorations)

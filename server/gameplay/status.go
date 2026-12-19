@@ -534,8 +534,16 @@ func (r gameplayStatusRuntime) campaignBeamOut(
 			startingExperience = previousResult.StartingExperience
 		}
 	}
+	resultBinding := currentSession.binding
+	r.registry.mutex.RLock()
+	for _, member := range r.registry.sessions {
+		if member.zone == currentSession.zone && !member.binding.IsServerBot {
+			resultBinding.FuelTankCapacity = min(resultBinding.FuelTankCapacity, member.binding.FuelTankCapacity)
+		}
+	}
+	r.registry.mutex.RUnlock()
 	snapshot, err := zoneresult.NewSnapshotWithResultID(
-		currentSession.binding, generation, currentSession.zone.CompletionID(),
+		resultBinding, generation, currentSession.zone.CompletionID(),
 		bossObjectID, packet.SourceTime,
 		planetsCompleted, r.chainLevels,
 	)

@@ -14,8 +14,7 @@ import (
 
 const (
 	maximumCashOutRewards = 4
-	// Native sentinel five bypasses the continuation limit; it does not
-	// establish the server's separate five-planet run policy.
+	// The server already resolved the party's fuel limit before voting.
 	bypassContinuationLimit = int32(5)
 )
 

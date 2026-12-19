@@ -326,7 +326,6 @@ func (m *UserManager) CommitCampaignCashOut(
 	// Cash-out has already been accepted by the result screen. Its bounded
 	// earned reward batch must commit even when pickups filled the inventory;
 	// otherwise the native 0xAB receipt never replaces its placeholder cards.
-	// Purchases and world pickups continue enforcing ordinary capacity.
 	if user.Account.UnlockInventoryIdentify == 0 {
 		user.mu.Unlock()
 		return CampaignCashOutReceipt{}, ErrInventoryFull
@@ -362,7 +361,12 @@ func (m *UserManager) CommitCampaignCashOut(
 		parts = append(parts, part)
 		partIDs = append(partIDs, strconv.FormatUint(part.ID, 10))
 	}
-	user.Parts = append(user.Parts, parts...)
+	previousStats := user.Stats
+	awardErr := user.awardMissionParts(parts, now)
+	if awardErr != nil {
+		user.mu.Unlock()
+		return CampaignCashOutReceipt{}, fmt.Errorf("cashOutAward: %w", awardErr)
+	}
 	user.Account.ChainProgression = max(user.Account.ChainProgression, reward.CompletedIndex)
 	if reward.IsDailyBonusGranted {
 		user.Account.CashoutBonusTime = uint32(now.Unix())
@@ -388,6 +392,7 @@ func (m *UserManager) CommitCampaignCashOut(
 		user.mu.Lock()
 		user.Account = previousAccount
 		user.Parts = previousParts
+		user.Stats = previousStats
 		user.Events = previousEvents
 		user.mu.Unlock()
 		return CampaignCashOutReceipt{}, fmt.Errorf("campaignCashOutSave: %w", err)

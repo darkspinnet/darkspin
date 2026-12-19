@@ -142,15 +142,22 @@ func NewLevel(
 	return state, runtime, nil
 }
 
-// Build103CompatibilitySelection names the current server-authority fallback
-// explicitly. No recovered level binding proves this ordered draw; it remains
-// a compatibility policy until content-backed pool selection is available.
-// The HUD and results screen can show five objectives. Give the quest crystal
-// objective one slot so the visible goal accompanies its authored drops.
+// Build103CompatibilitySelection preserves the ordered legacy checkpoint subset.
 func Build103CompatibilitySelection(
 	inputs []sim.LuaObjectiveInput, objects []game.CampaignScriptObject,
 ) ([]Selection, error) {
+	selection, err := selectObjectives(inputs, objects, build103CompatibilityObjectiveIDs[:])
+	if err != nil {
+		return nil, fmt.Errorf("compatibilityDraw: %w", err)
+	}
+	return selection, nil
+}
+
+func selectObjectives(
+	inputs []sim.LuaObjectiveInput, objects []game.CampaignScriptObject, ids []uint32,
+) ([]Selection, error) {
 	interactableCount := LootInteractableCount(objects)
+	healthCount := HealthInteractableCount(objects)
 	inputsByID := make(map[uint32]sim.LuaObjectiveInput, len(inputs))
 	for index := range inputs {
 		objectiveID := inputs[index].ObjectiveID
@@ -162,11 +169,14 @@ func Build103CompatibilitySelection(
 		inputsByID[objectiveID] = inputs[index]
 	}
 	selection := make([]Selection, 0, build103ObjectiveLimit)
-	for _, objectiveID := range build103CompatibilityObjectiveIDs {
+	for _, objectiveID := range ids {
 		if len(selection) == build103ObjectiveLimit-1 && objectiveID != LootCrystalsID {
 			continue
 		}
 		if objectiveID == ObeliskID && interactableCount == 0 {
+			continue
+		}
+		if objectiveID == healthObeliskID && healthCount == 0 {
 			continue
 		}
 		selected, isFound := inputsByID[objectiveID]
@@ -177,6 +187,9 @@ func Build103CompatibilitySelection(
 		}
 		if objectiveID == ObeliskID {
 			selected.InteractableCount = interactableCount
+		}
+		if objectiveID == healthObeliskID {
+			selected.HealthInteractableCount = healthCount
 		}
 		selection = append(selection, Selection{
 			Input: selected, InitialStatus: CompatibilityInitialStatus,

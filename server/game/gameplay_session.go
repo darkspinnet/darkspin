@@ -54,6 +54,7 @@ type GameplayBinding struct {
 	AvatarXP                    float32
 	DeckScore                   uint32
 	StartingAvatarXP            float32
+	FuelTankCapacity            uint32
 	ChainProgression            uint32
 	PartyCompletedStages        []uint32
 	IsFirstTimeDirectorEnabled  bool
@@ -449,6 +450,7 @@ func (o *GameplayJoin) Execute(ctx context.Context, userID int64) (GameplayBindi
 		AvatarID:    user.Account.AvatarID,
 		AvatarLevel: user.Account.Level, AvatarXP: float32(user.Account.XP),
 		StartingAvatarXP:    float32(user.Account.XP),
+		FuelTankCapacity:    view.Account.UnlockFuelTanks,
 		ChainProgression:    user.Account.ChainProgression,
 		IsOverdriveUnlocked: user.Account.IsOverdriveUnlocked,
 		DNA:                 user.Account.DNA, Difficulty: difficulty,

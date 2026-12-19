@@ -39,21 +39,13 @@ func (e *UserManager) CommitMissionLoot(ctx context.Context, userID int64, req M
 			return nil
 		}
 	}
-	ownedCount := uint64(0)
 	nextPartID := max(uint64(1), user.PartShop.NextPartID)
 	for _, part := range user.Parts {
-		if part.OccupiesInventorySlot() {
-			ownedCount++
-		}
 		if part.ID >= uint64(^uint32(0)) {
 			user.mu.Unlock()
 			return fmt.Errorf("lootIdentity: %w", ErrPartExists)
 		}
 		nextPartID = max(nextPartID, part.ID+1)
-	}
-	if ownedCount+uint64(len(req.Parts)) > uint64(user.Account.UnlockInventoryIdentify) {
-		user.mu.Unlock()
-		return fmt.Errorf("lootCapacity: %w", ErrInventoryFull)
 	}
 	if userID <= 0 || uint64(userID) > uint64(^uint32(0)>>1) ||
 		nextPartID+uint64(len(req.Parts))-1 > uint64(^uint32(0)) {
@@ -76,7 +68,12 @@ func (e *UserManager) CommitMissionLoot(ctx context.Context, userID int64, req M
 	previousParts := append([]Part(nil), user.Parts...)
 	previousEvents := append([]UserEvent(nil), user.Events...)
 	previousAccount := user.Account
-	user.Parts = append(user.Parts, parts...)
+	previousStats := user.Stats
+	awardErr := user.awardMissionParts(parts, time.Unix(now, 0))
+	if awardErr != nil {
+		user.mu.Unlock()
+		return fmt.Errorf("lootAward: %w", awardErr)
+	}
 	if req.IsLimitedEditionPending {
 		user.Account.LimitedEditionMissCount = req.LimitedEditionPity.MissCount
 		user.Account.LimitedEditionUsedMask = req.LimitedEditionPity.UsedMask
@@ -92,6 +89,7 @@ func (e *UserManager) CommitMissionLoot(ctx context.Context, userID int64, req M
 		user.Parts = previousParts
 		user.Events = previousEvents
 		user.Account = previousAccount
+		user.Stats = previousStats
 		user.mu.Unlock()
 		return fmt.Errorf("lootSave: %w", err)
 	}

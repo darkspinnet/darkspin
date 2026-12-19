@@ -306,7 +306,7 @@ func (m *UserManager) UpdateCreature(ctx context.Context, user *User, command Cr
 		selected[itemID] = struct{}{}
 	}
 	functionalItemCount := 0
-	flairItemCount := uint32(0)
+	flairNames := make(map[[4]uint16]struct{})
 	maximumFlairItemCount := max(
 		defaultEditorFlairSlotCount, user.Account.UnlockEditorFlairSlots,
 	)
@@ -317,8 +317,10 @@ func (m *UserManager) UpdateCreature(ctx context.Context, user *User, command Cr
 			continue
 		}
 		if part.IsFlair {
-			flairItemCount++
-			if flairItemCount > maximumFlairItemCount {
+			name := [4]uint16{part.RigblockAssetID, part.PrefixAssetID,
+				part.PrefixSecondaryAssetID, part.SuffixAssetID}
+			flairNames[name] = struct{}{}
+			if uint32(len(flairNames)) > maximumFlairItemCount {
 				user.mu.Unlock()
 				return nil, ErrPartFlairLoadoutLimit
 			}
@@ -1789,6 +1791,9 @@ func (u *User) unlockUpgrade(unlockID uint32) (Account, bool, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	inventoryTier, isInventoryUpgrade := inventoryUpgradeTier(unlockID)
+	if unlockID >= 42 && unlockID <= 44 && unlockID-39 != u.Account.UnlockFuelTanks+1 {
+		return Account{}, false, ErrUpgradeInvalid
+	}
 	if isInventoryUpgrade && inventoryTier <= u.Account.UnlockInventory {
 		return Account{}, false, ErrUpgradeInvalid
 	}
@@ -1813,9 +1818,7 @@ func (u *User) unlockUpgrade(unlockID uint32) (Account, bool, error) {
 	case unlockID == 38:
 		u.Account.UnlockPVPDecks = 1
 	case unlockID >= 42 && unlockID <= 44:
-		u.Account.UnlockFuelTanks = max(
-			u.Account.UnlockFuelTanks, unlockedFuelTankCapacity,
-		)
+		u.Account.UnlockFuelTanks = unlockID - 39
 	case unlockID >= 46 && unlockID <= 48:
 		u.Account.UnlockEditorFlairSlots = unlockID - 42
 	case unlockID >= 49 && unlockID <= 51:

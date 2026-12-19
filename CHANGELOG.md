@@ -2,6 +2,13 @@
 
 ### 2026-12-19
 
+- Campaign kills award each player 20% more XP per additional human and 10% more per bot, multiplied by personal equipment bonuses.
+- Campaign missions draw four random objectives alongside the crystal objective and keep the same goals after a checkpoint reload.
+- Health and power capsules restore the collector’s squad and allies within 20 units of the capsule.
+- Copies of the same Detail design share one Hero Editor slot.
+- Excess mission and cash-out equipment sells automatically for DNA and stays available for vendor buyback for two hours.
+- New accounts start with two-planet chains. Ship Engine upgrades unlock three, four and then unlimited planets, with co-op limited by the lowest human engine tier.
+- Fallen heroes cannot provide squad abilities until revived.
 - Starting at difficulty 7, co-op groups have a 10% chance per eligible special slot to encounter a planet-specific Operative, with limits based on surviving squads.
 
 ### 2026-12-18

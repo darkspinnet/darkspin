@@ -6580,13 +6580,6 @@ func (p campaignPreparation) initialize(
 	if healthMultiplier == 0 {
 		healthMultiplier = 1
 	}
-	objectiveSession, planErr := zoneobjective.NewDifficultySession(
-		ctx, p.program.ObjectiveInput, scriptObjects, uint8(binding.Slot),
-		binding.Difficulty, p.program.CrystalMinorStageCount, float64(healthMultiplier), binding.Mode,
-	)
-	if planErr != nil {
-		return fmt.Errorf("statusChainObjective: %w", planErr)
-	}
 	objectiveProgress, planErr := zoneobjective.NewProgress(nil)
 	if planErr != nil {
 		return fmt.Errorf("statusChainObjectiveProgress: %w", planErr)
@@ -6643,6 +6636,18 @@ func (p campaignPreparation) initialize(
 				p.checkpoint.Discard(uint64(binding.GameID))
 			}
 		}
+	}
+	var savedObjectives []sim.ObjectiveSnapshot
+	if restoreSnapshot != nil {
+		savedObjectives = restoreSnapshot.Objectives
+	}
+	objectiveSession, planErr := zoneobjective.NewDifficultySession(
+		ctx, p.program.ObjectiveInput, scriptObjects, uint8(binding.Slot),
+		binding.Difficulty, p.program.CrystalMinorStageCount, float64(healthMultiplier),
+		binding.Mode, binding.RunSeed, savedObjectives,
+	)
+	if planErr != nil {
+		return fmt.Errorf("statusChainObjective: %w", planErr)
 	}
 	dropRandom, randomErr := newCampaignDropRandom(binding, restoreSnapshot)
 	if randomErr != nil {

@@ -1127,6 +1127,14 @@ func (r campaignAbilityCommandRuntime) handle(
 	r.registry.mutex.RLock()
 	commandSession, isSessionFound :=
 		r.registry.sessions[packet.Address.String()]
+	if isSessionFound && command.Ability != nil && command.Ability.Index >= 6 && command.Ability.Index <= 8 {
+		owner, isFound := commandSession.squad.Character(command.Ability.Index - 6)
+		if !isFound || !owner.IsAvailable || owner.HitPoints <= 0 {
+			r.registry.mutex.RUnlock()
+			req := campaignCharacterAbilityRequest{runtime: r, command: command, targetObjectID: command.Ability.TargetID}
+			return req.reject("squad ability owner unavailable")
+		}
+	}
 	r.registry.mutex.RUnlock()
 	if isSessionFound && command.Ability != nil {
 		ability := *command.Ability

@@ -68,8 +68,8 @@ func (e *Zone) CollectMissionEquipment(
 	if err != nil {
 		return fmt.Errorf("equipmentCapacity: %w", err)
 	}
-	if uint64(ownedCount)+uint64(len(inventory.Equipments)) >= uint64(capacity) {
-		return ErrMissionInventoryFull
+	if capacity == 0 {
+		return fmt.Errorf("equipmentCapacity[%d]: %w", ownedCount, ErrMissionInventoryFull)
 	}
 	pickup, isPickupFound := e.info.PickupPayload.Equipment(req.Equipment.ObjectID)
 	if !isPickupFound || pickup.WinnerUserID != member.UserID ||

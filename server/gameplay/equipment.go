@@ -19,7 +19,8 @@ func campaignMissionInventoryStatus(
 	inventory := current.MissionEquipment(userID)
 	status.OwnedCount = uint32(min(uint64(^uint32(0)),
 		uint64(status.OwnedCount)+uint64(len(inventory.Equipments))))
-	status.IsFull = status.Capacity == 0 || status.OwnedCount >= status.Capacity ||
+	// Mission loot can exceed free slots until settlement sells the excess.
+	status.IsFull = status.Capacity == 0 ||
 		inventory.IsForfeited || inventory.IsCommitted
 	return status
 }

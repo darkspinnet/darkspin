@@ -20,9 +20,8 @@ const (
 	ContinueReserved
 	ChainCashOut
 
-	// Server policy caps a run at five planets. The native vote record's
-	// sentinel five bypasses its continuation limit and does not prove this cap.
-	maximumChainRunLength = 5
+	// Build 103 treats the last engine tier as unlimited.
+	unlimitedFuelTier = 5
 )
 
 // Snapshot freezes the authoritative match identity before the
@@ -244,8 +243,9 @@ func NewSnapshotWithResultID(
 		Difficulty:         binding.Difficulty, BossObjectID: bossObjectID,
 		CompletedTime: completedTime, Phase: ChainVoting,
 		CompletedIndex: offer.CompletedIndex, PlanetsCompleted: planetsCompleted,
-		NextLevel:  offer.NextLevel,
-		IsTerminal: offer.IsTerminal || planetsCompleted >= maximumChainRunLength,
+		NextLevel: offer.NextLevel,
+		IsTerminal: offer.IsTerminal || (binding.FuelTankCapacity < unlimitedFuelTier &&
+			uint32(planetsCompleted) >= binding.FuelTankCapacity),
 	}
 	if snapshot.IsTerminal {
 		snapshot.NextLevel = binding.Level

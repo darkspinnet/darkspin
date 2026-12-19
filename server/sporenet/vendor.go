@@ -284,6 +284,43 @@ func nextVendorPartID(parts []Part) uint64 {
 	return nextID
 }
 
+func (e *User) awardMissionParts(parts []Part, now time.Time) error {
+	free := e.Account.UnlockInventoryIdentify
+	for _, part := range e.Parts {
+		if free == 0 {
+			break
+		}
+		if part.OccupiesInventorySlot() {
+			free--
+		}
+	}
+	var proceeds uint32
+	for index := range parts {
+		part := &parts[index]
+		if !part.OccupiesInventorySlot() {
+			continue
+		}
+		if free > 0 {
+			free--
+			continue
+		}
+		price := vendorPartPrice(part, nil)
+		if price > ^uint32(0)-e.Account.DNA-proceeds {
+			return errors.New("mission sale DNA overflow")
+		}
+		proceeds += price
+		part.MarketStatus = PartMarketBuyback
+		part.BuybackExpiresAt = now.Add(buybackLifetime).Unix()
+	}
+	err := addDNAEarned(&e.Stats, proceeds)
+	if err != nil {
+		return fmt.Errorf("saleDNA: %w", err)
+	}
+	e.Account.DNA += proceeds
+	e.Parts = append(e.Parts, parts...)
+	return nil
+}
+
 func vendorPartPrice(part *Part, partPolicy VendorPartPolicy) uint32 {
 	if part.MarketStatus == PartMarketOffer {
 		return part.Cost

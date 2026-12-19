@@ -6,7 +6,7 @@ import (
 )
 
 // ExperienceAward is one accepted live-to-dead NPC reward. BaseExperience
-// preserves the authored class value before member equipment modifiers.
+// preserves the authored class value before party and equipment bonuses.
 type ExperienceAward struct {
 	ObjectID       uint32
 	BaseExperience uint32
@@ -21,6 +21,29 @@ type ExperienceCommit struct {
 	Level        uint32
 	IsReserved   bool
 	IsCommitted  bool
+}
+
+// PartyExperience keeps fractional XP until each player's equipment bonus is applied.
+func (e *Zone) PartyExperience(baseExperience uint32) float64 {
+	const (
+		extraPlayerPercent = 20
+		botPercent         = 10
+	)
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	playerCount, botCount := 0, 0
+	for _, member := range e.members {
+		if !member.IsConnected {
+			continue
+		}
+		if member.IsServerBot {
+			botCount++
+			continue
+		}
+		playerCount++
+	}
+	bonusPercent := max(0, playerCount-1)*extraPlayerPercent + botCount*botPercent
+	return float64(baseExperience) * float64(100+bonusPercent) / 100
 }
 
 // RecordNPCExperience accepts one NPC reward exactly once and adds each

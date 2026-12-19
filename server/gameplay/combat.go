@@ -3487,10 +3487,14 @@ func (r campaignDamageRuntime) publishExperience(
 		}
 	}
 	r.registry.mutex.RUnlock()
+	partyExperience := float64(baseExperience)
+	if source.binding.Mode == game.ModeChain {
+		partyExperience = source.zone.PartyExperience(baseExperience)
+	}
 	memberAwards := make(map[uint64]uint32, len(members))
 	for userID, member := range members {
 		multiplier := max(float64(0), 1+float64(member.bonus))
-		modified := math.Floor(float64(baseExperience)*multiplier + 0.5)
+		modified := math.Floor(partyExperience*multiplier + 0.5)
 		if modified <= 0 {
 			continue
 		}

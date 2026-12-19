@@ -5,6 +5,7 @@ import (
 	"sort"
 
 	"github.com/darkspinnet/darkspin/server/game"
+	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	heroraknet "github.com/darkspinnet/darkspin/server/zone/hero/raknet103"
 	interactraknet "github.com/darkspinnet/darkspin/server/zone/interact/raknet103"
 )
@@ -25,16 +26,22 @@ func isActiveCoopPickupAlly(
 }
 
 func (e *gameplaySessionRegistry) restoreAlliedZoneSquadsLocked(
-	source gameplayPeerSession, kind zoneOrbKind, baseFraction float32,
+	source gameplayPeerSession, kind zoneOrbKind, baseFraction float32, landing game.Vec3,
 ) ([]alliedZoneSquadRestoration, [][]byte, [][]byte, error) {
 	if e == nil || source.zone == nil || baseFraction <= 0 {
 		return nil, nil, nil, nil
 	}
+	const capsuleRadius = 20
 	sessionKeys := make([]string, 0, len(e.sessions))
 	for sessionKey, candidate := range e.sessions {
-		if isActiveCoopPickupAlly(candidate, source) {
-			sessionKeys = append(sessionKeys, sessionKey)
+		if !isActiveCoopPickupAlly(candidate, source) {
+			continue
 		}
+		distance := zonegeometry.DistanceSquared(landing, zonePosition(candidate.playerPosition))
+		if distance > capsuleRadius*capsuleRadius {
+			continue
+		}
+		sessionKeys = append(sessionKeys, sessionKey)
 	}
 	sort.Strings(sessionKeys)
 	restorations := make([]alliedZoneSquadRestoration, 0, len(sessionKeys))
