@@ -2,6 +2,7 @@
 
 ### 2026-12-18
 
+- #268 Let Tanglids finish their four-second animation after Entangle lands and prevent unnecessary stops between consecutive enemy retreats.
 - #267 Prevent a blocked enemy strafe from disconnecting gameplay and freezing combat and hero switching.
 - #267 Let Seraph-XS's Trapper Grenade bounce forward above walkable ground during its fuse and move the blast with it.
 - #266 End each Auto Turret laser burst after 250 ms so consecutive shots appear separately.

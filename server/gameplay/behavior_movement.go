@@ -39,6 +39,10 @@ func (e *campaignNPCBehaviorRun) moveLocked(member *gameplayPeerSession,
 	isStrafe := behavior == "nbehavior_strafe" || behavior == "nbehavior_smallstrafe" || isStrafeOrIdle
 	isFlee := behavior == "nbehavior_flee" || behavior == "nbehavior_fleefacing"
 	isFacing := isStrafe || behavior == "nbehavior_fleefacing"
+	safeDistance := float32(14)
+	if isFacing {
+		safeDistance = 10
+	}
 	targetObjectID := source.TargetObjectID
 	if (behavior == "nbehavior_strafe" || behavior == "nbehavior_smallstrafe") && e.strafe != nil {
 		targetObjectID = e.strafeTargetID
@@ -99,10 +103,6 @@ func (e *campaignNPCBehaviorRun) moveLocked(member *gameplayPeerSession,
 			if now.Before(e.flee.pauseUntil) {
 				return nil, false, nil
 			}
-			safeDistance := float32(14)
-			if isFacing {
-				safeDistance = 10
-			}
 			if zonegeometry.Distance(source.Plan.Position, target.Position) >= safeDistance {
 				e.pauseUntil = now.Add(500 * time.Millisecond)
 				if isFacing {
@@ -161,7 +161,39 @@ func (e *campaignNPCBehaviorRun) moveLocked(member *gameplayPeerSession,
 	if err != nil {
 		return nil, false, fmt.Errorf("behaviorAdvance: %w", err)
 	}
-	if step.IsBlocked || step.IsInRange {
+	isArrived := step.IsInRange
+	if isFlee && isArrived && !step.IsBlocked {
+		source.Plan.Position = step.Position
+		movementBuff := (1+zonenpc.EffectiveMovementSpeedBuff(source.Plan))*
+			member.zone.NPCs().SlowMovementScale(source.Plan.ObjectID, now) - 1
+		if movementBuff > -0.5 {
+			e.flee.advance(now, isFacing)
+			attributes, updated, buffErr := e.setMovementBuffLocked(member, source, e.flee.movementBuff, now)
+			if buffErr != nil {
+				return nil, false, fmt.Errorf("behaviorFleeBuff: %w", buffErr)
+			}
+			packets = append(packets, attributes...)
+			if updated.IsDefeated || updated.HitPoint <= 0 {
+				return packets, true, nil
+			}
+			source = updated
+		}
+		// Build 103's WaitForNearGoal can lead straight into another MoveToPointExact.
+		if !now.Before(e.flee.pauseUntil) && zonegeometry.Distance(step.Position, target.Position) < safeDistance {
+			next, isFound, nextErr := e.movementDestinationLocked(member, source, target.Position)
+			if nextErr != nil {
+				return nil, false, fmt.Errorf("behaviorFleeNext: %w", nextErr)
+			}
+			if isFound && zonegeometry.Distance(step.Position, next) > stopDistance {
+				e.destination = next
+				e.route = zoneaction.PursuitRoute{}
+				e.isWaypointPublished = false
+				step.IsWaypointKnown = false
+				isArrived = false
+			}
+		}
+	}
+	if step.IsBlocked || isArrived {
 		e.isMoving = false
 		stops, stopErr := npcraknet.StopAtPose(source.Plan.ObjectID, step.Position, source.Facing)
 		if stopErr != nil {
@@ -189,19 +221,6 @@ func (e *campaignNPCBehaviorRun) moveLocked(member *gameplayPeerSession,
 		}
 		if isStrafe {
 			return packets, !isStrafeOrIdle, nil
-		}
-		movementBuff := (1+zonenpc.EffectiveMovementSpeedBuff(source.Plan))*
-			member.zone.NPCs().SlowMovementScale(source.Plan.ObjectID, now) - 1
-		if movementBuff > -0.5 {
-			e.flee.advance(now, isFacing)
-			attributes, updated, buffErr := e.setMovementBuffLocked(member, source, e.flee.movementBuff, now)
-			if buffErr != nil {
-				return nil, false, fmt.Errorf("behaviorFleeBuff: %w", buffErr)
-			}
-			packets = append(packets, attributes...)
-			if updated.IsDefeated || updated.HitPoint <= 0 {
-				return packets, true, nil
-			}
 		}
 		return packets, false, nil
 	}

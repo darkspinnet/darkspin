@@ -7,6 +7,9 @@ import (
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 )
 
+// EntangleRecovery is build 103 chunk 497's post-hit animation wait.
+const EntangleRecovery = 4 * time.Second
+
 // MendingHealCondition reads the first gambit in VerdanthSpecialTwo.Phase.
 // Older encounter snapshots can fall back to the installed phase values.
 func (e Snapshot) MendingHealCondition() (float32, float32) {

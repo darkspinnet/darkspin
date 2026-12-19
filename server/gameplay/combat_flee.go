@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
@@ -31,11 +32,13 @@ type campaignRayKillerFleeResume struct {
 }
 
 type campaignMendingTanglidFleeResume struct {
-	runtime    campaignNPCActionRuntime
-	packet     raknet.Packet
-	sessionKey string
-	generation uint64
-	objectID   uint32
+	runtime          campaignNPCActionRuntime
+	packet           raknet.Packet
+	sessionKey       string
+	generation       uint64
+	objectID         uint32
+	actionGeneration uint64
+	timestamp        uint64
 }
 
 type campaignElectronBursterFleeStep struct {
@@ -77,9 +80,20 @@ func (e campaignRayKillerFleeResume) produce(
 	)
 }
 
+func (e campaignMendingTanglidFleeResume) recheck() ([][]byte, error) {
+	return e.produce(e.timestamp)
+}
+
 func (e campaignMendingTanglidFleeResume) produce(
 	timestamp uint64,
 ) ([][]byte, error) {
+	e.runtime.registry.mutex.RLock()
+	member, isFound := e.runtime.registry.sessions[e.sessionKey]
+	isCurrent := isFound && member.isCampaignNPCSourceGenerationActive(e.generation, e.objectID, e.actionGeneration)
+	e.runtime.registry.mutex.RUnlock()
+	if !isCurrent {
+		return nil, nil
+	}
 	return e.runtime.produceEnemyMelee(
 		e.packet, e.sessionKey, e.generation, e.objectID, timestamp,
 	)
@@ -147,18 +161,39 @@ func (r campaignNPCActionRuntime) produceMendingTanglidFlee(
 	timestamp uint64,
 ) ([][]byte, bool, error) {
 	family := campaignDifficultyNounFamily(source.Plan.NounName)
-	if (family != "verdanthspecialtwo" && family != "verdanthspecialtwo_captain") ||
-		zonegeometry.Distance(source.Plan.Position, target.Position) >= 10 {
+	if family != "verdanthspecialtwo" && family != "verdanthspecialtwo_captain" {
 		return nil, false, nil
 	}
 	r.registry.mutex.RLock()
 	peerSession, isFound := r.registry.sessions[sessionKey]
-	isCurrent := isFound && peerSession.isCampaignNPCSourceActive(
-		generation, source.Plan.ObjectID,
+	isCurrent := isFound && peerSession.isCampaignNPCSourceGenerationActive(
+		generation, source.Plan.ObjectID, source.ActionGeneration,
 	)
 	if !isCurrent || peerSession.zone.NPCRandom() == nil {
 		r.registry.mutex.RUnlock()
 		return nil, true, nil
+	}
+	resume := campaignMendingTanglidFleeResume{
+		runtime: r, packet: packet, sessionKey: sessionKey,
+		generation: generation, objectID: source.Plan.ObjectID, actionGeneration: source.ActionGeneration,
+	}
+	choice, isSelected := peerSession.zone.NPCs().SelectCombatIdle(source.Plan.ObjectID,
+		source.ActionOwner, source.ActionGeneration, r.now())
+	if isSelected && (choice.Behavior == "nBehavior_Flee" || choice.Behavior == "nBehavior_FleeFacing") {
+		// The inherited behavior owns movement while the heal and root gambits retry.
+		r.registry.mutex.RUnlock()
+		const delay = 250 * time.Millisecond
+		resume.timestamp = timestamp + uint64(delay/time.Millisecond)
+		err := scheduleNPCProducer(r.registry, packet, delay, resume.recheck)
+		if err != nil {
+			r.releaseActionGeneration(sessionKey, generation, source.Plan.ObjectID, source.ActionGeneration)
+			return nil, true, fmt.Errorf("mendingRecheck: %w", err)
+		}
+		return nil, true, nil
+	}
+	if zonegeometry.Distance(source.Plan.Position, target.Position) >= 10 {
+		r.registry.mutex.RUnlock()
+		return nil, false, nil
 	}
 	destination, isDestinationFound, err := campaignChronoStrikerFleeDestination(
 		source.Plan.Position, target.Position,
@@ -193,10 +228,6 @@ func (r campaignNPCActionRuntime) produceMendingTanglidFlee(
 	packets, err := npcraknet.Pursuit(action)
 	if err != nil {
 		return nil, true, fmt.Errorf("mendingFleeMarshal: %w", err)
-	}
-	resume := campaignMendingTanglidFleeResume{
-		runtime: r, packet: packet, sessionKey: sessionKey,
-		generation: generation, objectID: source.Plan.ObjectID,
 	}
 	err = r.pursuit.schedule(
 		packet, sessionKey, generation, source.Plan.ObjectID, timestamp,

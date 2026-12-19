@@ -378,6 +378,18 @@ func (r campaignNPCActionRuntime) produceVerdanthSpecialTwoHeal(
 	if err != nil {
 		return nil, true, fmt.Errorf("enemyHealCastMarshal: %w", err)
 	}
+	npcSession := peerSession.zone.NPCs()
+	remaining, isOpen := npcSession.CombatIdleWindow(source.Plan.ObjectID, source.ActionOwner, source.ActionGeneration, castAt)
+	if isOpen {
+		stops, isWindowSet, idleErr := prepareNPCIdleWindow(npcSession, source, castAt, profile.ReleaseDelay, remaining)
+		if idleErr != nil {
+			return nil, true, fmt.Errorf("mendingHealIdle: %w", idleErr)
+		}
+		if !isWindowSet {
+			return nil, true, nil
+		}
+		castPackets = append(stops, castPackets...)
+	}
 	schedule := campaignNPCHealSchedule{
 		runtime: r, packet: packet, sessionKey: sessionKey,
 		generation: generation, sourceObjectID: source.Plan.ObjectID,

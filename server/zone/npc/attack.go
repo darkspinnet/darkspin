@@ -50,7 +50,7 @@ func TimelineForAttack(plan AttackPlan) (AttackTimeline, error) {
 	if profile.AbilityName == "Entangle" {
 		// Chunk 497 holds the agent in its post-root animation for four
 		// seconds. Its separate reuse cooldown does not hold the agent.
-		nextDelay = max(4*time.Second, profile.ReleaseDelay)
+		nextDelay = max(EntangleRecovery, profile.ReleaseDelay)
 	}
 	if profile.AbilityName == "FastSwipe" {
 		// Fast Swipe's Lua tick ends at timetorelease. Its separate cooldown

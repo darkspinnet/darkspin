@@ -5022,6 +5022,11 @@ func (e campaignNPCAttackSchedule) hit() ([][]byte, error) {
 	isEnergyVulnerabilityApplied := isLiveTargetFound && liveTarget.HitPoint > 0 &&
 		currentPlan.Profile.ModifierName == "CryosBasicLightningDebuff"
 	if currentPlan.Profile.AbilityName == "Entangle" {
+		recovery := max(zonenpc.EntangleRecovery, currentPlan.Profile.ReleaseDelay)
+		if !current.zone.NPCs().MarkCombatIdleWindow(req.objectID, currentNPC.ActionOwner,
+			currentNPC.ActionGeneration, e.startedAt, recovery, max(recovery, currentPlan.Profile.Cooldown)) {
+			runtime.logger.Printf("Mending Tanglid recovery window unavailable object=%d", req.objectID)
+		}
 		runtime.recordEntangleThreatLocked(current.zone, req.objectID, currentPlan.TargetObjectID)
 		animation, animationErr := npcraknet.AnimationState(req.objectID, "healer_idle_combat", req.timestamp)
 		if animationErr != nil {
