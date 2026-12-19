@@ -3275,9 +3275,10 @@ func (e campaignTossLandingStep) produce() ([][]byte, error) {
 		}
 		return nil, nil
 	}
-	// Lob locomotion publishes a fixed destination. Damage and effects must
-	// resolve there even when the selected enemy has moved during flight.
 	impactPlan := schedule.plan
+	if bounce := schedule.run.grenade; bounce != nil {
+		impactPlan.Destination = bounce.position(schedule.runtime.now())
+	}
 	enemies := schedule.runtime.registry.abilityTargetsLocked(schedule.runtime, peerSession, impactPlan.Definition,
 		schedule.packet.SourceTime+uint64(e.deadline/time.Millisecond))
 	tossTargets, isTossSupported := enemies.(zoneability.TossTargets)
@@ -3302,15 +3303,15 @@ func (e campaignTossLandingStep) produce() ([][]byte, error) {
 		return nil, fmt.Errorf("campaignTossFuse: %w", err)
 	}
 	if !isDetonated {
-		schedule.runtime.registry.mutex.Unlock()
+		defer schedule.runtime.registry.mutex.Unlock()
 		if e.elapsed != 0 || impactPlan.Definition.Toss.Behavior != sim.TossAbilityBehaviorTrapper {
 			return nil, nil
 		}
-		packet, err := abilityraknet.SettleGrenade(schedule.projectileObjectID, impactPlan.Destination)
+		packets, err := schedule.startGrenadeBounceLocked(&peerSession)
 		if err != nil {
-			return nil, fmt.Errorf("tossSettle: %w", err)
+			return nil, fmt.Errorf("tossBounce: %w", err)
 		}
-		return [][]byte{packet}, nil
+		return packets, nil
 	}
 	random, err := schedule.runtime.registry.abilityRandomLocked(peerSession)
 	if err != nil {

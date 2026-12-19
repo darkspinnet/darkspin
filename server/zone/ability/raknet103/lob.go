@@ -73,6 +73,29 @@ func TossLaunchForTeam(
 	return marshalApplicationMessages(messages, "campaignTossLaunch")
 }
 
+// BounceGrenade starts a new lob on the existing projectile, preserving its attached effect.
+func BounceGrenade(objectID uint32, start, end sim.Position, lob sim.CrystalLob, timestamp uint64) ([][]byte, error) {
+	position := positionVector(start)
+	velocity := lobInitialVelocity(lob)
+	movementType := uint8(4)
+	packets, err := marshalApplicationMessages([]raknet.ApplicationMessage{
+		raknet.ObjectUpdateContractMessage{
+			ObjectID: objectID,
+			Object: raknet.ObjectReflection{
+				Position: &position, LinearVelocity: &velocity, MovementType: &movementType,
+			},
+		},
+		raknet.LobLocomotionMessage{
+			ObjectID: objectID, StartTimeMilliseconds: timestamp,
+			Parameter: lobParameter(start, end, lob, lob.IsGroundCollisionOnly, lob.IsStopBounceOnCreature),
+		},
+	}, "grenadeBounce")
+	if err != nil {
+		return nil, fmt.Errorf("bounceMarshal: %w", err)
+	}
+	return packets, nil
+}
+
 // SettleGrenade mirrors build 103 A30D60's stopped mover while the fuse remains active.
 func SettleGrenade(objectID uint32, destination sim.Position) ([]byte, error) {
 	position := positionVector(destination)

@@ -12,6 +12,8 @@ import (
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
+var errStrafeDestinationUnavailable = errors.New("strafe destination unavailable")
+
 type npcStrafeProjection struct {
 	member *gameplayPeerSession
 	source zonenpc.Snapshot
@@ -27,7 +29,7 @@ func (e npcStrafeProjection) ClosestPosition(role sim.Role, position sim.Positio
 		return sim.Position{}, fmt.Errorf("strafeProject: %w", err)
 	}
 	if !isFound {
-		return sim.Position{}, errors.New("strafe destination unavailable")
+		return sim.Position{}, errStrafeDestinationUnavailable
 	}
 	return sim.Position(destination), nil
 }

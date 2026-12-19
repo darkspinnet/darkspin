@@ -2,6 +2,8 @@
 
 ### 2026-12-18
 
+- #267 Prevent a blocked enemy strafe from disconnecting gameplay and freezing combat and hero switching.
+- #267 Let Seraph-XS's Trapper Grenade bounce forward above walkable ground during its fuse and move the blast with it.
 - #266 End each Auto Turret laser burst after 250 ms so consecutive shots appear separately.
 - #266 Charge Arc Weld only after its primary target passes the campaign hit check and prevent chain hits if the cast fails.
 - #266 Settle Seraph-XS's Trapper Grenade at its landing point during the fuse so it stays at the blast location.

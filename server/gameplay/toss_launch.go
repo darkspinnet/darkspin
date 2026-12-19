@@ -12,6 +12,7 @@ import (
 
 type campaignTossRun struct {
 	lob           *graviticLob
+	grenade       *grenadeBounce
 	cancel        raknet.CancelSchedule
 	landingCancel raknet.CancelSchedule
 	isLaunched    bool

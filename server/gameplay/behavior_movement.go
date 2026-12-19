@@ -62,6 +62,11 @@ func (e *campaignNPCBehaviorRun) moveLocked(member *gameplayPeerSession,
 	if !e.isMoving {
 		if behavior == "nbehavior_strafe" || behavior == "nbehavior_smallstrafe" {
 			startPackets, startErr := e.startLuaStrafeLocked(member, source, target, isTargetFound, now)
+			if errors.Is(startErr, errStrafeDestinationUnavailable) {
+				// Keep the idle slot until its deadline so every peer poll won't retry the same blocked strafe.
+				e.pauseUntil = e.run.Deadline
+				return nil, e.pauseUntil.IsZero(), nil
+			}
 			if startErr != nil {
 				return nil, false, fmt.Errorf("behaviorStrafeStart: %w", startErr)
 			}
