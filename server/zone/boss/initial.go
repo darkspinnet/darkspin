@@ -100,6 +100,9 @@ func PlanInitialEncounter(
 		NPCProfile:    leaderEntry.NPCProfile,
 		BossIdentity:  bossIdentity,
 	}}
+	if !isCaptain {
+		return plans, firstObjectID + 1, nil
+	}
 	addMarkers, err := initialAddMarkers(director, publication)
 	if err != nil {
 		return nil, firstObjectID, fmt.Errorf("bossAddMarkers: %w", err)
@@ -108,17 +111,13 @@ func PlanInitialEncounter(
 	if uint32(len(addMarkers)+1) > zoneobject.ProjectileIDStart-firstObjectID {
 		return nil, firstObjectID, errors.New("boss plan: object IDs exhausted")
 	}
-	agentEntries := bossAddEntries(director)
-	if len(agentEntries) == 0 {
-		return nil, firstObjectID, errors.New("boss plan: empty pool")
-	}
+	roster := newBossAddRoster(director, len(addMarkers))
 	random := initialAddRandom(director, gameID, bossMarker.MarkerID, 1)
 	for index, marker := range addMarkers {
-		entryIndex, choiceErr := random.Index(uint32(len(agentEntries)))
+		entry, choiceErr := roster.draw(random)
 		if choiceErr != nil {
 			return nil, firstObjectID, fmt.Errorf("bossAddChoice[%d]: %w", index, choiceErr)
 		}
-		entry := agentEntries[entryIndex]
 		plans = append(plans, zonenpc.SpawnPlan{
 			ObjectID: firstObjectID + 1 + uint32(index),
 			NounName: entry.NounName, Position: marker.Position,
@@ -148,10 +147,7 @@ func planInitialReinforcements(
 	if err != nil {
 		return nil, fmt.Errorf("reinforcementMarkers: %w", err)
 	}
-	agentEntry := bossAddEntries(director)
-	if len(agentEntry) == 0 {
-		return nil, errors.New("initial reinforcement pool empty")
-	}
+	roster := newBossAddRoster(director, addCount)
 	random := initialAddRandom(director, gameID, publication.TriggerMarkerID, ordinal)
 	plans := make([]zonenpc.SpawnPlan, 0, addCount)
 	for index := 0; index < addCount; index++ {
@@ -160,11 +156,10 @@ func planInitialReinforcements(
 			[]game.Vec3{marker.Position}, (addCount+len(addMarker)-1)/len(addMarker),
 		)
 		marker.Position = positions[index/len(addMarker)]
-		entryIndex, choiceErr := random.Index(uint32(len(agentEntry)))
+		entry, choiceErr := roster.draw(random)
 		if choiceErr != nil {
 			return nil, fmt.Errorf("reinforcementChoice[%d]: %w", index, choiceErr)
 		}
-		entry := agentEntry[entryIndex]
 		plans = append(plans, zonenpc.SpawnPlan{
 			NounName: entry.NounName, Position: marker.Position,
 			Rotation:      marker.Rotation,

@@ -2,6 +2,9 @@
 
 ### 2026-12-20
 
+- #271 Restore direct Destructor entrances without opening hordes or reinforcements and keep minions in the majority in captain waves when available.
+- #271 Fix Tork's Sprout failing at the edge of its effective range.
+- #271 Prevent stale movement stops from interrupting the Healing Sprite as it follows its owner.
 - #270 Remove Acid Shell's poison cloud immediately on death.
 - #270 Limit Laser Tank beam visuals and damage to the same obstacle-clipped endpoint.
 - #270 Let terrified enemies flee around obstacles and retry when they cannot find a reachable destination.

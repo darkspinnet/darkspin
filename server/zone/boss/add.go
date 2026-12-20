@@ -1,16 +1,48 @@
 package boss
 
 import (
+	"fmt"
+
 	"github.com/darkspinnet/darkspin/server/game"
+	"github.com/darkspinnet/darkspin/server/sim"
 	zonepopulation "github.com/darkspinnet/darkspin/server/zone/population"
 )
 
-// Boss adds share the native horde roster's minion and special eligibility
-// (sub_9F86D0). Slot counts and uniform selection remain local encounter policy,
-// not a recovered native challenge budget or special-ceiling distribution.
-func bossAddEntries(director game.CampaignDirector) []game.CampaignDirectorEntry {
-	entries := append([]game.CampaignDirectorEntry(nil), zonepopulation.HordeEntries(director)...)
-	entries = append(entries, zonepopulation.PoolEntries(director, "special")...)
+type bossAddRoster struct {
+	entries          []game.CampaignDirectorEntry
+	minionCount      int
+	specialRemaining int
+}
+
+// Build 103 checks horde eligibility in sub_9F86D0. The majority limit is server policy.
+func newBossAddRoster(director game.CampaignDirector, count int) bossAddRoster {
+	if count == 0 {
+		return bossAddRoster{}
+	}
+	minions := eligibleBossAdds(director, zonepopulation.PoolEntries(director, "minion"))
+	if len(minions) == 0 {
+		minions = eligibleBossAdds(director, zonepopulation.HordeEntries(director))
+	}
+	specials := eligibleBossAdds(director, zonepopulation.PoolEntries(director, "special"))
+	return bossAddRoster{entries: append(minions, specials...), minionCount: len(minions), specialRemaining: (count - 1) / 2}
+}
+
+func (e *bossAddRoster) draw(random *sim.SimulatorRandom) (game.CampaignDirectorEntry, error) {
+	count := len(e.entries)
+	if e.specialRemaining <= 0 && e.minionCount > 0 {
+		count = e.minionCount
+	}
+	index, err := random.Index(uint32(count))
+	if err != nil {
+		return game.CampaignDirectorEntry{}, fmt.Errorf("addIndex: %w", err)
+	}
+	if int(index) >= e.minionCount {
+		e.specialRemaining--
+	}
+	return e.entries[index], nil
+}
+
+func eligibleBossAdds(director game.CampaignDirector, entries []game.CampaignDirectorEntry) []game.CampaignDirectorEntry {
 	stage := max(uint32(1), director.Difficulty)
 	eligibleEntries := make([]game.CampaignDirectorEntry, 0, len(entries))
 	for _, entry := range CompleteEntries(entries, true) {

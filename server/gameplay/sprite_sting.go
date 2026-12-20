@@ -1,7 +1,6 @@
 package gameplay
 
 import (
-	"errors"
 	"fmt"
 	"time"
 
@@ -56,10 +55,6 @@ func (e *heroSummonRun) followOrSting(isSting bool) ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	if e.runtime.registry.timer == nil {
-		e.runtime.registry.mutex.Unlock()
-		return nil, errors.New("sprite follow timer unavailable")
-	}
 	var target spriteHealTarget
 	if isSting {
 		var err error
@@ -103,23 +98,7 @@ func (e *heroSummonRun) followOrSting(isSting bool) ([][]byte, error) {
 		}
 		packets = append([][]byte{resetPacket}, packets...)
 	}
-	for _, plan := range plans {
-		step := campaignCompanionFollowStep{
-			registry: e.runtime.registry, zone: peerSession.zone, userID: peerSession.binding.UserID,
-			generation: e.generation, plan: plan, logger: e.runtime.logger,
-		}
-		cancel, scheduleErr := e.runtime.registry.timer.Schedule(plan.TravelDuration, step.execute)
-		if scheduleErr != nil || cancel == nil {
-			isCancelled := peerSession.zone.Companion().CancelFollow(plan.ObjectID, plan.Revision, at)
-			if !isCancelled {
-				// A newer owner movement may already have replaced this reservation.
-			}
-			if scheduleErr != nil {
-				return nil, fmt.Errorf("spriteFollowSchedule: %w", scheduleErr)
-			}
-			return nil, fmt.Errorf("spriteFollowSchedule: cancellation unavailable")
-		}
-	}
+	// Build 103 continuously renews flying goals. An arrival stop can overtake the next goal.
 	if !isHealing {
 		e.runtime.registry.queuePeerPresentation(
 			gameplayProducerIdentityFromSession(e.sessionKey, peerSession, true), packets,

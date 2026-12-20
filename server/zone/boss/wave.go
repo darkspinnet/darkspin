@@ -74,19 +74,18 @@ func (e *Session) PlanFollowup(director game.CampaignDirector, gameID uint32) ([
 	} else if e.preWaveCount == e.preWaveTarget {
 		return []zonenpc.SpawnPlan{e.plans[0].Clone()}, nil
 	}
-	entries := bossAddEntries(director)
-	if len(entries) == 0 || len(e.firstWaveAddObjectIDs) == 0 {
+	roster := newBossAddRoster(director, count)
+	if len(e.firstWaveAddObjectIDs) == 0 {
 		return nil, errors.New("boss wave roster unavailable")
 	}
 	random := initialAddRandom(director, gameID, e.publication.TriggerMarkerID, uint32(ordinal))
 	plans := make([]zonenpc.SpawnPlan, count)
 	for index := range plans {
 		anchor := e.plans[1+index]
-		choice, err := random.Index(uint32(len(entries)))
+		entry, err := roster.draw(random)
 		if err != nil {
 			return nil, fmt.Errorf("waveChoice[%d]: %w", index, err)
 		}
-		entry := entries[choice]
 		plans[index] = zonenpc.SpawnPlan{
 			Position: anchor.Position, Rotation: anchor.Rotation, LocusID: anchor.LocusID,
 			MarkerSetName: anchor.MarkerSetName, Kind: anchor.Kind, Introduction: anchor.Introduction,

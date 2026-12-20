@@ -137,7 +137,8 @@ func PlanCloudLobAt(req CloudLobRequest) (CloudLobPlan, error) {
 			return CloudLobPlan{}, fmt.Errorf("cloudLobRadius: %w", err)
 		}
 	}
-	cast, err := sim.ResolveCloudLobCast(projected, distance)
+	// Footprints can admit a hit beyond the last point on Sprout's flight curve.
+	cast, err := sim.ResolveCloudLobCast(projected, min(distance, projected.Range))
 	if err != nil {
 		return CloudLobPlan{}, fmt.Errorf("cloudLobCast: %w", err)
 	}

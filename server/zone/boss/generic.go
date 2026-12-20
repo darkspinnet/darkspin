@@ -86,11 +86,9 @@ func PlanNamedEncounter(
 			"campaignLeader[%s:%d]: required encounter unavailable", director.Level, chainLevelIndex,
 		)
 	}
-	if len(addListener) == 0 && IsFinalBossNoun(namedBossNoun) {
-		// Some Destructor arenas only publish a leader anchor.
-		addListener = append(addListener, bossListener)
-	}
-	if len(addListener) == 0 {
+	if IsFinalBossNoun(namedBossNoun) {
+		addListener = nil
+	} else if len(addListener) == 0 {
 		return game.CampaignDirectorPublication{}, nil, firstObjectID,
 			fmt.Errorf("bossAddAnchors: level %q event %q has no horde listeners",
 				director.Level, publication.EventName)
@@ -105,7 +103,6 @@ func PlanNamedEncounter(
 			directorPoolEntries(director, "special"), false,
 		)
 	}
-	addEntries := bossAddEntries(director)
 	if len(leaderEntry) == 0 {
 		if isNamedBoss {
 			return game.CampaignDirectorPublication{}, nil, firstObjectID,
@@ -116,13 +113,6 @@ func PlanNamedEncounter(
 		}
 		return game.CampaignDirectorPublication{}, nil, firstObjectID,
 			errors.New("named boss plan: candidate pool unavailable")
-	}
-	if len(addListener) != 0 && len(addEntries) == 0 {
-		// Horde anchors consume the selected minion roster, not an obligatory
-		// agent pool. Never silently skip the wave when its roster is invalid.
-		return game.CampaignDirectorPublication{}, nil, firstObjectID,
-			fmt.Errorf("bossAddRoster: level %q has %d anchors but no eligible horde minions",
-				director.Level, len(addListener))
 	}
 	expandedListeners := make([]game.CampaignDirectorListenerPublication, 0)
 	for _, listener := range addListener {
@@ -174,16 +164,14 @@ func PlanNamedEncounter(
 		NPCProfile:    profile,
 		BossIdentity:  bossIdentity,
 	}}
-	// Retain the local one-add-per-anchor policy until native wave budgets are
-	// recovered; the authored listeners determine placement, not a fake ring.
 	random := initialAddRandom(director, gameID, bossListener.MarkerID, 1)
+	roster := newBossAddRoster(director, len(addListener))
 	for index, listener := range addListener {
-		entryIndex, choiceErr := random.Index(uint32(len(addEntries)))
+		entry, choiceErr := roster.draw(random)
 		if choiceErr != nil {
 			return game.CampaignDirectorPublication{}, nil, firstObjectID,
 				fmt.Errorf("bossAddChoice[%d]: %w", index, choiceErr)
 		}
-		entry := addEntries[entryIndex]
 		plan = append(plan, zonenpc.SpawnPlan{
 			ObjectID:      firstObjectID + 1 + uint32(index),
 			NounName:      entry.NounName,
