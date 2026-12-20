@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
+	"github.com/darkspinnet/darkspin/server/navigation"
 	"github.com/darkspinnet/darkspin/server/zone"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
@@ -130,8 +131,22 @@ func (e campaignConeSchedule) startPersistentLaserZone() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	// The cast samples its beam direction after standing still for one second.
-	e.laserEndpoints = []game.Vec3{source.Plan.Position.Add(direction.Scale(40 / distance))}
+	// Build 103 probes the 40-unit endpoint with FindBallRollPosition before adding beam height.
+	origin := source.Plan.Position
+	mesh := member.zone.Navigation()
+	endpoint, isProjected, clipErr := navigationClippedMovementDestination(mesh, origin,
+		origin.Add(direction.Scale(40/distance)), source.NavigationRadius(), source.Navigation)
+	if clipErr != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("laserEndpoint: %w", clipErr)
+	}
+	if !isProjected || mesh == nil {
+		endpoint = primary.Position
+	}
+	if fraction, isBlocked := mesh.FirstObstacleContact(navigation.Vec3(origin), navigation.Vec3(endpoint)); isBlocked {
+		endpoint = origin.Add(endpoint.Sub(origin).Scale(fraction))
+	}
+	e.laserEndpoints = []game.Vec3{endpoint}
 	controller := member.campaignNPCLaserZones[e.objectID]
 	if controller == nil {
 		for _, ally := range e.runtime.registry.sessions {

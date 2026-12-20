@@ -6548,6 +6548,7 @@ func (campaignNPCActionRuntime) publishFirstAggro(
 }
 
 type campaignNPCModifierRun struct {
+	turtle             *campaignNomadSpecialThreeTurtleRun
 	stealther          *campaignStealtherSchedule
 	binaryDisplacement *binaryBossDisplacement
 	teleportControl    *teleportControlState

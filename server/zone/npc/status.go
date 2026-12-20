@@ -138,6 +138,7 @@ func (e *Session) ClearCorpseStatuses(objectID uint32) {
 		isCorpseFadePublished:    corpse.status.isCorpseFadePublished,
 		isAffixAuraSourceRetired: corpse.status.isAffixAuraSourceRetired,
 	}
+	corpse.IsTurtleActive = false
 	e.npcs[objectID] = corpse
 }
 

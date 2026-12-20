@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-20
+
+- #270 Remove Acid Shell's poison cloud immediately on death.
+- #270 Limit Laser Tank beam visuals and damage to the same obstacle-clipped endpoint.
+- #270 Let terrified enemies flee around obstacles and retry when they cannot find a reachable destination.
+
 ### 2026-12-19
 
 - Boss encounters now start with three to five waves based on party size, including bots, followed by the boss and one guaranteed reinforcement wave.

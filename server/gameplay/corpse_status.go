@@ -74,6 +74,13 @@ func (e campaignDamageRuntime) retireCorpseStatuses(
 			if run.fixtureBurn != nil && run.fixtureBurn.isRetiring {
 				continue
 			}
+			if run.turtle != nil {
+				cloudPackets, cloudErr := run.turtle.removeCloud(true)
+				if cloudErr != nil {
+					return packets, fmt.Errorf("corpseTurtle: %w", cloudErr)
+				}
+				packets = append(packets, cloudPackets...)
+			}
 			packet, marshalErr := effectraknet.ModifierDelete(objectID, instanceID)
 			if marshalErr != nil {
 				return packets, fmt.Errorf("corpseDelete: %w", marshalErr)

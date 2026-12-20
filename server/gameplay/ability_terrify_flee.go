@@ -16,26 +16,43 @@ import (
 )
 
 type heroTerrifyFleeArrival struct {
-	runtime        campaignAbilityCommandRuntime
-	packet         raknet.Packet
-	sessionKey     string
-	generation     uint64
-	targetObjectID uint32
-	sourceObjectID uint32
+	runtime          campaignAbilityCommandRuntime
+	packet           raknet.Packet
+	sessionKey       string
+	generation       uint64
+	targetObjectID   uint32
+	sourceObjectID   uint32
+	actionGeneration uint64
+	timestamp        uint64
+}
+
+func (e heroTerrifyFleeArrival) retry() ([][]byte, error) {
+	return e.produce(e.timestamp)
 }
 
 func (e heroTerrifyFleeArrival) produce(
 	timestamp uint64,
 ) ([][]byte, error) {
-	return e.runtime.startTerrifyFlee(
+	return e.runtime.continueTerrifyFlee(
 		e.packet, e.sessionKey, e.generation, e.targetObjectID,
-		e.sourceObjectID, timestamp,
+		e.sourceObjectID, timestamp, e.actionGeneration,
 	)
 }
 
 func (r campaignAbilityCommandRuntime) startTerrifyFlee(
 	packet raknet.Packet, sessionKey string, generation uint64,
 	targetObjectID uint32, sourceObjectID uint32, timestamp uint64,
+) ([][]byte, error) {
+	packets, err := r.continueTerrifyFlee(packet, sessionKey, generation, targetObjectID, sourceObjectID, timestamp, 0)
+	if err != nil {
+		return nil, fmt.Errorf("terrifyStart: %w", err)
+	}
+	return packets, nil
+}
+
+func (r campaignAbilityCommandRuntime) continueTerrifyFlee(
+	packet raknet.Packet, sessionKey string, generation uint64,
+	targetObjectID uint32, sourceObjectID uint32, timestamp, actionGeneration uint64,
 ) ([][]byte, error) {
 	if r.now == nil || r.registry == nil {
 		return nil, errors.New("terrify flee unavailable")
@@ -44,7 +61,8 @@ func (r campaignAbilityCommandRuntime) startTerrifyFlee(
 	peerSession, isFound := r.registry.sessions[sessionKey]
 	isCurrent := isFound && peerSession.generation == generation &&
 		peerSession.zone != nil && peerSession.zone.NPCs() != nil
-	if !isCurrent {
+	if !isCurrent || (actionGeneration != 0 &&
+		!peerSession.isCampaignNPCSourceGenerationActive(generation, targetObjectID, actionGeneration)) {
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -111,7 +129,7 @@ func (r campaignAbilityCommandRuntime) startTerrifyFlee(
 		target.Plan.Position,
 		peerSession.zone.NPCRandom().Float64,
 		func(candidate game.Vec3) (game.Vec3, bool, error) {
-			return zoneaction.NPCDirectMovementDestination(
+			return zoneaction.NPCFearDestination(
 				peerSession.zone.Navigation(), target.Plan.Position, candidate,
 				target.NavigationRadius(), target.Navigation,
 			)
@@ -122,13 +140,24 @@ func (r campaignAbilityCommandRuntime) startTerrifyFlee(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("terrifyDestination: %w", err)
 	}
-	if !isDestinationFound {
-		npcSession.ReleaseAction(targetObjectID, owner)
-		r.registry.mutex.Unlock()
-		return nil, nil
-	}
 	r.registry.sessions[sessionKey] = peerSession
 	r.registry.mutex.Unlock()
+	arrival := heroTerrifyFleeArrival{
+		runtime: r, packet: packet, sessionKey: sessionKey,
+		generation: generation, targetObjectID: targetObjectID,
+		sourceObjectID: sourceObjectID, actionGeneration: started.ActionGeneration,
+	}
+	if !isDestinationFound {
+		// The fear template keeps choosing goals until expiry. Yield between failed batches.
+		const delay = 250 * time.Millisecond
+		arrival.timestamp = timestamp + uint64(delay/time.Millisecond)
+		err = scheduleNPCProducer(r.registry, packet, delay, arrival.retry)
+		if err != nil {
+			npcSession.ReleaseActionGeneration(targetObjectID, owner, started.ActionGeneration)
+			return nil, fmt.Errorf("terrifyRetry: %w", err)
+		}
+		return nil, nil
+	}
 	action := zonenpc.FirstActionPlan{
 		ObjectID: targetObjectID, TargetObjectID: target.TargetObjectID,
 		SourcePosition: target.Plan.Position, TargetPosition: destination,
@@ -138,11 +167,6 @@ func (r campaignAbilityCommandRuntime) startTerrifyFlee(
 	if err != nil {
 		npcSession.ReleaseAction(targetObjectID, owner)
 		return nil, fmt.Errorf("terrifyPursuit: %w", err)
-	}
-	arrival := heroTerrifyFleeArrival{
-		runtime: r, packet: packet, sessionKey: sessionKey,
-		generation: generation, targetObjectID: targetObjectID,
-		sourceObjectID: sourceObjectID,
 	}
 	err = r.npc.pursuit.schedule(
 		packet, sessionKey, generation, targetObjectID, timestamp,

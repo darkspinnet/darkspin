@@ -83,6 +83,27 @@ func NPCDirectMovementDestination(
 	mesh *basenavigation.Mesh, source game.Vec3, desired game.Vec3,
 	footprintRadius float32, actors ...basenavigation.ActorNavigation,
 ) (game.Vec3, bool, error) {
+	goal, isFound, err := npcMovementDestination(mesh, source, desired, footprintRadius, true, actors...)
+	if err != nil {
+		return game.Vec3{}, false, fmt.Errorf("directGoal: %w", err)
+	}
+	return goal, isFound, nil
+}
+
+// NPCFearDestination follows build 103's IsPositionReachable check, allowing turns around obstacles.
+func NPCFearDestination(mesh *basenavigation.Mesh, source, desired game.Vec3,
+	footprintRadius float32, actor basenavigation.ActorNavigation,
+) (game.Vec3, bool, error) {
+	goal, isFound, err := npcMovementDestination(mesh, source, desired, footprintRadius, false, actor)
+	if err != nil {
+		return game.Vec3{}, false, fmt.Errorf("fearGoal: %w", err)
+	}
+	return goal, isFound, nil
+}
+
+func npcMovementDestination(mesh *basenavigation.Mesh, source, desired game.Vec3,
+	footprintRadius float32, isDirect bool, actors ...basenavigation.ActorNavigation,
+) (game.Vec3, bool, error) {
 	if !zonegeometry.IsFinite(source) || !zonegeometry.IsFinite(desired) ||
 		(!zonegeometry.IsFiniteScalar(footprintRadius) || footprintRadius < 0) {
 		return game.Vec3{}, false, errors.New("invalid npc direct movement")
@@ -110,7 +131,7 @@ func NPCDirectMovementDestination(
 	if err != nil || len(path.Points) < 2 {
 		return source, false, nil
 	}
-	if len(path.Points) == 2 {
+	if !isDirect || len(path.Points) == 2 {
 		return game.Vec3{
 			X: path.Goal.Position.X,
 			Y: path.Goal.Position.Y,

@@ -67,7 +67,7 @@ func (e *campaignNomadSpecialThreeTurtleRun) attachEffect() ([][]byte, error) {
 	}
 	e.mutex.Lock()
 	defer e.mutex.Unlock()
-	if e.isEffectAttached {
+	if e.isFinished || e.isEffectAttached {
 		return nil, nil
 	}
 	slot, isAllocated := e.runtime.effectPool.Allocate(e.objectID)
@@ -169,22 +169,33 @@ func (e *campaignNomadSpecialThreeTurtleRun) pulse(
 	return packetOut, nil
 }
 
-func (e *campaignNomadSpecialThreeTurtleRun) recover() ([][]byte, error) {
+func (e *campaignNomadSpecialThreeTurtleRun) removeCloud(isDefeated bool) ([][]byte, error) {
 	e.mutex.Lock()
-	packetOut := make([][]byte, 0, 2)
-	if e.isEffectAttached &&
-		e.runtime.effectPool.Release(e.objectID, e.effectSlot) {
-		removePacket, err := npcraknet.ShieldEffectAsset(
-			e.objectID, e.effectSlot, "nomad_lieu_lf_3_AOE.ServerEventDef", true,
-		)
-		if err != nil {
-			e.mutex.Unlock()
-			return nil, fmt.Errorf("turtleEffectRemove: %w", err)
-		}
-		e.isEffectAttached = false
-		packetOut = append(packetOut, removePacket)
+	defer e.mutex.Unlock()
+	if isDefeated {
+		e.isFinished = true
 	}
-	e.mutex.Unlock()
+	if !e.isEffectAttached {
+		return nil, nil
+	}
+	removePacket, err := raknet.MarshalApplication(raknet.AttachedEffectMessage{
+		Slot: e.effectSlot + 1, ObjectID: e.objectID, IsRemovalRequested: true, IsHardStop: isDefeated,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("turtleEffectRemove: %w", err)
+	}
+	e.isEffectAttached = false
+	if !e.runtime.effectPool.Release(e.objectID, e.effectSlot) {
+		return nil, nil
+	}
+	return [][]byte{removePacket}, nil
+}
+
+func (e *campaignNomadSpecialThreeTurtleRun) recover() ([][]byte, error) {
+	packetOut, err := e.removeCloud(false)
+	if err != nil {
+		return nil, fmt.Errorf("turtleRecoverCloud: %w", err)
+	}
 	if !e.isCurrent() {
 		return packetOut, nil
 	}
@@ -315,7 +326,16 @@ func (r campaignDamageRuntime) startNomadSpecialThreeTurtle(
 	actionProfile, isActionProfileFound := zonenpc.ActionProfileForPlan(enemy.Plan)
 	isCurrent = isCurrent && isEnemyFound && !enemy.IsDefeated &&
 		enemy.IsTurtleActive && isProfileFound && isActionProfileFound
+	run := &campaignNomadSpecialThreeTurtleRun{
+		runtime: r, packet: packet, sessionKey: sessionKey,
+		generation: generation, objectID: objectID, timestamp: timestamp,
+		profile: profile, modifier: modifier, center: enemy.Plan.Position,
+		passiveDefense: enemy.Plan.NPCProfile.ResistRating +
+			actionProfile.PassiveEnergyDefense,
+	}
 	if isCurrent {
+		modifier.record.TargetObjectID = objectID
+		modifier.turtle = run
 		err = peerSession.trackCampaignNPCModifier(modifier)
 		if err == nil {
 			r.registry.sessions[sessionKey] = peerSession
@@ -328,13 +348,6 @@ func (r campaignDamageRuntime) startNomadSpecialThreeTurtle(
 			return nil, fmt.Errorf("turtleModifierTrack: %w", errors.Join(err, releaseErr))
 		}
 		return nil, nil
-	}
-	run := &campaignNomadSpecialThreeTurtleRun{
-		runtime: r, packet: packet, sessionKey: sessionKey,
-		generation: generation, objectID: objectID, timestamp: timestamp,
-		profile: profile, modifier: modifier, center: enemy.Plan.Position,
-		passiveDefense: enemy.Plan.NPCProfile.ResistRating +
-			actionProfile.PassiveEnergyDefense,
 	}
 	producer := make([]raknet.ScheduledPacketProducer, 0, profile.NumberOfTicks+3)
 	producer = append(producer, raknet.ScheduledPacketProducer{
@@ -387,7 +400,11 @@ func (r campaignDamageRuntime) startNomadSpecialThreeTurtle(
 		run.cleanup(nil)
 		return nil, nil
 	}
-	modifier.create()
+	if !modifier.create() {
+		cancel()
+		run.cleanup(nil)
+		return nil, nil
+	}
 	modifierPacket, err := effectraknet.ModifierCreate(
 		effectraknet.ModifierCreateRequest{
 			SourceObjectID: objectID, TargetObjectID: objectID,
