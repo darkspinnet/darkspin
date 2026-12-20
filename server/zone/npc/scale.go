@@ -13,7 +13,9 @@ func (e SpawnPlan) SpawnObjectScale() float32 {
 	if objectScale == 0 {
 		objectScale = 1
 	}
-	if e.IsElite && !e.IsCaptain && !e.IsBoss {
+	if e.IsCaptain {
+		objectScale *= 1.4
+	} else if e.IsElite && !e.IsBoss {
 		objectScale *= 1.3
 	}
 	return objectScale
