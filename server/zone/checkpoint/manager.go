@@ -167,10 +167,11 @@ func resumeCheckpoint(
 	return game.ResumeCheckpoint{
 		GameID: uint32(snapshot.ZoneID), RunSeed: runSeed, Level: snapshot.Level,
 		Difficulty: snapshot.Difficulty, Slot: member.Slot,
-		ExpectedPlayerCount: uint16(len(snapshot.Members)),
-		IsReplayRandomized:  snapshot.IsReplayRandomized,
-		IsNoReplay:          snapshot.IsNoReplay,
-		CampaignBots:        resumeCampaignBots(snapshot.CampaignBots),
+		ExpectedPlayerCount:   uint16(len(snapshot.Members)),
+		IsReplayRandomized:    snapshot.IsReplayRandomized,
+		PreviousReplayMinions: snapshot.PreviousReplayMinions,
+		IsNoReplay:            snapshot.IsNoReplay,
+		CampaignBots:          resumeCampaignBots(snapshot.CampaignBots),
 	}, true, nil
 }
 

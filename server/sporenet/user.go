@@ -40,6 +40,7 @@ type User struct {
 	State                       uint32
 	RoomID                      uint32
 	GameID                      uint32
+	lastReplayMinions           [3]string
 	PlaygroupID                 uint32
 	Associations                map[uint32][]AssociationMember
 	Settings                    map[string]string
@@ -237,6 +238,22 @@ func (u *User) ReleaseGame(id uint32) {
 		u.GameID = 0
 	}
 	u.mu.Unlock()
+}
+
+// LastReplayMinions returns the last randomized mission's three roster slots.
+func (e *User) LastReplayMinions() [3]string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.lastReplayMinions
+}
+
+// RememberReplayMinions ignores late admissions from a previous game.
+func (e *User) RememberReplayMinions(gameID uint32, minions [3]string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.GameID == gameID {
+		e.lastReplayMinions = minions
+	}
 }
 
 // CurrentGameID returns the user's active world without exposing its lock.

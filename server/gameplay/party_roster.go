@@ -16,6 +16,7 @@ func (e campaignPreparation) bindPartyRoster(
 	// original authoritative server's decision to enable it remains unproven.
 	binding.IsFirstTimeDirectorEnabled = binding.Mode == game.ModeChain && !binding.IsWarped
 	binding.PartyCompletedStages = nil
+	binding.PreviousReplayMinions = nil
 	if !binding.IsFirstTimeDirectorEnabled {
 		return binding, nil
 	}
@@ -27,5 +28,11 @@ func (e campaignPreparation) bindPartyRoster(
 		return game.GameplayBinding{}, fmt.Errorf("partyProgress: %w", err)
 	}
 	binding.PartyCompletedStages = completedStages
+	if binding.IsReplayRandomized {
+		binding.PreviousReplayMinions, err = e.gameplayJoin.ReplayExclusions(binding)
+		if err != nil {
+			return game.GameplayBinding{}, fmt.Errorf("partyExclusions: %w", err)
+		}
+	}
 	return binding, nil
 }

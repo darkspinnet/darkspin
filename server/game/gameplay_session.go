@@ -57,6 +57,7 @@ type GameplayBinding struct {
 	FuelTankCapacity            uint32
 	ChainProgression            uint32
 	PartyCompletedStages        []uint32
+	PreviousReplayMinions       []string
 	IsFirstTimeDirectorEnabled  bool
 	ChainLevelIndex             uint32
 	IsOverdriveUnlocked         bool

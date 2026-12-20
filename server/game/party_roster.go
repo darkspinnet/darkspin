@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/darkspinnet/darkspin/server/sim"
@@ -49,6 +50,58 @@ func (e *GameplayJoin) CampaignPartyCompletedStages(
 		completedStages = append(completedStages, player.PresenceSnapshot().ChainProgression)
 	}
 	return completedStages, nil
+}
+
+// ReplayExclusions freezes the party's previous minions on first preview.
+func (e *GameplayJoin) ReplayExclusions(binding GameplayBinding) ([]string, error) {
+	instance := e.gameManager.Game(binding.GameID)
+	if instance == nil {
+		return nil, fmt.Errorf("replayGame: %w", ErrGameplayGameNotFound)
+	}
+	instance.mu.Lock()
+	defer instance.mu.Unlock()
+	if names, isSet := instance.replayExclusionsByStage[binding.Difficulty]; isSet {
+		return slices.Clone(names), nil
+	}
+	var names []string
+	for id, player := range instance.players {
+		if player == nil || instance.campaignCashOutMask&(uint32(1)<<instance.slots[id]) != 0 {
+			continue
+		}
+		for _, name := range player.LastReplayMinions() {
+			if name != "" && !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+	}
+	slices.Sort(names)
+	if instance.replayExclusionsByStage == nil {
+		instance.replayExclusionsByStage = make(map[uint32][]string)
+	}
+	instance.replayExclusionsByStage[binding.Difficulty] = names
+	return slices.Clone(names), nil
+}
+
+// RememberReplayMinions advances history on zone admission, never on preview.
+func (e *GameplayJoin) RememberReplayMinions(binding GameplayBinding, director CampaignDirector) {
+	if !director.IsReplay || binding.IsServerBot || binding.IsWarped || binding.Mode != ModeChain {
+		return
+	}
+	user := e.userFinder.UserByID(int64(binding.UserID))
+	if user == nil {
+		return
+	}
+	for _, pool := range director.Pools {
+		if !strings.EqualFold(pool.ConfigKind, "minion") || len(pool.Entries) == 0 {
+			continue
+		}
+		var names [3]string
+		for index, entry := range pool.Entries[:min(len(names), len(pool.Entries))] {
+			names[index] = replayMinionFamily(entry.NounName)
+		}
+		user.RememberReplayMinions(binding.GameID, names)
+		return
+	}
 }
 
 // sub_9F6DB0 compares each member's native campaign progress to the full

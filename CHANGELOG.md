@@ -2,6 +2,7 @@
 
 ### 2026-12-19
 
+- #269 Avoid minions from each party member's previous replay when a randomized roster slot has another eligible choice.
 - Campaign kills award each player 20% more XP per additional human and 10% more per bot, multiplied by personal equipment bonuses.
 - Campaign missions draw four random objectives alongside the crystal objective and keep the same goals after a checkpoint reload.
 - Health and power capsules restore the collector’s squad and allies within 20 units of the capsule.

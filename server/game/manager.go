@@ -19,15 +19,16 @@ import (
 // ResumeCheckpoint is the durable game membership needed to recreate a Blaze
 // game before its zone state is restored by gameplay.
 type ResumeCheckpoint struct {
-	GameID              uint32
-	RunSeed             uint64
-	Level               string
-	Difficulty          uint32
-	Slot                uint16
-	ExpectedPlayerCount uint16
-	IsReplayRandomized  bool
-	IsNoReplay          bool
-	CampaignBots        []BotRequest
+	PreviousReplayMinions []string
+	GameID                uint32
+	RunSeed               uint64
+	Level                 string
+	Difficulty            uint32
+	Slot                  uint16
+	ExpectedPlayerCount   uint16
+	IsReplayRandomized    bool
+	IsNoReplay            bool
+	CampaignBots          []BotRequest
 }
 
 type ResumeSource interface {
@@ -161,6 +162,7 @@ type Instance struct {
 	dnaUpdates                 map[int64]PlayerDNAUpdate
 	itemPresentations          map[int64]sporenet.Part
 	campaignDestinations       map[uint32]CampaignDestination
+	replayExclusionsByStage    map[uint32][]string
 	campaignCashOutMask        uint32
 	kickBallot                 campaignKickBallot
 	kickedMembers              map[int64]struct{}
@@ -1228,8 +1230,9 @@ func (m *Manager) Restore(
 				IsReplayRandomized: checkpoint.IsReplayRandomized,
 				IsNoReplay:         checkpoint.IsNoReplay,
 			},
-			isAdmissionReserved: checkpoint.ExpectedPlayerCount > 1,
-			isCheckpointRestore: true,
+			isAdmissionReserved:     checkpoint.ExpectedPlayerCount > 1,
+			isCheckpointRestore:     true,
+			replayExclusionsByStage: map[uint32][]string{checkpoint.Difficulty: checkpoint.PreviousReplayMinions},
 		}
 		m.games[checkpoint.GameID] = instance
 		isCreated = true

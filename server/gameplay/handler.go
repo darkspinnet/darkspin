@@ -5966,6 +5966,9 @@ func (r gameplaySetupRuntime) publishDungeon(
 		return nil, false, fmt.Errorf("dungeonPublish: %w", publishErr)
 	}
 	isCommitted = isPublished
+	if isPublished && peerSession.binding.IsReplayRandomized && r.preparation.gameplayJoin != nil {
+		r.preparation.gameplayJoin.RememberReplayMinions(peerSession.binding, peerSession.zone.DirectorDefinition())
+	}
 	return packets, isPublished, nil
 }
 

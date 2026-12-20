@@ -3,6 +3,7 @@ package game
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/darkspinnet/darkspin/server/sim"
@@ -200,8 +201,12 @@ func drawCampaignRoster(
 	return entries[:draw.offset+draw.count], nil
 }
 
-// drawCampaignReplayRoster preserves source quotas while preferring nouns that
-// have not already been drawn. Repeats fill a quota only when alternatives run out.
+func replayMinionFamily(noun string) string {
+	name := strings.TrimSuffix(strings.ToLower(noun), ".noun")
+	return strings.TrimSuffix(strings.TrimSuffix(name, "_2"), "_3")
+}
+
+// Prefer unique slots in this mission, then avoid the previous replay within each pool.
 func drawCampaignReplayRoster(
 	director CampaignDirector, entries []CampaignDirectorEntry, draw campaignRosterDraw,
 	random *sim.SimulatorRandom,
@@ -240,6 +245,7 @@ func drawCampaignReplayRoster(
 		}
 	}
 	repeatedCandidates := make([]CampaignDirectorEntry, 0, len(candidates))
+	var previousCandidates []CampaignDirectorEntry
 	selectedCount := 0
 	for _, candidate := range candidates {
 		isRepeated := false
@@ -253,13 +259,20 @@ func drawCampaignReplayRoster(
 			repeatedCandidates = append(repeatedCandidates, candidate)
 			continue
 		}
+		if draw.isExternal && draw.configKind == "minion" &&
+			slices.Contains(director.PreviousReplayMinions, replayMinionFamily(candidate.NounName)) {
+			previousCandidates = append(previousCandidates, candidate)
+			continue
+		}
 		entries = append(entries, candidate)
 		selectedCount++
 		if selectedCount == draw.count {
 			return entries, nil
 		}
 	}
-	remainingCount := min(draw.count-selectedCount, len(repeatedCandidates))
+	previousCount := min(draw.count-selectedCount, len(previousCandidates))
+	entries = append(entries, previousCandidates[:previousCount]...)
+	remainingCount := min(draw.count-selectedCount-previousCount, len(repeatedCandidates))
 	return append(entries, repeatedCandidates[:remainingCount]...), nil
 }
 

@@ -321,9 +321,10 @@ type CampaignDirector struct {
 	// IsFirstClear retains the requesting player's personal campaign state.
 	IsFirstClear bool
 	// IsReplay selects the shared randomized replay roster and seeded ending.
-	IsReplay   bool
-	IsNoReplay bool
-	RunSeed    uint64
+	IsReplay              bool
+	PreviousReplayMinions []string
+	IsNoReplay            bool
+	RunSeed               uint64
 	// Enabling this mode is server policy, not a recovered original-server decision.
 	IsFirstTimeDirectorEnabled bool
 	// IsFirstTimeRosterSelected records the party-progress branch after checking
@@ -1006,6 +1007,7 @@ func (o *CampaignSetup) Execute(ctx context.Context, binding GameplayBinding) (C
 	}
 	director.IsFirstClear = binding.IsFirstRunLevel()
 	director.IsReplay = binding.IsReplayRandomized
+	director.PreviousReplayMinions = binding.PreviousReplayMinions
 	director.RunSeed = binding.RunSeed
 	director.IsNoReplay = binding.IsNoReplay
 	director.IsFirstTimeDirectorEnabled = binding.IsFirstTimeDirectorEnabled || binding.IsNoReplay

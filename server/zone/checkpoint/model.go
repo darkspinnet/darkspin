@@ -95,6 +95,7 @@ type Snapshot struct {
 	ZoneID                     uint64
 	RunSeed                    uint64
 	IsReplayRandomized         bool
+	PreviousReplayMinions      []string
 	IsNoReplay                 bool
 	ZoneGeneration             uint64
 	CompletionID               uint64
