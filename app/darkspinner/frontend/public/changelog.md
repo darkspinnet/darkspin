@@ -2,6 +2,11 @@
 
 ### 2026-12-20
 
+- [#272](https://github.com/darkspinnet/darkspin/issues/272) Increase elite enemy model scale to 1.3× at spawn and on Mutation Agent promotion, leaving captains and bosses unchanged.
+- [#272](https://github.com/darkspinnet/darkspin/issues/272) Send walking speed and facing for fixed-point retreats to reduce Tanglid snapping, and include elite and captain scale details in diagnostic snapshots.
+- [#273](https://github.com/darkspinnet/darkspin/issues/273) Wait for every human player to confirm a co-op squad before starting early, and include the only available third hero when the starter squad's last slot was never saved.
+- [#273](https://github.com/darkspinnet/darkspin/issues/273) Let returning co-op players load with their teammates' retained squad records while those teammates are still disconnected.
+- [#273](https://github.com/darkspinnet/darkspin/issues/273) Clear stale party membership when a player leaves a running co-op mission for the ship.
 - [#271](https://github.com/darkspinnet/darkspin/issues/271) Restore direct Destructor entrances without opening hordes or reinforcements and keep minions in the majority in captain waves when available.
 - [#271](https://github.com/darkspinnet/darkspin/issues/271) Fix Tork's Sprout failing at the edge of its effective range.
 - [#271](https://github.com/darkspinnet/darkspin/issues/271) Prevent stale movement stops from interrupting the Healing Sprite as it follows its owner.
