@@ -468,6 +468,9 @@ func (o *GameplayJoin) Execute(ctx context.Context, userID int64) (GameplayBindi
 	binding.SidekickRule = o.partCatalog.sidekickRule()
 	matchCatalog := o.partCatalog.forGameplayBinding(binding)
 	binding.Creatures = selectedGameplayCreatures(view, matchCatalog, squadID)
+	if binding.Mode == ModeChain {
+		completeStarterSquad(view, matchCatalog, squadID, &binding.Creatures)
+	}
 	if binding.Mode != ModeTutorial {
 		binding.DeckScore = matchCatalog.deckScore(binding.Creatures)
 	}
@@ -571,6 +574,7 @@ func (o *GameplayJoin) SelectCampaignSquad(
 	binding.SidekickRule = o.partCatalog.sidekickRule()
 	matchCatalog := o.partCatalog.forGameplayBinding(binding)
 	creatures := selectedGameplayCreatures(view, matchCatalog, squadID)
+	completeStarterSquad(view, matchCatalog, squadID, &creatures)
 	for index := range creatures {
 		if creatures[index].ID == 0 || creatures[index].Noun == 0 {
 			return GameplayBinding{}, fmt.Errorf(
@@ -628,6 +632,27 @@ func resolveGameplayDifficulty(info Info) (uint32, error) {
 		return 0, fmt.Errorf("difficultyRange[%d]: %w", difficulty, ErrGameplayDifficulty)
 	}
 	return difficulty, nil
+}
+
+// Build 103 can submit the starter deck ID without saving its newly activated third slot.
+func completeStarterSquad(view sporenet.UserView, catalog *PartCatalog, squadID uint32, creatures *[3]GameplayCreature) {
+	if len(view.Creatures) != 3 || creatures[0].ID == 0 || creatures[1].ID == 0 ||
+		creatures[0].ID == creatures[1].ID || creatures[2].ID != 0 {
+		return
+	}
+	for _, squad := range view.Squads {
+		if squad.ID != squadID || squad.Slot != 1 || squad.CreatureIDs[2] != 0 ||
+			(squad.Category != "" && squad.Category != "pve") || squad.IsLockedFor(view.Account) {
+			continue
+		}
+		for _, creature := range view.Creatures {
+			if creature != nil && creature.Template != nil && creature.ID != 0 &&
+				creature.ID != creatures[0].ID && creature.ID != creatures[1].ID {
+				creatures[2] = gameplayCreature(view, creature, catalog)
+				return
+			}
+		}
+	}
 }
 
 func selectedGameplayCreatures(

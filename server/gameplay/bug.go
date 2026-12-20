@@ -225,6 +225,8 @@ func bugSessionStage(stage zonemember.Stage) string {
 		return "chain-vote-sent"
 	case zonemember.StageChainCountdownSent:
 		return "chain-countdown-sent"
+	case zonemember.StageSquadConfirmed:
+		return "squad-confirmed"
 	case zonemember.StageResumePending:
 		return "resume-pending"
 	case zonemember.StagePreparing:

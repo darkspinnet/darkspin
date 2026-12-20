@@ -568,6 +568,7 @@ func removePlayerHandler(
 		var players []*sporenet.User
 		isGameDestroyed := false
 		isCampaignCashOut := false
+		isCampaignDeparture := false
 		if instance != nil {
 			players = instance.Players()
 			user := requestUser(request)
@@ -600,6 +601,8 @@ func removePlayerHandler(
 				)
 				return &Response{}, nil
 			}
+			isCampaignDeparture = instance.Info.Mode == game.ModeChain && reason == returnToShipReason &&
+				user != nil && user.Account.ID == personaID && user.CurrentGameID() == gameID && len(players) > 1
 			isTutorialReturn := reason == returnToShipReason && instance.Info.Mode == game.ModeTutorial &&
 				instance.Info.Level == game.TutorialLevel && instance.IsTutorialComplete(personaID) &&
 				user != nil && user.Account.ID == personaID
@@ -649,7 +652,7 @@ func removePlayerHandler(
 		if err != nil {
 			return nil, fmt.Errorf("removeNotify: %w", err)
 		}
-		err = finishGameMemberPartyLeave(ctx, request, personaID, isCampaignCashOut)
+		err = finishGameMemberPartyLeave(ctx, request, personaID, isCampaignCashOut || isCampaignDeparture)
 		if err != nil {
 			return nil, fmt.Errorf("removeMemberParty: %w", err)
 		}

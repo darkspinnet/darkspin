@@ -2378,7 +2378,8 @@ func (r campaignResultRuntime) handlePreparation(
 		}
 		r.registry.mutex.Lock()
 		currentSession, isFound := r.registry.sessions[packet.Address.String()]
-		isCurrent := isFound && currentSession.generation == peerSession.generation
+		isCurrent := isFound && currentSession.generation == peerSession.generation &&
+			isSameCampaignStage(currentSession.binding, selectedBinding) && currentSession.stage.ConfirmSquad()
 		if isCurrent {
 			currentSession.binding = selectedBinding
 			r.registry.sessions[packet.Address.String()] = currentSession
@@ -2387,6 +2388,9 @@ func (r campaignResultRuntime) handlePreparation(
 		if !isCurrent {
 			return nil, nil
 		}
+		r.logger.Printf("RakNet chain squad confirmed game=%d user=%d slot=%d squad=%d heroes=[%d %d %d]",
+			selectedBinding.GameID, selectedBinding.UserID, selectedBinding.Slot, selectedBinding.SquadID,
+			selectedBinding.Creatures[0].Noun, selectedBinding.Creatures[1].Noun, selectedBinding.Creatures[2].Noun)
 		packets, isPrepared, err := r.preparation.prepare(
 			packet.Address.String(), peerSession.generation, false,
 		)

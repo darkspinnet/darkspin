@@ -2539,10 +2539,37 @@ func (r gameplayJoinRuntime) synchronizeRoster(sessionKey string) ([][]byte, err
 	if expectedCount < 1 {
 		expectedCount = 1
 	}
+	// A returning build-103 client needs the retained squad records before merge,
+	// even when another disconnected player has not restarted their client yet.
+	var retainedPeers []*gameplayPeerSession
+	rosterMask := connectedPlayerMask
+	if joiningSession.isRejoinPending && joiningSession.binding.Mode == game.ModeChain && joiningSession.zone != nil {
+		now := r.registry.now()
+		for _, retained := range r.registry.retainedSessions {
+			if retained == nil || !now.Before(retained.expiresAt) {
+				continue
+			}
+			peer := &retained.peerSession
+			if peer.zone != joiningSession.zone || !isSameCampaignStage(peer.binding, joiningSession.binding) ||
+				peer.binding.Slot >= 32 || peer.binding.IsServerBot {
+				continue
+			}
+			bit := uint32(1) << peer.binding.Slot
+			if rosterMask&bit != 0 || joiningSession.binding.PlayerMask&bit == 0 {
+				continue
+			}
+			rosterMask |= bit
+			retainedPeers = append(retainedPeers, peer)
+		}
+		slices.SortFunc(retainedPeers, func(left, right *gameplayPeerSession) int {
+			return cmp.Compare(left.binding.Slot, right.binding.Slot)
+		})
+	}
+	rosterCount := len(peerSessionKeys) + len(retainedPeers)
 	// A socketless bot occupies a presented roster slot, but PlayerMask only
 	// tracks humans that must connect before the party merge can complete.
-	if len(peerSessionKeys) < expectedCount ||
-		connectedPlayerMask&joiningSession.binding.PlayerMask != joiningSession.binding.PlayerMask {
+	if rosterCount < expectedCount ||
+		rosterMask&joiningSession.binding.PlayerMask != joiningSession.binding.PlayerMask {
 		if r.logger != nil {
 			r.logger.Printf(
 				"RakNet gameplay roster waiting game=%d connected=%d expected=%d connected_mask=%#x expected_mask=%#x",
@@ -2561,7 +2588,7 @@ func (r gameplayJoinRuntime) synchronizeRoster(sessionKey string) ([][]byte, err
 	var playerPackets [][]byte
 	var arenaBranchPacket []byte
 	isArena := joiningSession.binding.Mode == game.ModeArena
-	isCampaignParty := joiningSession.binding.Mode == game.ModeChain && len(peerSessionKeys) > 1
+	isCampaignParty := joiningSession.binding.Mode == game.ModeChain && rosterCount > 1
 	if isArena || isCampaignParty {
 		// Slot announcements create the roster entries, but campaign party
 		// readiness also needs their identities and squads before the merge.
@@ -2576,6 +2603,15 @@ func (r gameplayJoinRuntime) synchronizeRoster(sessionKey string) ([][]byte, err
 				return nil, fmt.Errorf(
 					"mergePlayer[%d]: %w", peerSession.binding.Slot, marshalErr,
 				)
+			}
+			playerPackets = append(playerPackets, playerPacket)
+		}
+		for _, peer := range retainedPeers {
+			playerPacket, marshalErr := marshalCampaignPlayer(
+				peer.binding, raknet.PlayerStatus{}, peer.presentedOverdriveEnergy(time.Now()), true, true,
+			)
+			if marshalErr != nil {
+				return nil, fmt.Errorf("retainedPlayer[%d]: %w", peer.binding.Slot, marshalErr)
 			}
 			playerPackets = append(playerPackets, playerPacket)
 		}
@@ -2594,6 +2630,20 @@ func (r gameplayJoinRuntime) synchronizeRoster(sessionKey string) ([][]byte, err
 		}
 		peerSession.isPartyMerged = true
 		packets := make([][]byte, 0, len(playerPackets)+2)
+		for _, peer := range retainedPeers {
+			bit := uint32(1) << peer.binding.Slot
+			if peerSession.knownPlayerMask&bit != 0 {
+				continue
+			}
+			joined, joinErr := raknet.MarshalApplication(raknet.PlayerSlotMessage{
+				ID: raknet.PlayerJoined, Slot: uint8(peer.binding.Slot),
+			})
+			if joinErr != nil {
+				return nil, fmt.Errorf("retainedSlot[%d]: %w", peer.binding.Slot, joinErr)
+			}
+			packets = append(packets, joined)
+			peerSession.knownPlayerMask |= bit
+		}
 		packets = append(packets, playerPackets...)
 		packets = append(packets, partyPacket)
 		if len(arenaBranchPacket) != 0 && !peerSession.isArenaLobbyTransitionSent {
@@ -6282,12 +6332,22 @@ func (p campaignPreparation) prepare(
 		setupPacket []byte
 	}
 	preparationMembers := make([]preparationMember, 0)
+	isSelection := !isFallback && !peerSession.stage.CanResumePrepare() && !peerSession.isRejoinPending
+	var confirmedMask uint32
 	for memberSessionKey, memberSession := range p.session.sessions {
-		if memberSession.binding.GameID != peerSession.binding.GameID {
+		if memberSession.binding.GameID != peerSession.binding.GameID ||
+			(peerSession.binding.Mode == game.ModeChain && !isSameCampaignStage(memberSession.binding, peerSession.binding)) {
 			continue
 		}
 		if peerSession.isRejoinPending && memberSessionKey != sessionKey {
 			continue
+		}
+		if isSelection && !memberSession.binding.IsServerBot {
+			if !memberSession.stage.IsSquadConfirmed() {
+				p.session.mutex.RUnlock()
+				return nil, false, nil
+			}
+			confirmedMask |= uint32(1) << memberSession.binding.Slot
 		}
 		preparationMembers = append(preparationMembers, preparationMember{
 			sessionKey: memberSessionKey,
@@ -6296,6 +6356,9 @@ func (p campaignPreparation) prepare(
 		})
 	}
 	p.session.mutex.RUnlock()
+	if isSelection && confirmedMask&peerSession.binding.PlayerMask != peerSession.binding.PlayerMask {
+		return nil, false, nil
+	}
 	for index := range preparationMembers {
 		setupPacket, err := marshalZoneSetup(preparationMembers[index].binding)
 		if err != nil {
@@ -6312,6 +6375,17 @@ func (p campaignPreparation) prepare(
 
 	p.session.mutex.Lock()
 	peerSession, isFound = p.session.sessions[sessionKey]
+	if isSelection {
+		for _, member := range preparationMembers {
+			current, isPresent := p.session.sessions[member.sessionKey]
+			if !isPresent || current.generation != member.generation ||
+				!isSameCampaignStage(current.binding, member.binding) ||
+				(!current.binding.IsServerBot && !current.stage.IsSquadConfirmed()) {
+				p.session.mutex.Unlock()
+				return nil, false, nil
+			}
+		}
+	}
 	isPrepared := isFound && peerSession.generation == generation &&
 		peerSession.binding.GameID != 0 && peerSession.stage.BeginPrepare(isFallback)
 	if !isPrepared {

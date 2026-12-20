@@ -1,7 +1,25 @@
 # Changelog
 
+### 2026-12-20
+
+- [#271](https://github.com/darkspinnet/darkspin/issues/271) Restore direct Destructor entrances without opening hordes or reinforcements and keep minions in the majority in captain waves when available.
+- [#271](https://github.com/darkspinnet/darkspin/issues/271) Fix Tork's Sprout failing at the edge of its effective range.
+- [#271](https://github.com/darkspinnet/darkspin/issues/271) Prevent stale movement stops from interrupting the Healing Sprite as it follows its owner.
+- [#270](https://github.com/darkspinnet/darkspin/issues/270) Remove Acid Shell's poison cloud immediately on death.
+- [#270](https://github.com/darkspinnet/darkspin/issues/270) Limit Laser Tank beam visuals and damage to the same obstacle-clipped endpoint.
+- [#270](https://github.com/darkspinnet/darkspin/issues/270) Let terrified enemies flee around obstacles and retry when they cannot find a reachable destination.
+
 ### 2026-12-19
 
+- Boss encounters now start with three to five waves based on party size, including bots, followed by the boss and one guaranteed reinforcement wave.
+- [#269](https://github.com/darkspinnet/darkspin/issues/269) Avoid minions from each party member's previous replay when a randomized roster slot has another eligible choice.
+- Campaign kills award each player 20% more XP per additional human and 10% more per bot, multiplied by personal equipment bonuses.
+- Campaign missions draw four random objectives alongside the crystal objective and keep the same goals after a checkpoint reload.
+- Health and power capsules restore the collector’s squad and allies within 20 units of the capsule.
+- Copies of the same Detail design share one Hero Editor slot.
+- Excess mission and cash-out equipment sells automatically for DNA and stays available for vendor buyback for two hours.
+- New accounts start with two-planet chains. Ship Engine upgrades unlock three, four and then unlimited planets, with co-op limited by the lowest human engine tier.
+- Fallen heroes cannot provide squad abilities until revived.
 - Starting at difficulty 7, co-op groups have a 10% chance per eligible special slot to encounter a planet-specific Operative, with limits based on surviving squads.
 
 ### 2026-12-18

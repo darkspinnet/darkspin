@@ -11,7 +11,20 @@ const (
 	StageResumePending
 	StagePreparing
 	StageDungeon
+	StageSquadConfirmed
 )
+
+func (e *Stage) ConfirmSquad() bool {
+	if e == nil || (*e != StageChainVoteSent && *e != StageChainCountdownSent) {
+		return false
+	}
+	*e = StageSquadConfirmed
+	return true
+}
+
+func (e Stage) IsSquadConfirmed() bool {
+	return e == StageSquadConfirmed
+}
 
 func (e Stage) IsDungeon() bool {
 	return e == StageDungeon
@@ -56,7 +69,7 @@ func (e *Stage) BeginPrepare(isFallback bool) bool {
 		return !isFallback
 	}
 	if *e != StageChainVoteSent && *e != StageChainCountdownSent &&
-		*e != StageResumePending {
+		*e != StageResumePending && *e != StageSquadConfirmed {
 		return false
 	}
 	*e = StagePreparing

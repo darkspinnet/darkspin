@@ -54,11 +54,11 @@ func completePendingPlaygroupLeave(ctx context.Context, req *Request, personaID 
 	return nil
 }
 
-func finishGameMemberPartyLeave(ctx context.Context, req *Request, userID int64, isCampaignCashOut bool) error {
-	if isCampaignCashOut {
+func finishGameMemberPartyLeave(ctx context.Context, req *Request, userID int64, isLeavingCampaign bool) error {
+	if isLeavingCampaign {
 		err := finishCampaignCashOutParty(ctx, req, userID)
 		if err != nil {
-			return fmt.Errorf("cashOutParty: %w", err)
+			return fmt.Errorf("campaignParty: %w", err)
 		}
 		return nil
 	}
