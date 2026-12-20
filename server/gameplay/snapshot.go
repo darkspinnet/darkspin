@@ -304,6 +304,13 @@ func snapshotSession(
 			ActionOwnerUserID:            npc.ActionOwner.UserID,
 			ActionOwnerGeneration:        npc.ActionOwner.PeerGeneration,
 		}
+		object.IsEliteModifierApplied = npc.Plan.IsEliteModifierApplied()
+		object.IsCaptain = npc.Plan.IsCaptain
+		object.BodyScaleBonus = npc.BodyScaleAt(capturedAt)
+		objectScale := npc.Plan.RuntimeObjectScale()
+		if object.IsEliteModifierApplied || object.BodyScaleBonus != 0 || objectScale != 1 {
+			object.ObjectScale = objectScale
+		}
 		object.SlowMovementScale = peerSession.zone.NPCs().SlowMovementScale(
 			npc.Plan.ObjectID, capturedAt,
 		)

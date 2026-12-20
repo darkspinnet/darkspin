@@ -15,6 +15,7 @@ type mutationEliteSnapshot struct {
 	hitPoint        float32
 	maximumHitPoint float32
 	bodyScale       float32
+	objectScale     float32
 	affixID         uint32
 	isDefeated      bool
 }
@@ -34,7 +35,8 @@ func currentMutationElite(npc zonenpc.Snapshot) mutationEliteSnapshot {
 	}
 	return mutationEliteSnapshot{
 		hitPoint: npc.HitPoint, maximumHitPoint: npc.Plan.NPCProfile.HitPoint,
-		bodyScale: npc.MutationBodyScale(), affixID: affixID,
+		bodyScale: npc.MutationBodyScale(), objectScale: npc.Plan.RuntimeObjectScale(),
+		affixID:    affixID,
 		isDefeated: npc.IsDefeated || npc.HitPoint <= 0,
 	}
 }
@@ -74,7 +76,7 @@ func (e *gameplaySessionRegistry) queueMutationEliteLocked(world *zone.Zone, obj
 }
 
 func marshalMutationElite(frame mutationEliteFrame, snapshot mutationEliteSnapshot) ([][]byte, error) {
-	messages := make([]raknet.ApplicationMessage, 0, 3)
+	messages := make([]raknet.ApplicationMessage, 0, 4)
 	if !snapshot.isDefeated {
 		messages = append(messages, raknet.AttributeDataUpdateMessage{
 			ObjectID: frame.objectID, Value: map[uint8]float32{
@@ -82,6 +84,10 @@ func marshalMutationElite(frame mutationEliteFrame, snapshot mutationEliteSnapsh
 			},
 		})
 		if frame.isModifierNeeded {
+			messages = append(messages, raknet.ObjectUpdateContractMessage{
+				ObjectID: frame.objectID,
+				Object:   raknet.ObjectReflection{Scale: &snapshot.objectScale},
+			})
 			messages = append(messages, raknet.ModifierCreatedMessage{
 				TargetID: frame.objectID, ModifierGUID: util.HashID(zonenpc.EliteModifierName),
 				InstanceID:        zoneeffect.NounModifierInstanceID(frame.objectID),

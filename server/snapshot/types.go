@@ -80,6 +80,10 @@ type ObjectState struct {
 	Speed                        float32    `json:"speed,omitempty"`
 	StopDistance                 float32    `json:"stop_distance,omitempty"`
 	SlowMovementScale            float32    `json:"slow_movement_scale,omitempty"`
+	IsEliteModifierApplied       bool       `json:"is_elite_modifier_applied,omitempty"`
+	IsCaptain                    bool       `json:"is_captain,omitempty"`
+	BodyScaleBonus               float32    `json:"body_scale_bonus,omitempty"`
+	ObjectScale                  float32    `json:"object_scale,omitempty"`
 	RemainingDistance            float32    `json:"remaining_distance,omitempty"`
 	RemainingDurationMS          int64      `json:"remaining_duration_ms,omitempty"`
 	StunRemainingMS              int64      `json:"stun_remaining_ms,omitempty"`

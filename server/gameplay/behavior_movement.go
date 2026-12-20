@@ -130,23 +130,24 @@ func (e *campaignNPCBehaviorRun) moveLocked(member *gameplayPeerSession,
 	if behavior == "nbehavior_strafe" || behavior == "nbehavior_smallstrafe" {
 		stopDistance = e.strafePlan.NearGoalDistance
 	}
-	speed := source.Plan.NPCProfile.BaseCombatSpeed
+	baseSpeed := source.Plan.NPCProfile.BaseCombatSpeed
 	if isWander || isStroll {
-		speed = source.Plan.NPCProfile.IdleMovementSpeed
+		baseSpeed = source.Plan.NPCProfile.IdleMovementSpeed
 	}
-	speed *= max(float32(0), 1+zonenpc.EffectiveMovementSpeedBuff(source.Plan))
-	speed *= member.zone.NPCs().SlowMovementScale(source.Plan.ObjectID, now)
+	movementScale := max(float32(0), 1+zonenpc.EffectiveMovementSpeedBuff(source.Plan)) *
+		member.zone.NPCs().SlowMovementScale(source.Plan.ObjectID, now)
+	speed := baseSpeed * movementScale
 	if speed <= 0 {
 		return packets, true, nil
 	}
-	if (isWander || isStroll) && (!e.isIdleSpeedPublished || e.idleMovementSpeed != speed) {
-		// Preplaced actors start with zero idle speed. Enable native walking
-		// only when an authoritative idle movement is actually admitted.
+	isFixedFlee := isFlee && !isFacing
+	if (isWander || isStroll || isFixedFlee) && (!e.isIdleSpeedPublished || e.idleMovementSpeed != speed) {
+		// Dormant actors start with zero noncombat speed. A fixed flee goal
+		// carries no combat target, so supply its walking speed explicitly.
 		attributePacket, attributeErr := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
 			ObjectID: source.Plan.ObjectID, Value: map[uint8]float32{
-				11: source.Plan.NPCProfile.IdleMovementSpeed,
-				48: (1+zonenpc.EffectiveMovementSpeedBuff(source.Plan))*
-					member.zone.NPCs().SlowMovementScale(source.Plan.ObjectID, now) - 1,
+				11: baseSpeed,
+				48: movementScale - 1,
 			},
 		})
 		if attributeErr != nil {
@@ -164,9 +165,7 @@ func (e *campaignNPCBehaviorRun) moveLocked(member *gameplayPeerSession,
 	isArrived := step.IsInRange
 	if isFlee && isArrived && !step.IsBlocked {
 		source.Plan.Position = step.Position
-		movementBuff := (1+zonenpc.EffectiveMovementSpeedBuff(source.Plan))*
-			member.zone.NPCs().SlowMovementScale(source.Plan.ObjectID, now) - 1
-		if movementBuff > -0.5 {
+		if movementScale > 0.5 {
 			e.flee.advance(now, isFacing)
 			attributes, updated, buffErr := e.setMovementBuffLocked(member, source, e.flee.movementBuff, now)
 			if buffErr != nil {
@@ -238,15 +237,16 @@ func (e *campaignNPCBehaviorRun) moveLocked(member *gameplayPeerSession,
 		if !isFacingCommitted {
 			return packets, true, nil
 		}
-	} else {
-		// Fixed-point movement lets the client interpolate toward the next
-		// corridor waypoint. Position corrections here snap its root each tick.
-		if !e.isWaypointPublished || e.publishedWaypoint != waypoint {
+	} else if !e.isWaypointPublished || e.publishedWaypoint != waypoint {
+		// Position corrections here snap the client's root each tick.
+		if isFixedFlee {
+			moves, err = npcraknet.FleeRedirect(source.Plan.ObjectID, step.Position, waypoint)
+		} else {
 			moves, err = npcraknet.PursuitWaypoint(source.Plan.ObjectID, waypoint)
-			if err == nil {
-				e.isWaypointPublished = true
-				e.publishedWaypoint = waypoint
-			}
+		}
+		if err == nil {
+			e.isWaypointPublished = true
+			e.publishedWaypoint = waypoint
 		}
 	}
 	if err != nil {
