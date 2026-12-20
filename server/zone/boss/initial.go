@@ -24,8 +24,7 @@ const (
 	initialClientMarkerID  = uint32(3299474850)
 	// The native delay after ActivateHordeSpawn is not recovered. Immediate
 	// local admission is a separate server policy, not a script wait.
-	InitialAdmissionDelay  = time.Duration(0)
-	InitialSecondWaveDelay = 2 * time.Second
+	InitialAdmissionDelay = time.Duration(0)
 )
 
 var ErrHordeActive = errors.New("boss order: horde still active")
@@ -101,9 +100,6 @@ func PlanInitialEncounter(
 		NPCProfile:    leaderEntry.NPCProfile,
 		BossIdentity:  bossIdentity,
 	}}
-	if !isCaptain {
-		return plans, firstObjectID + 1, nil
-	}
 	addMarkers, err := initialAddMarkers(director, publication)
 	if err != nil {
 		return nil, firstObjectID, fmt.Errorf("bossAddMarkers: %w", err)
@@ -136,32 +132,27 @@ func PlanInitialEncounter(
 	return plans, firstObjectID + uint32(len(plans)), nil
 }
 
-func PlanInitialSecondWave(
+func planInitialReinforcements(
 	director game.CampaignDirector,
 	publication game.CampaignDirectorPublication,
-	firstObjectID uint32, gameID uint32,
-) ([]zonenpc.SpawnPlan, uint32, error) {
+	gameID, ordinal uint32, addCount int,
+) ([]zonenpc.SpawnPlan, error) {
 	// Previously saved encounters retain their already-accepted client marker.
 	isRetainedLegacy := strings.EqualFold(publication.MarkerSetName, InitialMarkerSetName) &&
 		(publication.TriggerMarkerID == initialClientMarkerID || publication.TriggerMarkerID == initialBossMarkerID) &&
 		publication.CallbackName == zonecallback.SoloSupportClient
-	if (!isInitialPublication(publication) && !isRetainedLegacy) || firstObjectID == 0 ||
-		firstObjectID > zoneobject.ProjectileIDStart-2 {
-		return nil, firstObjectID, errors.New("boss second plan: invalid")
+	if !isInitialPublication(publication) && !isRetainedLegacy {
+		return nil, errors.New("initial reinforcement publication invalid")
 	}
 	addMarker, err := initialAddMarkers(director, publication)
 	if err != nil {
-		return nil, firstObjectID, fmt.Errorf("bossSecondMarkers: %w", err)
+		return nil, fmt.Errorf("reinforcementMarkers: %w", err)
 	}
 	agentEntry := bossAddEntries(director)
 	if len(agentEntry) == 0 {
-		return nil, firstObjectID, errors.New("boss second plan: empty pool")
+		return nil, errors.New("initial reinforcement pool empty")
 	}
-	random := initialAddRandom(director, gameID, publication.TriggerMarkerID, 2)
-	addCount := int(director.BossSpawnRules.Resolved().InitialBossAddCount)
-	if uint32(addCount) > zoneobject.ProjectileIDStart-firstObjectID {
-		return nil, firstObjectID, errors.New("boss second plan: object IDs exhausted")
-	}
+	random := initialAddRandom(director, gameID, publication.TriggerMarkerID, ordinal)
 	plans := make([]zonenpc.SpawnPlan, 0, addCount)
 	for index := 0; index < addCount; index++ {
 		marker := addMarker[index%len(addMarker)]
@@ -171,11 +162,10 @@ func PlanInitialSecondWave(
 		marker.Position = positions[index/len(addMarker)]
 		entryIndex, choiceErr := random.Index(uint32(len(agentEntry)))
 		if choiceErr != nil {
-			return nil, firstObjectID, fmt.Errorf("bossSecondChoice[%d]: %w", index, choiceErr)
+			return nil, fmt.Errorf("reinforcementChoice[%d]: %w", index, choiceErr)
 		}
 		entry := agentEntry[entryIndex]
 		plans = append(plans, zonenpc.SpawnPlan{
-			ObjectID: firstObjectID + uint32(index),
 			NounName: entry.NounName, Position: marker.Position,
 			Rotation:      marker.Rotation,
 			LocusID:       publication.TriggerMarkerID,
@@ -184,7 +174,7 @@ func PlanInitialSecondWave(
 			NPCProfile:    entry.NPCProfile,
 		})
 	}
-	return plans, firstObjectID + uint32(len(plans)), nil
+	return plans, nil
 }
 
 func InitialDeveloperPublication(

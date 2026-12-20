@@ -8,6 +8,7 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	zoneboss "github.com/darkspinnet/darkspin/server/zone/boss"
+	zoneencounter "github.com/darkspinnet/darkspin/server/zone/encounter"
 	zonehorde "github.com/darkspinnet/darkspin/server/zone/horde"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
@@ -97,7 +98,7 @@ func (e *Zone) PlanInitialEncounter(
 	if err != nil {
 		return InitialEncounterPlan{}, fmt.Errorf("initialBossPlan: %w", err)
 	}
-	if len(bossPlans) != 0 && bossPlans[0].IsCaptain {
+	if len(bossPlans) > 1 {
 		if horde == nil {
 			return InitialEncounterPlan{}, errors.New("initial boss order unavailable")
 		}
@@ -165,57 +166,26 @@ func (e *Zone) PlanHordeFollowup(
 	return plans, nil
 }
 
-func (e *Zone) PlanBossFollowup(
-	targetObjectID uint32,
-	gameID uint32,
-	actorCount int,
-) ([]zonenpc.SpawnPlan, error) {
-	if e == nil || targetObjectID == 0 || actorCount <= 0 {
+func (e *Zone) PlanBossFollowup(targetObjectID, gameID uint32) ([]zonenpc.SpawnPlan, error) {
+	if e == nil || targetObjectID == 0 {
 		return nil, errors.New("boss followup planning invalid")
 	}
 	e.mu.RLock()
-	directorDefinition := e.info.DirectorDefinition
-	objectID := e.info.ObjectID
-	boss := e.info.Boss
-	npc := e.info.NPCs
+	director, boss, npc := e.info.DirectorDefinition, e.info.Boss, e.info.NPCs
 	e.mu.RUnlock()
-	if objectID == nil || boss == nil || npc == nil {
-		return nil, errors.New("boss followup authority unavailable")
+	if boss == nil || npc == nil {
+		return nil, errors.New("boss followup unavailable")
 	}
-	leaderPlan, isLeaderFound := boss.LeaderPlan()
-	if !isLeaderFound {
-		return nil, errors.New("boss followup leader missing")
-	}
-	if actorCount == 1 {
-		plans := []zonenpc.SpawnPlan{leaderPlan}
-		err := npc.CanAdd(plans, targetObjectID)
-		if err != nil {
-			return nil, fmt.Errorf("bossFollowupNPC: %w", err)
-		}
-		err = boss.CanAdmitSecondWave(plans)
-		if err != nil {
-			return nil, fmt.Errorf("bossFollowupState: %w", err)
-		}
-		return plans, nil
-	}
-	if actorCount != 1+int(directorDefinition.BossSpawnRules.Resolved().InitialBossAddCount) {
-		return nil, errors.New("boss followup actor count unsupported")
-	}
-	publication, isFound := boss.Publication()
-	if !isFound {
-		return nil, errors.New("boss followup publication missing")
-	}
-	addPlans, _, err := zoneboss.PlanInitialSecondWave(
-		directorDefinition, publication, objectID.Next(), gameID,
-	)
+	plans, err := boss.PlanFollowup(director, gameID)
 	if err != nil {
 		return nil, fmt.Errorf("bossFollowupPlan: %w", err)
 	}
-	addPlans, err = e.AssignSpawnPlanIDs(addPlans)
-	if err != nil {
-		return nil, fmt.Errorf("bossFollowupID: %w", err)
+	if !plans[0].IsBoss {
+		plans, err = e.AssignSpawnPlanIDs(plans)
+		if err != nil {
+			return nil, fmt.Errorf("bossFollowupID: %w", err)
+		}
 	}
-	plans := append([]zonenpc.SpawnPlan{leaderPlan}, addPlans...)
 	err = npc.CanAdd(plans, targetObjectID)
 	if err != nil {
 		return nil, fmt.Errorf("bossFollowupNPC: %w", err)
@@ -225,6 +195,16 @@ func (e *Zone) PlanBossFollowup(
 		return nil, fmt.Errorf("bossFollowupState: %w", err)
 	}
 	return plans, nil
+}
+
+func (e *Zone) bossPreWaveTarget(markerID uint32) int {
+	count := 0
+	for _, member := range e.members {
+		if member.IsConnected {
+			count++
+		}
+	}
+	return zoneboss.PreWaveTarget(e.info.RunSeed, e.info.Difficulty, markerID, count)
 }
 
 func (e *Zone) PlanDeveloperBoss(
@@ -313,32 +293,27 @@ func (e *Zone) AdmitDeveloperBossPlans(
 		return nil, errors.New("developer boss authority unavailable")
 	}
 	err := e.info.Boss.CanArm(publication, plans)
-	if err == nil {
-		err = e.info.NPCs.CanAdd(plans, targetObjectID)
-	}
 	if err != nil {
 		return nil, fmt.Errorf("developerBossCheck: %w", err)
 	}
-	plans, err = e.info.NPCs.Admit(plans, targetObjectID)
+	candidate := zoneboss.NewSession(e.info.DirectorDefinition.BossSpawnRules)
+	err = candidate.ArmWaves(publication, plans, e.bossPreWaveTarget(publication.TriggerMarkerID))
 	if err != nil {
-		return nil, fmt.Errorf("developerBossNPCAdd: %w", err)
+		return nil, fmt.Errorf("developerBossArm: %w", err)
 	}
-	err = e.info.Boss.Arm(publication, plans)
-	if err == nil {
-		err = e.info.Boss.Admit(plans)
-	}
+	plans, err = zoneencounter.AdmitBossPlans(e.info.NPCs, candidate, targetObjectID, plans)
 	if err != nil {
-		rollbackErr := e.info.NPCs.RollbackAdd(plans)
-		return nil, fmt.Errorf(
-			"developerBossCommit: %w", errors.Join(err, rollbackErr),
-		)
+		return nil, fmt.Errorf("developerBossAdmit: %w", err)
+	}
+	err = e.info.Boss.Replace(candidate)
+	if err != nil {
+		return nil, fmt.Errorf("developerBossCommit: %w", err)
 	}
 	return plans, nil
 }
 
 // ArmBossEncounter commits an authored director publication and reserves its
-// boss plans. AdmitBoss publishes the captain's delayed opening phase or the
-// Destructor itself without a pre-wave.
+// boss plans. AdmitBoss publishes only the opening wave.
 func (e *Zone) ArmBossEncounter(
 	publication game.CampaignDirectorPublication,
 	targetObjectID uint32,
@@ -352,7 +327,7 @@ func (e *Zone) ArmBossEncounter(
 	if e.state != StateActive || targetObjectID == 0 || len(plans) == 0 {
 		return errors.New("boss encounter admission invalid")
 	}
-	if plans[0].IsCaptain {
+	if len(plans) > 1 {
 		err := zoneboss.ValidateInitialOrder(e.info.Horde)
 		if err != nil {
 			return fmt.Errorf("bossOrder: %w", err)
@@ -370,7 +345,7 @@ func (e *Zone) ArmBossEncounter(
 		return fmt.Errorf("bossStateCheck: %w", err)
 	}
 	livePlans := plans
-	if plans[0].IsCaptain && len(plans) > 1 {
+	if len(plans) > 1 {
 		livePlans = plans[1:]
 	}
 	err = e.info.NPCs.CanAdd(livePlans, targetObjectID)
@@ -381,7 +356,7 @@ func (e *Zone) ArmBossEncounter(
 	if err != nil {
 		return fmt.Errorf("bossPublicationAccept: %w", err)
 	}
-	err = e.info.Boss.Arm(publication, plans)
+	err = e.info.Boss.ArmWaves(publication, plans, e.bossPreWaveTarget(publication.TriggerMarkerID))
 	if err != nil {
 		return fmt.Errorf("bossStateArm: %w", err)
 	}
@@ -754,8 +729,9 @@ func (e *Zone) admitNamedBossEncounter(
 	if err != nil {
 		return nil, fmt.Errorf("namedBossState: %w", err)
 	}
-	candidateBoss := zoneboss.NewSession()
-	err = candidateBoss.Arm(publication, plans)
+	target := e.bossPreWaveTarget(publication.TriggerMarkerID)
+	candidateBoss := zoneboss.NewSession(e.info.DirectorDefinition.BossSpawnRules)
+	err = candidateBoss.ArmWaves(publication, plans, target)
 	if err == nil {
 		err = candidateBoss.Admit(plans)
 	}
@@ -782,8 +758,8 @@ func (e *Zone) admitNamedBossEncounter(
 	canonicalPlans := append([]zonenpc.SpawnPlan(nil), plans...)
 	copy(canonicalPlans[len(plans)-len(livePlans):], livePlans)
 	plans = canonicalPlans
-	candidateBoss = zoneboss.NewSession()
-	err = candidateBoss.Arm(publication, plans)
+	candidateBoss = zoneboss.NewSession(e.info.DirectorDefinition.BossSpawnRules)
+	err = candidateBoss.ArmWaves(publication, plans, target)
 	if err == nil {
 		err = candidateBoss.Admit(plans)
 	}

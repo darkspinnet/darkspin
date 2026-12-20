@@ -399,7 +399,7 @@ func (e campaignTutorialActivation) admitLocked() (gameplayPeerSession, string, 
 		e.runtime.registry.sessions[sessionKey] = peerSession
 		err = e.zone.PublishNPCSpawn(zoneprojection.NPCSpawn{Plans: plans,
 			TargetObjectID: e.activationHeroID,
-			IsBossActive:   !(e.plan.Actors[0].IsCaptain && len(e.plan.Actors) > 1),
+			IsBossActive:   len(e.plan.Actors) == 1,
 			BossObjectID:   e.plan.Actors[0].ObjectID, IsFinalBoss: zoneboss.IsFinalBossNoun(e.plan.Actors[0].NounName)}, peerSession.binding.UserID, peerSession.generation)
 		if err != nil {
 			return gameplayPeerSession{}, "", nil, fmt.Errorf("tutorialPublish: %w", err)

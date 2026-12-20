@@ -27,6 +27,7 @@ const (
 type Transition struct {
 	LeaderObjectID     uint32
 	NextWaveActorCount int
+	NextWaveOrdinal    int
 	IsLeaderDefeated   bool
 	IsComplete         bool
 }
@@ -43,6 +44,9 @@ type Snapshot struct {
 	Plans                 []zonenpc.SpawnPlan
 	LiveObjectIDs         []uint32
 	FirstWaveAddObjectIDs []uint32
+	PreWaveTarget         int
+	PreWaveCount          int
+	IsFinalWaveAdmitted   bool
 	IsSecondWaveRequested bool
 	IsSecondWaveAdmitted  bool
 	IsBeamOutReserved     bool
@@ -63,8 +67,11 @@ type Session struct {
 	plans                 []zonenpc.SpawnPlan
 	liveObjectIDs         map[uint32]bool
 	firstWaveAddObjectIDs map[uint32]bool
-	isSecondWaveRequested bool
-	isSecondWaveAdmitted  bool
+	preWaveTarget         int
+	preWaveCount          int
+	isFinalWaveAdmitted   bool
+	isFollowupRequested   bool
+	isLeaderAdmitted      bool
 	isBeamOutReserved     bool
 	isBeamOutCommitted    bool
 }
@@ -80,6 +87,20 @@ func NewSession(rules ...game.BossSpawnRules) *Session {
 func (s *Session) Arm(
 	publication game.CampaignDirectorPublication, plans []zonenpc.SpawnPlan,
 ) error {
+	err := s.ArmWaves(publication, plans, 3)
+	if err != nil {
+		return fmt.Errorf("bossArm: %w", err)
+	}
+	return nil
+}
+
+// ArmWaves freezes the party draw before the first spawn.
+func (s *Session) ArmWaves(
+	publication game.CampaignDirectorPublication, plans []zonenpc.SpawnPlan, target int,
+) error {
+	if target < 3 || target > 5 {
+		return errors.New("boss wave target invalid")
+	}
 	if s == nil {
 		return errors.New("boss arm: nil session")
 	}
@@ -87,11 +108,12 @@ func (s *Session) Arm(
 	defer s.mu.Unlock()
 	err := s.canArm(publication, plans)
 	if err != nil {
-		return err
+		return fmt.Errorf("armCheck: %w", err)
 	}
 	s.phase = PhaseArming
 	s.isInitialChain = isInitialPublication(publication)
-	s.isLeaderDeferred = plans[0].IsCaptain && len(plans) > 1
+	s.isLeaderDeferred = len(plans) > 1
+	s.preWaveTarget = target
 	s.publication = clonePublication(publication)
 	s.leaderObjectID = plans[0].ObjectID
 	s.displayedBossObjectID = 0
@@ -125,8 +147,8 @@ func (s *Session) canArm(
 	if !plans[0].IsBoss || plans[0].ObjectID == 0 {
 		return errors.New("boss arm: missing leader")
 	}
-	if IsFinalBossNoun(plans[0].NounName) && (plans[0].IsCaptain || len(plans) != 1) {
-		return errors.New("boss arm: destructor pre-wave unavailable")
+	if IsFinalBossNoun(plans[0].NounName) && plans[0].IsCaptain {
+		return errors.New("boss arm: destructor cannot be a captain")
 	}
 	isInitialChain := isInitialPublication(publication)
 	isGeneric := isGenericCallback(publication.CallbackName) &&
@@ -136,7 +158,7 @@ func (s *Session) canArm(
 	}
 	if isInitialChain {
 		expectedCount := 1
-		if plans[0].IsCaptain {
+		if len(plans) > 1 {
 			expectedCount += 4 * int(s.spawnRules.Resolved().OpeningAddsPerAnchor)
 		}
 		if len(plans) != expectedCount ||
@@ -189,6 +211,7 @@ func (s *Session) AdmitPlans(plans, admittedPlans []zonenpc.SpawnPlan) error {
 	firstLiveIndex := 0
 	if s.isLeaderDeferred {
 		firstLiveIndex = 1
+		s.preWaveCount = 1
 	}
 	s.liveObjectIDs = make(map[uint32]bool, len(plans)-firstLiveIndex)
 	s.firstWaveAddObjectIDs = make(map[uint32]bool, len(plans)-1)
@@ -273,31 +296,23 @@ func (s *Session) ObserveDamage(
 		LeaderObjectID:   s.leaderObjectID,
 		IsLeaderDefeated: result.IsDefeated && result.ObjectID == s.leaderObjectID,
 	}
-	if s.isLeaderDeferred && !s.isSecondWaveRequested &&
-		s.isFirstWaveAddClear() {
-		s.isSecondWaveRequested = true
+	if s.isLeaderDeferred && !s.isLeaderAdmitted && s.phase == PhaseActive &&
+		len(s.liveObjectIDs) == 0 {
+		s.isFollowupRequested = true
 		s.phase = PhaseArming
 		transition.NextWaveActorCount = 1
-		if s.isInitialChain {
-			transition.NextWaveActorCount = 1 + int(s.spawnRules.Resolved().InitialBossAddCount)
+		transition.NextWaveOrdinal = s.preWaveCount + 1
+		if s.preWaveCount < s.preWaveTarget {
+			transition.NextWaveActorCount = len(s.firstWaveAddObjectIDs)
 		}
 		return transition, nil
 	}
-	if (!s.isLeaderDeferred || s.isSecondWaveAdmitted) &&
+	if (!s.isLeaderDeferred || s.isFinalWaveAdmitted) &&
 		s.leaderHitPoint == 0 && len(s.liveObjectIDs) == 0 {
 		s.phase = PhaseComplete
 		transition.IsComplete = true
 	}
 	return transition, nil
-}
-
-func (s *Session) isFirstWaveAddClear() bool {
-	for objectID := range s.firstWaveAddObjectIDs {
-		if s.liveObjectIDs[objectID] {
-			return false
-		}
-	}
-	return true
 }
 
 func (s *Session) CanAdmitSecondWave(plans []zonenpc.SpawnPlan) error {
@@ -310,27 +325,31 @@ func (s *Session) CanAdmitSecondWave(plans []zonenpc.SpawnPlan) error {
 }
 
 func (s *Session) canAdmitSecondWave(plans []zonenpc.SpawnPlan) error {
-	if s.phase != PhaseArming || !s.isSecondWaveRequested ||
-		s.isSecondWaveAdmitted || !s.isLeaderDeferred {
-		return errors.New("boss second wave: invalid")
+	if !s.isLeaderDeferred || !s.isFollowupRequested || s.isFinalWaveAdmitted || len(plans) == 0 {
+		return errors.New("boss wave unavailable")
 	}
-	expectedActorCount := 1
-	if s.isInitialChain {
-		expectedActorCount = 1 + int(s.spawnRules.Resolved().InitialBossAddCount)
-	}
-	if len(plans) != expectedActorCount {
-		return errors.New("boss second wave: actor count invalid")
-	}
-	if !plans[0].IsEqual(s.plans[0]) || !plans[0].IsBoss {
-		return errors.New("boss second wave: leader changed")
+	if s.isLeaderAdmitted {
+		if s.phase != PhaseActive || len(plans) != s.finalWaveCount() {
+			return errors.New("boss reinforcement wave invalid")
+		}
+	} else {
+		if s.phase != PhaseArming || len(s.liveObjectIDs) != 0 {
+			return errors.New("boss wave not requested")
+		}
+		if s.preWaveCount == s.preWaveTarget {
+			if len(plans) != 1 || !plans[0].IsEqual(s.plans[0]) {
+				return errors.New("boss leader changed")
+			}
+			return nil
+		}
+		if len(plans) != len(s.firstWaveAddObjectIDs) {
+			return errors.New("boss opening wave count invalid")
+		}
 	}
 	for index, plan := range plans {
-		if plan.ObjectID == 0 ||
+		if plan.IsBoss || plan.ObjectID <= s.plans[len(s.plans)-1].ObjectID ||
 			!strings.EqualFold(plan.MarkerSetName, s.publication.MarkerSetName) {
-			return fmt.Errorf("boss second wave plan[%d]: invalid", index)
-		}
-		if index != 0 && plan.IsBoss {
-			return fmt.Errorf("boss second wave plan[%d]: unexpected boss", index)
+			return fmt.Errorf("boss wave plan[%d]: invalid", index)
 		}
 	}
 	return nil
@@ -358,20 +377,22 @@ func (s *Session) AdmitSecondWavePlans(plans, admittedPlans []zonenpc.SpawnPlan)
 	if err != nil {
 		return fmt.Errorf("waveAdmittedCheck: %w", err)
 	}
-	planIndexesByObjectID := make(map[uint32]int, len(s.plans))
-	for index, plan := range s.plans {
-		planIndexesByObjectID[plan.ObjectID] = index
-	}
 	for _, plan := range admittedPlans {
 		s.liveObjectIDs[plan.ObjectID] = true
-		index, isExisting := planIndexesByObjectID[plan.ObjectID]
-		if isExisting {
-			s.plans[index] = plan.Clone()
+		if plan.IsBoss {
+			s.plans[0] = plan.Clone()
 		} else {
 			s.plans = append(s.plans, plan.Clone())
 		}
 	}
-	s.isSecondWaveAdmitted = true
+	switch {
+	case plans[0].IsBoss:
+		s.isLeaderAdmitted = true
+	case s.isLeaderAdmitted:
+		s.isFinalWaveAdmitted = true
+	default:
+		s.preWaveCount++
+	}
 	s.phase = PhaseActive
 	return nil
 }
@@ -559,8 +580,8 @@ func (s *Session) complete(leaderObjectID uint32) {
 	s.leaderObjectID = leaderObjectID
 	s.leaderHitPoint = 0
 	s.liveObjectIDs = make(map[uint32]bool)
-	s.isSecondWaveRequested = true
-	s.isSecondWaveAdmitted = true
+	s.isFollowupRequested = true
+	s.isLeaderAdmitted = true
 	s.isBeamOutReserved = false
 	s.isBeamOutCommitted = false
 }
@@ -638,8 +659,10 @@ func (s *Session) clone() Snapshot {
 		Plans:                 append([]zonenpc.SpawnPlan(nil), s.plans...),
 		LiveObjectIDs:         liveObjectIDs,
 		FirstWaveAddObjectIDs: firstWaveAddObjectIDs,
-		IsSecondWaveRequested: s.isSecondWaveRequested,
-		IsSecondWaveAdmitted:  s.isSecondWaveAdmitted,
+		PreWaveTarget:         s.preWaveTarget, PreWaveCount: s.preWaveCount,
+		IsFinalWaveAdmitted:   s.isFinalWaveAdmitted,
+		IsSecondWaveRequested: s.isFollowupRequested,
+		IsSecondWaveAdmitted:  s.isLeaderAdmitted,
 		IsBeamOutReserved:     s.isBeamOutReserved,
 		IsBeamOutCommitted:    s.isBeamOutCommitted,
 	}
@@ -665,8 +688,10 @@ func (s *Session) restore(snapshot Snapshot) {
 	for _, objectID := range snapshot.FirstWaveAddObjectIDs {
 		s.firstWaveAddObjectIDs[objectID] = true
 	}
-	s.isSecondWaveRequested = snapshot.IsSecondWaveRequested
-	s.isSecondWaveAdmitted = snapshot.IsSecondWaveAdmitted
+	s.preWaveTarget, s.preWaveCount = snapshot.PreWaveTarget, snapshot.PreWaveCount
+	s.isFinalWaveAdmitted = snapshot.IsFinalWaveAdmitted
+	s.isFollowupRequested = snapshot.IsSecondWaveRequested
+	s.isLeaderAdmitted = snapshot.IsSecondWaveAdmitted
 	s.isBeamOutReserved = snapshot.IsBeamOutReserved
 	s.isBeamOutCommitted = snapshot.IsBeamOutCommitted
 }

@@ -86,11 +86,11 @@ func PlanNamedEncounter(
 			"campaignLeader[%s:%d]: required encounter unavailable", director.Level, chainLevelIndex,
 		)
 	}
-	if isNamedBoss && IsFinalBossNoun(namedBossNoun) {
-		// Shared named-event listeners also contain captain-wave anchors.
-		// Destructors own their summons; these anchors are not opening adds.
-		addListener = nil
-	} else if len(addListener) == 0 {
+	if len(addListener) == 0 && IsFinalBossNoun(namedBossNoun) {
+		// Some Destructor arenas only publish a leader anchor.
+		addListener = append(addListener, bossListener)
+	}
+	if len(addListener) == 0 {
 		return game.CampaignDirectorPublication{}, nil, firstObjectID,
 			fmt.Errorf("bossAddAnchors: level %q event %q has no horde listeners",
 				director.Level, publication.EventName)

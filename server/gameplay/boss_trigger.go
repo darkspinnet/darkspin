@@ -96,7 +96,7 @@ func (e campaignNamedBossTriggerStep) admit() error {
 			peerSession.binding.GameID, peerSession.binding.Level, e.publication.MarkerSetName,
 			e.publication.TriggerMarkerID, encounter.Publication.TriggerMarkerID,
 			encounter.Actors[0].NounName, len(encounter.Actors),
-			encounter.Actors[0].IsCaptain && len(encounter.Actors) > 1,
+			len(encounter.Actors) > 1,
 			peerSession.deployedObjectID, leader.Position.X, leader.Position.Y, leader.Position.Z,
 			leader.NPCProfile.HitPoint, leader.NPCProfile.BaseHitPoint, leader.NPCProfile.NPCType,
 		)
@@ -109,7 +109,7 @@ func (e campaignNamedBossTriggerStep) admit() error {
 		return fmt.Errorf("bossTriggerCommit: %w", err)
 	}
 	livePlans := encounter.Actors
-	if encounter.Actors[0].IsCaptain && len(encounter.Actors) > 1 {
+	if len(encounter.Actors) > 1 {
 		livePlans = encounter.Actors[1:]
 	}
 	packets, err := npcraknet.TargetedSpawns(livePlans, peerSession.deployedObjectID)
@@ -119,7 +119,7 @@ func (e campaignNamedBossTriggerStep) admit() error {
 	if len(packets) == 0 {
 		return fmt.Errorf("bossTriggerMarshal: no packets for %d actors", len(livePlans))
 	}
-	if !(encounter.Actors[0].IsCaptain && len(encounter.Actors) > 1) &&
+	if len(encounter.Actors) == 1 &&
 		!isCampaignBossIntroDelayed(encounter.Actors[0]) {
 		activePacket, activeErr := bossraknet.Active(
 			encounter.Actors[0].ObjectID,
@@ -137,13 +137,13 @@ func (e campaignNamedBossTriggerStep) admit() error {
 			"Campaign boss admission stage=admitted game=%d level=%q marker_set=%q trigger=%d leader=%d deferred=%t",
 			peerSession.binding.GameID, peerSession.binding.Level, e.publication.MarkerSetName,
 			e.publication.TriggerMarkerID, encounter.Actors[0].ObjectID,
-			encounter.Actors[0].IsCaptain && len(encounter.Actors) > 1,
+			len(encounter.Actors) > 1,
 		)
 	}
 	err = e.zone.PublishNPCSpawn(zoneprojection.NPCSpawn{
 		Plans: livePlans, TargetObjectID: peerSession.deployedObjectID,
-		IsBossAddPhase: encounter.Actors[0].IsCaptain && len(encounter.Actors) > 1,
-		IsBossActive:   !(encounter.Actors[0].IsCaptain && len(encounter.Actors) > 1),
+		IsBossAddPhase: len(encounter.Actors) > 1,
+		IsBossActive:   len(encounter.Actors) == 1,
 		BossObjectID:   encounter.Actors[0].ObjectID,
 		IsFinalBoss:    zoneboss.IsFinalBossNoun(encounter.Actors[0].NounName),
 	}, 0, 0)

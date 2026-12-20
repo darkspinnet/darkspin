@@ -38,7 +38,6 @@ import (
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 	objectraknet "github.com/darkspinnet/darkspin/server/zone/object/raknet103"
-	zoneprojection "github.com/darkspinnet/darkspin/server/zone/projection"
 	securityraknet "github.com/darkspinnet/darkspin/server/zone/security/raknet103"
 	zonespawn "github.com/darkspinnet/darkspin/server/zone/spawn"
 	spawnraknet "github.com/darkspinnet/darkspin/server/zone/spawn/raknet103"
@@ -1084,78 +1083,6 @@ func (f campaignOverdriveUnlockFailure) handle(_ error) {
 	}
 }
 
-type campaignBossFollowupStep struct {
-	runtime    campaignDamageRuntime
-	packet     raknet.Packet
-	sessionKey string
-	generation uint64
-	plans      []zonenpc.SpawnPlan
-	timestamp  uint64
-	delay      time.Duration
-}
-
-func (s campaignBossFollowupStep) produce() ([][]byte, error) {
-	s.runtime.registry.mutex.Lock()
-	peerSession, isFound := s.runtime.registry.sessions[s.sessionKey]
-	if !isFound || peerSession.generation != s.generation {
-		s.runtime.registry.mutex.Unlock()
-		return nil, nil
-	}
-	plans, err := peerSession.zone.AdmitBossSecondWavePlans(peerSession.deployedObjectID, s.plans)
-	if err == nil {
-		s.plans = plans
-	}
-	var publishErr error
-	if err == nil {
-		publishErr = peerSession.zone.PublishNPCSpawn(zoneprojection.NPCSpawn{
-			Plans: s.plans, TargetObjectID: peerSession.deployedObjectID,
-			IsBossAddPhase: true, IsBossActive: true,
-			BossObjectID: s.plans[0].ObjectID,
-			IsFinalBoss:  zoneboss.IsFinalBossNoun(s.plans[0].NounName),
-		}, peerSession.binding.UserID, s.generation)
-	}
-	if err == nil {
-		s.runtime.registry.sessions[s.sessionKey] = peerSession
-	}
-	s.runtime.registry.mutex.Unlock()
-	if err != nil {
-		return nil, fmt.Errorf("transitionBossAdmit: %w", err)
-	}
-	if publishErr != nil && s.runtime.logger != nil {
-		s.runtime.logger.Printf(
-			"RakNet campaign boss follow-up projection omitted object=%d: %v",
-			s.plans[0].ObjectID, publishErr,
-		)
-	}
-	if publishErr == nil && s.runtime.logger != nil &&
-		!isCampaignBossIntroDelayed(s.plans[0]) {
-		s.runtime.logger.Printf(
-			"Campaign boss admission stage=active level=%q marker_set=%q leader=%d actors=%d source=followup",
-			peerSession.binding.Level, s.plans[0].MarkerSetName,
-			s.plans[0].ObjectID, len(s.plans),
-		)
-	}
-	packets, err := npcraknet.TargetedSpawns(s.plans, peerSession.deployedObjectID)
-	if err != nil {
-		return nil, fmt.Errorf("transitionBossBirth: %w", err)
-	}
-	if !isCampaignBossIntroDelayed(s.plans[0]) {
-		activePacket, activeErr := bossraknet.Active(s.plans[0].ObjectID, zoneboss.IsFinalBossNoun(s.plans[0].NounName))
-		if activeErr != nil {
-			return nil, fmt.Errorf("transitionBossActive: %w", activeErr)
-		}
-		packets = append(packets, activePacket)
-	}
-	actionPacket, err := s.runtime.npc.scheduleFirstActions(
-		s.packet, s.sessionKey, s.generation, s.plans,
-		s.timestamp+uint64(s.delay/time.Millisecond),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("transitionBossAction: %w", err)
-	}
-	return append(packets, actionPacket...), nil
-}
-
 type campaignDamageRuntime struct {
 	activationID uint64
 	registry     *gameplaySessionRegistry
@@ -1828,6 +1755,9 @@ func (r campaignDamageRuntime) publishTransition(
 		return nil, fmt.Errorf("transitionDeathJob: %w", deathJobErr)
 	}
 	// Retain accepted interwave work before unrelated presentation can fail.
+	if transition.bossZone != nil {
+		r.retainBossFollowup(transition.bossZone, transition.bossTransition)
+	}
 	if len(transition.hordePlans) != 0 {
 		err := r.retainHordeFollowup(transition)
 		if err != nil {
@@ -2335,32 +2265,6 @@ func (r campaignDamageRuntime) publishTransition(
 				scheduleErr)
 		}
 	}
-	if len(transition.bossPlans) != 0 {
-		delay := transition.bossFollowupDelay
-		step := campaignBossFollowupStep{
-			runtime: r, packet: packet, sessionKey: sessionKey,
-			generation: generation, plans: transition.bossPlans,
-			timestamp: timestamp,
-			delay:     delay,
-		}
-		producer := raknet.ScheduledPacketProducer{
-			Delay:   delay,
-			Produce: step.produce,
-		}
-		cancel, scheduleErr := scheduleNPCProducers(r.registry, packet, []raknet.ScheduledPacketProducer{producer})
-		if scheduleErr == nil && cancel == nil {
-			scheduleErr = errors.New("nil cancellation")
-		}
-		if scheduleErr != nil {
-			fallbackPackets, err := producer.Produce()
-			if err != nil {
-				return nil, fmt.Errorf("transitionBossFallback: %w", err)
-			}
-			packets = append(packets, fallbackPackets...)
-			r.logger.Printf("RakNet campaign boss follow-up published immediately after schedule failure: %v",
-				scheduleErr)
-		}
-	}
 	return packets, nil
 }
 
@@ -2534,7 +2438,6 @@ func (r *campaignShieldTransitionRun) producers() []raknet.ScheduledPacketProduc
 
 type campaignDamageTransition struct {
 	enragedObjectIDs           []uint32
-	bossFollowupDelay          time.Duration
 	immediatePlans             []zonenpc.SpawnPlan
 	immediatePackets           [][]byte
 	nashiraSplit               *campaignNashiraSplitPlan
@@ -2555,8 +2458,7 @@ type campaignDamageTransition struct {
 	hordeTransition            zonehorde.Transition
 	isTutorialHordeNextWave    bool
 	isTutorialHordeComplete    bool
-	bossPlans                  []zonenpc.SpawnPlan
-	bossPackets                [][]byte
+	bossZone                   *zone.Zone
 	bossTransition             zoneboss.Transition
 	bossCompletionPacket       []byte
 	bossCompletionDelay        time.Duration
@@ -3185,20 +3087,7 @@ func (s *gameplayPeerSession) applyCampaignDamageTransitionWithLifeSteal(
 		transition.immediatePackets = append(transition.immediatePackets, packet)
 	}
 	if bossTransition.NextWaveActorCount != 0 {
-		plans, packets, err := s.planCampaignBossFollowup(
-			bossTransition.NextWaveActorCount,
-		)
-		if err != nil {
-			return campaignDamageTransition{}, fmt.Errorf("bossFollowup: %w", err)
-		}
-		transition.bossPlans = plans
-		transition.bossFollowupDelay = time.Duration(s.zone.DirectorDefinition().BossSpawnRules.Resolved().CaptainDelayMillisecond) * time.Millisecond
-		transition.bossPackets = packets
-		warningPacket, err := bossraknet.AddPhase()
-		if err != nil {
-			return campaignDamageTransition{}, fmt.Errorf("bossWarning: %w", err)
-		}
-		transition.immediatePackets = append(transition.immediatePackets, warningPacket)
+		transition.bossZone = s.zone
 	}
 	if bossTransition.IsComplete {
 		var packet []byte
@@ -4221,49 +4110,6 @@ func (r campaignDamageRuntime) publishPlasmaModifier(
 		packets = append(packets, createPacket)
 	}
 	return packets, nil
-}
-
-func (s *gameplayPeerSession) planCampaignBossFollowup(
-	actorCount int,
-) (
-	[]zonenpc.SpawnPlan, [][]byte, error,
-) {
-	plans, err := s.zone.PlanBossFollowup(
-		s.deployedObjectID, s.binding.GameID, actorCount,
-	)
-	if err != nil {
-		return nil, nil, fmt.Errorf("bossPlan: %w", err)
-	}
-	packets, err := npcraknet.TargetedSpawns(plans, s.deployedObjectID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("bossMarshal: %w", err)
-	}
-	if isCampaignBossIntroDelayed(plans[0]) {
-		return plans, packets, nil
-	}
-	activePacket, err := bossraknet.Active(
-		plans[0].ObjectID, zoneboss.IsFinalBossNoun(plans[0].NounName),
-	)
-	if err != nil {
-		return nil, nil, fmt.Errorf("bossActiveMarshal: %w", err)
-	}
-	packets = append(packets, activePacket)
-	return plans, packets, nil
-}
-
-func (s *gameplayPeerSession) admitReservedCampaignBoss(
-	plans []zonenpc.SpawnPlan,
-) error {
-	if s == nil || len(plans) == 0 {
-		return errors.New("boss reservation invalid")
-	}
-	err := s.zone.AdmitBossSecondWave(
-		s.deployedObjectID, plans,
-	)
-	if err != nil {
-		return fmt.Errorf("bossAdmit: %w", err)
-	}
-	return nil
 }
 
 func campaignNPCProjectileAbility(

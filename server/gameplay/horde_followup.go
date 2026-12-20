@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/zone"
+	zoneboss "github.com/darkspinnet/darkspin/server/zone/boss"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	zoneprojection "github.com/darkspinnet/darkspin/server/zone/projection"
 )
@@ -14,9 +15,10 @@ import (
 const campaignHordeRetryDelay = 250 * time.Millisecond
 
 type campaignHordeFollowupKey struct {
-	zone        *zone.Zone
-	markerSet   string
-	waveOrdinal int
+	zone         *zone.Zone
+	markerSet    string
+	waveOrdinal  int
+	bossLeaderID uint32
 }
 
 // The registry owns these records across transport departure. Admission and
@@ -69,6 +71,63 @@ func (e campaignDamageRuntime) retainHordeFollowup(transition campaignDamageTran
 	return nil
 }
 
+func (e campaignDamageRuntime) retainBossFollowup(current *zone.Zone, transition zoneboss.Transition) {
+	e.registry.mutex.Lock()
+	defer e.registry.mutex.Unlock()
+	e.scheduleBossWaveLocked(current, transition.LeaderObjectID, transition.NextWaveOrdinal)
+}
+
+func (e campaignDamageRuntime) scheduleBossWaveLocked(current *zone.Zone, leaderID uint32, ordinal int) {
+	if e.registry.isClosed || !current.IsActive() || ordinal == 0 ||
+		current.Boss().PendingWaveOrdinal(leaderID) != ordinal {
+		return
+	}
+	key := campaignHordeFollowupKey{zone: current, bossLeaderID: leaderID, waveOrdinal: ordinal}
+	if e.registry.hordeFollowups == nil {
+		e.registry.hordeFollowups = make(map[campaignHordeFollowupKey]*campaignHordeFollowup)
+	}
+	if e.registry.hordeFollowups[key] != nil {
+		return
+	}
+	rules := current.DirectorDefinition().BossSpawnRules.Resolved()
+	delay := time.Duration(rules.CaptainDelayMillisecond) * time.Millisecond
+	run := &campaignHordeFollowup{runtime: e, key: key, readyAt: e.registry.now().Add(delay)}
+	e.registry.hordeFollowups[key] = run
+	run.scheduleLocked(delay)
+}
+
+func (e *campaignHordeFollowup) isCurrentLocked() bool {
+	if e.key.bossLeaderID != 0 {
+		return e.isAdmitted || e.key.zone.Boss().PendingWaveOrdinal(e.key.bossLeaderID) == e.key.waveOrdinal
+	}
+	snapshot, isFound := e.key.zone.Horde().Snapshot(e.key.markerSet)
+	return isFound && snapshot.WaveOrdinal <= e.key.waveOrdinal
+}
+
+func (e *campaignHordeFollowup) admitLocked(member gameplayPeerSession) error {
+	var err error
+	if e.key.bossLeaderID != 0 {
+		if len(e.plans) == 0 {
+			e.plans, err = e.key.zone.PlanBossFollowup(member.deployedObjectID, member.binding.GameID)
+			if err != nil {
+				return fmt.Errorf("bossPlan: %w", err)
+			}
+		}
+		plans, admitErr := e.key.zone.AdmitBossSecondWavePlans(member.deployedObjectID, e.plans)
+		if admitErr != nil {
+			return fmt.Errorf("bossAdmit: %w", admitErr)
+		}
+		e.plans = plans
+		return nil
+	}
+	plans, err := e.key.zone.AdmitHordeWavePlans(member.deployedObjectID, e.key.markerSet, e.plans)
+	if err != nil {
+		return fmt.Errorf("hordeAdmit: %w", err)
+	}
+	e.plans = plans
+	return nil
+}
+
 func (e *campaignHordeFollowup) scheduleLocked(delay time.Duration) {
 	if e.timer != nil {
 		return
@@ -94,8 +153,7 @@ func (e *campaignHordeFollowup) execute() {
 		registry.mutex.Unlock()
 		return
 	}
-	snapshot, isFound := e.key.zone.Horde().Snapshot(e.key.markerSet)
-	if !isFound || snapshot.WaveOrdinal > e.key.waveOrdinal {
+	if !e.isCurrentLocked() {
 		delete(registry.hordeFollowups, e.key)
 		registry.mutex.Unlock()
 		return
@@ -114,17 +172,20 @@ func (e *campaignHordeFollowup) execute() {
 	}
 	var err error
 	if !e.isAdmitted {
-		var admittedPlans []zonenpc.SpawnPlan
-		admittedPlans, err = e.key.zone.AdmitHordeWavePlans(member.deployedObjectID, e.key.markerSet, e.plans)
-		if err == nil {
-			e.plans = admittedPlans
-			e.isAdmitted = true
-		}
+		err = e.admitLocked(member)
+		e.isAdmitted = err == nil
 	}
 	if err == nil && !e.isPublished {
-		err = e.key.zone.PublishNPCSpawn(zoneprojection.NPCSpawn{
+		spawn := zoneprojection.NPCSpawn{
 			Plans: e.plans, TargetObjectID: member.deployedObjectID,
-		}, 0, 0)
+		}
+		if e.key.bossLeaderID != 0 {
+			spawn.BossObjectID = e.key.bossLeaderID
+			spawn.IsBossActive = e.plans[0].IsBoss
+			spawn.IsFinalBoss = spawn.IsBossActive && zoneboss.IsFinalBossNoun(e.plans[0].NounName)
+			spawn.IsBossAddPhase = !spawn.IsBossActive && !e.key.zone.Boss().Snapshot().IsSecondWaveAdmitted
+		}
+		err = e.key.zone.PublishNPCSpawn(spawn, 0, 0)
 		if err == nil {
 			e.isPublished = true
 		}
@@ -141,6 +202,9 @@ func (e *campaignHordeFollowup) execute() {
 	// Creates now precede any newly polled mutation frames in every recipient's
 	// retained queue. Ordinary idle-action recovery supplies current transport
 	// ownership after that queue drains.
+	if e.key.bossLeaderID != 0 && e.plans[0].IsBoss {
+		e.runtime.scheduleBossWaveLocked(e.key.zone, e.key.bossLeaderID, e.key.waveOrdinal+1)
+	}
 	delete(registry.hordeFollowups, e.key)
 	registry.mutex.Unlock()
 }
@@ -197,7 +261,8 @@ func (e *campaignHordeFollowup) driverLocked() (string, gameplayPeerSession) {
 
 func (e *campaignHordeFollowup) logFailure(err error) {
 	if e.runtime.logger != nil {
-		e.runtime.logger.Printf("Campaign horde followup retained marker_set=%q wave=%d: %v", e.key.markerSet, e.key.waveOrdinal, err)
+		e.runtime.logger.Printf("Campaign wave retained marker_set=%q leader=%d wave=%d: %v",
+			e.key.markerSet, e.key.bossLeaderID, e.key.waveOrdinal, err)
 	}
 }
 

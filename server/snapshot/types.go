@@ -304,6 +304,9 @@ type BossState struct {
 	LeaderHitPoint        float32  `json:"leader_hit_point,omitempty"`
 	LiveObjectIDs         []uint32 `json:"live_object_ids,omitempty"`
 	FirstWaveAddObjectIDs []uint32 `json:"first_wave_add_object_ids,omitempty"`
+	PreWaveCount          int      `json:"pre_wave_count"`
+	PreWaveTarget         int      `json:"pre_wave_target"`
+	IsFinalWaveAdmitted   bool     `json:"is_final_wave_admitted"`
 	PlanCount             int      `json:"plan_count"`
 	IsInitialChain        bool     `json:"is_initial_chain"`
 	IsLeaderDeferred      bool     `json:"is_leader_deferred"`

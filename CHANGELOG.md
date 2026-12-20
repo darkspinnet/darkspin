@@ -2,6 +2,7 @@
 
 ### 2026-12-19
 
+- Boss encounters now start with three to five waves based on party size, including bots, followed by the boss and one guaranteed reinforcement wave.
 - #269 Avoid minions from each party member's previous replay when a randomized roster slot has another eligible choice.
 - Campaign kills award each player 20% more XP per additional human and 10% more per bot, multiplied by personal equipment bonuses.
 - Campaign missions draw four random objectives alongside the crystal objective and keep the same goals after a checkpoint reload.

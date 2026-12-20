@@ -143,8 +143,7 @@ func AdmitBossSecondWavePlans(
 	return admittedPlans, nil
 }
 
-// AdmitBoss admits a Destructor immediately. A deferred captain stays dormant
-// while its opening adds enter the live NPC session.
+// AdmitBoss keeps the reserved leader out of the opening wave.
 func AdmitBoss(
 	npcSession *zonenpc.Session, bossSession *zoneboss.Session,
 	targetObjectID uint32, plans []zonenpc.SpawnPlan,

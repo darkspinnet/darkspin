@@ -1638,11 +1638,21 @@ func (s *gameplayPeerSession) applyDeveloperEventCommand(
 				X: plans[0].Position.X, Y: plans[0].Position.Y, Z: plans[0].Position.Z,
 			}
 		}
-		packets, err := npcraknet.TargetedSpawns(plans, s.deployedObjectID)
+		livePlans := plans
+		if len(plans) > 1 {
+			livePlans = plans[1:]
+		}
+		packets, err := npcraknet.TargetedSpawns(livePlans, s.deployedObjectID)
 		if err != nil {
 			return nil, fmt.Errorf("eventBossSpawnMarshal: %w", err)
 		}
-		if !isCampaignBossIntroDelayed(plans[0]) {
+		if len(plans) > 1 {
+			phasePacket, phaseErr := bossraknet.AddPhase()
+			if phaseErr != nil {
+				return nil, fmt.Errorf("eventBossWave: %w", phaseErr)
+			}
+			packets = append(packets, phasePacket)
+		} else if !isCampaignBossIntroDelayed(plans[0]) {
 			activePacket, activeErr := bossraknet.Active(
 				plans[0].ObjectID, zoneboss.IsFinalBossNoun(plans[0].NounName),
 			)

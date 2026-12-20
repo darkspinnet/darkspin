@@ -2339,15 +2339,15 @@ func (s *gameplayPeerSession) admitCampaignGenericBossNow(
 		return nil, nil, false, fmt.Errorf("genericBossAdmit: %w", err)
 	}
 	livePlans := plans
-	isCaptainWave := len(plans) > 1 && plans[0].IsCaptain
-	if isCaptainWave {
+	isOpeningWave := len(plans) > 1
+	if isOpeningWave {
 		livePlans = plans[1:]
 	}
 	packets, err := npcraknet.TargetedSpawns(livePlans, targetObjectID)
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("genericBossMarshal: %w", err)
 	}
-	if !isCaptainWave && !isCampaignBossIntroDelayed(plans[0]) {
+	if !isOpeningWave && !isCampaignBossIntroDelayed(plans[0]) {
 		activePacket, activeErr := bossraknet.Active(
 			plans[0].ObjectID, zoneboss.IsFinalBossNoun(plans[0].NounName),
 		)

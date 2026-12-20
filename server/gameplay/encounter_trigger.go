@@ -101,31 +101,6 @@ func (e campaignEncounterRuntime) acceptTriggerPublicationsLocked(
 		if planErr != nil {
 			return result, fmt.Errorf("moveCampaignEncounterPlan: %w", planErr)
 		}
-		if len(encounterPlan.Boss) == 1 && zoneboss.IsFinalBossNoun(encounterPlan.Boss[0].NounName) {
-			plans := encounterPlan.Boss
-			err := peerSession.zone.ArmBossEncounter(publication, peerSession.deployedObjectID, plans)
-			if err != nil {
-				return result, fmt.Errorf("destructorArm: %w", err)
-			}
-			plans, err = peerSession.zone.AdmitBossPlans(peerSession.deployedObjectID, plans)
-			if err != nil {
-				return result, fmt.Errorf("destructorAdmit: %w", err)
-			}
-			packets, err := npcraknet.TargetedSpawns(plans, peerSession.deployedObjectID)
-			if err != nil {
-				return result, fmt.Errorf("destructorSpawn: %w", err)
-			}
-			if !isCampaignBossIntroDelayed(plans[0]) {
-				activePacket, activeErr := bossraknet.Active(plans[0].ObjectID, true)
-				if activeErr != nil {
-					return result, fmt.Errorf("destructorActive: %w", activeErr)
-				}
-				packets = append(packets, activePacket)
-			}
-			result.namedBossPlans = append(result.namedBossPlans, plans...)
-			result.namedBossPackets = append(result.namedBossPackets, packets...)
-			continue
-		}
 		if zoneunlock.IsRandomPublication(publication) {
 			unlockKey := ""
 			unlockErr := peerSession.zone.CanAcceptPublication(publication)
