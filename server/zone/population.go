@@ -76,6 +76,23 @@ func (e *Zone) PrimePopulation(
 	return transition, nil
 }
 
+// AcquireWanderTarget checks proximity when the NPC moves and the player stands still.
+func (e *Zone) AcquireWanderTarget(objectID uint32) (bool, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.state != StateActive {
+		return false, nil
+	}
+	isAcquired, err := e.info.NPCs.AcquireWanderTarget(objectID, e.playerAlignedTargets(true))
+	if err != nil {
+		return false, fmt.Errorf("wanderTarget: %w", err)
+	}
+	if isAcquired {
+		e.info.Timeline.Cancel(zonenpc.ReturnTimelineKey(objectID))
+	}
+	return isAcquired, nil
+}
+
 func (e *Zone) AdvancePopulation(
 	req PopulationRequest,
 ) (PopulationTransition, error) {

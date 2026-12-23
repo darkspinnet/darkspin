@@ -23,6 +23,7 @@ type campaignArcturusTurret struct {
 	zone           *zone.Zone
 	objectID       uint32
 	markerIDs      [4]uint32
+	pendingEffects [][]byte
 	startedAt      time.Time
 	nextHitAt      time.Time
 	innerOrbit     zonecontent.OrbitDefinition
@@ -113,11 +114,12 @@ func (e campaignArcturusSpawnStep) startTurret(current *gameplayPeerSession, bos
 	run := &campaignArcturusTurret{owner: e, zone: current.zone, objectID: objectID, startedAt: e.runtime.now(), nextHitAt: e.runtime.now().Add(500 * time.Millisecond)}
 	run.innerOrbit = innerOrbit
 	run.outerOrbit = outerOrbit
+	firstMarkerID, err := current.reserveCampaignProjectileIDs(uint32(len(run.markerIDs)), 2000)
+	if err != nil {
+		return nil, fmt.Errorf("turretMarkerReserve: %w", err)
+	}
 	for index := range run.markerIDs {
-		run.markerIDs[index], err = current.reserveCampaignObjectID()
-		if err != nil {
-			return nil, fmt.Errorf("turretMarkerReserve: %w", err)
-		}
+		run.markerIDs[index] = firstMarkerID + uint32(index)
 	}
 	action := zonenpc.ActionProfile{Family: zonenpc.ActionCone, AbilityName: "TurretLaserSweep",
 		Range: 40, Radius: 40, MinimumDamage: float32(rank * 3), MaximumDamage: float32(rank * 6),
@@ -152,7 +154,7 @@ func (e campaignArcturusSpawnStep) startTurret(current *gameplayPeerSession, bos
 		if marshalErr != nil {
 			return nil, fmt.Errorf("turretEffect: %w", marshalErr)
 		}
-		packets = append(packets, packet)
+		run.pendingEffects = append(run.pendingEffects, packet)
 	}
 	plans, err = current.zone.NPCs().Admit(plans, boss.TargetObjectID)
 	if err != nil {
@@ -287,6 +289,11 @@ func (e *campaignArcturusTurret) tick() ([][]byte, error) {
 			}
 			packets = append(packets, packet)
 		}
+	}
+	// Build 103 chunk 93 yields after marker creation before attaching both beams.
+	if err == nil && len(e.pendingEffects) != 0 {
+		packets = append(packets, e.pendingEffects...)
+		e.pendingEffects = nil
 	}
 	if err == nil && !now.Before(e.nextHitAt) {
 		e.nextHitAt = now.Add(500 * time.Millisecond)

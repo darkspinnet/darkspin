@@ -297,14 +297,11 @@ func (e *campaignArcturusLaunch) dropMissile(current *gameplayPeerSession, boss 
 	if current.zone.Navigation() != nil && !isProjected {
 		return nil, nil
 	}
-	objectID, err := current.reserveCampaignObjectID()
+	objectID, err := current.reserveCampaignProjectileIDs(2, 2000)
 	if err != nil {
 		return nil, fmt.Errorf("missileReserve: %w", err)
 	}
-	shadowObjectID, err := current.reserveCampaignObjectID()
-	if err != nil {
-		return nil, fmt.Errorf("missileShadowReserve: %w", err)
-	}
+	shadowObjectID := objectID + 1
 	shadowPacket, err := raknet.MarshalApplication(raknet.ObjectCreateMessage{
 		ObjectID: shadowObjectID, Noun: util.HashID("RocketShadow.Noun"),
 		PositionX: position.X, PositionY: position.Y, PositionZ: position.Z,

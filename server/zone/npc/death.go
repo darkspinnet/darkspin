@@ -8,6 +8,7 @@ import (
 type DeathPresentation struct {
 	AnimationName        string
 	PresentationDuration time.Duration
+	DeleteDelay          time.Duration
 }
 
 type DeathAbility struct {
@@ -62,7 +63,11 @@ func DeathPresentationForNoun(nounName string) (DeathPresentation, bool) {
 	case "cryosboss.noun", "cryosboss_2.noun", "cryosboss_3.noun":
 		return destructorDeathPresentation("cry_el_boss_death", 296), true
 	case "citadelboss.noun", "citadelboss_2.noun", "citadelboss_3.noun":
-		return destructorDeathPresentation("ctd_boss_tc_death", 480), true
+		// Retire the body at the end of the clip, before the victory delay and ordinary corpse fade.
+		const frames = 480
+		presentation := destructorDeathPresentation("ctd_boss_tc_death", frames)
+		presentation.DeleteDelay = frames * time.Second / 30
+		return presentation, true
 	case "scaldronboss.noun", "scaldronboss_2.noun", "scaldronboss_3.noun":
 		return DeathPresentation{AnimationName: CorruptorStageOneDeathAnimation, PresentationDuration: CorruptorStageOneDeathDuration}, true
 	case "scaldronboss_stage2.noun", "scaldronboss_stage2_2.noun", "scaldronboss_stage2_3.noun":

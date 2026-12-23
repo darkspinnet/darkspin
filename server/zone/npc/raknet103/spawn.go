@@ -238,7 +238,7 @@ func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant, isLiving bool, reflec
 	// The noun already owns its authored graphics scale. The create field is a
 	// runtime multiplier, so replaying the noun scale here enlarges major actors
 	// twice (for example, TutorialSpecialOne became 2.3 * 2.3).
-	runtimeScale := plan.RuntimeObjectScale()
+	initialScale := plan.InitialObjectScale()
 	clientPosition := plan.Position
 	var createMessage raknet.ApplicationMessage = raknet.EnemyObjectCreateMessage{
 		IsInitiallyHidden: !isVisible,
@@ -249,7 +249,7 @@ func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant, isLiving bool, reflec
 		Rotation: raknet.Vector3{
 			X: plan.Rotation.X, Y: plan.Rotation.Y, Z: plan.Rotation.Z,
 		},
-		Scale: runtimeScale, IsCollidable: isCollidable,
+		Scale: initialScale, IsCollidable: isCollidable,
 	}
 	if plan.OwnerObjectID != 0 {
 		// Build 103's authored NomadDrone movement type 5 resolves its orbit
@@ -259,7 +259,7 @@ func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant, isLiving bool, reflec
 			IsInitiallyHidden: !isVisible,
 			ObjectID:          plan.ObjectID, Noun: util.HashID(plan.NounName),
 			PositionX: clientPosition.X, PositionY: clientPosition.Y,
-			PositionZ: clientPosition.Z, Scale: runtimeScale,
+			PositionZ: clientPosition.Z, Scale: initialScale,
 			Rotation: vector(plan.Rotation),
 			Team:     0, OwnerID: plan.OwnerObjectID,
 			IsCollisionEnabled: isCollidable,
@@ -280,7 +280,7 @@ func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant, isLiving bool, reflec
 		}
 		createMessage = raknet.ObjectCreateContractMessage{
 			ObjectID: plan.ObjectID, Noun: &nounID, Position: &position, Rotation: &rotation,
-			AssetID: &assetID, Scale: &runtimeScale, Team: &team,
+			AssetID: &assetID, Scale: &initialScale, Team: &team,
 			IsCollisionEnabled: &isCollidable, IsPlayerControlled: &isPlayerControlled,
 			Object: reflection,
 		}
@@ -322,6 +322,13 @@ func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant, isLiving bool, reflec
 			),
 			StackCount:      1,
 			NPCAffixAssetID: eliteAffixAssetID,
+		})
+	}
+	// Use the same post-create scale update as live elite promotion and /scale.
+	runtimeScale := plan.RuntimeObjectScale()
+	if runtimeScale != initialScale {
+		messages = append(messages, raknet.ObjectUpdateContractMessage{
+			ObjectID: plan.ObjectID, Object: raknet.ObjectReflection{Scale: &runtimeScale},
 		})
 	}
 	if plan.IsCaptain {

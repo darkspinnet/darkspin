@@ -867,20 +867,6 @@ func (r campaignMovementCommandRuntime) handle(
 	isMovementRejected := isCurrent &&
 		(peerSession.isHeroSelectionPending || peerSession.deployedHitPoint() <= 0 ||
 			peerSession.campaignTunnelTransfer != nil)
-	if isCurrent && peerSession.isHeroSelectionPending &&
-		isReportedZonePosition(command.Common.Position) {
-		positionErr := peerSession.advancePlayerPosition(
-			r.now(), command.Common.Position,
-		)
-		if positionErr != nil {
-			r.logger.Printf(
-				"RakNet campaign defeated hero position omitted source=%d: %v",
-				command.Common.ObjectID, positionErr,
-			)
-		} else {
-			r.registry.sessions[packet.Address.String()] = peerSession
-		}
-	}
 	rejectedPosition := peerSession.playerPosition
 	isCurrent = isCurrent && !isMovementRejected
 	publications := make([]game.CampaignDirectorPublication, 0)

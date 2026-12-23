@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-22
+
+- #274 Keep Arcturus missiles and laser markers from consuming enemy and loot IDs, position turret beams before showing them, and remove Arcturus when his death animation ends.
+- #274 Clear held attacks on Scarab daze, accept attack releases while dazed, and let a new basic attack interrupt Reconstruct.
+- #274 Keep defeated heroes in place during hero selection and let wandering enemies notice stationary heroes.
+- #274 Apply elite and captain size increases after spawning at the map's original scale to reduce position mismatches.
+
 ### 2026-12-20
 
 - #272 Restore captain model scale to 1.4× and increase elite model scale to 1.3× at spawn and on Mutation Agent promotion.

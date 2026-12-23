@@ -31,6 +31,7 @@ type campaignNPCBehaviorRun struct {
 	isTurnChecked            bool
 	isIdleAnimationPublished bool
 	pauseUntil               time.Time
+	nextAcquisitionAt        time.Time
 	movementBuff             float32
 	flee                     *campaignNPCSupportIdle
 	strafe                   *sim.LuaStrafeRuntime

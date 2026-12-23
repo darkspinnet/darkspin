@@ -353,7 +353,7 @@ func (r gameplayActionRuntime) handleCommand(
 			}
 			return nil, nil
 		}
-		if peerSession.isScarabDazed() && command.Common.Type != raknet.ActionMovement &&
+		if peerSession.isScarabDazed() && command.Common.Type != raknet.ActionCancel && command.Common.Type != raknet.ActionMovement &&
 			command.Common.Type != raknet.ActionStopMovement {
 			return r.reject(packet, command, r.now().Sub(startedAt), errors.New("hero dazed"))
 		}

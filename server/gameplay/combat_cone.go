@@ -888,7 +888,7 @@ func (r campaignNPCActionRuntime) produceEnemyConeAttack(
 	resume.plan = plan
 	resume.nextDelay = nextDelay
 	if profile.AbilityName == "TwinLaser" {
-		endpointObjectID, reserveErr := peerSession.zone.ReserveObjectIDs(2)
+		endpointObjectID, reserveErr := peerSession.reserveCampaignProjectileIDs(2, 2000)
 		if reserveErr != nil {
 			return nil, fmt.Errorf("enemyConeTwinLaserEndpoint: %w", reserveErr)
 		}

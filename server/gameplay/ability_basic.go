@@ -1033,16 +1033,25 @@ func (r campaignAbilityCommandRuntime) handleCharacter(
 		}
 		return specialResponse, specialErr
 	}
+	var interruptionPackets [][]byte
+	if command.Ability.Index == 0 && commandSession.heroHealingTicks != nil && commandSession.heroHealingTicks.isChanneled &&
+		ctx.Value(basicHeldContextKey{}) == nil && ctx.Value(campaignPendingBasicKey{}) == nil {
+		var interruptErr error
+		interruptionPackets, interruptErr = r.interruptHealingForBasic(request)
+		if interruptErr != nil {
+			return nil, fmt.Errorf("basicInterrupt: %w", interruptErr)
+		}
+	}
 	packets, err := r.handleBasic(ctx, request)
 	if err != nil {
-		return nil, fmt.Errorf("characterBasic: %w", err)
+		return interruptionPackets, fmt.Errorf("characterBasic: %w", err)
 	}
 	err = r.recordFireRavagerUse(packet, command, commandSession, packets, abilityStartTime)
 	if err != nil {
 		return nil, fmt.Errorf("characterBasicUse: %w", err)
 	}
 	r.recordScenarioAbilityDispatch(packet, command, commandSession, packets, abilityStartTime)
-	return packets, nil
+	return append(interruptionPackets, packets...), nil
 }
 
 type campaignAbilityCommandRuntime struct {

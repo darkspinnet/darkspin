@@ -639,7 +639,7 @@ func (s *Session) AcquireReadyNearby(
 func (s *Session) AcquireTargets(
 	targets []Target, isCurrentTargetIncluded bool,
 ) ([]Snapshot, error) {
-	acquired, err := s.acquireTargets(targets, isCurrentTargetIncluded, 0)
+	acquired, err := s.acquireTargets(targets, isCurrentTargetIncluded, 0, false)
 	if err != nil {
 		return nil, fmt.Errorf("targetsAcquire: %w", err)
 	}
@@ -651,15 +651,26 @@ func (e *Session) ReacquireBossTarget(objectID uint32, targets []Target) ([]Snap
 	if objectID == 0 {
 		return nil, errors.New("boss target object unavailable")
 	}
-	acquired, err := e.acquireTargets(targets, true, objectID)
+	acquired, err := e.acquireTargets(targets, true, objectID, true)
 	if err != nil {
 		return nil, fmt.Errorf("bossAcquire: %w", err)
 	}
 	return acquired, nil
 }
 
+func (e *Session) AcquireWanderTarget(objectID uint32, targets []Target) (bool, error) {
+	if objectID == 0 {
+		return false, errors.New("wander object unavailable")
+	}
+	acquired, err := e.acquireTargets(targets, false, objectID, false)
+	if err != nil {
+		return false, fmt.Errorf("wanderAcquire: %w", err)
+	}
+	return len(acquired) != 0, nil
+}
+
 func (s *Session) acquireTargets(
-	targets []Target, isCurrentTargetIncluded bool, bossObjectID uint32,
+	targets []Target, isCurrentTargetIncluded bool, sourceID uint32, isBossRecovery bool,
 ) ([]Snapshot, error) {
 	if s == nil {
 		return nil, errors.New("nil npc session")
@@ -680,9 +691,13 @@ func (s *Session) acquireTargets(
 	defer s.mu.Unlock()
 	now := time.Now()
 	acquired := make([]Snapshot, 0)
-	for _, objectID := range s.objectIDs {
+	objectIDs := s.objectIDs
+	if sourceID != 0 {
+		objectIDs = []uint32{sourceID}
+	}
+	for _, objectID := range objectIDs {
 		npc := s.npcs[objectID]
-		if bossObjectID != 0 && (objectID != bossObjectID || !npc.Plan.IsBoss || !npc.IsFirstActionStarted) {
+		if isBossRecovery && (!npc.Plan.IsBoss || !npc.IsFirstActionStarted) {
 			continue
 		}
 		if npc.IsDefeated || !npc.IsPublished || npc.IsBirthPending || npc.birthOwner.UserID != 0 || !npc.IsScenarioAIEnabled() ||
@@ -695,7 +710,7 @@ func (s *Session) acquireTargets(
 		if npc.TargetObjectID != 0 && now.Before(npc.status.tauntExpiresAt) {
 			continue
 		}
-		selected := s.selectAcquisitionTarget(npc, targets, 0, bossObjectID != 0)
+		selected := s.selectAcquisitionTarget(npc, targets, 0, isBossRecovery)
 		if selected.ObjectID == 0 {
 			continue
 		}

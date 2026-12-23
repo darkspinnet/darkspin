@@ -109,19 +109,14 @@ func (e SpawnPlan) actorFootprintRadius() (float32, error) {
 		// radius, which may already include authored scale. Do not scale twice.
 		return e.NPCProfile.FootprintRadius, nil
 	}
-	scale := e.PlacementScale
-	if scale == 0 {
-		scale = 1
-	}
-	radius, err := e.NPCProfile.ActorFootprint.ActorRadius(scale)
+	radius, err := e.NPCProfile.ActorFootprint.ActorRadius(e.InitialObjectScale())
 	if err != nil {
 		return 0, fmt.Errorf("nounRadius: %w", err)
 	}
 	return radius, nil
 }
 
-// ActorFootprintRadius follows the live object scale, independently of the
-// cached navigation layer and the noun's authored graphics scale.
+// ActorFootprintRadius excludes cosmetic scale adjustments.
 func (e SpawnPlan) ActorFootprintRadius() float32 {
 	radius, err := e.actorFootprintRadius()
 	if err != nil {

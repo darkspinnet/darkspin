@@ -6,13 +6,16 @@ import (
 	"github.com/darkspinnet/darkspin/server/game"
 )
 
-// SpawnObjectScale applies the normal spawn size independently of /scale.
-// Authored placement scale is retained; the noun's graphics scale is client-owned.
-func (e SpawnPlan) SpawnObjectScale() float32 {
-	objectScale := e.PlacementScale
-	if objectScale == 0 {
-		objectScale = 1
+// InitialObjectScale keeps actor creation and navigation on the authored footprint.
+func (e SpawnPlan) InitialObjectScale() float32 {
+	if e.PlacementScale == 0 {
+		return 1
 	}
+	return e.PlacementScale
+}
+
+func (e SpawnPlan) SpawnObjectScale() float32 {
+	objectScale := e.InitialObjectScale()
 	if e.IsCaptain {
 		objectScale *= 1.4
 	} else if e.IsElite && !e.IsBoss {

@@ -350,6 +350,9 @@ func campaignNPCDeathDefinition(
 	graphicsState := uint32(0)
 	explosionEffectName := ""
 	deleteDelay := detonation.HitDelay
+	if deathPresentation.DeleteDelay > 0 {
+		deleteDelay = deathPresentation.DeleteDelay
+	}
 	if isFixture {
 		graphicsState = util.HashID("dead")
 		explosionEffectName, deleteDelay = destructibleDeathPresentation(

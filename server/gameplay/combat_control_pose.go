@@ -7,18 +7,24 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 )
 
-// The caller holds the registry lock and saves the updated peer afterward.
-// A control effect must stop the accepted route, not just reject future inputs.
-func stopEnemyControlledHeroMovement(peerSession *gameplayPeerSession, at time.Time) ([][]byte, error) {
+func (e *gameplayPeerSession) releaseControlledAttackLocked() error {
 	// Retained native attacks still own a predicted response token. Answer it
 	// before changing the held generation that guards their retry producer.
-	err := peerSession.cancelPendingBasic()
+	err := e.cancelPendingBasic()
 	if err != nil {
-		return nil, fmt.Errorf("controlPending: %w", err)
+		return fmt.Errorf("controlPending: %w", err)
 	}
-	peerSession.campaignPlayerPursuitSession().Cancel()
-	peerSession.basicSequenceSession().ReleaseHeld()
-	peerSession.isBasicHeldAbilitySet = false
+	e.campaignPlayerPursuitSession().Cancel()
+	e.basicSequenceSession().ReleaseHeld()
+	e.isBasicHeldAbilitySet = false
+	return nil
+}
+
+func stopEnemyControlledHeroMovement(peerSession *gameplayPeerSession, at time.Time) ([][]byte, error) {
+	err := peerSession.releaseControlledAttackLocked()
+	if err != nil {
+		return nil, fmt.Errorf("controlRelease: %w", err)
+	}
 	err = peerSession.stopPlayerMovement(at)
 	if err != nil {
 		return nil, fmt.Errorf("controlStop: %w", err)

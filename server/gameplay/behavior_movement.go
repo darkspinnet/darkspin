@@ -163,6 +163,16 @@ func (e *campaignNPCBehaviorRun) moveLocked(member *gameplayPeerSession,
 		return nil, false, fmt.Errorf("behaviorAdvance: %w", err)
 	}
 	isArrived := step.IsInRange
+	if e.run.ActionGeneration == 0 && (isWander || isStroll) && (isArrived || !now.Before(e.nextAcquisitionAt)) {
+		e.nextAcquisitionAt = now.Add(500 * time.Millisecond)
+		isAcquired, acquireErr := member.zone.AcquireWanderTarget(source.Plan.ObjectID)
+		if acquireErr != nil {
+			return nil, true, fmt.Errorf("behaviorAcquire: %w", acquireErr)
+		}
+		if isAcquired {
+			return packets, true, nil
+		}
+	}
 	if isFlee && isArrived && !step.IsBlocked {
 		source.Plan.Position = step.Position
 		if movementScale > 0.5 {

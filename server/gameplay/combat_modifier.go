@@ -533,6 +533,19 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 		r.registry.mutex.Unlock()
 		packets = append(deletes, packets...)
 	}
+	if profile.ModifierName == "CitadelMinionSuicide_Daze" {
+		r.registry.mutex.Lock()
+		current, isFound := r.registry.sessions[sessionKey]
+		if isFound && current.generation == generation && current.deployedObjectID == plan.TargetObjectID &&
+			current.campaignNPCModifiers[run.instanceID] == run {
+			releaseErr := current.releaseControlledAttackLocked()
+			if releaseErr != nil {
+				r.logger.Printf("RakNet daze attack release failed target=%d: %v", plan.TargetObjectID, releaseErr)
+			}
+			r.registry.sessions[sessionKey] = current
+		}
+		r.registry.mutex.Unlock()
+	}
 	if profile.MovementSpeedBuff != 0 {
 		speedPackets, speedErr := r.refreshScarabDazeMovement(sessionKey, generation, plan.TargetObjectID)
 		if speedErr != nil {
