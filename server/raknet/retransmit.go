@@ -345,7 +345,7 @@ func (s *Server) pollAndWriteConnected(
 	ctx context.Context, conn *net.UDPConn, generation uint64,
 	candidate peerExpiryCandidate,
 ) error {
-	if candidate.address == nil || candidate.peer == nil ||
+	if candidate.address == nil || candidate.peer == nil || candidate.peer.responseWaiterCount.Load() != 0 ||
 		!candidate.peer.applicationResponseMu.TryLock() {
 		return nil
 	}

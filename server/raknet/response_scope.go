@@ -48,6 +48,9 @@ func lockPeerApplicationResponse(ctx context.Context, currentPeer *peer) error {
 	if currentPeer.applicationResponseMu.TryLock() {
 		return nil
 	}
+	// Repeated world polls can otherwise reclaim the lock between input retries.
+	currentPeer.responseWaiterCount.Add(1)
+	defer currentPeer.responseWaiterCount.Add(-1)
 	ticker := time.NewTicker(time.Millisecond)
 	defer ticker.Stop()
 	for {

@@ -1,5 +1,9 @@
 # Changelog
 
+### 2026-12-23
+
+- #276 Give waiting player commands priority over repeated world polls to reduce combat lag, and keep NPC strafing movements valid when a facing target is unavailable.
+
 ### 2026-12-22
 
 - #274 Keep Arcturus missiles and laser markers from consuming enemy and loot IDs, position turret beams before showing them, and remove Arcturus when his death animation ends.

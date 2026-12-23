@@ -238,7 +238,8 @@ func (e *campaignNPCBehaviorRun) moveLocked(member *gameplayPeerSession,
 		waypoint = step.Waypoint
 	}
 	var moves [][]byte
-	if isFacing {
+	// Build 103 permits a strafe destination without a facing target.
+	if isFacing && isTargetFound && stopDistance > 0 {
 		moves, err = npcraknet.BoundedStrafe(source.Plan.ObjectID, step.Position, waypoint,
 			target.ObjectID, target.Position, stopDistance)
 		isFacingCommitted := member.zone.NPCs().CommitFacing(zonenpc.AttackPlan{SourceObjectID: source.Plan.ObjectID,

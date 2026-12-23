@@ -10,6 +10,7 @@ import (
 	"net"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -320,6 +321,7 @@ func (s *Server) SetControlHandler(handler ControlHandler) {
 
 type peer struct {
 	applicationResponseMu   sync.Mutex
+	responseWaiterCount     atomic.Int32
 	outboundMu              sync.Mutex
 	generation              uint64
 	clientGUID              uint64
