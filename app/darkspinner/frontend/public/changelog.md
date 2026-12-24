@@ -1,8 +1,20 @@
 # Changelog
 
+### 2026-12-23
+
+- [#277](https://github.com/darkspinnet/darkspin/issues/277) Warn before launching when a long Windows installation path could cause hero editor crashes, with an option to remember the choice for that folder.
+- [#276](https://github.com/darkspinnet/darkspin/issues/276) Give waiting player commands priority over repeated world polls to reduce combat lag, and keep NPC strafing movements valid when a facing target is unavailable.
+
+### 2026-12-22
+
+- [#274](https://github.com/darkspinnet/darkspin/issues/274) Keep Arcturus missiles and laser markers from consuming enemy and loot IDs, position turret beams before showing them, and remove Arcturus when his death animation ends.
+- [#274](https://github.com/darkspinnet/darkspin/issues/274) Clear held attacks on Scarab daze, accept attack releases while dazed, and let a new basic attack interrupt Reconstruct.
+- [#274](https://github.com/darkspinnet/darkspin/issues/274) Keep defeated heroes in place during hero selection and let wandering enemies notice stationary heroes.
+- [#274](https://github.com/darkspinnet/darkspin/issues/274) Apply elite and captain size increases after spawning at the map's original scale to reduce position mismatches.
+
 ### 2026-12-20
 
-- [#272](https://github.com/darkspinnet/darkspin/issues/272) Increase elite enemy model scale to 1.3× at spawn and on Mutation Agent promotion, leaving captains and bosses unchanged.
+- [#272](https://github.com/darkspinnet/darkspin/issues/272) Restore captain model scale to 1.4× and increase elite model scale to 1.3× at spawn and on Mutation Agent promotion.
 - [#272](https://github.com/darkspinnet/darkspin/issues/272) Send walking speed and facing for fixed-point retreats to reduce Tanglid snapping, and include elite and captain scale details in diagnostic snapshots.
 - [#273](https://github.com/darkspinnet/darkspin/issues/273) Wait for every human player to confirm a co-op squad before starting early, and include the only available third hero when the starter squad's last slot was never saved.
 - [#273](https://github.com/darkspinnet/darkspin/issues/273) Let returning co-op players load with their teammates' retained squad records while those teammates are still disconnected.

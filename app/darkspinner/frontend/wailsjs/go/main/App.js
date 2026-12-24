@@ -122,6 +122,10 @@ export function GetLauncherLanguageConfiguration() {
   return window['go']['main']['App']['GetLauncherLanguageConfiguration']();
 }
 
+export function GetLongGamePath(arg1, arg2, arg3) {
+  return window['go']['main']['App']['GetLongGamePath'](arg1, arg2, arg3);
+}
+
 export function GetLuaConsole() {
   return window['go']['main']['App']['GetLuaConsole']();
 }

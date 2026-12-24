@@ -20,7 +20,8 @@ func marshalCampaignCharacterSwitch(
 	deploymentPositions ...raknet.Vector3,
 ) ([][]byte, error) {
 	deploymentPosition := position
-	if len(deploymentPositions) != 0 {
+	isCampaignDeployment := len(deploymentPositions) != 0
+	if isCampaignDeployment {
 		deploymentPosition = deploymentPositions[0]
 	}
 	sourceBeam := campaignCharacterBeam(sourceCreature, false)
@@ -35,6 +36,9 @@ func marshalCampaignCharacterSwitch(
 				Timestamp: animationTimestamp, Scale: 1,
 			},
 		)
+	}
+	if isCampaignDeployment {
+		messages = append(messages, reflectedPlayerStop(sourceObjectID, position))
 	}
 	messages = append(messages, raknet.ObjectUpdateMessage{
 		ObjectID: sourceObjectID, PositionX: position.X, PositionY: position.Y, PositionZ: position.Z,
@@ -54,10 +58,14 @@ func marshalCampaignCharacterSwitch(
 			DeadlineMilliseconds: deployCooldownDeadline,
 		},
 	)
-	messages = append(messages, campaignCharacterArrivalMessages(
+	arrival, err := campaignCharacterArrivalMessages(
 		targetObjectID, targetCreature, deploymentPosition, orientation,
-		animationTimestamp,
-	)...)
+		animationTimestamp, isCampaignDeployment,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("switchArrival: %w", err)
+	}
+	messages = append(messages, arrival...)
 	// Deploy can replace the target object's local combatant state. Publish the
 	// authoritative resource state after arrival so the power bar and the
 	// client's ability admission read the same value.
@@ -79,8 +87,8 @@ func marshalCampaignCharacterSwitch(
 func campaignCharacterArrivalMessages(
 	targetObjectID uint32, targetCreature game.GameplayCreature,
 	position raknet.Vector3, orientation raknet.Quaternion,
-	animationTimestamp uint64,
-) []raknet.ApplicationMessage {
+	animationTimestamp uint64, isMotionResetRequired bool,
+) ([]raknet.ApplicationMessage, error) {
 	if orientation.X == 0 && orientation.Y == 0 &&
 		orientation.Z == 0 && orientation.W == 0 {
 		orientation.W = 1
@@ -95,9 +103,19 @@ func campaignCharacterArrivalMessages(
 			IsVisible: true,
 		},
 	}
+	if isMotionResetRequired {
+		// Build 103 can retain benched motion through teleport. Seed the mover before clearing its goal and external forces.
+		pose, err := raknet.NewForcePhysicsUpdate(
+			targetObjectID, position, raknet.Quaternion(normalizedHeroOrientation(orientation)), raknet.Vector3{},
+		)
+		if err != nil {
+			return nil, fmt.Errorf("arrivalPose: %w", err)
+		}
+		messages = append(messages, pose, reflectedPlayerStop(targetObjectID, position))
+	}
 	return append(messages, heroraknet.ArrivalMessages(
 		targetObjectID, targetBeam, animationTimestamp,
-	)...)
+	)...), nil
 }
 
 // DeployModifier holds Immobilized until WaitUntilTime(1), after the landing.

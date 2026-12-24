@@ -200,6 +200,7 @@ func launcherMethods(app *App) map[string]any {
 		"DiscardInterruptedMission":          app.DiscardInterruptedMission,
 		"GetInstallationStatus":              app.GetInstallationStatus,
 		"GetInterruptedMission":              app.GetInterruptedMission,
+		"GetLongGamePath":                    app.GetLongGamePath,
 		"GetLauncherIntegrationStatus":       app.GetLauncherIntegrationStatus,
 		"GetProfileAvatars":                  app.GetProfileAvatars,
 		"GetProfiles":                        app.GetProfiles,

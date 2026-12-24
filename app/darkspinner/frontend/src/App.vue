@@ -23,7 +23,7 @@ import { remoteErrorText, remoteUsernameError, remotePasswordError } from './rem
 import { GetLauncherLanguageConfiguration, SetElevatedLaunchAllowed, SetLauncherLocale } from './platform'
 import { campaignDetailFor, campaignLabelFor, profileCreateDate, profileLastPlayedDate, profileLastPlayedTime } from './profile'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { BrowserOpenURL, CancelPatch, CheckRemoteServers, ClipboardSetText, CompactSnapshots, CloseRunningGame, CloseRunningProfile, CreateProfile, DeleteModProfile, DeleteProfile, DeleteRemoteConnection, DeleteRemoteProfile, DiscardInterruptedMission, EventsOn, GetInstallationStatus, GetInterruptedMission, GetLauncherAutomationConfiguration, GetLauncherIntegrationStatus, GetProfileAvatars, GetProfiles, GetRemoteProfiles, GetServerConfiguration, GetMatchmakingConfiguration, SetMatchmakingConfiguration, GetSquadSnapshot, GetStatus, GetWineRunnerConfiguration, HasDetachedGameInstances, IsProfileRunning, LaunchRemoteProfile, LoginRemoteProfile, OpenReportFolder, OpenSteamDemoInstall, Patch, Play, Quit, RefreshInstallationStatus, RegisterRemoteProfile, RelocateToGameRoot, RemoveLauncherIntegration, RepairLauncherIntegration, ResetModProfileDisplay, ResetProfileDisplay, RestartLauncher, ScanRemoteServers, ScanWineRunners, SendReport, SetAutoPatch, SetAutoPlay, SetIdentity, SetLocalServicesRequired, SetServerConfiguration, SetSkipCinematic, SetSkipIntro, SetWineRunner, StartDetachedGameInstance, UninstallDarkspinner } from './platform'
+import { BrowserOpenURL, CancelPatch, CheckRemoteServers, ClipboardSetText, CompactSnapshots, CloseRunningGame, CloseRunningProfile, CreateProfile, DeleteModProfile, DeleteProfile, DeleteRemoteConnection, DeleteRemoteProfile, DiscardInterruptedMission, EventsOn, GetInstallationStatus, GetInterruptedMission, GetLongGamePath, GetLauncherAutomationConfiguration, GetLauncherIntegrationStatus, GetProfileAvatars, GetProfiles, GetRemoteProfiles, GetServerConfiguration, GetMatchmakingConfiguration, SetMatchmakingConfiguration, GetSquadSnapshot, GetStatus, GetWineRunnerConfiguration, HasDetachedGameInstances, IsProfileRunning, LaunchRemoteProfile, LoginRemoteProfile, OpenReportFolder, OpenSteamDemoInstall, Patch, Play, Quit, RefreshInstallationStatus, RegisterRemoteProfile, RelocateToGameRoot, RemoveLauncherIntegration, RepairLauncherIntegration, ResetModProfileDisplay, ResetProfileDisplay, RestartLauncher, ScanRemoteServers, ScanWineRunners, SendReport, SetAutoPatch, SetAutoPlay, SetIdentity, SetLocalServicesRequired, SetServerConfiguration, SetSkipCinematic, SetSkipIntro, SetWineRunner, StartDetachedGameInstance, UninstallDarkspinner } from './platform'
 
 const status = ref({ state:'starting', message:'Starting DarkSpinner', identity:'', auth:'Starting', server:'Starting', patch:'Pending', game:'Checking', avatar:'Preparing', profile:'Starting', content:'Pending', identityError:'', authError:'', serverError:'', patchError:'', gameError:'', avatarError:'', profileError:'', contentError:'', lastRun:'', launcherNotice:'', version:'', buildChannel:'production', progress:0, patchProgress:0, avatarProgress:0, contentProgress:0, isAuthenticated:false, isAuthOnline:false, isServerOnline:false, isPatchComplete:false, isPatchActive:false, isGameReady:false, isAvatarReady:false, isProfileStoreReady:false, isContentReady:false, isPlayReady:false, isCinematicSkipped:false, isIntroSkipped:false, isLastRunFailure:false, isStartupBlocked:false })
 const retainedProfileName = localStorage.getItem('darkspinner.selectedProfile') || localStorage.getItem('darkspinner.identity') || ''
@@ -120,6 +120,9 @@ const isDetachedClientDetected = ref(false)
 const isClientStopBusy = ref(false)
 const isUninstallConfirmOpen = ref(false)
 const isRunningGameConfirmOpen = ref(false)
+const longPathWarning = ref(null)
+const isPathCheckBusy = ref(false)
+const isPathAcceptedAlways = ref(false)
 const isRunningGameConfirmBusy = ref(false)
 const launcherNotice = ref('')
 const isElevationPreferenceBusy = ref(false)
@@ -1545,9 +1548,7 @@ async function advanceAutoLaunch() {
   autoLaunchCountdown.value -= 1
   if (autoLaunchCountdown.value > 0) return
   cancelAutoLaunchCountdown()
-  if (activePage.value === 'mod') await modPage.value?.launch()
-  else if (activePage.value === 'remote') await launchRemote()
-  else await play()
+  await requestLaunch()
 }
 
 async function requestPatch() {
@@ -1603,24 +1604,50 @@ function handlePlayButton(event) {
     suppressAutoLaunch()
     return
   }
-  if (activePage.value === 'play' && event?.shiftKey) {
-    suppressAutoLaunch()
-    void startAdditionalLocalGame()
+  if (activePage.value === 'remote' && isRemoteRegistration.value) {
+    void submitRemoteAccount()
     return
   }
-  if (activePage.value === 'mod') {
-    void modPage.value?.launch()
-    return
-  }
-  if (activePage.value === 'remote') {
-    if (isRemoteRegistration.value) {
-      void submitRemoteAccount()
+  void requestLaunch(activePage.value === 'play' && event?.shiftKey ? 'additional' : 'play')
+}
+
+const acceptedPathKey = 'darkspinner.acceptedLongGamePath'
+
+async function requestLaunch(action = 'play') {
+  if (isPathCheckBusy.value || longPathWarning.value) return
+  suppressAutoLaunch()
+  const page = activePage.value
+  const key = selectedLaunchKey.value
+  const name = page === 'mod' ? selectedModProfile.value : page === 'remote' ? remoteIdentity.value.trim() : selectedProfile.value
+  const address = page === 'remote' ? remoteServerAddress.value : ''
+  isPathCheckBusy.value = true
+  try {
+    const path = await GetLongGamePath(name, address, page === 'mod')
+    if (page !== activePage.value || key !== selectedLaunchKey.value) return
+    if (path && localStorage.getItem(acceptedPathKey) !== path) {
+      isPathAcceptedAlways.value = false
+      longPathWarning.value = { path, page, key, action }
       return
     }
-    void launchRemote()
-    return
-  }
-  void play()
+    await launchAfterPathCheck(action)
+  } catch (error) { recordError(error) }
+  finally { isPathCheckBusy.value = false }
+}
+
+function acceptLongPath() {
+  const pending = longPathWarning.value
+  longPathWarning.value = null
+  if (!pending || pending.page !== activePage.value || pending.key !== selectedLaunchKey.value) return
+  if (isPathAcceptedAlways.value) localStorage.setItem(acceptedPathKey, pending.path)
+  void launchAfterPathCheck(pending.action)
+}
+
+async function launchAfterPathCheck(action) {
+  if (action === 'fresh') return startFresh()
+  if (action === 'additional') return startAdditionalLocalGame()
+  if (activePage.value === 'mod') return modPage.value?.launch()
+  if (activePage.value === 'remote') return launchRemote()
+  return play()
 }
 
 async function stopActiveClient() {
@@ -2005,7 +2032,7 @@ async function copyLauncherFailure() {
             <Button v-if="activePage === 'lua'" variant="default" class="launcher-action play-action" type="button" :disabled="!luaPage?.canRun" @click="luaPage?.run()">{{ $t(luaPage?.isBusy ? 'WORKING...' : 'RUN') }}</Button>
             <template v-else>
 			<Button variant="destructive" v-if="isAttachedKillVisible" class="launcher-action detach-action kill-detached-action" type="button" :disabled="isClientStopBusy" :title='$t("Close the active game client")' @click="stopActiveClient">{{ $t(isClientStopBusy ? 'CLOSING...' : 'KILL') }}</Button>
-            <Button variant="outline" v-else-if="activeInterruptedMission" class="launcher-action detach-action mission-fresh" type="button" :disabled="!isHeaderPlayEnabled || isMissionChoiceBusy" :title='$t("Discard the interrupted deployment and start fresh")' @click="startFresh">{{ $t(isMissionChoiceBusy ? 'STARTING...' : 'START FRESH') }}</Button>
+            <Button variant="outline" v-else-if="activeInterruptedMission" class="launcher-action detach-action mission-fresh" type="button" :disabled="!isHeaderPlayEnabled || isMissionChoiceBusy" :title='$t("Discard the interrupted deployment and start fresh")' @click="requestLaunch('fresh')">{{ $t(isMissionChoiceBusy ? 'STARTING...' : 'START FRESH') }}</Button>
             <Button variant="default" class="launcher-action play-action" type="button" :class="{ counting:isAutoLaunchCounting }" :disabled="activePage === 'mod' ? !isModPlayReady : activePage === 'config' || (!(activePage === 'play' && isShiftHeld ? isAdditionalLaunchReady : isHeaderPlayEnabled) && !isAutoLaunchCounting)" :title="$t(activePage === 'mod' ? 'Launch the selected modded Crogenitor' : dockPlayTitle)" @click="handlePlayButton($event)">{{ $t(isAutoLaunchCounting ? dockPlayLabel : activePage === 'mod' ? 'LAUNCH MODDED' : dockPlayLabel) }}</Button>
             </template>
           </div>
@@ -2078,6 +2105,20 @@ async function copyLauncherFailure() {
         <div class="onboarding-actions">
           <Button variant="outline" class="onboarding-cancel" type="button" :disabled="isRemoteBusy" @click="cancelRemoteRegistration">{{ $t("CANCEL") }}</Button>
           <Button variant="default" class="onboarding-create" type="button" :disabled="!isRemoteFormReady || !isRemoteConnectionReady || isRemoteBusy" @click="submitRemoteAccount">{{ $t(isRemoteBusy ? 'WORKING...' : 'REGISTER OR SIGN IN') }} <span>&rsaquo;</span></Button>
+        </div>
+      </div>
+    </LauncherDialog>
+
+    <LauncherDialog @interact="handleLauncherInteraction" v-if="longPathWarning" :is-dismissible="true" @close="longPathWarning = null">
+      <div class="notice-card">
+        <DialogTitle as="h2">{{ $t("LONG GAME FOLDER PATH") }}</DialogTitle>
+        <p>{{ $t("The path to your game folder may be too long. Darkspore could crash when you save changes to a hero in the editor.") }}</p>
+        <p>{{ longPathWarning.path }}</p>
+        <p>{{ $t("We recommend moving the entire Darkspore folder to a shorter path, such as C:\\Darkspore, then running Darkspinner from there.") }}</p>
+        <label class="management-toggle"><Checkbox v-model="isPathAcceptedAlways" /><span><strong>{{ $t("ALWAYS ACCEPT FOR THIS FOLDER") }}</strong></span></label>
+        <div class="notice-actions">
+          <Button variant="outline" type="button" @click="longPathWarning = null">{{ $t("CANCEL") }}</Button>
+          <Button type="button" @click="acceptLongPath">{{ $t("PLAY ANYWAY") }}</Button>
         </div>
       </div>
     </LauncherDialog>

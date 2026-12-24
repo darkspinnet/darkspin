@@ -5,11 +5,14 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf16"
 )
 
 const detachedGameArgument = "detached-game"
@@ -141,13 +144,49 @@ func (e *App) startDetachedGame(ctx context.Context, req detachedGameRequest) er
 	return nil
 }
 
-func prepareClientConfig(basePath, identity string) (string, error) {
+func clientConfigPath(basePath, identity string) string {
 	identityHash := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(identity))))
 	profileName := fmt.Sprintf("%s-%x", clientProfilePathName(identity), identityHash[:8])
-	path := filepath.Join(
-		basePath, "darkspin", "config", "profiles", profileName,
-	)
-	legacyPath := filepath.Join(basePath, "darkspin", "client-data", "detached", profileName)
+	return filepath.Join(basePath, "darkspin", "config", "profiles", profileName)
+}
+
+// GetLongGamePath returns the install folder if a hero portrait may exceed MAX_PATH.
+func (e *App) GetLongGamePath(identity, serverAddress string, isModded bool) (string, error) {
+	if runtime.GOOS != "windows" {
+		return "", nil
+	}
+	basePath, err := executableDirectory()
+	if err != nil {
+		return "", fmt.Errorf("portraitBase: %w", err)
+	}
+	if isModded {
+		identity = modClientProfile(identity)
+	} else if serverAddress != "" {
+		address, addressErr := normalizeRemoteServerAddress(serverAddress)
+		if addressErr != nil {
+			return "", fmt.Errorf("portraitAddress: %w", addressErr)
+		}
+		host, port, splitErr := net.SplitHostPort(address)
+		if splitErr != nil {
+			return "", fmt.Errorf("portraitHost: %w", splitErr)
+		}
+		if port == "" {
+			return "", errors.New("remote server port is required")
+		}
+		identity += "@" + host
+	}
+	// Build 103 includes the localized hero title and resource key in the PNG filename.
+	const portraitNameBudget = 80
+	directory := filepath.Join(clientConfigPath(basePath, identity), "AppData", "Roaming", "DarksporeData", "Creatures")
+	if len(utf16.Encode([]rune(directory)))+1+portraitNameBudget+1 > 260 {
+		return basePath, nil
+	}
+	return "", nil
+}
+
+func prepareClientConfig(basePath, identity string) (string, error) {
+	path := clientConfigPath(basePath, identity)
+	legacyPath := filepath.Join(basePath, "darkspin", "client-data", "detached", filepath.Base(path))
 	err := migrateClientConfig(legacyPath, path)
 	if err != nil {
 		return "", fmt.Errorf("configMigrate: %w", err)
@@ -288,10 +327,9 @@ func configureClientEnvironment(rootPath string) (string, error) {
 			return "", fmt.Errorf("profileMkdir: %w", err)
 		}
 	}
-	profilePath = clientLaunchProfilePath(profilePath)
 	environmentPaths := map[string]string{
-		"APPDATA":      filepath.Join(profilePath, "AppData", "Roaming"),
-		"LOCALAPPDATA": filepath.Join(profilePath, "AppData", "Local"),
+		"APPDATA":      roamingPath,
+		"LOCALAPPDATA": localPath,
 		"USERPROFILE":  profilePath,
 	}
 	volumeName := filepath.VolumeName(profilePath)

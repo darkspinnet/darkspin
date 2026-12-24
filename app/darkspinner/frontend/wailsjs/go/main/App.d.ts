@@ -62,6 +62,8 @@ export function GetLauncherIntegrationStatus():Promise<main.LauncherIntegrationS
 
 export function GetLauncherLanguageConfiguration():Promise<main.LauncherLanguageConfiguration>;
 
+export function GetLongGamePath(arg1:string,arg2:string,arg3:boolean):Promise<string>;
+
 export function GetLuaConsole():Promise<main.LuaConsoleSnapshot>;
 
 export function GetMatchmakingConfiguration():Promise<main.MatchmakingConfiguration>;

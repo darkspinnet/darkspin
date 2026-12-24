@@ -40,11 +40,19 @@ func marshalReflectedPlayerStop(objectID uint32, position raknet.Vector3) ([]byt
 	if objectID == 0 || !isFiniteZonePosition(position) {
 		return nil, errors.New("invalid player stop")
 	}
+	stopPacket, err := raknet.MarshalApplication(reflectedPlayerStop(objectID, position))
+	if err != nil {
+		return nil, fmt.Errorf("reflectedStop: %w", err)
+	}
+	return stopPacket, nil
+}
+
+func reflectedPlayerStop(objectID uint32, position raknet.Vector3) raknet.LocomotionUpdateContractMessage {
 	goalFlags := uint32(0x20)
 	targetObjectID := uint32(0)
 	externalMotion := raknet.Vector3{}
 	stopDistance := float32(0)
-	stopPacket, err := raknet.MarshalApplication(raknet.LocomotionUpdateContractMessage{
+	return raknet.LocomotionUpdateContractMessage{
 		ObjectID: objectID,
 		Locomotion: raknet.LocomotionReflection{
 			GoalFlags: &goalFlags, GoalPosition: &position,
@@ -52,11 +60,7 @@ func marshalReflectedPlayerStop(objectID uint32, position raknet.Vector3) ([]byt
 			ExternalLinearVelocity: &externalMotion, ExternalForce: &externalMotion,
 			AllowedStopDistance: &stopDistance, DesiredStopDistance: &stopDistance,
 		},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("reflectedStop: %w", err)
 	}
-	return stopPacket, nil
 }
 
 // An accepted stop can retain the server pose when navigation rejects the

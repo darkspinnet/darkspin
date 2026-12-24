@@ -2,7 +2,8 @@
 
 ### 2026-12-23
 
-- #277 Use a shorter Windows path to the same Crogenitor profile when available to reduce editor crashes while saving hero portraits in deeply nested installations.
+- #279 Clear lingering movement when switching campaign heroes to prevent the arriving hero from drifting above the ground.
+- #277 Warn before launching when a long Windows installation path could cause hero editor crashes, with an option to remember the choice for that folder.
 - #276 Give waiting player commands priority over repeated world polls to reduce combat lag, and keep NPC strafing movements valid when a facing target is unavailable.
 
 ### 2026-12-22

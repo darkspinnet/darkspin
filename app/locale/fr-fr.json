@@ -1,6 +1,11 @@
 {
   "locale": "fr-fr",
   "messages": {
+    "LONG GAME FOLDER PATH": "CHEMIN DU DOSSIER TROP LONG",
+    "The path to your game folder may be too long. Darkspore could crash when you save changes to a hero in the editor.": "Le chemin du dossier du jeu est peut-être trop long. Darkspore risque de planter lorsque vous enregistrez les modifications d’un héros dans l’éditeur.",
+    "We recommend moving the entire Darkspore folder to a shorter path, such as C:\\Darkspore, then running Darkspinner from there.": "Nous vous conseillons de déplacer tout le dossier Darkspore vers un chemin plus court, par exemple C:\\Darkspore, puis de relancer Darkspinner depuis ce dossier.",
+    "ALWAYS ACCEPT FOR THIS FOLDER": "TOUJOURS ACCEPTER POUR CE DOSSIER",
+    "PLAY ANYWAY": "JOUER QUAND MÊME",
     "Darkspinner could not load Fang, the helper needed to start the game. Check the Fang troubleshooting guide for help.": "Darkspinner n’a pas pu charger Fang, le composant nécessaire au lancement du jeu. Consultez le guide de dépannage de Fang.",
     "Fang, the helper needed to start the game, is missing. The game was not started. Follow the Fang troubleshooting guide, then try again.": "Fang, le composant nécessaire au lancement du jeu, est introuvable. Le jeu n’a pas été lancé. Suivez le guide de dépannage de Fang, puis réessayez.",
     "Fang troubleshooting guide": "Guide de dépannage de Fang",
