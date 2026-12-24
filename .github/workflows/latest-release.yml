@@ -38,13 +38,13 @@ jobs:
           - name: windows-win32
             os: windows-2022
             arch: 386
-          # Build both targets on Apple Silicon to avoid Intel Homebrew source builds.
-          - name: darwin-amd64
-            os: macos-15
-            arch: amd64
-          - name: darwin-arm64
-            os: macos-15
-            arch: arm64
+          # macOS releases paused. Restore the Darwin release assets when re-enabling.
+          # - name: darwin-amd64
+          #   os: macos-15
+          #   arch: amd64
+          # - name: darwin-arm64
+          #   os: macos-15
+          #   arch: arm64
           - name: linux-amd64
             os: ubuntu-24.04
             arch: amd64
@@ -213,7 +213,7 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
-          platforms=(windows-amd64 windows-win32 darwin-amd64 darwin-arm64 linux-amd64 linux-arm64)
+          platforms=(windows-amd64 windows-win32 linux-amd64 linux-arm64)
           release_version=""
           for platform in "${platforms[@]}"; do
             archives=(bin/darkspinnerci/darkspinner-"${platform}"-v*.zip)
@@ -264,8 +264,6 @@ jobs:
             bin/darkrunci/darkrun-linux-amd64.zip
             bin/darkspinnerci/darkspinner-windows-amd64.zip
             bin/darkspinnerci/darkspinner-windows-win32.zip
-            bin/darkspinnerci/darkspinner-darwin-amd64.zip
-            bin/darkspinnerci/darkspinner-darwin-arm64.zip
             bin/darkspinnerci/darkspinner-linux-amd64.zip
             bin/darkspinnerci/darkspinner-linux-arm64.zip
             bin/darkspinnerci/darkspinner-update-windows-amd64.json

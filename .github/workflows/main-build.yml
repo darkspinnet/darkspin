@@ -69,13 +69,13 @@ jobs:
           - name: windows-win32
             os: windows-2022
             arch: 386
-          # Build both targets on Apple Silicon to avoid Intel Homebrew source builds.
-          - name: darwin-amd64
-            os: macos-15
-            arch: amd64
-          - name: darwin-arm64
-            os: macos-15
-            arch: arm64
+          # macOS releases paused. Restore the Darwin release assets when re-enabling.
+          # - name: darwin-amd64
+          #   os: macos-15
+          #   arch: amd64
+          # - name: darwin-arm64
+          #   os: macos-15
+          #   arch: arm64
           - name: linux-amd64
             os: ubuntu-24.04
             arch: amd64
@@ -343,7 +343,7 @@ jobs:
             cp "$manifest" "assets/darkspinner-update-$platform.json"
           done
           cp assets/darkspinner-update-windows-win32.json assets/darkspinner-update.json
-          for target in darkspinner-{darwin,linux}-{amd64,arm64} darkrun-{windows,linux}-amd64; do
+          for target in darkspinner-linux-{amd64,arm64} darkrun-{windows,linux}-amd64; do
             cp "artifacts/$target-unstable/$target-$VERSION_TAG.zip" "assets/$target.zip"
           done
           zip -j -MM assets/darkrun-compose.zip artifacts/darkrun-compose-unstable/{compose.yaml,.env.example,README.md,VERSION}
