@@ -52,9 +52,10 @@ func marshalNPCAttack(
 	if err != nil {
 		return nil, fmt.Errorf("npcAttackMarshal: %w", err)
 	}
-	if plan.Profile.AbilityName != "StealthAttack" && !plan.Profile.IsNativeOrbitControlled {
-		// A stop/turn changes the client goal, not necessarily its physics root.
-		// Repair arrival drift before the cast without overriding facing policy.
+	// Build 103 resets the mover on teleport. Let an ordinary melee approach
+	// finish with AttackStart's position, stop/turn and animation instead.
+	isMeleeArrival := plan.Profile.Family == zonenpc.ActionMelee && !snapshot.Plan.IsBoss && !snapshot.Plan.IsCaptain
+	if !isMeleeArrival && plan.Profile.AbilityName != "StealthAttack" && !plan.Profile.IsNativeOrbitControlled {
 		posePacket, poseErr := npcraknet.RestorePose(
 			plan.SourceObjectID, plan.SourcePosition, snapshot.Facing,
 		)

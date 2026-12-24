@@ -864,13 +864,17 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("enemyZelemProjectileRun: %w", err)
 	}
-	// Caster pose uses the root and selected target, never muzzle offsets,
-	// spread, leading, or the projectile's maximum-range endpoint.
+	// Most casts face the selected target independently of projectile spread.
 	if !isBurstShotRooted &&
 		(!volley.isActive || volley.shotIndex == 0 || profile.IsProjectileTrackingBetweenShots) {
 		facingPlan := plan
 		facingPlan.SourcePosition = enemy.Plan.Position
 		facingPlan.TargetPosition = aimTarget.Position
+		if profile.AbilityName == "PoisonSpit" && profile.IsProjectileLeadingTarget {
+			// Build 103 chunk 395 enables lead on higher ranks. Face the same
+			// intercept direction as the straight shot, relative to the root.
+			facingPlan.TargetPosition = facingPlan.SourcePosition.Add(targetPosition.Sub(sourcePosition))
+		}
 		if profile.IsProjectileTrackingBetweenShots {
 			// Explicit Lua tracking is independent of faceTargetOnCreate.
 			facingPlan.Profile.IsFacingPolicyKnown = true

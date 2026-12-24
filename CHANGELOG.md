@@ -2,6 +2,9 @@
 
 ### 2026-12-24
 
+- #280 Search nearby walkable terrain when scenery blocks an enemy spawn during mission startup on Uranium Heights.
+- #280 Avoid teleporting ordinary melee enemies into position when they start an attack, including Dashing Brute follow-up strikes.
+- #280 Turn Shadow Fiends toward the predicted path of Poison Spit when leading a moving target.
 - Added six strands of holiday lights behind the heroes in the Arsenal.
 
 ### 2026-12-23
