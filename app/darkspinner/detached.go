@@ -288,9 +288,10 @@ func configureClientEnvironment(rootPath string) (string, error) {
 			return "", fmt.Errorf("profileMkdir: %w", err)
 		}
 	}
+	profilePath = clientLaunchProfilePath(profilePath)
 	environmentPaths := map[string]string{
-		"APPDATA":      roamingPath,
-		"LOCALAPPDATA": localPath,
+		"APPDATA":      filepath.Join(profilePath, "AppData", "Roaming"),
+		"LOCALAPPDATA": filepath.Join(profilePath, "AppData", "Local"),
 		"USERPROFILE":  profilePath,
 	}
 	volumeName := filepath.VolumeName(profilePath)

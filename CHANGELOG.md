@@ -2,6 +2,7 @@
 
 ### 2026-12-23
 
+- #277 Use a shorter Windows path to the same Crogenitor profile when available to reduce editor crashes while saving hero portraits in deeply nested installations.
 - #276 Give waiting player commands priority over repeated world polls to reduce combat lag, and keep NPC strafing movements valid when a facing target is unavailable.
 
 ### 2026-12-22
