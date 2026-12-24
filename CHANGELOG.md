@@ -1,5 +1,9 @@
 # Changelog
 
+### 2026-12-24
+
+- Added six strands of holiday lights behind the heroes in the Arsenal.
+
 ### 2026-12-23
 
 - #279 Clear lingering movement when switching campaign heroes to prevent the arriving hero from drifting above the ground.

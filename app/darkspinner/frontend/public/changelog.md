@@ -1,7 +1,12 @@
 # Changelog
 
+### 2026-12-24
+
+- Added six strands of holiday lights behind the heroes in the Arsenal.
+
 ### 2026-12-23
 
+- [#279](https://github.com/darkspinnet/darkspin/issues/279) Clear lingering movement when switching campaign heroes to prevent the arriving hero from drifting above the ground.
 - [#277](https://github.com/darkspinnet/darkspin/issues/277) Warn before launching when a long Windows installation path could cause hero editor crashes, with an option to remember the choice for that folder.
 - [#276](https://github.com/darkspinnet/darkspin/issues/276) Give waiting player commands priority over repeated world polls to reduce combat lag, and keep NPC strafing movements valid when a facing target is unavailable.
 
