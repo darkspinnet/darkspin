@@ -15,7 +15,7 @@ import (
 const campaignHopperMaxJumpDistance = float32(15)
 const campaignHopperFlightStep = 50 * time.Millisecond
 
-func (e campaignLeapSchedule) launchHopper(
+func (e campaignLeapSchedule) launchJump(
 	enemy zonenpc.Snapshot, targetPosition game.Vec3, animationPacket []byte,
 ) ([][]byte, error) {
 	e.runtime.registry.mutex.RLock()
@@ -35,10 +35,13 @@ func (e campaignLeapSchedule) launchHopper(
 	direction := forward
 	jumpDistance := e.hopperDistance
 	desired := enemy.Plan.Position.Add(forward.Scale(e.hopperDistance))
-	if e.isHopperRetreat {
+	if e.plan.Profile.AbilityName == "NomadBioSpecialTwoJumpAttack" {
+		// Build 103 chunk 611 samples the ground target once after the intro.
+		desired = targetPosition
+	} else if e.isHopperRetreat {
 		random := peerSession.zone.NPCRandom()
 		if random == nil {
-			return e.fail("hopperJumpRandom", errors.New("npc random unavailable"))
+			return e.fail("npcJumpRandom", errors.New("npc random unavailable"))
 		}
 		angle := random.Float64()*2 - 1
 		jumpDistance = campaignHopperMaxJumpDistance * (0.3 + 0.4*float32(random.Float64()))
@@ -63,7 +66,7 @@ func (e campaignLeapSchedule) launchHopper(
 		)
 	}
 	if err != nil {
-		return e.fail("hopperJumpDestination", err)
+		return e.fail("npcJumpDestination", err)
 	}
 	landing := e
 	landing.origin = enemy.Plan.Position
@@ -72,15 +75,20 @@ func (e campaignLeapSchedule) launchHopper(
 	packets := [][]byte{animationPacket}
 	travelDistance := destination.Sub(enemy.Plan.Position).Length()
 	if isReachable && travelDistance > 0.1 {
-		jumpPacket, jumpErr := npcraknet.HopperJump(
-			e.objectID, destination, direction, jumpDistance,
+		landing.jumpHeight = 4
+		landing.jumpWidth = jumpDistance * 0.5
+		if e.plan.Profile.AbilityName == "NomadBioSpecialTwoJumpAttack" {
+			landing.jumpHeight = 3
+			landing.jumpWidth = 4
+		}
+		jumpPacket, jumpErr := npcraknet.Jump(
+			e.objectID, destination, direction, e.plan.Profile.ForcedMovementSpeed, landing.jumpHeight, landing.jumpWidth,
 		)
 		if jumpErr != nil {
-			return e.fail("hopperJumpMarshal", jumpErr)
+			return e.fail("npcJumpMarshal", jumpErr)
 		}
 		landing.destination = destination
-		landing.isHopperJumped = true
-		landing.hopperDistance = jumpDistance
+		landing.isJumped = true
 		// Native jump travel advances by speed * frame delta; animation timing
 		// is independent of WaitForJumpComplete.
 		landing.flightDuration = time.Duration(
@@ -89,29 +97,29 @@ func (e campaignLeapSchedule) launchHopper(
 		packets = append(packets, jumpPacket)
 	}
 	producers := make([]raknet.ScheduledPacketProducer, 0, 14)
-	if landing.isHopperJumped {
+	if landing.isJumped {
 		for elapsed := campaignHopperFlightStep; elapsed < landing.flightDuration; elapsed += campaignHopperFlightStep {
 			step := landing
 			step.flightElapsed = elapsed
 			producers = append(producers, raknet.ScheduledPacketProducer{
-				Delay: elapsed, Produce: step.advanceHopperFlight,
+				Delay: elapsed, Produce: step.advanceJumpFlight,
 			})
 		}
 	}
 	producers = append(producers, raknet.ScheduledPacketProducer{
-		Delay: landing.flightDuration, Produce: landing.landHopper,
+		Delay: landing.flightDuration, Produce: landing.landJump,
 	})
 	cancel, scheduleErr := scheduleNPCProducers(e.runtime.registry, e.packet, producers)
 	if scheduleErr == nil && cancel == nil {
 		scheduleErr = errors.New("nil cancellation")
 	}
 	if scheduleErr != nil {
-		return e.fail("hopperJumpSchedule", scheduleErr)
+		return e.fail("npcJumpSchedule", scheduleErr)
 	}
 	return packets, nil
 }
 
-func (e campaignLeapSchedule) advanceHopperFlight() ([][]byte, error) {
+func (e campaignLeapSchedule) advanceJumpFlight() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := isFound && peerSession.isCampaignNPCSourceGenerationActive(
@@ -131,29 +139,23 @@ func (e campaignLeapSchedule) advanceHopperFlight() ([][]byte, error) {
 		e.plan.Profile.ForcedMovementSpeed*float32(e.flightElapsed.Seconds()))
 	fraction := traveled / travelDistance
 	position := e.origin.Add(e.destination.Sub(e.origin).Scale(fraction))
-	position.Z += hopperFlightHeight(travelDistance, e.hopperDistance, traveled)
+	position.Z += jumpFlightHeight(travelDistance, e.jumpWidth, e.jumpHeight, traveled)
 	err := peerSession.zone.NPCs().SetPosition(e.objectID, position)
 	e.runtime.registry.mutex.Unlock()
 	if err != nil {
-		return e.fail("hopperFlightPosition", err)
+		return e.fail("npcFlightPosition", err)
 	}
 	return nil, nil
 }
 
-// hopperFlightHeight mirrors build 103's jump arc initialized by sub_A145E0.
-// The fourth jump parameter is half the requested distance, while travel may
-// be shortened by the native destination projection.
-func hopperFlightHeight(travelDistance float32, requestedDistance float32, traveled float32) float32 {
-	if travelDistance <= 0 || requestedDistance <= 0 {
+// Build 103 sub_A145E0 caps the jump arc at the authored peak.
+func jumpFlightHeight(travelDistance, width, maxHeight, traveled float32) float32 {
+	if travelDistance <= 0 || width <= 0 {
 		return 0
 	}
 	half := travelDistance * 0.5
-	requestedHalf := requestedDistance * 0.5
-	arcWidth := min(requestedHalf, half)
-	peak := float32(4)
-	if requestedDistance >= travelDistance {
-		peak = max(float32(2), 4*travelDistance/requestedDistance)
-	}
+	arcWidth := min(width, half)
+	peak := max(float32(2), maxHeight*arcWidth/width)
 	denominator := half*half - (half-arcWidth)*(half-arcWidth)
 	if denominator <= 0.001 {
 		denominator = half * half

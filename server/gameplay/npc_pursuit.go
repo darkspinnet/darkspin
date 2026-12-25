@@ -654,24 +654,12 @@ func (r campaignNPCPursuitRuntime) produceStep(
 		lastPublicationTimestamp = timestamp
 		isCorridorActive = false
 	}
-	isStalkerLeap := profile.AbilityName == "NomadBioSpecialTwoJumpAttack" &&
-		profile.MovementSpeed == profile.ForcedMovementSpeed
-	if isStalkerLeap {
-		positionPacket, positionErr := npcraknet.LeapPosition(
-			objectID, step.Position, targetPosition,
-		)
-		if positionErr != nil {
-			npcSession.ReleaseActionGeneration(objectID, owner, actionGeneration)
-			return nil, fmt.Errorf("stalkerLeapPosition: %w", positionErr)
-		}
-		stepPackets = append(stepPackets, positionPacket)
-	}
 	sincePublication := timestamp - lastPublicationTimestamp
 	redirectInterval := uint64(campaignPursuitRedirectInterval / time.Millisecond)
 	isGoalChanged := zonegeometry.DistanceSquared(
 		publishedGoal, targetPosition,
 	) >= campaignPursuitRedirectDistance*campaignPursuitRedirectDistance
-	isRedirectDue := !isCorridorPursuit && !isStalkerLeap && isGoalChanged && sincePublication >= redirectInterval
+	isRedirectDue := !isCorridorPursuit && isGoalChanged && sincePublication >= redirectInterval
 	if step.IsNavigationFallback && isRedirectDue && r.logger != nil {
 		r.logger.Printf(
 			"RakNet NPC navigation fallback object=%d target=%d position=(%g,%g,%g) goal=(%g,%g,%g) reason=%q",

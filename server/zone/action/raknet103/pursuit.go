@@ -97,7 +97,8 @@ func ChargeMove(
 		return nil, errors.New("invalid charge move")
 	}
 	facing := pursuitDirection(source, destination)
-	goalFlags := uint32(0x01)
+	// Build 103 charge template 574 requests fast turning and acceleration (0x800).
+	goalFlags := uint32(0x801)
 	if targetObjectID != 0 {
 		goalFlags |= 0x40
 	}

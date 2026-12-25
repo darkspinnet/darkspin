@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-25
+
+- #281 Increase opening enemies per spawn point from 1 to 2 in the final encounter of 18-1 replays.
+- #281 Make Pouncing Stalkers jump in a smooth arc toward the hero's position at takeoff so moving away can dodge the landing.
+- #281 Restore the client’s fast turning and acceleration for campaign charges, including Savage’s Wild Charge.
+
 ### 2026-12-24
 
 - #280 Search nearby walkable terrain when scenery blocks an enemy spawn during mission startup on Uranium Heights.

@@ -14,8 +14,6 @@ import (
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
-const campaignHopperAirTime = 666667 * time.Microsecond
-
 type campaignLeapSchedule struct {
 	runtime          campaignNPCActionRuntime
 	packet           raknet.Packet
@@ -29,8 +27,10 @@ type campaignLeapSchedule struct {
 	destination      game.Vec3
 	isHopperNormal   bool
 	isHopperRetreat  bool
-	isHopperJumped   bool
+	isJumped         bool
 	hopperDistance   float32
+	jumpWidth        float32
+	jumpHeight       float32
 	flightDuration   time.Duration
 	flightElapsed    time.Duration
 }
@@ -103,64 +103,7 @@ func (e campaignLeapSchedule) launch() ([][]byte, error) {
 	if err != nil {
 		return e.fail("enemyLeapAirAnimation", err)
 	}
-	if e.plan.Profile.AbilityName == "NoctHopperJump" {
-		return e.launchHopper(enemy, target.Position, animationPacket)
-	}
-	deltaX := target.Position.X - enemy.Plan.Position.X
-	deltaY := target.Position.Y - enemy.Plan.Position.Y
-	centerDistance := float32(math.Hypot(float64(deltaX), float64(deltaY)))
-	if centerDistance < e.plan.Profile.MinimumRange {
-		cancel, scheduleErr := scheduleNPCProducers(e.runtime.registry, e.packet,
-			[]raknet.ScheduledPacketProducer{{
-				Delay: campaignHopperAirTime, Produce: e.landAtCloseRange,
-			}},
-		)
-		if scheduleErr == nil && cancel == nil {
-			scheduleErr = errors.New("nil cancellation")
-		}
-		if scheduleErr != nil {
-			return e.fail("enemyLeapCloseSchedule", scheduleErr)
-		}
-		return [][]byte{animationPacket}, nil
-	}
-	movementProfile := e.plan.Profile
-	movementProfile.Range = 0.1
-	movementProfile.MovementSpeed = e.plan.Profile.ForcedMovementSpeed
-	action, err := campaignNPCActionWithProfile(
-		enemy.Plan, target.ObjectID, target.Position, movementProfile,
-		target.ActorFootprintRadius,
-	)
-	if err != nil {
-		return e.fail("enemyLeapMovePlan", err)
-	}
-	if !action.IsPursuitNeeded {
-		landingPackets, landingErr := e.land(
-			e.timestamp+uint64(e.plan.Profile.HitDelay/time.Millisecond), true,
-		)
-		if landingErr != nil {
-			return nil, landingErr
-		}
-		return append([][]byte{animationPacket}, landingPackets...), nil
-	}
-	var pursuitPackets [][]byte
-	if isHarrower {
-		// This leap is server-driven; ordinary pursuit cannot move its jump root.
-		pursuitPackets, err = npcraknet.StopAtPose(e.objectID, enemy.Plan.Position, enemy.Facing)
-	} else {
-		pursuitPackets, err = npcraknet.Pursuit(action)
-	}
-	if err != nil {
-		return e.fail("enemyLeapMoveMarshal", err)
-	}
-	arrivalTimestamp := e.timestamp + uint64(e.plan.Profile.HitDelay/time.Millisecond)
-	err = e.runtime.pursuit.schedule(
-		e.packet, e.sessionKey, e.generation, e.objectID,
-		arrivalTimestamp, action.TargetPosition, action.Profile, e.landWithDamage,
-	)
-	if err != nil {
-		return e.fail("enemyLeapMoveSchedule", err)
-	}
-	return append([][]byte{animationPacket}, pursuitPackets...), nil
+	return e.launchJump(enemy, target.Position, animationPacket)
 }
 
 func (e campaignLeapSchedule) roar() ([][]byte, error) {
@@ -183,22 +126,10 @@ func (e campaignLeapSchedule) roar() ([][]byte, error) {
 	return [][]byte{packet}, nil
 }
 
-func (e campaignLeapSchedule) landWithDamage(
-	timestamp uint64,
-) ([][]byte, error) {
-	return e.land(timestamp, true)
-}
-
-func (e campaignLeapSchedule) landHopper() ([][]byte, error) {
+func (e campaignLeapSchedule) landJump() ([][]byte, error) {
 	timestamp := e.timestamp +
 		uint64((e.plan.Profile.HitDelay+e.flightDuration)/time.Millisecond)
-	return e.land(timestamp, e.isHopperJumped && !e.isHopperNormal)
-}
-
-func (e campaignLeapSchedule) landAtCloseRange() ([][]byte, error) {
-	timestamp := e.timestamp +
-		uint64((e.plan.Profile.HitDelay+campaignHopperAirTime)/time.Millisecond)
-	return e.land(timestamp, true)
+	return e.land(timestamp, e.isJumped && !e.isHopperNormal)
 }
 
 func isCampaignLeapTarget(
@@ -216,19 +147,9 @@ func (e campaignLeapSchedule) land(
 ) ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
-	isCurrent := false
-	if isFound {
-		if e.plan.Profile.AbilityName == "NoctHopperJump" {
-			isCurrent = peerSession.isCampaignNPCSourceGenerationActive(
-				e.generation, e.objectID, e.actionGeneration,
-			)
-		} else {
-			isCurrent = peerSession.isCampaignNPCAttackGenerationActiveAt(
-				e.generation, e.objectID, e.plan.TargetObjectID,
-				e.actionGeneration, e.runtime.now(),
-			)
-		}
-	}
+	isCurrent := isFound && peerSession.isCampaignNPCSourceGenerationActive(
+		e.generation, e.objectID, e.actionGeneration,
+	)
 	if !isCurrent {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
@@ -242,17 +163,16 @@ func (e campaignLeapSchedule) land(
 		)
 		return nil, nil
 	}
-	if e.plan.Profile.AbilityName == "NoctHopperJump" &&
-		e.destination != source.Plan.Position {
+	if e.destination != source.Plan.Position {
 		err := peerSession.zone.NPCs().SetPosition(e.objectID, e.destination)
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
-			return e.fail("hopperJumpPosition", err)
+			return e.fail("npcJumpPosition", err)
 		}
 		source, isSourceFound = peerSession.zone.NPCs().NPC(e.objectID)
 		if !isSourceFound {
 			e.runtime.registry.mutex.Unlock()
-			return e.fail("hopperJumpSource", errors.New("source unavailable after landing"))
+			return e.fail("npcJumpSource", errors.New("source unavailable after landing"))
 		}
 	}
 	if e.plan.Profile.AbilityName == "NoctHopperJump" {
@@ -307,8 +227,7 @@ func (e campaignLeapSchedule) land(
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
 	presentationPackets := make([][]byte, 0, 2)
-	if e.plan.Profile.AbilityName == "NomadBioSpecialTwoJumpAttack" ||
-		e.plan.Profile.AbilityName == "NoctHopperJump" {
+	if e.plan.Profile.AbilityName == "NoctHopperJump" {
 		positionPacket, positionErr := npcraknet.LeapPosition(
 			e.objectID, source.Plan.Position, e.plan.TargetPosition,
 		)
@@ -321,16 +240,18 @@ func (e campaignLeapSchedule) land(
 			presentationPackets = append(presentationPackets, positionPacket)
 		}
 	}
-	landingPacket, err := npcraknet.AnimationState(
-		e.objectID, e.plan.Profile.EndAnimationName, timestamp,
-	)
-	if err != nil {
-		e.runtime.logger.Printf(
-			"RakNet campaign NPC leap landing presentation omitted object=%d: %v",
-			e.objectID, err,
+	if e.plan.Profile.EndAnimationName != e.plan.Profile.LoopAnimationName {
+		landingPacket, err := npcraknet.AnimationState(
+			e.objectID, e.plan.Profile.EndAnimationName, timestamp,
 		)
-	} else {
-		presentationPackets = append(presentationPackets, landingPacket)
+		if err != nil {
+			e.runtime.logger.Printf(
+				"RakNet campaign NPC leap landing presentation omitted object=%d: %v",
+				e.objectID, err,
+			)
+		} else {
+			presentationPackets = append(presentationPackets, landingPacket)
+		}
 	}
 	packets = append(presentationPackets, packets...)
 	nextDelay := e.recoveryDelay()
@@ -345,7 +266,7 @@ func (e campaignLeapSchedule) land(
 	if scheduleErr != nil {
 		return e.fail("enemyLeapNextSchedule", scheduleErr)
 	}
-	err = e.runtime.stats.Record(context.Background(), binding, statDelta)
+	err := e.runtime.stats.Record(context.Background(), binding, statDelta)
 	if err != nil {
 		e.runtime.logger.Printf(
 			"campaign NPC leap stat persistence omitted object=%d: %v",

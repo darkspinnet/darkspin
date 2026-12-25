@@ -1515,6 +1515,11 @@ func (r campaignAbilityCommandRuntime) handleHeroCharge(
 			return nil, fmt.Errorf("chargeEffectExpiry: %w", err)
 		}
 	}
+	if projected.Name == "BeastCharge" && r.logger != nil {
+		r.logger.Printf("RakNet Wild Charge source=%d target=%d start=%v cursor=%v reported=%v aim=%v destination=%v speed=%.2f travel=%s",
+			req.command.Common.ObjectID, targetObjectID, startPosition, req.command.Ability.CursorPosition,
+			req.command.Ability.TargetPosition, targetPosition, destination, chargeSpeed, travelDelay)
+	}
 	packets := [][]byte{ackPacket, cooldownPacket, manaPacket, animationPacket, speedPacket}
 	packets = append(packets, movePackets...)
 	packets = append(packets, petPackets...)
