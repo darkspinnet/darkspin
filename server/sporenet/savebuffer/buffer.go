@@ -102,6 +102,27 @@ func (e *Repository) Save(ctx context.Context, record sporenet.UserRecord) error
 	return nil
 }
 
+// SavePendingTutorial commits before the launcher rereads the profile through its own connection.
+func (e *Repository) SavePendingTutorial(ctx context.Context, record sporenet.UserRecord) error {
+	err := e.acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("starterGate: %w", err)
+	}
+	defer e.release()
+	isSaved, err := e.save(ctx, record.Account.ID, true)
+	if err != nil {
+		return fmt.Errorf("starterFlush: %w", err)
+	}
+	if isSaved && e.logger != nil {
+		e.logger.Printf("Profile save flushed before starter setup user=%d", record.Account.ID)
+	}
+	err = e.store.Save(ctx, record)
+	if err != nil {
+		return fmt.Errorf("starterWrite: %w", err)
+	}
+	return nil
+}
+
 // SavePlayerStats updates the in-memory counters without copying an entire
 // inventory on every hit. A pending full profile and its stat overlay share one
 // revision stream, so neither can overwrite a newer accepted change.

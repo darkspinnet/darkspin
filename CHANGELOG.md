@@ -2,6 +2,7 @@
 
 ### 2026-12-25
 
+- #282 Finish skipped-tutorial starter setup before the launcher refreshes profiles so a failed gameplay login cannot leave Play disabled.
 - #281 Increase opening enemies per spawn point from 1 to 2 in the final encounter of 18-1 replays.
 - #281 Make Pouncing Stalkers jump in a smooth arc toward the hero's position at takeoff so moving away can dodge the landing.
 - #281 Restore the client’s fast turning and acceleration for campaign charges, including Savage’s Wild Charge.

@@ -1014,16 +1014,20 @@ func (m *UserManager) CompleteTutorial(ctx context.Context, userID int64) (Tutor
 	if user == nil {
 		return TutorialCompletion{}, ErrInvalidUser
 	}
+	return m.completeTutorial(ctx, user, false)
+}
+
+func (e *UserManager) completeTutorial(ctx context.Context, user *User, isOffline bool) (TutorialCompletion, error) {
 	user.mutation.Lock()
 	defer user.mutation.Unlock()
-	m.mu.RLock()
-	partScorer := m.partScorer
-	m.mu.RUnlock()
+	e.mu.RLock()
+	partScorer := e.partScorer
+	e.mu.RUnlock()
 	var blitzTemplate *TemplateCreature
 	var sageTemplate *TemplateCreature
-	if m.template != nil {
-		blitzTemplate = m.template.ByName(tutorialBlitzTemplateName)
-		sageTemplate = m.template.ByName(tutorialSageTemplateName)
+	if e.template != nil {
+		blitzTemplate = e.template.ByName(tutorialBlitzTemplateName)
+		sageTemplate = e.template.ByName(tutorialSageTemplateName)
 		if blitzTemplate == nil || sageTemplate == nil {
 			return TutorialCompletion{}, ErrCreatureTemplateNotFound
 		}
@@ -1059,7 +1063,7 @@ func (m *UserManager) CompleteTutorial(ctx context.Context, userID int64) (Tutor
 	part := NewPart(tutorialElectroClawsRigblock)
 	part.Level = tutorialElectroClawsLevel
 	part.Rarity = PartBasic
-	partChanged, err := user.grantPartOnce(userID, part)
+	partChanged, err := user.grantPartOnce(user.Account.ID, part)
 	if err != nil {
 		user.mu.Unlock()
 		user.restoreTutorialCompletion(previous)
@@ -1073,12 +1077,47 @@ func (m *UserManager) CompleteTutorial(ctx context.Context, userID int64) (Tutor
 	if !isChanged {
 		return completion, nil
 	}
-	err = m.repository.Save(ctx, user.Record())
+	writer, isBuffered := e.repository.(pendingTutorialWriter)
+	if isOffline && isBuffered {
+		err = writer.SavePendingTutorial(ctx, user.Record())
+	} else {
+		err = e.repository.Save(ctx, user.Record())
+	}
 	if err != nil {
 		user.restoreTutorialCompletion(previous)
 		return TutorialCompletion{}, fmt.Errorf("tutorialSave: %w", err)
 	}
 	return completion, nil
+}
+
+type pendingTutorialWriter interface {
+	SavePendingTutorial(context.Context, UserRecord) error
+}
+
+// CompletePendingTutorial prepares an inactive profile without opening a gameplay session.
+func (e *UserManager) CompletePendingTutorial(ctx context.Context, loginName string) (bool, error) {
+	session := e.sessionLock(loginName)
+	session.Lock()
+	defer session.Unlock()
+	if e.UserByLoginName(loginName) != nil {
+		return false, nil
+	}
+	record, err := e.repository.LoadByLoginName(ctx, loginName)
+	if err != nil {
+		return false, fmt.Errorf("pendingLoad: %w", err)
+	}
+	if !record.IsTutorialCompletionPending {
+		return false, nil
+	}
+	if e.template == nil {
+		return false, fmt.Errorf("pendingTemplates: %w", ErrCreatureTemplateNotFound)
+	}
+	user := NewUserFromRecord(record, e.template)
+	completion, err := e.completeTutorial(ctx, user, true)
+	if err != nil {
+		return false, fmt.Errorf("pendingStarter: %w", err)
+	}
+	return completion.IsChanged, nil
 }
 
 // CompletePendingTutorials materializes deferred starter loadouts after the
@@ -1099,25 +1138,14 @@ func (m *UserManager) CompletePendingTutorials(ctx context.Context) (int, error)
 	completedCount := 0
 	completionErrors := make([]error, 0)
 	for index, loginName := range loginNames {
-		login := m.LoginTrusted(ctx, loginName)
-		if login.IsAlreadyLoggedIn {
+		isCompleted, completeErr := m.CompletePendingTutorial(ctx, loginName)
+		if completeErr != nil {
+			completionErrors = append(completionErrors, fmt.Errorf("pendingComplete[%d]: %w", index, completeErr))
 			continue
 		}
-		if !login.IsSuccess || login.User == nil {
-			completionErrors = append(
-				completionErrors, fmt.Errorf("pendingLogin[%d]: %w", index, ErrInvalidUser),
-			)
-			continue
+		if isCompleted {
+			completedCount++
 		}
-		_, completeErr := m.CompleteTutorial(ctx, login.User.Account.ID)
-		logoutErr := m.Logout(ctx, login.User)
-		if completeErr != nil || logoutErr != nil {
-			completionErrors = append(completionErrors, fmt.Errorf(
-				"pendingComplete[%d]: %w", index, errors.Join(completeErr, logoutErr),
-			))
-			continue
-		}
-		completedCount++
 	}
 	completionErr := errors.Join(completionErrors...)
 	if completionErr != nil {

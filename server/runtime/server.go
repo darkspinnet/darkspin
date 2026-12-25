@@ -464,14 +464,12 @@ func (s *Server) CompletePendingTutorialProfile(ctx context.Context, loginName s
 	if s == nil || s.userManager == nil {
 		return errors.New("user manager unavailable")
 	}
-	login := s.userManager.LoginTrusted(ctx, loginName)
-	if !login.IsSuccess || login.User == nil {
-		return errors.New("profile login failed")
+	isCompleted, err := s.userManager.CompletePendingTutorial(ctx, loginName)
+	if err != nil {
+		return fmt.Errorf("profileComplete: %w", err)
 	}
-	_, completeErr := s.userManager.CompleteTutorial(ctx, login.User.Account.ID)
-	logoutErr := s.userManager.Logout(ctx, login.User)
-	if completeErr != nil || logoutErr != nil {
-		return fmt.Errorf("profileComplete: %w", errors.Join(completeErr, logoutErr))
+	if isCompleted && s.logger != nil {
+		s.logger.Printf("Completed queued starter loadout")
 	}
 	return nil
 }
