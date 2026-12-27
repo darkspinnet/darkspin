@@ -1,7 +1,7 @@
 package zone
 
-// CanResumeDefeatedMember preserves a fallen player's place while a connected
-// ally can still play the mission. A local squad wipe is not a party exit.
+// CanResumeDefeatedMember preserves a fallen player's place while another
+// connected player can still recover the party.
 func (e *Registry) CanResumeDefeatedMember(gameID uint32, userID uint64) bool {
 	current, isFound := e.Get(uint64(gameID))
 	if !isFound || (current.Boss() != nil && current.Boss().IsBeamOutCommitted()) {
@@ -14,7 +14,7 @@ func (e *Registry) CanResumeDefeatedMember(gameID uint32, userID uint64) bool {
 		return false
 	}
 	for allyID, ally := range current.members {
-		if allyID == userID || !ally.IsConnected {
+		if allyID == userID || !ally.IsConnected || ally.IsServerBot {
 			continue
 		}
 		allySquad, isFound := current.checkpointSquads[allyID]
@@ -25,24 +25,24 @@ func (e *Registry) CanResumeDefeatedMember(gameID uint32, userID uint64) bool {
 	return false
 }
 
-// IsPartyDefeated checks complete squads, including reserve heroes. A member
-// whose deployment has not supplied a squad yet must not cause an early wipe.
+// IsPartyDefeated checks connected human squads, including reserves. Bots
+// cannot collect resurrection capsules to recover a defeated party.
 func (e *Zone) IsPartyDefeated() bool {
 	if e == nil {
 		return false
 	}
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	isMemberFound := false
+	isHumanFound := false
 	for userID, member := range e.members {
-		if !member.IsConnected {
+		if !member.IsConnected || member.IsServerBot {
 			continue
 		}
-		isMemberFound = true
+		isHumanFound = true
 		memberSquad, isFound := e.checkpointSquads[userID]
 		if !isFound || !memberSquad.State.IsGameOver {
 			return false
 		}
 	}
-	return isMemberFound
+	return isHumanFound
 }

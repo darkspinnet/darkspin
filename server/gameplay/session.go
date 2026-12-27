@@ -5957,6 +5957,13 @@ func (s *gameplayPeerSession) applyCampaignDamageHitPacketsWithCommit(
 		PVEDamageTaken: float64(max(float32(0), previousHitPoint-hitPoint)),
 	}
 	if isLethal && (receipt == nil || !receipt.IsHeroBusinessDone) {
+		if s.binding.Mode == game.ModeChain && !s.binding.IsServerBot {
+			state := s.squad.State()
+			log.Printf("Campaign hero death game=%d user=%d object=%d slot=%d hp=[%g %g %g] living=%d revival_pending=%t squad_defeated=%t",
+				s.binding.GameID, s.binding.UserID, s.deployedObjectID, state.CharacterIndex,
+				state.Characters[0].HitPoints, state.Characters[1].HitPoints, state.Characters[2].HitPoints,
+				s.squad.LivingCount(), state.IsResurrectionPending, state.IsGameOver)
+		}
 		statDelta.PVEDeath = 1
 		if s.zone != nil {
 			objectiveErr := s.zone.ApplyHeroDeathObjectives(

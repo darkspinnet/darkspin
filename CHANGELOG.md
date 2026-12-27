@@ -1,5 +1,9 @@
 # Changelog
 
+### 2026-12-27
+
+- #285 End co-op missions when every connected human squad has fallen, even if AI companions survive.
+
 ### 2026-12-26
 
 - #283 Release Plasma Wreath effect slots after human clients receive removals so co-op bots no longer prevent repeat casts.
