@@ -2,6 +2,7 @@
 
 ### 2026-12-27
 
+- #292 Start Robo-bomber grenades on the ground to prevent premature explosions when the bomber stands above the launch surface.
 - #291 Remove Andromeda’s Gravity Storm capture effect when a trapped enemy dies, even if another player lands the killing blow.
 - #290 Stop AI companions from duplicating equipment pickup notices, Recently Acquired entries, and ground drop messages.
 - #289 Keep Arcturus’s airstrike and landing active through hero switches so he can resume attacking.

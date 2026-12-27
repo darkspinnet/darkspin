@@ -38,6 +38,14 @@ func (e campaignNPCLobSchedule) launchRollingGrenadeLocked(member *gameplayPeerS
 		return nil, fmt.Errorf("rollGeometry: %w", err)
 	}
 	origin := game.Vec3(e.toss.LaunchPosition)
+	// Start the type 7 mover on its support surface. Sweeping down from
+	// the caster's height can register the floor as the first impact.
+	reach := e.plan.Profile.ProjectileSpeed / 30 * 5
+	height, isGrounded := member.zone.Navigation().RollingGround(navigation.Vec3(origin), reach)
+	if isGrounded {
+		origin.Z = height
+		e.toss.LaunchPosition = sim.Position(origin)
+	}
 	delta := destination.Sub(origin)
 	facing := e.plan.TargetPosition.Sub(e.plan.SourcePosition)
 	facing.Z = 0
@@ -127,6 +135,7 @@ func (e *rollingGrenade) advanceLocked(member *gameplayPeerSession) (bool, error
 	if err != nil {
 		return false, fmt.Errorf("rollObstacle: %w", err)
 	}
+	var hitObjectID uint32
 	now := e.runtime.now()
 	for _, target := range member.zone.LiveNPCTargetsForAttack(e.objectID, e.plan.TargetObjectID) {
 		if nearest <= 0 {
@@ -152,9 +161,15 @@ func (e *rollingGrenade) advanceLocked(member *gameplayPeerSession) (bool, error
 		}
 		if contact.IsDirectHit {
 			nearest, isHit = contact.TravelDistance, true
+			hitObjectID = target.ObjectID
 		}
 	}
 	e.position = e.position.Add(direction.Scale(nearest))
 	e.remaining -= nearest
+	if isHit && !e.isFinal && e.elapsed <= time.Second/30 && e.runtime.logger != nil {
+		e.runtime.logger.Printf("RakNet grenade first-step contact source=%d projectile=%d target=%d world=%t hit=%d launch=%v contact=%v remaining=%.3f",
+			e.objectID, e.projectileObjectID, e.plan.TargetObjectID, hitObjectID == 0, hitObjectID,
+			e.toss.LaunchPosition, e.position, e.remaining)
+	}
 	return isHit || e.remaining <= 0.00001, nil
 }
