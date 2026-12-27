@@ -2,6 +2,7 @@
 
 ### 2026-12-27
 
+- #299 Apply Meteor Strike’s campaign stun at impact so pending enemy attacks cannot land between damage and stun processing.
 - #298 Prevent horde Mutation Agents from repeating their spawn animation and sound while alive.
 - #297 Reset Nashira’s position to the center of her Dark Portal before her entrance animation begins.
 - #296 Prioritize shorter enemy detours around obstacles and pause blocked charges and secondary attacks for half a second before retrying.

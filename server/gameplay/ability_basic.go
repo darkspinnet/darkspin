@@ -1733,6 +1733,13 @@ func (e campaignAreaHitStep) produce() ([][]byte, error) {
 		}
 	}
 	e.runtime.registry.sessions[e.sessionKey] = current
+	var statusPackets [][]byte
+	var statusErr error
+	isMeteorStrike := plan.Definition.Name == "PlasmaRandom"
+	if isMeteorStrike {
+		// Pending enemy attacks must see the stun as soon as the damage is visible.
+		statusPackets, statusErr = e.meteorStunsLocked(plan.Definition, results)
+	}
 	e.runtime.registry.mutex.Unlock()
 
 	prefix, effect, isEffectAfterDamage, effectErr := e.impactPresentation(plan)
@@ -1747,18 +1754,20 @@ func (e campaignAreaHitStep) produce() ([][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("campaignAreaBasicPublish: %w", err)
 	}
-	var statusPackets [][]byte
-	if e.definition.Kind != sim.AbilityKindTeleportArea {
-		statusPackets, err = e.runtime.applyAcceptedHitStatus(
+	if !isMeteorStrike && e.definition.Kind != sim.AbilityKindTeleportArea {
+		statusPackets, statusErr = e.runtime.applyAcceptedHitStatus(
 			e.packet, e.sessionKey, e.generation, e.command.Common.ObjectID,
 			e.hitTimestamp, plan, results,
 		)
 	}
-	if err != nil {
+	if statusErr != nil {
 		e.runtime.logger.Printf(
 			"RakNet hero accepted-hit status omitted for %s: %v",
-			e.sessionKey, err,
+			e.sessionKey, statusErr,
 		)
+		if isMeteorStrike {
+			packets = append(packets, statusPackets...)
+		}
 		return append(prefix, packets...), nil
 	}
 	packets = append(packets, statusPackets...)

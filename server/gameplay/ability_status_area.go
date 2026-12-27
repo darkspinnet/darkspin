@@ -86,6 +86,29 @@ func (e *heroStatusAreaRun) Cleanup() []heroStatusAreaTarget {
 	return targets
 }
 
+func (e campaignAreaHitStep) meteorStunsLocked(definition sim.AbilityDefinition, results []zoneability.AreaResult) ([][]byte, error) {
+	if definition.StatusKind != sim.AbilityStatusKindStun || definition.StatusDuration <= 0 ||
+		definition.RootModifierID != util.HashID("PlasmaRandomModifier") {
+		return nil, nil
+	}
+	packets := make([][]byte, 0, len(results))
+	for _, result := range results {
+		// Build 103 chunk 904 requests the modifier only when TakeDamage succeeds.
+		if result.Damage.IsDefeated || result.Damage.IsDamageImmune || result.Damage.Damage <= 0 {
+			continue
+		}
+		creation, err := e.runtime.damage.admitNPCStunLocked(e.packet, e.sessionKey, e.generation,
+			e.command.Common.ObjectID, e.hitTimestamp, result.Damage.ObjectID, definition.RootModifierID, definition.StatusDuration)
+		if err != nil {
+			return packets, fmt.Errorf("meteorStun[%d]: %w", result.Damage.ObjectID, err)
+		}
+		if len(creation) != 0 {
+			packets = append(packets, creation)
+		}
+	}
+	return packets, nil
+}
+
 func (r campaignAbilityCommandRuntime) applyAcceptedHitStatus(
 	packet raknet.Packet, sessionKey string, generation uint64,
 	sourceObjectID uint32, hitTimestamp uint64, plan zoneability.AreaPlan,
@@ -142,22 +165,6 @@ func (r campaignAbilityCommandRuntime) applyTargetStatus(
 	if !isFound || peerSession.generation != generation || peerSession.zone == nil {
 		r.registry.mutex.Unlock()
 		return nil, nil
-	}
-	if definition.Name == "PlasmaRandom" && definition.StatusKind == sim.AbilityStatusKindStun &&
-		definition.RootModifierID == util.HashID("PlasmaRandomModifier") {
-		r.registry.mutex.Unlock()
-		packets := make([][]byte, 0, len(targetObjectIDs))
-		for _, targetID := range targetObjectIDs {
-			creation, err := r.damage.admitNPCStun(packet, sessionKey, generation, sourceObjectID,
-				hitTimestamp, targetID, definition.RootModifierID, definition.StatusDuration)
-			if err != nil {
-				return packets, fmt.Errorf("meteorStun: %w", err)
-			}
-			if len(creation) != 0 {
-				packets = append(packets, creation)
-			}
-		}
-		return packets, nil
 	}
 	run.npc = peerSession.zone.NPCs()
 	for index, targetObjectID := range targetObjectIDs {
