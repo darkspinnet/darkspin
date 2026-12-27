@@ -2,6 +2,7 @@
 
 ### 2026-12-27
 
+- #301 Prevent replay missions from spawning a planet’s boss before its story debut.
 - #300 Restore the snare effect on campaign enemies slowed by Sage’s Strangling Briars.
 - #299 Apply Meteor Strike’s campaign stun at impact so pending enemy attacks cannot land between damage and stun processing.
 - #298 Prevent horde Mutation Agents from repeating their spawn animation and sound while alive.

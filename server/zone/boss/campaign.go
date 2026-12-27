@@ -44,15 +44,33 @@ func isDestructorEnding(director game.CampaignDirector, stage uint32) bool {
 	if !director.IsReplay {
 		return stage%4 == 0
 	}
-	if strings.EqualFold(director.PlanetConfigName, "scaldron.levelconfig") &&
-		stage%24 != 0 {
-		// Keep Corruptor replays at campaign finales. Installed Scaldron maps
-		// share its planet boss pool; eligibility is not tied to scaldron_4.
+	if !isReplayBossUnlocked(director.PlanetConfigName, stage) {
 		return false
 	}
 	// Recreate a private stream so preparation, admission and rejoin agree
 	// without consuming map-layout, population or loot draws.
 	return sim.NewSimulatorRandom(replayBossSeed(director, stage)).Float64() < 0.2
+}
+
+func isReplayBossUnlocked(planet string, stage uint32) bool {
+	// Build 103's first six chapter finales establish the story order.
+	// A randomized destination can belong to a later chapter.
+	switch strings.ToLower(planet) {
+	case "nocturna.levelconfig":
+		return stage >= 4
+	case "zelem.levelconfig":
+		return stage >= 8
+	case "verdanth.levelconfig":
+		return stage >= 12
+	case "cryos.levelconfig":
+		return stage >= 16
+	case "sentios.levelconfig":
+		return stage >= 20
+	case "scaldron.levelconfig":
+		return stage > 0 && stage%24 == 0
+	default:
+		return false
+	}
 }
 
 func replayBossSeed(director game.CampaignDirector, stage uint32) uint32 {
