@@ -347,7 +347,8 @@ func (e *campaignEquipmentPickupStep) produce() ([][]byte, error) {
 		}
 	}
 	for candidateSessionKey, candidate := range e.runtime.registry.sessions {
-		if candidate.zone != sourceSession.zone {
+		// Bots share their owner's packet scheduler.
+		if candidate.binding.IsServerBot || candidate.zone != sourceSession.zone {
 			continue
 		}
 		packets := append([][]byte(nil), rollPackets...)

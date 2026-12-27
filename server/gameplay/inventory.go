@@ -68,7 +68,7 @@ func (e gameplayInventoryRuntime) drop(
 		e.registry.sessions[packet.Address.String()] = peerSession
 		for sessionKey, candidate := range e.registry.sessions {
 			if sessionKey == packet.Address.String() || candidate.zone != peerSession.zone ||
-				!candidate.stage.IsDungeon() {
+				candidate.binding.IsServerBot || !candidate.stage.IsDungeon() {
 				continue
 			}
 			publishErr := candidate.publishPackets(target.packets)

@@ -2,6 +2,7 @@
 
 ### 2026-12-27
 
+- #290 Stop AI companions from duplicating equipment pickup notices, Recently Acquired entries, and ground drop messages.
 - #289 Keep Arcturus’s airstrike and landing active through hero switches so he can resume attacking.
 - #289 Match Arcturus’s falling missile trajectory to the original client script.
 - #286 Fix a gameplay freeze and repeated disconnects when Lumin’s Charge Field or its Overdrive variant activates.
