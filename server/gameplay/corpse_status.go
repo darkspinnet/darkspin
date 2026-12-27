@@ -2,6 +2,7 @@ package gameplay
 
 import (
 	"fmt"
+	"slices"
 
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
 )
@@ -64,6 +65,18 @@ func (e campaignDamageRuntime) retireCorpseStatuses(
 		if owner.zone != member.zone {
 			continue
 		}
+		for _, storm := range []*heroChannelAreaRun{owner.heroChannelArea, owner.heroGravitySlam} {
+			if storm == nil {
+				continue
+			}
+			packet, stormErr := storm.retireCorpseLocked(objectID)
+			if stormErr != nil {
+				return packets, fmt.Errorf("corpseGravity: %w", stormErr)
+			}
+			if packet != nil {
+				packets = append(packets, packet)
+			}
+		}
 		for instanceID, run := range owner.campaignNPCModifiers {
 			if run == nil || (!instanceIDs[instanceID] &&
 				run.record.TargetObjectID != objectID && run.fearTargetObjectID != objectID) {
@@ -103,4 +116,26 @@ func (e campaignDamageRuntime) retireCorpseStatuses(
 	}
 	npc.ClearCorpseStatuses(objectID)
 	return packets, nil
+}
+
+func (e *heroChannelAreaRun) retireCorpseLocked(objectID uint32) ([]byte, error) {
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
+	for index, target := range e.targets {
+		if target.snapshot.Plan.ObjectID != objectID {
+			continue
+		}
+		var packet []byte
+		if target.isPublished {
+			var err error
+			packet, err = effectraknet.ModifierDelete(objectID, target.instanceID)
+			if err != nil {
+				return nil, fmt.Errorf("gravityDelete: %w", err)
+			}
+		}
+		e.ReleaseTargets(e.targets[index : index+1])
+		e.targets = slices.Delete(e.targets, index, index+1)
+		return packet, nil
+	}
+	return nil, nil
 }
