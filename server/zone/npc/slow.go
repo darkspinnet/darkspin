@@ -14,6 +14,14 @@ type slowModifier struct {
 	attackScale   float32
 }
 
+// IsBriarSnared excludes other slows contributed by auras and modifier instances.
+func (e *Session) IsBriarSnared(objectID uint32, at time.Time) bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.npcs[objectID].IsPublished && !e.npcs[objectID].IsDefeated &&
+		e.npcs[objectID].HitPoint > 0 && at.Before(e.npcs[objectID].status.slowExpiresAt)
+}
+
 // ApplySlowModifier keeps each instance independent so dispels remove only its contribution.
 func (e *Session) ApplySlowModifier(objectID, instanceID uint32, expiresAt time.Time, movementScale, attackScale float32) error {
 	if e == nil || objectID == 0 || instanceID == 0 || expiresAt.IsZero() ||

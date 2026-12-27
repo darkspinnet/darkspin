@@ -1257,6 +1257,7 @@ func (e targetedAOEStep) produce() ([][]byte, error) {
 		// Transfer committed callback feedback before an expiry or disconnect
 		// can queue its deletion. Each recipient retains this ordered batch.
 		schedule.queueSupportHealerPacketsLocked(peerSession.zone.NPCs(), callbackPackets)
+		schedule.syncBriarSnaresLocked(peerSession.zone, results)
 		callbackPackets = nil
 	}
 	schedule.runtime.registry.mutex.Unlock()

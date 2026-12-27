@@ -42,6 +42,7 @@ type channelEffects struct {
 	nashiraSplitToken   uint32
 	isIntroAttachment   bool
 	isDrifterAura       bool
+	isBriarSnare        bool
 }
 
 func (e *gameplaySessionRegistry) allocateNPCPresentationLocked(
@@ -60,7 +61,7 @@ func (e *gameplaySessionRegistry) allocateNPCPresentationLocked(
 func (e *channelEffects) isPresentationObsolete() bool {
 	return e.isDrainerWarningObsolete() || e.isPackflyBoostObsolete() ||
 		e.isAffixPresentationObsolete() || e.isNashiraSplitShaderObsolete() || e.isIntroductionEffectObsolete() ||
-		e.isDrifterAuraObsolete()
+		e.isDrifterAuraObsolete() || e.isBriarSnareObsolete()
 }
 
 func (e *gameplaySessionRegistry) publishNPCAttachmentLocked(world *zone.Zone, pool *attachedEffectPool,

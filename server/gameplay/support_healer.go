@@ -18,6 +18,39 @@ import (
 
 const supportHealerName = "SupportHealerSupport"
 
+func (e targetedAOESchedule) syncBriarSnaresLocked(world *zone.Zone, results []zoneability.AreaResult) {
+	registry := e.runtime.registry
+	now := e.runtime.now()
+	for _, result := range results {
+		objectID := result.Damage.ObjectID
+		if !world.NPCs().IsBriarSnared(objectID, now) {
+			continue
+		}
+		isAttached := false
+		for _, effects := range registry.channelEffects {
+			if effects.isBriarSnare && effects.world == world && effects.slots[0].objectID == objectID {
+				isAttached = true
+				break
+			}
+		}
+		if isAttached {
+			continue
+		}
+		// Build 103 chunk 873 assigns this foot effect to DrainSnareModifier.
+		effects, err := registry.publishNPCAttachmentLocked(world, e.runtime.effectPool, objectID, "status_snared.ServerEventDef")
+		if err != nil {
+			e.runtime.logger.Printf("Strangling Briars snare effect target=%d: %v", objectID, err)
+			continue
+		}
+		effects.isBriarSnare = true
+	}
+}
+
+func (e *channelEffects) isBriarSnareObsolete() bool {
+	return e.isBriarSnare && (e.world.Context().Err() != nil ||
+		!e.world.NPCs().IsBriarSnared(e.slots[0].objectID, time.Now()))
+}
+
 func (e targetedAOESchedule) queueSupportHealerPacketsLocked(npc *zonenpc.Session, packets [][]byte) {
 	for key, member := range e.runtime.registry.sessions {
 		if member.zone == nil || member.zone.NPCs() != npc {
