@@ -2,6 +2,8 @@
 
 ### 2026-12-26
 
+- #283 Release Plasma Wreath effect slots after human clients receive removals so co-op bots no longer prevent repeat casts.
+- #283 Keep delayed co-op bot cooldown updates off the host’s ability bar.
 - #284 Keep a bot-filled campaign alive when the host confirms loading within 250 ms of mission preparation while a leave request is pending.
 
 ### 2026-12-25

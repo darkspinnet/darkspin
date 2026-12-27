@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 )
@@ -34,13 +35,20 @@ func (e manualAbilityPayment) pay(member *gameplayPeerSession, at time.Time) ([]
 	if !e.isGlobalCooldownExempt {
 		global = member.nextGlobalCooldown(e.activation, at, e.sourceStart)
 	}
-	packets := make([][]byte, 0, 2)
-	for _, message := range []raknet.ApplicationMessage{
-		raknet.CooldownUpdateMessage{ObjectID: member.deployedObjectID, AbilityKey: uint64(e.abilityID),
+	messages := make([]raknet.ApplicationMessage, 0, 2)
+	// Delayed bot payments run on the host's transport. Cooldowns are private to the caster.
+	if !member.binding.IsServerBot || member.binding.Mode != game.ModeChain {
+		messages = append(messages, raknet.CooldownUpdateMessage{
+			ObjectID: member.deployedObjectID, AbilityKey: uint64(e.abilityID),
 			DurationMilliseconds: e.duration.Milliseconds() - elapsed.Milliseconds(), SourceStartMilliseconds: int64(timestamp),
-			GlobalCooldownMilliseconds: int64(global.sourceEnd)},
-		raknet.CombatantDataDeltaMessage{ObjectID: member.deployedObjectID, ManaPoints: remainingMana, IsManaPointChanged: true},
-	} {
+			GlobalCooldownMilliseconds: int64(global.sourceEnd),
+		})
+	}
+	messages = append(messages, raknet.CombatantDataDeltaMessage{
+		ObjectID: member.deployedObjectID, ManaPoints: remainingMana, IsManaPointChanged: true,
+	})
+	packets := make([][]byte, 0, len(messages))
+	for _, message := range messages {
 		packet, err := raknet.MarshalApplication(message)
 		if err != nil {
 			return nil, fmt.Errorf("paymentPacket: %w", err)

@@ -77,20 +77,30 @@ func (e *gameplaySessionRegistry) queuePlasmaWreathRemovalsLocked(caster *gamepl
 		return
 	}
 	publication := plasmaWreathPublication{removal: removal, world: caster.zone}
-	delivery := &plasmaWreathDelivery{userID: caster.binding.UserID, generation: caster.generation}
-	caster.queuePlasmaWreathDeletion(packets, delivery)
-	publication.deliveries = append(publication.deliveries, delivery)
+	// Socketless bots never commit a transport batch and would hold the slots forever.
+	if !caster.binding.IsServerBot {
+		delivery := &plasmaWreathDelivery{userID: caster.binding.UserID, generation: caster.generation}
+		caster.queuePlasmaWreathDeletion(packets, delivery)
+		publication.deliveries = append(publication.deliveries, delivery)
+	}
 	for sessionKey, member := range e.sessions {
+		if member.binding.IsServerBot {
+			continue
+		}
 		isSameRealm := caster.binding.Mode == game.ModeArena && member.binding.Mode == game.ModeArena &&
 			member.binding.GameID == caster.binding.GameID ||
 			caster.zone != nil && member.zone == caster.zone
 		if !isSameRealm || (member.binding.UserID == caster.binding.UserID && member.generation == caster.generation) {
 			continue
 		}
-		delivery = &plasmaWreathDelivery{userID: member.binding.UserID, generation: member.generation}
+		delivery := &plasmaWreathDelivery{userID: member.binding.UserID, generation: member.generation}
 		member.queuePlasmaWreathDeletion(packets, delivery)
 		publication.deliveries = append(publication.deliveries, delivery)
 		e.sessions[sessionKey] = member
+	}
+	if len(publication.deliveries) == 0 {
+		removal.Commit()
+		return
 	}
 	e.plasmaWreathPublications = append(e.plasmaWreathPublications, publication)
 }
