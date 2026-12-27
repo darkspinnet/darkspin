@@ -10,6 +10,37 @@ func isMutationAgent(plan SpawnPlan) bool {
 	return plan.NounName == MutationAgentNounName || HasMutationAgentDeath(plan)
 }
 
+func (e *Snapshot) IsMutationAgent() bool {
+	return isMutationAgent(e.Plan)
+}
+
+// ReserveMutationEntrance claims the floor warp because the passive controller
+// never enters StartAction, which normally consumes the first action.
+func (e *Session) ReserveMutationEntrance(objectID uint32, generation uint64) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	actor, isFound := e.npcs[objectID]
+	if !isFound || actor.IsDefeated || actor.IsFirstActionStarted || actor.Mutation.Generation != generation ||
+		actor.Plan.Introduction != SpawnIntroductionFloorWarp || !isMutationAgent(actor.Plan) {
+		return false
+	}
+	actor.IsFirstActionStarted = true
+	e.npcs[objectID] = actor
+	return true
+}
+
+// ReleaseMutationEntrance allows another attempt if scheduling failed.
+func (e *Session) ReleaseMutationEntrance(objectID uint32, generation uint64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	actor, isFound := e.npcs[objectID]
+	if !isFound || actor.Mutation.Generation != generation || !isMutationAgent(actor.Plan) {
+		return
+	}
+	actor.IsFirstActionStarted = false
+	e.npcs[objectID] = actor
+}
+
 func isMutationAbilityBlocked(actor Snapshot, at time.Time) bool {
 	if actor.IsMutationTransforming() || actor.IsIntroductionPending() || actor.Plan.IsIntroductionHidden ||
 		actor.cinematic.isPending || at.Before(actor.cinematic.immobilizedUntil) || at.Before(actor.cinematic.intangibleUntil) {

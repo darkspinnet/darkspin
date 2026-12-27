@@ -6200,6 +6200,11 @@ func (r campaignNPCActionRuntime) scheduleFirstActionsWithIntroductions(
 	startedActions := make(map[uint32]uint64, len(plans))
 	spawnPresentationObjectIDs := make(map[uint32]struct{}, len(plans))
 	spawnPresentationRuns := make(map[uint32]*spawnraknet.Run, len(plans))
+	spawnPresentationGuard := campaignNPCSpawnPresentationGuard{
+		registry: r.registry, sessionKey: sessionKey, generation: generation,
+		runs: spawnPresentationRuns, npc: npcSession,
+	}
+	defer spawnPresentationGuard.releaseUnlessCommitted()
 	for index, plan := range plans {
 		if zonenpc.IsCorruptorNoun(plan.NounName) {
 			npc, isNPCFound := npcSession.NPC(plan.ObjectID)
@@ -6214,6 +6219,15 @@ func (r campaignNPCActionRuntime) scheduleFirstActionsWithIntroductions(
 		if !isNPCFound || npc.IsDefeated || npc.IsFirstActionStarted {
 			continue
 		}
+		if npc.IsMutationAgent() {
+			if !npcSession.ReserveMutationEntrance(plan.ObjectID, npc.Mutation.Generation) {
+				continue
+			}
+			if spawnPresentationGuard.mutationGenerations == nil {
+				spawnPresentationGuard.mutationGenerations = make(map[uint32]uint64)
+			}
+			spawnPresentationGuard.mutationGenerations[plan.ObjectID] = npc.Mutation.Generation
+		}
 		spawnRun, spawnPackets, spawnErr := spawnraknet.New(
 			r.program.SpawnModifier,
 			spawnraknet.Definition{
@@ -6225,9 +6239,6 @@ func (r campaignNPCActionRuntime) scheduleFirstActionsWithIntroductions(
 			timestamp,
 		)
 		if spawnErr != nil {
-			for _, current := range spawnPresentationRuns {
-				current.Stop()
-			}
 			return nil, fmt.Errorf("enemySpawnPresentation[%d]: %w", index, spawnErr)
 		}
 		immediatePackets = append(immediatePackets, spawnPackets...)
@@ -6260,17 +6271,9 @@ func (r campaignNPCActionRuntime) scheduleFirstActionsWithIntroductions(
 		}
 		r.registry.mutex.Unlock()
 		if !isCurrentSession {
-			for _, spawnRun := range spawnPresentationRuns {
-				spawnRun.Stop()
-			}
 			return nil, nil
 		}
 	}
-	spawnPresentationGuard := campaignNPCSpawnPresentationGuard{
-		registry: r.registry, sessionKey: sessionKey, generation: generation,
-		runs: spawnPresentationRuns,
-	}
-	defer spawnPresentationGuard.releaseUnlessCommitted()
 	for index, plan := range plans {
 		if zonenpc.IsAgentHealingChild(plan) || zonenpc.IsArcturusTurret(plan) {
 			continue
@@ -6700,11 +6703,13 @@ func (e campaignNPCFirstActionFailure) handle(scheduleErr error) {
 }
 
 type campaignNPCSpawnPresentationGuard struct {
-	registry    *gameplaySessionRegistry
-	sessionKey  string
-	generation  uint64
-	runs        map[uint32]*spawnraknet.Run
-	isCommitted bool
+	npc                 *zonenpc.Session
+	mutationGenerations map[uint32]uint64
+	registry            *gameplaySessionRegistry
+	sessionKey          string
+	generation          uint64
+	runs                map[uint32]*spawnraknet.Run
+	isCommitted         bool
 }
 
 func (e *campaignNPCSpawnPresentationGuard) releaseUnlessCommitted() {
@@ -6714,6 +6719,9 @@ func (e *campaignNPCSpawnPresentationGuard) releaseUnlessCommitted() {
 	releaseCampaignNPCSpawnPresentations(
 		e.registry, e.sessionKey, e.generation, e.runs,
 	)
+	for objectID, generation := range e.mutationGenerations {
+		e.npc.ReleaseMutationEntrance(objectID, generation)
+	}
 }
 
 func releaseCampaignNPCSpawnPresentations(

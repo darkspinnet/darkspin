@@ -73,6 +73,9 @@ func (e *Session) matchesSnapshotSelection(objectID uint32, selection SnapshotSe
 			return false
 		}
 		npc := e.npcs[objectID]
+		if npc.IsMutationAgent() && (npc.IsFirstActionStarted || npc.Plan.Introduction != SpawnIntroductionFloorWarp) {
+			return false
+		}
 		return npc.IsScenarioAIEnabled() && !IsAgentHealingChild(npc.Plan) &&
 			!IsArcturusTurret(npc.Plan) && !npc.IsNashiraSplitActive(time.Now()) &&
 			!time.Now().Before(npc.actionRetryAt)
