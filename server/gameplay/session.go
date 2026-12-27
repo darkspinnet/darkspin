@@ -5353,6 +5353,7 @@ func (r gameplaySwitchRuntime) handle(
 			packet.Address, err,
 		)
 	} else {
+		r.registry.retargetArcturusLaunchLocked(&peerSession, sourceObjectID, targetObjectID)
 		restartedEnemy, canceledEnemy, retargetErr := peerSession.zone.SwitchHeroTarget(
 			peerSession.binding.UserID, peerSession.generation,
 			sourceObjectID, targetObjectID, packet.SourceTime,

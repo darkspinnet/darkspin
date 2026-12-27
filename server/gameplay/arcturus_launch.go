@@ -44,6 +44,26 @@ type campaignArcturusLaunchStep struct {
 	phase int
 }
 
+func (e *gameplaySessionRegistry) retargetArcturusLaunchLocked(member *gameplayPeerSession, sourceID, targetID uint32) {
+	if member.zone == nil || sourceID == 0 || targetID == 0 || sourceID == targetID {
+		return
+	}
+	// Chunk 569 samples fresh player slots during flight. Releasing the old target would cancel the landing.
+	for _, controller := range e.sessions {
+		if controller.zone != member.zone {
+			continue
+		}
+		for objectID, state := range controller.campaignArcturusStates {
+			if state == nil || state.zone != member.zone || state.launch == nil ||
+				state.launch.generation != controller.generation {
+				continue
+			}
+			member.zone.NPCs().RetargetArcturusLaunch(objectID, state.launch.actionGeneration, sourceID, targetID,
+				zonenpc.ActionOwner{UserID: member.binding.UserID, PeerGeneration: member.generation})
+		}
+	}
+}
+
 func (e campaignNPCActionRuntime) produceArcturusLaunch(packet raknet.Packet, sessionKey string,
 	generation uint64, objectID uint32, timestamp uint64,
 ) ([][]byte, bool, error) {
@@ -59,8 +79,13 @@ func (e campaignNPCActionRuntime) produceArcturusLaunch(packet raknet.Packet, se
 		return nil, false, nil
 	}
 	if state.launch != nil {
-		e.registry.mutex.Unlock()
-		return nil, true, nil
+		if current.isCampaignNPCSourceGenerationActive(generation, objectID, state.launch.actionGeneration) {
+			e.registry.mutex.Unlock()
+			return nil, true, nil
+		}
+		current.zone.NPCs().ClearIntangible(objectID, state.launch.protectedUntil)
+		state.nextLaunch = state.launch.timestamp + 30000
+		state.launch = nil
 	}
 	if timestamp < state.nextLaunch {
 		e.registry.mutex.Unlock()
@@ -329,10 +354,15 @@ func (e *campaignArcturusLaunch) dropMissile(current *gameplayPeerSession, boss 
 	}
 	origin := position
 	const fallHeight = 30
+	// Build 103 chunk 444 offsets the spawn and normalizes (-0.01, -0.01, -1).
+	origin.X += 0.01
+	origin.Y += 0.01
 	origin.Z += fallHeight
+	axis := game.Vec3{X: -0.01, Y: -0.01, Z: -1}
+	direction := sim.Position(axis.Scale(1 / axis.Length()))
 	rank := zonenpc.EffectiveNPCRank(boss.Plan)
 	speed := [...]float32{15, 20, 25}[rank-1]
-	fallDelay := time.Duration(float64(fallHeight) / float64(speed) * float64(time.Second))
+	fallDelay := time.Duration(float64(fallHeight) / float64(-direction.Z*speed) * float64(time.Second))
 	ability := sim.AbilityDefinition{Name: "CitadelBossMissile", Kind: sim.AbilityKindProjectile,
 		ProjectileNoun: "Ability_Fireball.Noun", TrailEffectName: "citadel_boss_missile.ServerEventDef",
 		ImpactEffectName: "citadel_boss_missile_impact.ServerEventDef", Speed: speed, Distance: 31,
@@ -340,7 +370,8 @@ func (e *campaignArcturusLaunch) dropMissile(current *gameplayPeerSession, boss 
 	projectile, packets, err := abilityraknet.NewProjectileRun(abilityraknet.ProjectileInput{
 		StartedAt: e.runtime.now(), Ability: ability, ActorObjectID: boss.Plan.ObjectID, TargetObjectID: target.ObjectID,
 		ProjectileObjectID: objectID, ActorPosition: sim.Position(origin), TargetPosition: sim.Position(position),
-		ImpactPosition: sim.Position(position), ActorFacing: sim.Position{Z: -1}, CollisionDelay: fallDelay,
+		ImpactPosition: sim.Position(position), ActorFacing: direction, CollisionDelay: fallDelay,
+		LaunchPose:  &sim.ProjectileLaunchPose{Position: sim.Position(origin), Direction: direction},
 		IsDirectHit: true, IsCollisionExternallyDriven: true, Damage: 1, TargetHitPoint: target.HitPoint,
 		SourceTime:             timestamp,
 		IsActivationSuppressed: true, IsTurnSuppressed: true, IsCooldownSuppressed: true, IsReleaseSuppressed: true})
@@ -352,7 +383,7 @@ func (e *campaignArcturusLaunch) dropMissile(current *gameplayPeerSession, boss 
 		projectile.Stop()
 		return nil, fmt.Errorf("missileLaunch: %w", err)
 	}
-	step := campaignArcturusMissile{launch: e, zone: current.zone, startedAt: e.runtime.now(), direction: sim.Position{Z: -1}, projectile: projectile, position: position, timestamp: timestamp,
+	step := campaignArcturusMissile{launch: e, zone: current.zone, startedAt: e.runtime.now(), direction: direction, projectile: projectile, position: position, timestamp: timestamp,
 		shadowObjectID: shadowObjectID, projectileObjectID: objectID,
 		retirement: &campaignProjectileRetirement{originalZone: current.zone, generation: e.generation, objectID: objectID, run: projectile},
 	}

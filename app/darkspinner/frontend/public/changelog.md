@@ -2,6 +2,13 @@
 
 ### 2026-12-27
 
+- [#286](https://github.com/darkspinnet/darkspin/issues/286) Fix a gameplay freeze and repeated disconnects when Lumin’s Charge Field or its Overdrive variant activates.
+- [#286](https://github.com/darkspinnet/darkspin/issues/286) Prevent Mutation Agent beam events from blocking mission checkpoints.
+- [#286](https://github.com/darkspinnet/darkspin/issues/286) Prevent Scarab chases from aborting when a hero moves during a server update.
+- [#286](https://github.com/darkspinnet/darkspin/issues/286) Turn heroes toward the damage area when casting cone abilities such as Magnos’s Kinetic Wave.
+- [#286](https://github.com/darkspinnet/darkspin/issues/286) Stop stationary Herbipods from keeping distant heroes in combat beyond Homing Swarm range.
+- [#286](https://github.com/darkspinnet/darkspin/issues/286) Prevent Orcus’s plague from spreading back onto a target already carrying his plague.
+- [#286](https://github.com/darkspinnet/darkspin/issues/286) Stop Orcus at the start of Consume and show Biosoids following their server route during the channel.
 - [#285](https://github.com/darkspinnet/darkspin/issues/285) End co-op missions when every connected human squad has fallen, even if AI companions survive.
 
 ### 2026-12-26

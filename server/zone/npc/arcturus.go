@@ -41,6 +41,21 @@ func (e *Session) SetArcturusTurretExposed(objectID uint32, isExposed bool, prot
 	return nil
 }
 
+// RetargetArcturusLaunch keeps the current cast and its owner across a hero swap.
+func (e *Session) RetargetArcturusLaunch(objectID uint32, generation uint64, sourceID, targetID uint32, owner ActionOwner) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	boss, isFound := e.npcs[objectID]
+	if !isFound || boss.IsDefeated || !boss.IsActionStarted || boss.ActionGeneration != generation ||
+		boss.TargetObjectID != sourceID || ArcturusRank(boss.Plan.NounName) == 0 {
+		return
+	}
+	boss.TargetObjectID = targetID
+	boss.TargetOwner = owner
+	boss.TargetFaction = FactionPlayerAligned
+	e.npcs[objectID] = boss
+}
+
 func ArcturusRank(nounName string) int {
 	switch strings.ToLower(nounName) {
 	case "citadelboss.noun":
