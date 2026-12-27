@@ -5229,7 +5229,7 @@ func (e campaignNPCFirstAggroEffectStep) produce() ([][]byte, error) {
 	plan := zonenpc.FirstActionPlan{
 		ObjectID: e.objectID, TargetObjectID: npc.TargetObjectID,
 		ActionGeneration: e.actionGeneration,
-		SourcePosition:   npc.Plan.Position, Profile: profile,
+		SourcePosition:   npc.RevealPosition(), Profile: profile,
 	}
 	packets, err := npcraknet.FirstAggroEffect(plan)
 	if err != nil {
@@ -5265,7 +5265,7 @@ func (e campaignNPCFirstAggroRevealStep) produce() ([][]byte, error) {
 	plan := zonenpc.FirstActionPlan{
 		ObjectID: e.objectID, TargetObjectID: npc.TargetObjectID,
 		ActionGeneration: e.actionGeneration,
-		SourcePosition:   npc.Plan.Position, Profile: profile,
+		SourcePosition:   npc.RevealPosition(), Profile: profile,
 	}
 	packets, err := npcraknet.FirstAggroReveal(plan, e.timestamp)
 	if err != nil {

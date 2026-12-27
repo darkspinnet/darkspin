@@ -2,6 +2,7 @@
 
 ### 2026-12-27
 
+- #297 Reset Nashira’s position to the center of her Dark Portal before her entrance animation begins.
 - #296 Prioritize shorter enemy detours around obstacles and pause blocked charges and secondary attacks for half a second before retrying.
 - #296 Restore normal collision and damage vulnerability when an obstacle interrupts a Ghostly Tracker or Shade Drifter charge.
 - #294 Apply Ride the Lightning’s Shock at impact and interrupt pending campaign projectile attacks even if a brief stun wears off before launch.

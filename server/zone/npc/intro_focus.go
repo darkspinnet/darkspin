@@ -11,3 +11,11 @@ func (e FirstActionPlan) IntroductionFocus() game.Vec3 {
 func (e Snapshot) IntroductionFocus() game.Vec3 {
 	return e.introduction.sourcePosition.Add(e.introduction.profile.FirstAggroCinematicOffset)
 }
+
+// RevealPosition keeps Nashira's portal and body at the same entrance origin.
+func (e Snapshot) RevealPosition() game.Vec3 {
+	if e.IsIntroductionPending() && e.Plan.OwnerObjectID == 0 && IsNashiraNoun(e.Plan.NounName) {
+		return e.introduction.sourcePosition
+	}
+	return e.Plan.Position
+}

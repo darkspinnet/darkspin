@@ -611,8 +611,16 @@ func FirstAggroReveal(plan zonenpc.FirstActionPlan, timestamp uint64) ([][]byte,
 		return nil, errors.New("npc first aggro reveal invalid")
 	}
 	source := vector(plan.SourcePosition)
+	beforeReveal := actionVisibility(plan.ObjectID, source, true, plan.Profile.IsNativeOrbitControlled)
+	if plan.Profile.FirstAggroAnimationName == "shadowboss_onaggro" {
+		// Build 103's mover can overwrite a reflected position. Reset it while hidden.
+		facing := plan.FirstAggroFacingPlan().TargetPosition.Sub(plan.SourcePosition)
+		beforeReveal = raknet.ObjectTeleportMessage{
+			ObjectID: plan.ObjectID, Position: source, Orientation: FacingOrientation(facing),
+		}
+	}
 	return marshalMessages([]raknet.ApplicationMessage{
-		actionVisibility(plan.ObjectID, source, true, plan.Profile.IsNativeOrbitControlled),
+		beforeReveal,
 		actionVisibility(plan.ObjectID, source, true, plan.Profile.IsNativeOrbitControlled),
 		raknet.SetAnimationStateMessage{
 			ObjectID:  plan.ObjectID,
