@@ -1,5 +1,9 @@
 # Changelog
 
+### 2026-12-26
+
+- #284 Keep a bot-filled campaign alive when the host confirms loading within 250 ms of mission preparation while a leave request is pending.
+
 ### 2026-12-25
 
 - #282 Finish skipped-tutorial starter setup before the launcher refreshes profiles so a failed gameplay login cannot leave Play disabled.

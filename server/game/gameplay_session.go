@@ -220,8 +220,7 @@ func NewGameplayJoin(
 	return operation, nil
 }
 
-// ReserveCampaignLaunchHandoff protects the frozen co-op roster from the
-// guest-side Blaze shell removal emitted as RakNet preparation begins.
+// ReserveCampaignLaunchHandoff protects the frozen co-op roster during preparation.
 func (o *GameplayJoin) ReserveCampaignLaunchHandoff(gameID uint32) error {
 	if o == nil || o.gameManager == nil {
 		return errors.New("campaign launch handoff unavailable")
@@ -232,6 +231,23 @@ func (o *GameplayJoin) ReserveCampaignLaunchHandoff(gameID uint32) error {
 	}
 	instance.ReserveLaunchHandoffRemovals()
 	return nil
+}
+
+// ConfirmBotHostLoading releases a pending leave only on the human's loading status.
+func (e *GameplayJoin) ConfirmBotHostLoading(gameID uint32, userID uint64) {
+	if e == nil || e.gameManager == nil {
+		return
+	}
+	instance := e.gameManager.Game(gameID)
+	if instance == nil {
+		return
+	}
+	instance.mu.Lock()
+	defer instance.mu.Unlock()
+	if instance.botHostLoading != nil && instance.hostUserID == int64(userID) {
+		close(instance.botHostLoading)
+		instance.botHostLoading = nil
+	}
 }
 
 // ExpireCampaignLaunchHandoff retires an unused shell-removal allowance once

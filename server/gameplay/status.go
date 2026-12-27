@@ -148,6 +148,9 @@ func (r gameplayStatusRuntime) handle(
 		}
 		botPackets := make([][]byte, 0)
 		if !peerSession.binding.IsServerBot && (status.Status == 2 || status.Status == 4) {
+			if !peerSession.isCampaignPlayerInitialized {
+				r.gameplayJoin.ConfirmBotHostLoading(peerSession.binding.GameID, peerSession.binding.UserID)
+			}
 			botPackets, err = r.publishServerBotStatus(peerSession, status)
 			if err != nil {
 				return nil, fmt.Errorf("statusCampaignBots: %w", err)

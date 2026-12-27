@@ -612,16 +612,27 @@ func removePlayerHandler(
 			players = instance.Players()
 			user := requestUser(request)
 			isCampaignCashOut = user != nil && user.Account.ID == personaID && instance.IsCampaignCashOut(personaID)
-			isLaunchHandoffRemoval := !isCampaignCashOut && reason == returnToShipReason && user != nil &&
-				user.Account.ID == personaID &&
-				instance.ConsumeLaunchHandoffRemoval(personaID)
-			if isLaunchHandoffRemoval {
+			isSelfLeave := !isCampaignCashOut && reason == returnToShipReason && user != nil &&
+				user.Account.ID == personaID
+			if isSelfLeave && instance.ConsumeLaunchHandoffRemoval(personaID) {
 				logGameRequest(request,
 					"game_remove_preserved account=%q game_id=%d persona_id=%d reason=%d context=%d transition=%q",
 					user.LoginName, gameID, personaID, reason,
 					fieldInteger(request.Fields, "CNTX"), "campaign_launch_handoff",
 				)
 				return &Response{}, nil
+			}
+			if isSelfLeave && len(players) == 1 && fieldInteger(request.Fields, "CNTX") == 0 {
+				isPending, isLoading := instance.AwaitBotHostLoading(personaID)
+				if isLoading {
+					logGameRequest(request, "game_remove_preserved game_id=%d persona_id=%d transition=bot_host_loading",
+						gameID, personaID)
+					return &Response{}, nil
+				}
+				if isPending {
+					logGameRequest(request, "playerPrepare failed: bot host left before loading game_id=%d persona_id=%d reason=%d",
+						gameID, personaID, reason)
+				}
 			}
 			// Aborting leaves only this member while a co-op teammate remains.
 			// RemoveMember transfers host ownership through the normal roster path.

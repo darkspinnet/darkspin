@@ -6359,7 +6359,7 @@ func (p campaignPreparation) prepare(
 		}
 		preparationMembers[index].setupPacket = setupPacket
 	}
-	if len(preparationMembers) > 1 {
+	if len(preparationMembers) > 1 || (isSelection && peerSession.binding.Mode == game.ModeChain) {
 		err := p.gameplayJoin.ReserveCampaignLaunchHandoff(peerSession.binding.GameID)
 		if err != nil {
 			return nil, false, fmt.Errorf("prepareHandoff: %w", err)

@@ -148,6 +148,8 @@ type Instance struct {
 	readyPlayers               map[int64]struct{}
 	joinPublications           map[int64]struct{}
 	launchHandoffRemovals      map[int64]struct{}
+	botHostLoading             chan struct{}
+	botHostLaunchDeadline      time.Time
 	isLaunchHandoffReserved    bool
 	isStartPublicationReserved bool
 	isStartPublished           bool
@@ -701,15 +703,22 @@ func (g *Instance) PlayerMask() uint32 {
 	return mask
 }
 
-// ReserveLaunchHandoffRemovals records the one guest-side Blaze removal that
-// build 103 emits while switching an admitted co-op roster into RakNet play.
+// ReserveLaunchHandoffRemovals protects the initial co-op launch transition.
 func (e *Instance) ReserveLaunchHandoffRemovals() {
 	if e == nil {
 		return
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.isLaunchHandoffReserved || !e.isAdmissionReserved || len(e.players) <= 1 {
+	if e.isLaunchHandoffReserved || !e.isAdmissionReserved {
+		return
+	}
+	if len(e.players) <= 1 {
+		if len(e.players) == 1 && len(e.bots) > 0 && e.Info.Mode == ModeChain {
+			e.isLaunchHandoffReserved = true
+			e.botHostLoading = make(chan struct{})
+			e.botHostLaunchDeadline = time.Now().Add(250 * time.Millisecond)
+		}
 		return
 	}
 	e.isLaunchHandoffReserved = true
@@ -721,6 +730,26 @@ func (e *Instance) ReserveLaunchHandoffRemovals() {
 			continue
 		}
 		e.launchHandoffRemovals[playerID] = struct{}{}
+	}
+}
+
+// AwaitBotHostLoading distinguishes an immediate leave racing loading from a real abort.
+func (e *Instance) AwaitBotHostLoading(id int64) (isPending, isLoading bool) {
+	e.mu.Lock()
+	loading := e.botHostLoading
+	remaining := time.Until(e.botHostLaunchDeadline)
+	if loading == nil || id != e.hostUserID || remaining <= 0 {
+		e.mu.Unlock()
+		return false, false
+	}
+	e.botHostLaunchDeadline = time.Time{}
+	e.mu.Unlock()
+
+	select {
+	case <-loading:
+		return true, true
+	case <-time.After(remaining):
+		return true, false
 	}
 }
 
