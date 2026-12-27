@@ -501,7 +501,7 @@ func (e *gameplayPeerSession) observeSecurityTeleporter(
 			return packets, nil
 		}
 	}
-	if !decision.IsTeleport {
+	if !decision.IsTeleport || e.binding.IsServerBot {
 		return packets, nil
 	}
 	securityPackets, err := e.applySecurityTeleport(decision, now, timestamp)
@@ -1196,7 +1196,7 @@ func (r campaignMovementCommandRuntime) handle(
 					)
 				}
 			}
-			if decision.IsTeleport {
+			if decision.IsTeleport && !peerSession.binding.IsServerBot {
 				securityTeleport = decision.Teleport
 				isSecurityTransitionStarted = true
 				securityTransferPackets, movementErr = peerSession.applySecurityTeleport(

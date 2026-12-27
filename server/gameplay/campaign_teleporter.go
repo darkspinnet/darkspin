@@ -15,7 +15,9 @@ func (e *gameplayPeerSession) observeCampaignTunnel(
 	previous game.Vec3, current game.Vec3, orientation raknet.Quaternion,
 	timestamp uint64, now time.Time,
 ) ([][]byte, game.CampaignTeleportRoute, bool, error) {
-	if e == nil || e.binding.Mode != game.ModeChain || e.zone == nil ||
+	// Server bots follow the human crossing. They have no client poll to
+	// finish a portal or tunnel hold started by their own movement.
+	if e == nil || e.binding.IsServerBot || e.binding.Mode != game.ModeChain || e.zone == nil ||
 		e.zone.Security() == nil {
 		return nil, game.CampaignTeleportRoute{}, false, nil
 	}
