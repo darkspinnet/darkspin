@@ -2,6 +2,7 @@
 
 ### 2026-12-27
 
+- #294 Apply Ride the Lightning’s Shock at impact and interrupt pending campaign projectile attacks even if a brief stun wears off before launch.
 - #293 Have AI companions follow players through portals and caves so arriving first no longer leaves bots immobilized and stalls enemy waves.
 - #292 Start Robo-bomber grenades on the ground to prevent premature explosions when the bomber stands above the launch surface.
 - #291 Remove Andromeda’s Gravity Storm capture effect when a trapped enemy dies, even if another player lands the killing blow.

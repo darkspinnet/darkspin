@@ -83,7 +83,7 @@ func (e campaignNPCProjectileStep) produceFlight() ([][]byte, error) {
 	source, isSourceFound := current.zone.NPCs().NPC(schedule.sourceObjectID)
 	isLaunchPending := schedule.flight.attack == nil
 	if current.isZoneTerminal() ||
-		(isLaunchPending && (!isSourceFound || source.IsDefeated || source.HitPoint <= 0)) {
+		(isLaunchPending && (!isSourceFound || source.IsDefeated || source.HitPoint <= 0 || schedule.plan.IsInterrupted(source))) {
 		schedule.runtime.registry.mutex.Unlock()
 		return schedule.deleteAfterSourceLoss("enemyFlightSourceLoss")
 	}

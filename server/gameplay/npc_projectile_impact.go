@@ -61,6 +61,16 @@ func (e campaignNPCProjectileStep) produce() ([][]byte, error) {
 				current.isCampaignNPCSourceGenerationActive(
 					schedule.generation, schedule.sourceObjectID, schedule.plan.ActionGeneration,
 				))
+		if isCurrent && e.deadline == schedule.plan.Profile.HitDelay {
+			source, isSourceFound := current.zone.NPCs().NPC(schedule.sourceObjectID)
+			if isSourceFound && schedule.plan.IsInterrupted(source) {
+				runtime.registry.mutex.RUnlock()
+				// The shot shares its cancellation handle with the next AI decision.
+				schedule.run.ClearCancel()
+				return schedule.deleteAfterSourceLoss("enemyProjectileInterrupted")
+			}
+			isCurrent = isSourceFound
+		}
 		if isCurrent && e.deadline == schedule.plan.Profile.HitDelay && schedule.plan.Profile.AbilityName == "CryosBasicFireWave" {
 			err := schedule.prepareAimLocked(&current, runtime.now())
 			if err != nil {

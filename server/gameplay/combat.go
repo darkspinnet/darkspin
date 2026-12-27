@@ -536,6 +536,20 @@ func (r campaignDamageRuntime) publishNPCStuns(
 	sourceObjectID uint32, timestamp uint64, results []zoneability.AreaResult,
 	modifierID uint32, duration time.Duration,
 ) ([][]byte, error) {
+	r.registry.mutex.Lock()
+	defer r.registry.mutex.Unlock()
+	packets, err := r.publishNPCStunsLocked(packet, sessionKey, generation, sourceObjectID, timestamp, results, modifierID, duration)
+	if err != nil {
+		return packets, fmt.Errorf("stunPublish: %w", err)
+	}
+	return packets, nil
+}
+
+func (r campaignDamageRuntime) publishNPCStunsLocked(
+	packet raknet.Packet, sessionKey string, generation uint64,
+	sourceObjectID uint32, timestamp uint64, results []zoneability.AreaResult,
+	modifierID uint32, duration time.Duration,
+) ([][]byte, error) {
 	if modifierID == 0 || duration <= 0 {
 		return nil, errors.New("invalid NPC stun")
 	}
@@ -545,7 +559,6 @@ func (r campaignDamageRuntime) publishNPCStuns(
 			continue
 		}
 		if result.Damage.IsShieldStarted || result.Damage.IsTurtleStarted {
-			r.registry.mutex.Lock()
 			member, isFound := r.registry.sessions[sessionKey]
 			if isFound && member.generation == generation && member.zone != nil {
 				target, isTargetFound := member.zone.NPCs().LiveNPC(result.Damage.ObjectID)
@@ -553,10 +566,9 @@ func (r campaignDamageRuntime) publishNPCStuns(
 					r.registry.queueControlImmunityLocked(&member, sourceObjectID, result.Damage.ObjectID)
 				}
 			}
-			r.registry.mutex.Unlock()
 			continue
 		}
-		createPacket, err := r.admitNPCStun(packet, sessionKey, generation,
+		createPacket, err := r.admitNPCStunLocked(packet, sessionKey, generation,
 			sourceObjectID, timestamp, result.Damage.ObjectID, modifierID, duration)
 		if err != nil {
 			return packets, fmt.Errorf("stunAdmission: %w", err)
@@ -575,6 +587,18 @@ func (r campaignDamageRuntime) admitNPCStun(
 ) (createPacket []byte, err error) {
 	r.registry.mutex.Lock()
 	defer r.registry.mutex.Unlock()
+	createPacket, err = r.admitNPCStunLocked(packet, sessionKey, generation, sourceObjectID, timestamp, targetID, modifierID, duration)
+	if err != nil {
+		return nil, fmt.Errorf("stunAdmit: %w", err)
+	}
+	return createPacket, nil
+}
+
+func (r campaignDamageRuntime) admitNPCStunLocked(
+	packet raknet.Packet, sessionKey string, generation uint64,
+	sourceObjectID uint32, timestamp uint64, targetID uint32,
+	modifierID uint32, duration time.Duration,
+) (createPacket []byte, err error) {
 	member, isFound := r.registry.sessions[sessionKey]
 	if !isFound || member.generation != generation || member.zone.NPCs() == nil {
 		return nil, nil

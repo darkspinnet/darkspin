@@ -158,12 +158,29 @@ func (e rideLightningSchedule) produceImpact() ([][]byte, error) {
 		isCooldownReset = peerSession.abilityCooldownSession().Reset(e.cooldownKey)
 	}
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
-	e.runtime.registry.mutex.Unlock()
-
 	timestamp := e.packet.SourceTime + uint64(e.hitDelay/time.Millisecond)
 	areaResult := zoneability.AreaResult{
 		Snapshot: liveNPC, Damage: result.Damage, IsCritical: result.IsCritical,
 		Definition: e.plan.Definition,
+	}
+	// Commit Shock with the hit before a pending enemy attack can release.
+	var shockPackets [][]byte
+	var shockErr error
+	if !result.Damage.IsDefeated {
+		duration, durationErr := projectRecipientModifierDuration(e.plan.Definition.StatusDuration, 1<<5,
+			game.GameplayCreature{}, e.creature.PartAttribute[equipmentDebuffDurationIncrease])
+		if durationErr != nil {
+			shockErr = fmt.Errorf("rideShockDuration: %w", durationErr)
+		} else {
+			shockPackets, shockErr = e.runtime.damage.publishNPCStunsLocked(
+				e.packet, e.sessionKey, e.generation, e.sourceObjectID, timestamp,
+				[]zoneability.AreaResult{areaResult}, util.HashID("ShockModifier"), duration,
+			)
+		}
+	}
+	e.runtime.registry.mutex.Unlock()
+	if shockErr != nil {
+		e.runtime.logger.Printf("RakNet Ride the Lightning shock failed target=%d: %v", e.plan.TargetObjectID, shockErr)
 	}
 	packets, err := e.runtime.damage.publishAreaResults(
 		e.packet, e.sessionKey, e.generation, e.sourceObjectID, timestamp,
@@ -174,22 +191,7 @@ func (e rideLightningSchedule) produceImpact() ([][]byte, error) {
 		e.runtime.failScenarioRide(e.sessionKey, e.scenarioCast, "impact publication: "+err.Error())
 		return nil, fmt.Errorf("campaignRidePublish: %w", err)
 	}
-	if !result.Damage.IsDefeated {
-		duration, durationErr := projectRecipientModifierDuration(e.plan.Definition.StatusDuration, 1<<5,
-			game.GameplayCreature{}, e.creature.PartAttribute[equipmentDebuffDurationIncrease])
-		if durationErr != nil {
-			return nil, fmt.Errorf("rideShockDuration: %w", durationErr)
-		}
-		shockPackets, shockErr := e.runtime.damage.publishNPCStuns(
-			e.packet, e.sessionKey, e.generation, e.sourceObjectID, timestamp,
-			[]zoneability.AreaResult{areaResult}, util.HashID("ShockModifier"),
-			duration,
-		)
-		if shockErr != nil {
-			return nil, fmt.Errorf("campaignRideShock: %w", shockErr)
-		}
-		packets = append(packets, shockPackets...)
-	}
+	packets = append(packets, shockPackets...)
 	if isCooldownReset {
 		resetPacket, resetErr := abilityraknet.CooldownReset(
 			e.sourceObjectID, e.abilityID,
