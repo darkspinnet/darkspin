@@ -1261,12 +1261,18 @@ func (e *Zone) RefreshNPCTargets() ([]zonenpc.Snapshot, error) {
 	if err != nil {
 		return nil, fmt.Errorf("instanceNPCTargetAcquire: %w", err)
 	}
+	active := acquired[:0]
 	for _, npc := range acquired {
+		if npc.TargetObjectID == 0 {
+			e.projection.PublishNPCTargets([]zonenpc.Snapshot{npc}, zoneprojection.Subscriber{})
+			continue
+		}
+		active = append(active, npc)
 		e.info.Timeline.Cancel(
 			zonenpc.ReturnTimelineKey(npc.Plan.ObjectID),
 		)
 	}
-	return acquired, nil
+	return active, nil
 }
 
 func (e *Zone) livePlayerAlignedTargets() []zonenpc.Target {

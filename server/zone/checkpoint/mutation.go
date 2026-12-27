@@ -80,7 +80,7 @@ func ValidateMutation(npc NPC) error {
 		event := state.Events[index]
 		if event.ID.ObjectID != npc.State.Plan.ObjectID || event.ID.Generation == 0 || event.ID.Generation > state.Generation ||
 			event.ID.Sequence <= previousSequence || event.ID.Sequence > state.NextSequence || event.At.IsZero() ||
-			event.Kind < zonenpc.MutationEventActivate || event.Kind > zonenpc.MutationEventFullHeal {
+			event.Kind < zonenpc.MutationEventActivate || event.Kind > zonenpc.MutationEventBeamModel {
 			return fmt.Errorf("mutationEvent[%d]: invalid", index)
 		}
 		err = validateMutationDamageEvent(event)

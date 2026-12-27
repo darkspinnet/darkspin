@@ -1083,6 +1083,9 @@ func (r campaignMovementCommandRuntime) handle(
 		populationDecisions = populationResult.Decisions
 		populationPlans = populationResult.SpawnPlans
 		for _, npc := range populationResult.Acquired {
+			if npc.TargetObjectID == 0 {
+				continue
+			}
 			populationAggroPlans = append(populationAggroPlans, npc.Plan)
 		}
 		populationPackets, populationErr =

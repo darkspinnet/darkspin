@@ -341,8 +341,8 @@ func (r campaignNPCActionRuntime) applyCampaignNPCDisease(
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
-	if !isDirectPlague && isDiseasedPlague(profile.ModifierName) &&
-		r.hasDiseasedPlagueProtectionLocked(&peerSession, plan.TargetObjectID, timestamp) {
+	if !isDirectPlague && (isDiseasedPlague(profile.ModifierName) || profile.ModifierName == "VerdanthBossSecondaryPlague") &&
+		r.hasDiseasedPlagueProtectionLocked(&peerSession, plan.TargetObjectID, timestamp, profile.ModifierName) {
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -631,10 +631,14 @@ func isDiseasedPlague(name string) bool {
 }
 
 func (r campaignNPCActionRuntime) hasDiseasedPlagueProtectionLocked(
-	peerSession *gameplayPeerSession, targetObjectID uint32, timestamp uint64,
+	peerSession *gameplayPeerSession, targetObjectID uint32, timestamp uint64, modifierName string,
 ) bool {
 	primary := campaignNPCPoisonKey{targetObjectID: targetObjectID, modifierName: "PrimaryPlague"}
 	secondary := campaignNPCPoisonKey{targetObjectID: targetObjectID, modifierName: "SecondaryPlague"}
+	if modifierName == "VerdanthBossSecondaryPlague" {
+		primary.modifierName = "VerdanthBossPrimaryPlague"
+		secondary.modifierName = "VerdanthBossSecondaryPlague"
+	}
 	for _, member := range r.registry.sessions {
 		if member.zone != peerSession.zone {
 			continue

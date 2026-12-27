@@ -5560,6 +5560,15 @@ func (e campaignNPCFirstActionStep) produce() ([][]byte, error) {
 	}
 	if action.IsPursuitNeeded && action.Profile.MovementSpeed <= 0 {
 		e.releaseAction(latest)
+		released, isReleased := latest.zone.NPCs().ReleaseHerbipodTarget(action)
+		if isReleased {
+			updates, err := npcraknet.TargetUpdates([]zonenpc.Snapshot{released})
+			if err != nil {
+				return nil, fmt.Errorf("herbipodRelease: %w", err)
+			}
+			latest.zone.PublishNPCTargets([]zonenpc.Snapshot{released}, latest.binding.UserID, e.generation)
+			return append(activationPackets, updates...), nil
+		}
 		return nil, nil
 	}
 	if action.IsPursuitNeeded && action.Profile.AbilityName == "NocturnaSpecialHauntLockdown" {
@@ -6263,6 +6272,16 @@ func (r campaignNPCActionRuntime) scheduleFirstActionsWithIntroductions(
 			continue
 		}
 		if action.IsPursuitNeeded && action.Profile.MovementSpeed <= 0 {
+			released, isReleased := npcSession.ReleaseHerbipodTarget(action)
+			if isReleased {
+				updates, err := npcraknet.TargetUpdates([]zonenpc.Snapshot{released})
+				if err != nil {
+					releaseCampaignNPCFirstActions(npcSession, owner, startedActions)
+					return nil, fmt.Errorf("herbipodTarget[%d]: %w", index, err)
+				}
+				zone.PublishNPCTargets([]zonenpc.Snapshot{released}, userID, generation)
+				immediatePackets = append(immediatePackets, updates...)
+			}
 			continue
 		}
 		if !isCampaignNPCFirstActionSupported(action.Profile.Family) {

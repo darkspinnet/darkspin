@@ -17,9 +17,9 @@ const (
 	nounCaptainGeneration     = nounSwiftGeneration - nounAuraCount - 1
 	nounPassiveGeneration     = nounCaptainGeneration - 1
 	firstHeroAuraCount        = 3
-	heroAuraCount             = 9
+	HeroAuraCount             = 11
 	blastopodStanceGeneration = nounPassiveGeneration - firstHeroAuraCount - 1
-	heroAuraGenerationFloor   = blastopodStanceGeneration - (heroAuraCount - firstHeroAuraCount)
+	heroAuraGenerationFloor   = blastopodStanceGeneration - (HeroAuraCount - firstHeroAuraCount)
 	timedPassiveGeneration    = heroAuraGenerationFloor - 1
 )
 
@@ -114,8 +114,8 @@ func NounAuraModifierInstanceID(objectID uint32, auraIndex int) (uint32, error) 
 // HeroAuraModifierInstanceID gives every observer the same recipient modifier
 // identity without borrowing a pooled handle for an open-ended passive aura.
 func HeroAuraModifierInstanceID(objectID uint32, auraIndex uint8) (uint32, error) {
-	if objectID == 0 || auraIndex >= heroAuraCount {
-		return 0, errors.New("hero aura recipient invalid")
+	if objectID == 0 || auraIndex >= HeroAuraCount {
+		return 0, fmt.Errorf("hero aura recipient invalid object=%d aura=%d", objectID, auraIndex)
 	}
 	generation := nounPassiveGeneration - 1 - uint16(auraIndex)
 	if auraIndex >= firstHeroAuraCount {

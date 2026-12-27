@@ -31,6 +31,8 @@ func (e gameplayPendingRuntime) pollMutationAgentsLocked(member *gameplayPeerSes
 		case zonenpc.MutationEventActivate, zonenpc.MutationEventDeactivate:
 			e.registry.queueMutationEventLocked(member.zone, event, mutationSourceFrame)
 			e.registry.queueMutationEventLocked(member.zone, event, mutationModelFrame)
+		case zonenpc.MutationEventBeamModel:
+			// Build 103 already displays the passive model. Commit this timing event without attaching it twice.
 		case zonenpc.MutationEventBeamChannel:
 			e.registry.queueMutationEventLocked(member.zone, event, mutationBeamFrame)
 		case zonenpc.MutationEventBeamStop:

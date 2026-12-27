@@ -5196,6 +5196,9 @@ func (e campaignPopulationRuntime) activateOpening(
 		result.decisions = transition.Decisions
 		result.spawnPlans = transition.SpawnPlans
 		for _, enemy := range transition.Acquired {
+			if enemy.TargetObjectID == 0 {
+				continue
+			}
 			result.aggroPlans = append(result.aggroPlans, enemy.Plan)
 		}
 		result.packets, err = npcraknet.Population(transition)

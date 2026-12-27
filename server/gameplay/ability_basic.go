@@ -2130,7 +2130,7 @@ func (r campaignAbilityCommandRuntime) handleAreaBasic(
 		isFiniteZonePosition(command.Ability.CursorPosition) {
 		poseTarget = command.Ability.CursorPosition
 	}
-	if (definition.Name == "FireTempestBasic" || !isActiveRequest) &&
+	if (definition.Kind == sim.AbilityKindCone || definition.Name == "FireTempestBasic" || !isActiveRequest) &&
 		zoneability.Distance(game.Vec3(peerSession.playerPosition), game.Vec3(poseTarget)) > 0.001 {
 		facing := geometryraknet.Direction(peerSession.playerPosition, poseTarget)
 		posePackets, err = marshalZonePlayerAttackPose(command.Common.ObjectID,
@@ -2151,7 +2151,7 @@ func (r campaignAbilityCommandRuntime) handleAreaBasic(
 		return nil, fmt.Errorf("campaignAreaBasicStop: %w", err)
 	}
 	playerMotionRevision := peerSession.playerMotionRevision()
-	if definition.Kind != sim.AbilityKindTeleportArea && previousPlayerMotion.Movement().IsMoving {
+	if len(posePackets) == 0 && definition.Kind != sim.AbilityKindTeleportArea && previousPlayerMotion.Movement().IsMoving {
 		stopPacket, stopErr := marshalReflectedPlayerStop(command.Common.ObjectID, peerSession.playerPosition)
 		if stopErr != nil {
 			peerSession.basicSequenceSession().Restore(previousBasicSequence, basicSequenceRevision)

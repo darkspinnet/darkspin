@@ -715,6 +715,15 @@ func (s *Session) acquireTargets(
 		}
 		selected := s.selectAcquisitionTarget(npc, targets, 0, isBossRecovery)
 		if selected.ObjectID == 0 {
+			if npc.TargetObjectID != 0 && IsHerbipod(npc.Plan) {
+				for _, target := range targets {
+					if target.ObjectID == npc.TargetObjectID && !isHerbipodTargetReachable(npc, target) {
+						released := s.releaseHerbipodTargetLocked(npc)
+						acquired = append(acquired, released)
+						break
+					}
+				}
+			}
 			continue
 		}
 		npc.TargetObjectID = selected.ObjectID
@@ -1040,6 +1049,31 @@ func (s *Session) Despawn(objectIDs []uint32) error {
 		s.npcs[objectID] = npc
 	}
 	return nil
+}
+
+// ReleaseHerbipodTarget drops an unreachable target without erasing its threat history.
+func (e *Session) ReleaseHerbipodTarget(action FirstActionPlan) (Snapshot, bool) {
+	if !action.IsPursuitNeeded || action.Profile.AbilityName != "HomingSwarm" || action.Profile.MovementSpeed > 0 {
+		return Snapshot{}, false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	npc, isFound := e.npcs[action.ObjectID]
+	if !isFound || npc.IsDefeated || npc.IsActionStarted || npc.TargetObjectID != action.TargetObjectID ||
+		!IsHerbipod(npc.Plan) || time.Now().Before(npc.status.tauntExpiresAt) ||
+		action.ActionGeneration != 0 && action.ActionGeneration != npc.ActionGeneration {
+		return Snapshot{}, false
+	}
+	return e.releaseHerbipodTargetLocked(npc), true
+}
+
+func (e *Session) releaseHerbipodTargetLocked(npc Snapshot) Snapshot {
+	queueSubsequentAggro(&npc)
+	npc.TargetObjectID = 0
+	npc.TargetFaction = FactionUnknown
+	npc.TargetOwner = ActionOwner{}
+	e.npcs[npc.Plan.ObjectID] = npc
+	return npc
 }
 
 func (s *Session) ReleaseTarget(targetObjectID uint32) ([]Snapshot, error) {

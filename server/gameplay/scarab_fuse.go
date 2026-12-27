@@ -103,8 +103,8 @@ func (e campaignExploderScarabSchedule) arm() ([][]byte, error) {
 func (e campaignFuseChaseStep) produce() ([][]byte, error) {
 	req := e.schedule.request
 	r := req.runtime
-	at := r.now()
 	r.registry.mutex.Lock()
+	at := r.now()
 	member, isFound := r.registry.sessions[req.sessionKey]
 	isCurrent := isFound && member.isCampaignNPCSourceGenerationActive(
 		req.generation, req.objectID, e.schedule.plan.ActionGeneration,

@@ -56,6 +56,7 @@ type mutationBeamPayload struct {
 	ReleaseAt        mutationTimePayload
 	IsActive         bool
 	IsChannelActive  bool
+	IsModelActive    bool
 	IsPromoted       bool
 }
 
@@ -132,6 +133,7 @@ type mutationEventPayload struct {
 	MovementSpeedBuff float32
 	DamageSource      mutationDamagePayload
 	IsDamageClaimed   bool
+	IsBeamModelActive bool
 	DamageWork        *mutationDamageWorkPayload `json:"DamageWork,omitempty"`
 }
 
@@ -273,7 +275,8 @@ func encodeMutation(state zonenpc.MutationState, capturedAt time.Time) *mutation
 			ChannelAt: encodeMutationTime(state.Beam.ChannelAt, capturedAt),
 			MutateAt:  encodeMutationTime(state.Beam.MutateAt, capturedAt),
 			ReleaseAt: encodeMutationTime(state.Beam.ReleaseAt, capturedAt),
-			IsActive:  state.Beam.IsActive, IsChannelActive: state.Beam.IsChannelActive, IsPromoted: state.Beam.IsPromoted},
+			IsActive:  state.Beam.IsActive, IsChannelActive: state.Beam.IsChannelActive,
+			IsModelActive: state.Beam.IsModelActive, IsPromoted: state.Beam.IsPromoted},
 		Transform: mutationTransformPayload{SourceObjectID: state.Transform.SourceObjectID,
 			SourceGeneration: state.Transform.SourceGeneration, CompleteAt: encodeMutationTime(state.Transform.CompleteAt, capturedAt),
 			IsActive: state.Transform.IsActive, IsFullHealPending: state.Transform.IsFullHealPending,
@@ -293,7 +296,8 @@ func encodeMutation(state zonenpc.MutationState, capturedAt time.Time) *mutation
 			Position: mutationPositionPayload(event.Position), Facing: mutationPositionPayload(event.Facing),
 			Waypoint: mutationPositionPayload(event.Waypoint), MovementSpeed: event.MovementSpeed, MovementSpeedBuff: event.MovementSpeedBuff,
 			DamageSource: encodeMutationDamage(event.DamageSource), IsDamageClaimed: event.IsDamageClaimed,
-			DamageWork: encodeMutationDamageWork(event.DamageWork)}
+			IsBeamModelActive: event.IsBeamModelActive,
+			DamageWork:        encodeMutationDamageWork(event.DamageWork)}
 	}
 	return encoded
 }
@@ -319,7 +323,8 @@ func decodeMutation(encoded *mutationPayload, capturedAt time.Time) zonenpc.Muta
 			ChannelAt: decodeMutationTime(encoded.Beam.ChannelAt, capturedAt),
 			MutateAt:  decodeMutationTime(encoded.Beam.MutateAt, capturedAt),
 			ReleaseAt: decodeMutationTime(encoded.Beam.ReleaseAt, capturedAt),
-			IsActive:  encoded.Beam.IsActive, IsChannelActive: encoded.Beam.IsChannelActive, IsPromoted: encoded.Beam.IsPromoted},
+			IsActive:  encoded.Beam.IsActive, IsChannelActive: encoded.Beam.IsChannelActive,
+			IsModelActive: encoded.Beam.IsModelActive, IsPromoted: encoded.Beam.IsPromoted},
 		Transform: zonenpc.MutationTransformState{SourceObjectID: encoded.Transform.SourceObjectID,
 			SourceGeneration: encoded.Transform.SourceGeneration, CompleteAt: decodeMutationTime(encoded.Transform.CompleteAt, capturedAt),
 			IsActive: encoded.Transform.IsActive, IsFullHealPending: encoded.Transform.IsFullHealPending,
@@ -339,7 +344,8 @@ func decodeMutation(encoded *mutationPayload, capturedAt time.Time) zonenpc.Muta
 			Position: game.Vec3(event.Position), Facing: game.Vec3(event.Facing),
 			Waypoint: game.Vec3(event.Waypoint), MovementSpeed: event.MovementSpeed, MovementSpeedBuff: event.MovementSpeedBuff,
 			DamageSource: decodeMutationDamage(event.DamageSource), IsDamageClaimed: event.IsDamageClaimed,
-			DamageWork: decodeMutationDamageWork(event.DamageWork)}
+			IsBeamModelActive: event.IsBeamModelActive,
+			DamageWork:        decodeMutationDamageWork(event.DamageWork)}
 	}
 	return state
 }

@@ -1,5 +1,15 @@
 # Changelog
 
+### 2026-12-27
+
+- [#285](https://github.com/darkspinnet/darkspin/issues/285) End co-op missions when every connected human squad has fallen, even if AI companions survive.
+
+### 2026-12-26
+
+- [#283](https://github.com/darkspinnet/darkspin/issues/283) Release Plasma Wreath effect slots after human clients receive removals so co-op bots no longer prevent repeat casts.
+- [#283](https://github.com/darkspinnet/darkspin/issues/283) Keep delayed co-op bot cooldown updates off the host’s ability bar.
+- [#284](https://github.com/darkspinnet/darkspin/issues/284) Keep a bot-filled campaign alive when the host confirms loading within 250 ms of mission preparation while a leave request is pending.
+
 ### 2026-12-25
 
 - [#282](https://github.com/darkspinnet/darkspin/issues/282) Finish skipped-tutorial starter setup before the launcher refreshes profiles so a failed gameplay login cannot leave Play disabled.

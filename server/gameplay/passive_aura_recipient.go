@@ -32,18 +32,18 @@ const (
 
 const passiveAuraDestructibleNPCType = 3
 
-var passiveAuraRecipientGUIDs = [...]uint32{
-	util.HashID("GraspingDeadDebuff"),
-	util.HashID("CrushingDreadDebuff"),
-	util.HashID("VoodooCharm"),
-	util.HashID("TimeRavagerHasteModifier"),
-	util.HashID("GravityTempestProjectileSpeed"),
-	util.HashID("TargetLock"),
-	util.HashID("SidekickModifier"),
-	util.HashID("RampantGrowthBuff"),
-	util.HashID("FireRavagerStunCounter"),
-	util.HashID("LightningTempest_PassiveCritBuff"),
-	util.HashID("LightningTempest_PassiveCritBuffOverdrive"),
+var passiveAuraRecipientGUIDs = [zoneeffect.HeroAuraCount]uint32{
+	graspingDeadRecipient:         util.HashID("GraspingDeadDebuff"),
+	crushingDreadRecipient:        util.HashID("CrushingDreadDebuff"),
+	voodooCharmRecipient:          util.HashID("VoodooCharm"),
+	timeRavagerHasteRecipient:     util.HashID("TimeRavagerHasteModifier"),
+	gravityTempestSpeedRecipient:  util.HashID("GravityTempestProjectileSpeed"),
+	targetLockRecipient:           util.HashID("TargetLock"),
+	sidekickRecipient:             util.HashID("SidekickModifier"),
+	rampantGrowthRecipient:        util.HashID("RampantGrowthBuff"),
+	fireRavagerCounterRecipient:   util.HashID("FireRavagerStunCounter"),
+	chargeFieldRecipient:          util.HashID("LightningTempest_PassiveCritBuff"),
+	overdriveChargeFieldRecipient: util.HashID("LightningTempest_PassiveCritBuffOverdrive"),
 }
 
 type passiveAuraRecipient struct {

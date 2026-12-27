@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 
+	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 )
 
@@ -224,8 +225,23 @@ func (e *Session) Threats(objectID uint32) []Threat {
 }
 
 func isAcquisitionEligible(npc Snapshot, target Target, excludedObjectID uint32) bool {
-	return target.IsAlive && target.ObjectID != excludedObjectID && target.Faction != npc.Faction &&
-		(!target.IsStealthed || npc.CanDetectStealth())
+	if !target.IsAlive || target.ObjectID == excludedObjectID || target.Faction == npc.Faction ||
+		target.IsStealthed && !npc.CanDetectStealth() {
+		return false
+	}
+	return !IsHerbipod(npc.Plan) || isHerbipodTargetReachable(npc, target)
+}
+
+func isHerbipodTargetReachable(npc Snapshot, target Target) bool {
+	profile, isFound := ActionProfileForPlan(npc.Plan)
+	if !isFound || profile.AbilityName != "HomingSwarm" || profile.MovementSpeed > 0 {
+		return true
+	}
+	distance, err := zoneaction.NPCStopDistance(profile.Range, npc.Plan.ActorFootprintRadius(), target.FootprintRadius)
+	if err != nil {
+		return true
+	}
+	return zonegeometry.Distance(npc.Plan.Position, target.Position) < distance
 }
 
 // Build 103 0xa22677 records trigger entries even while another target owns aggro.

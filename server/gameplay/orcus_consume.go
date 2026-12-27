@@ -104,12 +104,16 @@ func (e campaignNPCActionRuntime) produceOrcusConsume(packet raknet.Packet,
 		run.finish()
 		return nil, true, fmt.Errorf("consumeShieldPacket: %w", err)
 	}
-	animationPacket, err := npcraknet.AnimationState(objectID, "ver_boss_lf_spawneater_channel_spawn", timestamp)
+	channelPackets, err := npcraknet.StationaryCastStart(zonenpc.AttackPlan{
+		SourceObjectID: objectID, SourcePosition: boss.Plan.Position,
+		Profile: zonenpc.ActionProfile{AnimationName: "ver_boss_lf_spawneater_channel_spawn"},
+	}, timestamp)
 	if err != nil {
 		run.finish()
 		return nil, true, fmt.Errorf("consumeChannel: %w", err)
 	}
-	packets = append(packets, shieldPacket, animationPacket)
+	packets = append(packets, shieldPacket)
+	packets = append(packets, channelPackets...)
 	run.request.timestamp += 2500
 	cancel, err := scheduleNPCProducers(e.registry, run.request.packet, []raknet.ScheduledPacketProducer{
 		{Delay: 250 * time.Millisecond, Produce: run.follow},
@@ -241,7 +245,14 @@ func (e *orcusConsumeRun) follow() ([][]byte, error) {
 			runtime.logger.Printf("Orcus following movement omitted servant=%d: %v", objectID, moveErr)
 			continue
 		}
-		movePackets, moveErr := npcraknet.OrcusFollow(objectID, progress.Position, boss.Plan.Position)
+		destination := boss.Plan.Position
+		if progress.IsWaypointKnown {
+			destination = progress.Waypoint
+		}
+		if progress.IsBlocked || progress.IsInRange {
+			destination = progress.Position
+		}
+		movePackets, moveErr := npcraknet.OrcusFollow(objectID, progress.Position, destination)
 		if moveErr != nil {
 			runtime.registry.mutex.Unlock()
 			e.finish()
