@@ -1,9 +1,11 @@
 package navigation
 
 import (
+	"container/heap"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sync/atomic"
 )
 
@@ -261,6 +263,7 @@ func (e *Mesh) walkingPath(start Vec3, goal Vec3, options PathOptions, remaining
 		remainingObstacleEdges: remainingObstacleEdges,
 	}
 	route.recordObstacles(path, indexes)
+	route.areEdgesExamined[[2]int{0, 1}] = true
 	for pass := 0; pass < len(e.obstacles); pass++ {
 		if !route.addCorners() {
 			break
@@ -385,7 +388,9 @@ func (e *obstacleRoute) addCorners() bool {
 				e.recordObstacles(probe, indexes)
 				continue
 			}
-			e.nodes = append(e.nodes, projection.Position)
+			if !slices.Contains(e.nodes, projection.Position) {
+				e.nodes = append(e.nodes, projection.Position)
+			}
 		}
 	}
 	return isAddedAny
@@ -445,43 +450,86 @@ func (e *obstacleRoute) recordObstacles(path Path, indexes []int) {
 	}
 }
 
+type obstacleCandidate struct {
+	source, target int
+	estimate       float32
+	isValidated    bool
+}
+
+type obstacleQueue []obstacleCandidate
+
+func (e obstacleQueue) Len() int { return len(e) }
+func (e obstacleQueue) Less(i, j int) bool {
+	if e[i].estimate == e[j].estimate {
+		return e[i].target < e[j].target
+	}
+	return e[i].estimate < e[j].estimate
+}
+func (e obstacleQueue) Swap(i, j int)   { e[i], e[j] = e[j], e[i] }
+func (e *obstacleQueue) Push(entry any) { *e = append(*e, entry.(obstacleCandidate)) }
+func (e *obstacleQueue) Pop() any {
+	last := len(*e) - 1
+	entry := (*e)[last]
+	*e = (*e)[:last]
+	return entry
+}
+
 func (e *obstacleRoute) search() (Path, bool) {
 	distances := make([]float32, len(e.nodes))
 	previousIndexes := make([]int, len(e.nodes))
-	areVisited := make([]bool, len(e.nodes))
+	goalDistances := make([]float32, len(e.nodes))
 	for index := range distances {
 		distances[index], previousIndexes[index] = float32(math.Inf(1)), -1
+		goalDistances[index] = distance(e.nodes[index], e.nodes[1])
 	}
 	distances[0] = 0
-	for range e.nodes {
-		source := -1
-		for index := range e.nodes {
-			if !areVisited[index] && !math.IsInf(float64(distances[index]), 1) &&
-				(source < 0 || distances[index] < distances[source]) {
-				source = index
-			}
+	// Rank edges by straight-line estimates before spending terrain queries.
+	// Only a validated terrain path can finalize a node.
+	queue := &obstacleQueue{{source: 0, target: 0, isValidated: true}}
+	for queue.Len() > 0 {
+		candidate := heap.Pop(queue).(obstacleCandidate)
+		from, target := candidate.source, candidate.target
+		if previousIndexes[target] >= 0 {
+			continue
 		}
-		if source < 0 {
-			return Path{}, false
-		}
-		if source == 1 {
-			return e.assemble(previousIndexes), true
-		}
-		areVisited[source] = true
-		for target := 1; target < len(e.nodes); target++ {
-			if areVisited[target] || target == source {
+		if !candidate.isValidated {
+			cost := distances[from]
+			if cost+distance(e.nodes[from], e.nodes[target]) >= distances[target] {
 				continue
 			}
-			path, isFound := e.edge(source, target)
+			path, isFound := e.edge(from, target)
 			if !isFound {
 				continue
 			}
-			cost := distances[source]
 			for index := 1; index < len(path.Points); index++ {
 				cost += distance(path.Points[index-1], path.Points[index])
 			}
 			if cost < distances[target] {
-				distances[target], previousIndexes[target] = cost, source
+				distances[target] = cost
+				candidate.estimate = cost + goalDistances[target]
+				candidate.isValidated = true
+				heap.Push(queue, candidate)
+			}
+			continue
+		}
+		previousIndexes[target] = from
+		if target == 1 {
+			return e.assemble(previousIndexes), true
+		}
+		for next := 1; next < len(e.nodes); next++ {
+			if previousIndexes[next] >= 0 {
+				continue
+			}
+			if e.remainingObstacleEdges != nil && *e.remainingObstacleEdges == 0 {
+				if _, isCached := e.paths[[2]int{target, next}]; !isCached {
+					continue
+				}
+			}
+			cost := distances[target] + distance(e.nodes[target], e.nodes[next])
+			if cost < distances[next] && cost+goalDistances[next] < distances[1] {
+				heap.Push(queue, obstacleCandidate{
+					source: target, target: next, estimate: cost + goalDistances[next],
+				})
 			}
 		}
 	}

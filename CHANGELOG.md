@@ -2,6 +2,8 @@
 
 ### 2026-12-27
 
+- #296 Prioritize shorter enemy detours around obstacles and pause blocked charges and secondary attacks for half a second before retrying.
+- #296 Restore normal collision and damage vulnerability when an obstacle interrupts a Ghostly Tracker or Shade Drifter charge.
 - #294 Apply Ride the Lightning’s Shock at impact and interrupt pending campaign projectile attacks even if a brief stun wears off before launch.
 - #293 Have AI companions follow players through portals and caves so arriving first no longer leaves bots immobilized and stalls enemy waves.
 - #292 Start Robo-bomber grenades on the ground to prevent premature explosions when the bomber stands above the launch surface.

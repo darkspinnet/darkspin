@@ -623,15 +623,13 @@ func (r campaignNPCPursuitRuntime) produceStep(
 				}
 			}
 		}
-		isReleased := false
-		if isRetry {
-			isReleased = npcSession.ReleaseBlockedPursuit(objectID, owner, actionGeneration, advancedAt.Add(500*time.Millisecond))
-		} else {
-			isReleased = npcSession.ReleaseActionGeneration(objectID, owner, actionGeneration)
-		}
+		isReleased := npcSession.ReleaseBlockedPursuit(objectID, owner, actionGeneration, advancedAt.Add(500*time.Millisecond))
 		if !isReleased {
 			r.registry.mutex.Unlock()
 			return nil, nil
+		}
+		if profile.AbilityName == "NoctGhostCharge" || profile.AbilityName == "NocturnaSpecialDriftCharge" {
+			npcSession.ClearChargeProtection(objectID)
 		}
 		r.registry.sessions[sessionKey] = peerSession
 		r.registry.mutex.Unlock()
