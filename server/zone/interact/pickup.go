@@ -52,14 +52,15 @@ type PickupCommand struct {
 }
 
 type PickupContactCommand struct {
-	ActorObjectID   uint32
-	ActiveObjectID  uint32
-	TargetObjectID  uint32
-	SegmentStart    game.Vec3
-	SegmentEnd      game.Vec3
-	MaximumDistance float32
-	SimulationTime  time.Duration
-	SampleTime      time.Time
+	ActorObjectID     uint32
+	ActiveObjectID    uint32
+	TargetObjectID    uint32
+	SegmentStart      game.Vec3
+	SegmentEnd        game.Vec3
+	MaximumDistance   float32
+	TriggerHalfExtent game.Vec3
+	SimulationTime    time.Duration
+	SampleTime        time.Time
 }
 
 type PickupRegistry struct {
@@ -241,15 +242,26 @@ func (r *PickupRegistry) ReserveContact(
 	if r.set.IsReserved(command.TargetObjectID) {
 		return pickup, PickupRejectedReserved
 	}
-	isInRange := zonegeometry.SegmentIntersectsSphere(
-		command.SegmentStart, command.SegmentEnd, pickup.Position,
-		command.MaximumDistance,
-	)
-	if pickup.IsSourcePositionKnown && (pickup.Flight.StartedAt.IsZero() || pickup.Flight.IsProjectilePresent) {
-		isInRange = isInRange || zonegeometry.SegmentIntersectsSphere(
-			command.SegmentStart, command.SegmentEnd,
-			pickup.SourcePosition, command.MaximumDistance,
+	var isInRange bool
+	if command.TriggerHalfExtent != (game.Vec3{}) {
+		position := pickup.Position
+		if !pickup.Flight.StartedAt.IsZero() {
+			position = game.Vec3(pickup.Flight.Destination)
+		}
+		isInRange = zonegeometry.SegmentIntersectsBox(
+			command.SegmentStart, command.SegmentEnd, position, command.TriggerHalfExtent,
 		)
+	} else {
+		isInRange = zonegeometry.SegmentIntersectsSphere(
+			command.SegmentStart, command.SegmentEnd, pickup.Position,
+			command.MaximumDistance,
+		)
+		if pickup.IsSourcePositionKnown && (pickup.Flight.StartedAt.IsZero() || pickup.Flight.IsProjectilePresent) {
+			isInRange = isInRange || zonegeometry.SegmentIntersectsSphere(
+				command.SegmentStart, command.SegmentEnd,
+				pickup.SourcePosition, command.MaximumDistance,
+			)
+		}
 	}
 	if !isInRange {
 		return pickup, PickupRejectedRange

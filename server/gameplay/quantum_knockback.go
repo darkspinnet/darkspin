@@ -43,12 +43,12 @@ func (e *campaignQuantumKnockback) land() {
 	if !e.isCommitted || !isFound || target.PositionRevision != e.positionRevision {
 		return
 	}
-	packet, err := npcraknet.ResetAnimation(e.targetID, e.landingTime)
+	packets, err := npcraknet.KnockbackLanding(e.targetID, target.Plan.Position, e.landingTime, false)
 	if err != nil {
 		e.runtime.logger.Printf("Quantum State landing animation omitted target=%d: %v", e.targetID, err)
 		return
 	}
-	e.runtime.registry.queueChannelRemovalsLocked(e.world, [][]byte{packet})
+	e.runtime.registry.queueChannelRemovalsLocked(e.world, packets)
 }
 
 func (e *campaignQuantumKnockback) expire() {
@@ -88,7 +88,7 @@ func (e quantumStateReactionStep) produceKnockbackLocked(member *gameplayPeerSes
 	}
 	plan := quantumKnockbackPlan(e.run.quantum.ownerObjectID, e.targetObjectID, game.Vec3(member.playerPosition), target.Plan.Position)
 	desired := knockbackDestination(plan.SourcePosition, plan.TargetPosition, quantumStateKnockbackDistance)
-	destination, isReachable, err := zoneaction.NPCDirectMovementDestination(member.zone.Navigation(),
+	destination, isReachable, err := zoneaction.NPCKnockbackDestination(member.zone.Navigation(),
 		plan.TargetPosition, desired, max(target.NavigationRadius(), float32(0.25)), target.Navigation)
 	if err != nil {
 		return nil, fmt.Errorf("quantumDestination: %w", err)
@@ -130,12 +130,11 @@ func (e quantumStateReactionStep) produceKnockbackLocked(member *gameplayPeerSes
 	if err != nil || expiryCancel == nil {
 		return nil, run.discard("quantumExpirySchedule", err, landCancel, expiryCancel)
 	}
-	err = npc.SetPosition(e.targetObjectID, destination)
+	err = npc.BeginForcedJump(plan, destination, now, travel, jump.Outro)
 	if err != nil {
 		return nil, run.discard("quantumMove", err, landCancel, expiryCancel)
 	}
 	runtime.registry.commitCampaignNPCForcedMovementLocked(e.run.quantum.sessionKey, member, interruption)
-	npc.HoldForcedJump(e.targetObjectID, now.Add(duration))
 	latest, isCurrent := npc.LiveNPC(e.targetObjectID)
 	if isCurrent {
 		run.positionRevision = latest.PositionRevision

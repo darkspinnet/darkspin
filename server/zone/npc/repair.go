@@ -58,7 +58,7 @@ func (e *Session) ShouldRepair(req ShouldRepairRequest) (Snapshot, bool, error) 
 			!target.IsPublished || !target.IsDefeated || target.Plan.IsFixture ||
 			target.Faction != source.Faction || target.status.isCorpseFading ||
 			target.Plan.NPCProfile.CreatureType != 0 ||
-			zonegeometry.Distance(source.Plan.Position, target.Plan.Position) > RepairRadius {
+			!zonegeometry.ContainsSphereStrict(source.Plan.Position, target.Plan.Position, RepairRadius+target.Plan.SpatialRadius()) {
 			continue
 		}
 		return target, true, nil

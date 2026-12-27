@@ -15,6 +15,7 @@ type GhostFormRun struct {
 	objectID      uint32
 	effectPool    AttachmentPool
 	effectSlot    uint8
+	drainSlot     uint8
 	isEffectBound bool
 	cancel        raknet.CancelSchedule
 }
@@ -83,9 +84,32 @@ func (r *GhostFormRun) ReleaseEffect() bool {
 	if r == nil || !r.isEffectBound || r.effectPool == nil {
 		return false
 	}
+	if r.drainSlot != 0 {
+		r.effectPool.Release(r.objectID, r.drainSlot-1)
+		r.drainSlot = 0
+	}
 	isReleased := r.effectPool.Release(r.objectID, r.effectSlot)
 	r.isEffectBound = false
 	return isReleased
+}
+
+// AttachDrainEffect adds the independent rank-five and rank-six target effect.
+func (r *GhostFormRun) AttachDrainEffect() ([]byte, error) {
+	slot, isAllocated := r.effectPool.Allocate(r.objectID)
+	if !isAllocated {
+		return nil, errors.New("Ghost Form drain slot unavailable")
+	}
+	r.drainSlot = slot + 1
+	packet, err := raknet.MarshalApplication(raknet.AttachedEffectMessage{
+		Slot: r.drainSlot, ObjectID: r.objectID, IsForceAttached: true,
+		Asset: util.HashID("shadow_random01_impact_sparks_effect.ServerEventDef"),
+	})
+	if err != nil {
+		r.effectPool.Release(r.objectID, slot)
+		r.drainSlot = 0
+		return nil, fmt.Errorf("ghostDrainEffect: %w", err)
+	}
+	return packet, nil
 }
 
 func GhostFormApplyPackets(
@@ -140,7 +164,8 @@ func (r *GhostFormRun) CleanupPackets() ([][]byte, error) {
 	if r == nil || r.objectID == 0 || r.instanceID == 0 {
 		return nil, errors.New("ghost form cleanup unavailable")
 	}
-	messages := make([]raknet.ApplicationMessage, 0, 3)
+	messages := make([]raknet.ApplicationMessage, 0, 4)
+	drainSlot := r.drainSlot
 	if r.ReleaseEffect() {
 		messages = append(messages,
 			raknet.ServerEventMessage{
@@ -151,6 +176,11 @@ func (r *GhostFormRun) CleanupPackets() ([][]byte, error) {
 				IsHardStop: true, ObjectID: r.objectID,
 			},
 		)
+	}
+	if drainSlot != 0 {
+		messages = append(messages, raknet.AttachedEffectMessage{
+			Slot: drainSlot, ObjectID: r.objectID, IsRemovalRequested: true,
+		})
 	}
 	messages = append(messages, raknet.ModifierDeletedMessage{
 		TargetID: r.objectID, InstanceID: r.instanceID,

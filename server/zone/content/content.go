@@ -66,7 +66,7 @@ type Programs struct {
 	OrbitDefinitionsByInstance   map[uint32]OrbitDefinition
 	SpawnExtentsByNoun           map[string]game.Vec3
 	NPCDeathAnimations           map[string]string
-	NPCCriticalDeathAnimations   map[string][6]string
+	NPCCriticalDeathAnimations   map[string][12]string
 	HeroCriticalDeathStates      map[uint32][6]uint32
 	ProjectileHalfExtent         sim.Position
 	ProjectileDefinitions        map[uint32]ProjectileDefinition
@@ -222,7 +222,7 @@ func (e Programs) NPCDeathPhysics(nounName string) NounPhysics {
 		physics.OrdinaryDeathAnimation = animationName
 	}
 	criticalAnimations := e.NPCCriticalDeathAnimations[nounKey]
-	if criticalAnimations == [6]string{} {
+	if criticalAnimations == [12]string{} {
 		criticalAnimations = e.NPCCriticalDeathAnimations[strings.ReplaceAll(nounKey, "_captain", "")]
 	}
 	physics.CriticalDeathAnimations = criticalAnimations

@@ -41,7 +41,7 @@ func (e campaignInteractionRuntime) beginResurrectionPickupLocked(
 		return e.rejectPickup(command, campaignPickupRejectionReason(admission))
 	}
 	defer e.registry.mutex.Unlock()
-	packets, err := e.scheduleResurrectionPickupLocked(packet, command, sessionKey, peerSession, orb)
+	packets, err := e.scheduleResurrectionPickupLocked(packet, command, sessionKey, peerSession, orb, raknet.Vector3(pickup.Position))
 	if err != nil {
 		peerSession.zone.Pickups().Release(orb.ObjectID)
 		return nil, fmt.Errorf("resurrectionBegin: %w", err)
@@ -51,7 +51,7 @@ func (e campaignInteractionRuntime) beginResurrectionPickupLocked(
 
 func (e campaignInteractionRuntime) scheduleResurrectionPickupLocked(
 	packet raknet.Packet, command raknet.ActionCommandData, sessionKey string,
-	peerSession gameplayPeerSession, orb zoneinteract.Orb,
+	peerSession gameplayPeerSession, orb zoneinteract.Orb, position raknet.Vector3,
 ) ([][]byte, error) {
 	if packet.ScheduleGroupResult == nil && packet.ScheduleGroup == nil {
 		return nil, errors.New("resurrection scheduler unavailable")
@@ -78,6 +78,7 @@ func (e campaignInteractionRuntime) scheduleResurrectionPickupLocked(
 	step := resurrectionPickupStep{
 		runtime: e, sessionKey: sessionKey, generation: peerSession.generation,
 		command: command, orb: orb, releasePacket: releasePacket,
+		position: position, timestamp: packet.SourceTime,
 	}
 	producers := []raknet.ScheduledPacketProducer{{Produce: step.produce}}
 	failure := campaignEquipmentPickupFailure{
@@ -114,6 +115,8 @@ type resurrectionPickupStep struct {
 	generation    uint64
 	command       raknet.ActionCommandData
 	orb           zoneinteract.Orb
+	position      raknet.Vector3
+	timestamp     uint64
 	releasePacket []byte
 }
 
@@ -147,10 +150,7 @@ func (e resurrectionPickupStep) produce() ([][]byte, error) {
 		return e.runtime.rejectPickup(e.command, "no defeated heroes")
 	}
 	peerSession = e.runtime.registry.sessions[e.sessionKey]
-	packets, err := marshalCampaignOrbPickup(
-		currentOrb, peerSession.deployedObjectID, zoneResurrectionOrb, false,
-		peerSession.deployedHitPoint(), peerSession.deployedManaPoint(), 1,
-	)
+	deletePacket, err := raknet.MarshalApplication(raknet.ObjectDeleteMessage{ObjectID: []uint32{currentOrb.ObjectID}})
 	if err != nil {
 		rollbackErr := e.rollbackPartyLocked(recoveries)
 		return nil, fmt.Errorf("resurrectionMarshal: %w", errors.Join(err, rollbackErr))
@@ -163,6 +163,7 @@ func (e resurrectionPickupStep) produce() ([][]byte, error) {
 	}
 	peerSession.zone.Orbs().Remove(e.orb.ObjectID)
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
+	packets := [][]byte{deletePacket}
 	for _, recovery := range recoveries {
 		packets = append(packets, recovery.packets...)
 	}

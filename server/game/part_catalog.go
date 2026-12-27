@@ -17,6 +17,7 @@ const (
 	campaignRarityStream   uint32 = 0
 	campaignRigblockStream uint32 = 1
 	campaignSlotStream     uint32 = 5
+	campaignScienceStream  uint32 = 6
 )
 
 const (
@@ -68,6 +69,8 @@ func (e CampaignPartRarityBag) Clone() CampaignPartRarityBag {
 
 // PartDefinition contains profile-facing base-item metadata proven by content.
 type PartDefinition struct {
+	ImageGroup      uint32
+	ImageInstance   uint64
 	RigblockID      uint16
 	CatalogOrdinal  *uint32
 	ContentFlags    uint8
@@ -144,6 +147,7 @@ type PartTuning struct {
 	FootMinimumLevel       uint32
 	WeaponMinimumLevel     uint32
 	SlotMinimumStages      map[string]uint32
+	ScienceWeights         [5]float32
 	UncommonChances        [19]float32
 	RareChances            [19]float32
 	EpicChances            [19]float32
@@ -558,19 +562,30 @@ func (c *PartCatalog) generateCampaignPart(
 	}
 	eligibleIDs := make([]uint16, 0, len(c.partsByRigblock))
 	slotMask := partSlotBit(slotType)
-	scienceMask := campaignLootScienceMask
+	var availableSciences uint32
 	for _, definition := range c.rigblocks {
 		rigblockID := definition.RigblockID
 		if !isCampaignRigblockEligible(
-			definition, slotMask, scienceMask, level, isUniqueFamily,
+			definition, slotMask, campaignLootScienceMask, level, isUniqueFamily,
 		) ||
 			!c.isPartSlotUnlocked(definition, campaignStage) {
 			continue
 		}
+		availableSciences |= partScienceMask(definition.ScienceType)
 		eligibleIDs = append(eligibleIDs, rigblockID)
 	}
 	if len(eligibleIDs) == 0 {
 		return sporenet.Part{}, errors.New("campaign rigblock pool empty")
+	}
+	science := c.campaignScience(availableSciences, choice)
+	if science != availableSciences {
+		matchingIDs := eligibleIDs[:0]
+		for _, id := range eligibleIDs {
+			if partScienceMask(c.partsByRigblock[id].ScienceType)&science != 0 {
+				matchingIDs = append(matchingIDs, id)
+			}
+		}
+		eligibleIDs = matchingIDs
 	}
 	rigblockChoice := campaignPartChoice(choice, campaignRigblockStream)
 	index := int(rigblockChoice % uint32(len(eligibleIDs)))
@@ -833,6 +848,27 @@ func fallbackCampaignPartRarity(choice uint32) sporenet.PartRarity {
 	}
 }
 
+// Build 103 0x9cd990 rolls science separately so larger rigblock pools are not favored.
+func (e *PartCatalog) campaignScience(available uint32, choice uint32) uint32 {
+	total := float64(0)
+	for index, weight := range e.tuning.ScienceWeights {
+		if available&(1<<index) != 0 {
+			total += float64(weight)
+		}
+	}
+	draw := float64(campaignPartChoice(choice, campaignScienceStream)) / (1 << 32) * total
+	for index, weight := range e.tuning.ScienceWeights {
+		if available&(1<<index) == 0 {
+			continue
+		}
+		draw -= float64(weight)
+		if draw < 0 {
+			return 1 << index
+		}
+	}
+	return available
+}
+
 func campaignPartChoice(choice uint32, stream uint32) uint32 {
 	choice += 0x9e3779b9 * (stream + 1)
 	choice ^= choice >> 16
@@ -866,6 +902,17 @@ func (c *PartCatalog) PartCost(level uint16) uint32 {
 	return c.partCost(level)
 }
 
+// FlairDesign uses the PNG key compared by build 103 during Detail placement.
+func (e *PartCatalog) FlairDesign(rigblockID uint16) sporenet.FlairDesign {
+	if e != nil {
+		part := e.partsByRigblock[rigblockID]
+		if part.ImageInstance != 0 {
+			return sporenet.FlairDesign{Group: part.ImageGroup, Instance: part.ImageInstance}
+		}
+	}
+	return sporenet.FlairDesign{FallbackRigblockID: rigblockID}
+}
+
 // IsFlairEligible reproduces build-103 sub_435820's rigblock content guard.
 func (c *PartCatalog) IsFlairEligible(part *sporenet.Part) bool {
 	if c == nil || part == nil {
@@ -876,36 +923,39 @@ func (c *PartCatalog) IsFlairEligible(part *sporenet.Part) bool {
 }
 
 // EquipmentScore derives the six-slot native item-point and gear-score values.
-func (c *PartCatalog) EquipmentScore(parts []sporenet.Part) (float32, float32) {
-	itemPoints := float32(300)
-	if c == nil || c.tuning == nil {
-		return 0, itemPoints
+func (e *PartCatalog) EquipmentScore(parts []sporenet.Part) (float32, float32) {
+	if e == nil || e.tuning == nil {
+		return 0, 300
 	}
-	for index, part := range parts {
-		if index >= 6 {
-			break
+	var itemPoints float32
+	for slot := range 6 {
+		slotScale := float32(1)
+		if slot < len(parts) {
+			slotScale = e.levelScale(uint32(parts[slot].Level))
 		}
-		itemPoints += 50 * (c.levelScale(uint32(part.Level)) - 1)
+		// Build 103's 0x9CB550 stores the x87 sum once per slot.
+		itemPoints = float32(float64(itemPoints) + 50*float64(slotScale))
 	}
-	gearScale := itemPoints / 300
-	gearScore := float32(math.Ceil(float64(c.inverseLevelScale(gearScale))))
+	gearScale := itemPoints * float32(0.0033333334)
+	gearScore := float32(math.Ceil(float64(e.inverseLevelScale(gearScale))))
 	return gearScore, itemPoints
 }
 
-func (c *PartCatalog) inverseLevelScale(scale float32) float32 {
-	if c == nil || c.tuning == nil || scale <= 1 {
+func (e *PartCatalog) inverseLevelScale(scale float32) float32 {
+	if e == nil || e.tuning == nil || scale <= 1 {
 		return 0
 	}
-	currentScale := float32(1)
 	currentLevel := uint32(0)
-	for _, band := range c.tuning.LevelBands {
+	for _, band := range e.tuning.LevelBands {
 		bandLength := band.MaximumLevel - currentLevel
-		maximumScale := currentScale * partFloatPower(band.Base, bandLength)
-		if scale <= maximumScale {
-			fraction := math.Log(float64(scale/currentScale)) / math.Log(float64(band.Base))
-			return float32(float64(currentLevel) + fraction)
+		// Build 103's 0x9CB3D0 compares at pow precision, then divides at float32 precision.
+		bandScale := math.Pow(float64(band.Base), float64(bandLength))
+		if float64(scale) <= bandScale {
+			scaleLog := float32(math.Log(float64(scale)))
+			baseLog := float32(math.Log(float64(band.Base)))
+			return float32(currentLevel) + scaleLog/baseLog
 		}
-		currentScale = maximumScale
+		scale /= float32(bandScale)
 		currentLevel = band.MaximumLevel
 	}
 	return float32(currentLevel)

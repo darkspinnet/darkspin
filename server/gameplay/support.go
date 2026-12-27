@@ -51,8 +51,7 @@ func (e campaignNPCActionRuntime) produceNPCSupport(packet raknet.Packet,
 		return nil, false, nil
 	}
 	var selected zonenpc.SupportSpell
-	var targetObjectID uint32
-	var targetPosition game.Vec3
+	var selectedTarget npcSupportTarget
 	startedAt := e.now()
 	if member.isCampaignNPCActionActiveAt(generation, objectID, startedAt) &&
 		member.zone.NPCs().SilenceRemaining(objectID, startedAt) == 0 {
@@ -61,14 +60,14 @@ func (e campaignNPCActionRuntime) produceNPCSupport(packet raknet.Packet,
 			if !source.IsSupportSpellReady(spell, startedAt) {
 				continue
 			}
-			targetID, position := member.selectNPCSupportTarget(source, spell)
-			if targetID != 0 {
-				selected, targetObjectID, targetPosition = spell, targetID, position
+			target := member.selectNPCSupportTarget(source, spell, 0)
+			if target.objectID != 0 {
+				selected, selectedTarget = spell, target
 				break
 			}
 		}
 	}
-	if targetObjectID == 0 {
+	if selectedTarget.objectID == 0 {
 		target, isTargetFound := member.campaignNPCTarget(generation, source.TargetObjectID)
 		maximumRange := float32(0)
 		for _, spell := range spells {
@@ -91,56 +90,129 @@ func (e campaignNPCActionRuntime) produceNPCSupport(packet raknet.Packet,
 	profile := selected.Profile
 	member.clearNPCSupportIdles(objectID)
 	source.Plan.SupportIdleMovementBuff = 0
-	plan := zonenpc.AttackPlan{SourceObjectID: objectID, TargetObjectID: targetObjectID,
-		SourcePosition: source.Plan.Position, TargetPosition: targetPosition,
+	plan := zonenpc.AttackPlan{SourceObjectID: objectID, TargetObjectID: selectedTarget.objectID,
+		SourcePosition: source.Plan.Position, TargetPosition: selectedTarget.position,
 		ActionGeneration: source.ActionGeneration, Profile: profile}
+	// Build 103 chunks 483 and 1025 wait before InstantCast plays the
+	// animation. Its WaitUntilTime still measures the hit from activation.
+	if profile.AbilityName == "CastScopeBurn" || profile.AbilityName == "CastScopeDebuff" {
+		plan.CastAnimationDelay = 300 * time.Millisecond
+	}
 	e.registry.sessions[sessionKey] = member
 	e.registry.mutex.Unlock()
-	packets, err := e.startNPCAttack(sessionKey, generation, plan, timestamp)
-	if err != nil {
-		e.releaseActionGeneration(sessionKey, generation, objectID, source.ActionGeneration)
-		return nil, true, fmt.Errorf("supportStart: %w", err)
-	}
 	step := &campaignNPCSupportStep{runtime: e, packet: packet, sessionKey: sessionKey,
-		generation: generation, timestamp: timestamp, startedAt: startedAt, plan: plan, spell: selected, rank: uint32(zonenpc.EffectiveNPCRank(source.Plan))}
-	cancel, err := scheduleNPCProducers(e.registry, packet, []raknet.ScheduledPacketProducer{
-		{Delay: profile.HitDelay, Produce: step.hit},
-		{Delay: max(profile.HitDelay, profile.ReleaseDelay) + time.Millisecond, Produce: step.next},
-	})
-	if err == nil && cancel == nil {
-		err = errors.New("nil cancellation")
-	}
+		generation: generation, timestamp: timestamp, startedAt: startedAt,
+		plan: plan, spell: selected, rank: uint32(zonenpc.EffectiveNPCRank(source.Plan))}
+	packets, err := step.begin(selectedTarget.castRange)
 	if err != nil {
 		e.releaseActionGeneration(sessionKey, generation, objectID, source.ActionGeneration)
-		return nil, true, fmt.Errorf("supportSchedule: %w", err)
+		return nil, true, fmt.Errorf("supportBegin: %w", err)
 	}
 	return packets, true, nil
 }
 
+func (e *campaignNPCSupportStep) arrive(timestamp uint64) ([][]byte, error) {
+	e.runtime.registry.mutex.RLock()
+	member, isFound := e.runtime.registry.sessions[e.sessionKey]
+	id := e.plan.SourceObjectID
+	if !isFound || !member.isCampaignNPCSourceGenerationActive(e.generation, id, e.plan.ActionGeneration) {
+		e.runtime.registry.mutex.RUnlock()
+		return nil, nil
+	}
+	source, isSourceFound := member.zone.NPCs().NPC(id)
+	now := e.runtime.now()
+	target := member.selectNPCSupportTarget(source, e.spell, e.plan.TargetObjectID)
+	isReady := isSourceFound && target.objectID != 0 && source.IsSupportSpellReady(e.spell, now) &&
+		member.isCampaignNPCActionActiveAt(e.generation, id, now) && member.zone.NPCs().SilenceRemaining(id, now) == 0
+	e.runtime.registry.mutex.RUnlock()
+	if !isReady {
+		packets, err := e.resumeAt(timestamp)
+		if err != nil {
+			return nil, fmt.Errorf("supportReselect: %w", err)
+		}
+		return packets, nil
+	}
+	e.timestamp, e.startedAt = timestamp, now
+	e.plan.SourcePosition, e.plan.TargetPosition = source.Plan.Position, target.position
+	packets, err := e.begin(target.castRange)
+	if err != nil {
+		return nil, fmt.Errorf("supportArrival: %w", err)
+	}
+	return packets, nil
+}
+
+func (e *campaignNPCSupportStep) begin(castRange float32) ([][]byte, error) {
+	plan := e.plan
+	profile := plan.Profile
+	if plan.TargetPosition.Sub(plan.SourcePosition).Length() > castRange {
+		pursuit := e.runtime.pursuit
+		pursuit.supportSpell = &e.spell
+		plan.Profile.Range = castRange
+		packets, err := pursuit.approachSpell(e.packet, e.sessionKey, e.generation, e.timestamp, plan, e.arrive)
+		if err != nil {
+			return nil, fmt.Errorf("supportApproach: %w", err)
+		}
+		return packets, nil
+	}
+	packets, err := e.runtime.startNPCAttack(e.sessionKey, e.generation, plan, e.timestamp)
+	if err != nil {
+		return nil, fmt.Errorf("supportStart: %w", err)
+	}
+	producers := make([]raknet.ScheduledPacketProducer, 0, 3)
+	if plan.CastAnimationDelay > 0 {
+		producers = append(producers, raknet.ScheduledPacketProducer{Delay: plan.CastAnimationDelay, Produce: e.animate})
+	}
+	producers = append(producers,
+		raknet.ScheduledPacketProducer{Delay: profile.HitDelay, Produce: e.hit},
+		raknet.ScheduledPacketProducer{Delay: max(profile.HitDelay, profile.ReleaseDelay) + time.Millisecond, Produce: e.next},
+	)
+	cancel, err := scheduleNPCProducers(e.runtime.registry, e.packet, producers)
+	if err == nil && cancel == nil {
+		err = errors.New("nil cancellation")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("supportSchedule: %w", err)
+	}
+	return packets, nil
+}
+
+// Build 103 selects within the condition radius before MoveToRange (chunk 826).
+type npcSupportTarget struct {
+	objectID  uint32
+	position  game.Vec3
+	castRange float32
+}
+
 func (e *gameplayPeerSession) selectNPCSupportTarget(source zonenpc.Snapshot,
-	spell zonenpc.SupportSpell,
-) (uint32, game.Vec3) {
+	spell zonenpc.SupportSpell, requiredID uint32,
+) npcSupportTarget {
+	sourceRadius := source.Plan.ActorFootprintRadius()
 	if spell.IsAlly {
 		for _, target := range e.zone.NPCs().LiveSnapshots() {
+			if requiredID != 0 && target.Plan.ObjectID != requiredID {
+				continue
+			}
+			padding := sourceRadius + target.Plan.ActorFootprintRadius()
 			if target.IsDefeated || target.HitPoint <= 0 || (!spell.IsSelfAllowed && target.Plan.ObjectID == source.Plan.ObjectID) ||
 				target.Faction != source.Faction || target.Plan.NPCProfile.NounType != game.NounTypeCreature ||
-				target.Plan.Position.Sub(source.Plan.Position).Length() > min(spell.ConditionRadius, spell.Profile.Range)+target.Plan.ActorFootprintRadius()+source.Plan.ActorFootprintRadius() ||
+				target.Plan.Position.Sub(source.Plan.Position).Length() > spell.ConditionRadius+padding ||
 				e.hasNPCSupportModifier(target.Plan.ObjectID, spell.Profile.ModifierName) {
 				continue
 			}
-			return target.Plan.ObjectID, target.Plan.Position
+			return npcSupportTarget{objectID: target.Plan.ObjectID, position: target.Plan.Position, castRange: spell.Profile.Range + padding}
 		}
-		return 0, game.Vec3{}
+		return npcSupportTarget{}
 	}
 	for _, target := range e.zone.LiveNPCTargets() {
-		if target.HitPoint <= 0 ||
-			target.Position.Sub(source.Plan.Position).Length() > min(spell.ConditionRadius, spell.Profile.Range)+target.ActorFootprintRadius+source.Plan.ActorFootprintRadius() ||
+		padding := sourceRadius + target.ActorFootprintRadius
+		if requiredID != 0 && target.ObjectID != requiredID || target.HitPoint <= 0 ||
+			target.Position.Sub(source.Plan.Position).Length() > spell.ConditionRadius+padding ||
 			e.hasNPCSupportModifier(target.ObjectID, spell.Profile.ModifierName) {
 			continue
 		}
-		return target.ObjectID, target.Position
+		return npcSupportTarget{objectID: target.ObjectID, position: target.Position, castRange: spell.Profile.Range + padding}
 	}
-	return 0, game.Vec3{}
+	return npcSupportTarget{}
 }
 
 func (e *gameplayPeerSession) hasNPCSupportModifier(objectID uint32, name string) bool {
@@ -155,6 +227,24 @@ func (e *gameplayPeerSession) hasNPCSupportModifier(objectID uint32, name string
 		}
 	}
 	return false
+}
+
+func (e *campaignNPCSupportStep) animate() ([][]byte, error) {
+	e.runtime.registry.mutex.RLock()
+	member, isFound := e.runtime.registry.sessions[e.sessionKey]
+	isCurrent := isFound && member.isCampaignNPCSourceGenerationActive(e.generation, e.plan.SourceObjectID, e.plan.ActionGeneration) &&
+		member.isCampaignNPCActionActiveAt(e.generation, e.plan.SourceObjectID, e.runtime.now())
+	e.runtime.registry.mutex.RUnlock()
+	if !isCurrent {
+		return nil, nil
+	}
+	timestamp := e.timestamp + uint64(e.plan.CastAnimationDelay/time.Millisecond)
+	packet, err := npcraknet.AnimationState(e.plan.SourceObjectID, e.plan.Profile.AnimationName, timestamp)
+	if err != nil {
+		e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.plan.SourceObjectID, e.plan.ActionGeneration)
+		return nil, fmt.Errorf("supportAnimation: %w", err)
+	}
+	return [][]byte{packet}, nil
 }
 
 func (e *campaignNPCSupportStep) hit() ([][]byte, error) {
@@ -174,8 +264,8 @@ func (e *campaignNPCSupportStep) produceHit() ([][]byte, error) {
 	isCurrent := isFound && member.isCampaignNPCSourceGenerationActive(e.generation, e.plan.SourceObjectID, e.plan.ActionGeneration) &&
 		member.isCampaignNPCActionActiveAt(e.generation, e.plan.SourceObjectID, now)
 	if isCurrent {
-		isCurrent = member.zone.NPCs().SilenceRemaining(e.plan.SourceObjectID, now) == 0 &&
-			member.zone.NPCs().PaySupportSpellCooldown(e.plan.SourceObjectID, e.plan.ActionGeneration, e.spell, e.startedAt)
+		// Build 103 0x9e07e0 checks silence on admission, before the cast starts.
+		isCurrent = member.zone.NPCs().PaySupportSpellCooldown(e.plan.SourceObjectID, e.plan.ActionGeneration, e.spell, e.startedAt)
 	}
 	isRejectedTarget := isCurrent && e.spell.IsNomadScopeSpell() && !e.isScopeTargetValidLocked(&member, now)
 	e.runtime.registry.mutex.RUnlock()

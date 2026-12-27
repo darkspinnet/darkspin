@@ -61,6 +61,13 @@ func (e campaignNPCProjectileStep) produce() ([][]byte, error) {
 				current.isCampaignNPCSourceGenerationActive(
 					schedule.generation, schedule.sourceObjectID, schedule.plan.ActionGeneration,
 				))
+		if isCurrent && e.deadline == schedule.plan.Profile.HitDelay && schedule.plan.Profile.AbilityName == "CryosBasicFireWave" {
+			err := schedule.prepareAimLocked(&current, runtime.now())
+			if err != nil {
+				runtime.registry.mutex.RUnlock()
+				return schedule.fail("fireWaveAim", err)
+			}
+		}
 		runtime.registry.mutex.RUnlock()
 		if !isCurrent {
 			return schedule.deleteAfterSourceLoss("enemyProjectileSourceLoss")
@@ -145,65 +152,39 @@ func (e campaignNPCProjectileStep) produce() ([][]byte, error) {
 		}
 		return packets, nil
 	}
-	var collision sim.ProjectileBoxCollision
-	volume := runtime.program.ProjectileDefinition(schedule.plan.Profile.ProjectileNoun, 0).CreatureVolumeFor(false)
+	definition := runtime.program.ProjectileDefinition(schedule.plan.Profile.ProjectileNoun, 0)
 	geometry := zonenpc.ProjectileGeometry{
-		ProjectileVolume: volume, TargetMinimum: schedule.geometry.TargetMinimum, TargetMaximum: schedule.geometry.TargetMaximum,
+		ProjectileVolume: definition.CreatureVolumeFor(false),
+		TargetMinimum:    schedule.geometry.TargetMinimum, TargetMaximum: schedule.geometry.TargetMaximum,
 	}
+	origin, endpoint := schedule.source.Plan.Position, schedule.target.Position
 	isHomingActive := schedule.plan.Profile.IsHomingProjectile() &&
 		e.deadline-schedule.plan.Profile.HitDelay >= schedule.plan.Profile.HomingDelay
-	gravityTrajectory, isGravityDeflected :=
-		schedule.run.GravityCollisionTrajectory()
-	if isGravityDeflected {
-		projectileSourcePosition := game.Vec3(gravityTrajectory.Position)
-		projectileTargetPosition := game.Vec3{
-			X: gravityTrajectory.Position.X +
-				gravityTrajectory.Direction.X*gravityTrajectory.Distance,
-			Y: gravityTrajectory.Position.Y +
-				gravityTrajectory.Direction.Y*gravityTrajectory.Distance,
-			Z: gravityTrajectory.Position.Z +
-				gravityTrajectory.Direction.Z*gravityTrajectory.Distance,
-		}
-		collision, err = zonenpc.ResolveProjectileCollision(
-			projectileSourcePosition, projectileTargetPosition,
-			currentTarget.Position, gravityTrajectory.Distance,
-			geometry,
-		)
-	} else if isHomingActive {
-		projectileLaunchPosition := campaignProjectileLaunchPosition(
-			schedule.projectileSourcePosition, schedule.projectileTargetPosition,
-			schedule.source.Plan.NPCProfile.FootprintRadius,
-		)
-		projectileTargetPosition := schedule.projectileTargetPosition
-		// Sampled homing profiles resolve travelled segments in produceFlight.
-		// Remaining legacy profiles retain their launched trajectory.
-		collision, err = zonenpc.ResolveProjectileCollision(
-			projectileLaunchPosition, projectileTargetPosition,
-			currentTarget.Position,
-			zoneability.Distance(projectileLaunchPosition, projectileTargetPosition),
-			geometry,
-		)
-	} else {
-		projectileSourcePosition := schedule.source.Plan.Position
-		projectileTargetPosition := schedule.target.Position
-		if schedule.isProjectileTrajectoryFound {
-			projectileSourcePosition = schedule.projectileSourcePosition
-			projectileTargetPosition = schedule.projectileTargetPosition
-		}
-		projectileLaunchPosition := campaignProjectileLaunchPosition(
-			projectileSourcePosition, projectileTargetPosition,
-			schedule.source.Plan.NPCProfile.FootprintRadius,
-		)
-		collision, err = zonenpc.ResolveProjectileCollision(
-			projectileLaunchPosition, projectileTargetPosition,
-			currentTarget.Position,
-			zoneability.Distance(projectileLaunchPosition, projectileTargetPosition),
-			geometry,
-		)
+	if schedule.isProjectileTrajectoryFound || isHomingActive {
+		origin, endpoint = schedule.projectileSourcePosition, schedule.projectileTargetPosition
 	}
+	launch := campaignProjectileLaunchPosition(origin, endpoint, schedule.source.Plan.ActorFootprintRadius())
+	trajectory, isDeflected := schedule.run.GravityCollisionTrajectory()
+	if isDeflected {
+		launch = game.Vec3(trajectory.Position)
+		endpoint = launch.Add(game.Vec3(trajectory.Direction).Scale(trajectory.Distance))
+	}
+	contact, isBlocked, err := campaignWorldContact(current, launch, sim.Position(endpoint), definition.OtherVolume)
 	if err != nil {
 		runtime.registry.mutex.Unlock()
-		return schedule.fail("enemyProjectileCollision", err)
+		return schedule.fail("enemyProjectileObstacle", err)
+	}
+	travel := zoneability.Distance(launch, game.Vec3(contact))
+	collision := sim.ProjectileBoxCollision{Position: contact}
+	if travel > 0 {
+		collision, err = zonenpc.ResolveProjectileCollision(launch, game.Vec3(contact), currentTarget.Position, travel, geometry)
+		if err != nil {
+			runtime.registry.mutex.Unlock()
+			return schedule.fail("enemyProjectileCollision", err)
+		}
+		if isBlocked && collision.TravelDistance >= travel {
+			collision = sim.ProjectileBoxCollision{Position: contact}
+		}
 	}
 	_, currentAimPosition := campaignNPCProjectileEndpoints(
 		schedule.source, currentTarget, schedule.geometry,
@@ -223,9 +204,8 @@ func (e campaignNPCProjectileStep) produce() ([][]byte, error) {
 	)
 	if !collision.IsDirectHit {
 		runtime.registry.mutex.Unlock()
-		packets, resolveErr := schedule.run.ResolveCollision(
-			context.Background(), e.deadline, false, false, 0,
-			schedule.result.Damage, schedule.result.IsCritical,
+		packets, resolveErr := schedule.run.ResolveWorldCollision(
+			context.Background(), e.deadline, isBlocked,
 			collision.Position,
 			sim.Position{
 				X: schedule.facing.X, Y: schedule.facing.Y, Z: schedule.facing.Z,

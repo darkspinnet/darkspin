@@ -18,14 +18,16 @@ func (r gameplayPendingRuntime) appendRemoteHeroPositions(packet raknet.Packet, 
 	defer r.registry.mutex.Unlock()
 	key := packet.Address.String()
 	observer, isFound := r.registry.sessions[key]
-	if !isFound || observer.binding.Mode != game.ModeChain || observer.zone == nil ||
+	if !isFound || (observer.binding.Mode != game.ModeArena && (observer.binding.Mode != game.ModeChain || observer.zone == nil)) ||
+		observer.binding.Mode == game.ModeArena && !observer.isArenaCombatActive ||
 		observer.transportGeneration != packet.TransportGeneration || observer.isRejoinPending ||
 		observer.isZoneTerminal() || !observer.dungeonSetup.IsCommitted() {
 		return packets
 	}
 	now := r.now()
 	for _, member := range r.registry.sessions {
-		if member.zone != observer.zone || member.binding.UserID == observer.binding.UserID ||
+		if member.binding.Mode != observer.binding.Mode || member.binding.GameID != observer.binding.GameID ||
+			member.zone != observer.zone || member.binding.UserID == observer.binding.UserID ||
 			member.deployedObjectID == 0 || member.deployedHitPoint() <= 0 || member.playerMotion == nil ||
 			!member.dungeonSetup.IsCommitted() || member.isRejoinPending || member.isZoneTerminal() ||
 			member.isHeroSelectionPending || member.isKnockbackActive(now) {

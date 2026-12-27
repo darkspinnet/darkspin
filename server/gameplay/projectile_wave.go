@@ -105,6 +105,7 @@ func (e campaignProjectileStep) produceWaveFlight(
 				return nil, fmt.Errorf("wavePassthrough: %w", err)
 			}
 			packets = append(packets, packet)
+			packets = append(packets, arenaTargets.ghostSpeedPacketsLocked(contact.target.Plan.ObjectID)...)
 			continue
 		}
 		contactPackets, effectErr := schedule.wave.contactPackets(schedule, snapshot, contact)

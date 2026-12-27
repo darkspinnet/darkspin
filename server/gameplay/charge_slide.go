@@ -30,11 +30,23 @@ func (e heroChargeSchedule) beginPhantomSlide() ([][]byte, error) {
 		return nil, nil
 	}
 	e.run.mutex.Unlock()
+	var paymentPackets [][]byte
+	if e.payment != nil {
+		if peerSession.isCampaignWindupInterrupted(e.sourceObjectID, e.creatureIndex, e.runtime.now()) ||
+			!peerSession.abilityReleaseSession().IsCurrent(e.releaseReservation) {
+			return nil, nil
+		}
+		paymentPackets, err = e.payment.payAtImpact(e.runtime, &peerSession, e.sourceObjectID, e.creatureIndex)
+		if err != nil {
+			return nil, fmt.Errorf("slidePay: %w", err)
+		}
+		e.runtime.registry.sessions[e.sessionKey] = peerSession
+	}
 	// ObjectUpdate field 17 destroys the navigation agent. SetNavCollision
 	// changes agent avoidance instead; a flat jump needs the agent alive and
 	// suspends physics collision itself during its native travel lifecycle.
 	e.runtime.registry.queueChargePacketsLocked(e.run.zone, [][]byte{jumpPacket})
-	return nil, nil
+	return paymentPackets, nil
 }
 
 // Retire the pose before admitting another action, even when the charge's

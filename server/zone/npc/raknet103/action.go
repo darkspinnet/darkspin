@@ -64,7 +64,7 @@ func BlinkWithFacing(
 }
 
 func RandomTeleport(
-	plan zonenpc.AttackPlan, destination game.Vec3, timestamp uint64,
+	plan zonenpc.AttackPlan, destination game.Vec3, timestamp uint64, orientation raknet.Quaternion,
 ) ([][]byte, error) {
 	if plan.SourceObjectID == 0 || plan.TargetObjectID == 0 ||
 		plan.Profile.TeleportReactionName == "" ||
@@ -91,7 +91,7 @@ func RandomTeleport(
 		},
 		raknet.ObjectTeleportMessage{
 			ObjectID: plan.TargetObjectID, Position: position,
-			Orientation: raknet.Quaternion{W: 1},
+			Orientation: orientation,
 		},
 		raknet.SetAnimationStateMessage{
 			ObjectID:  plan.TargetObjectID,
@@ -563,7 +563,7 @@ func firstAggro(plan zonenpc.FirstActionPlan, timestamp uint64, cameraDuration t
 		})
 	}
 	if plan.Profile.FirstAggroEffectName != "" &&
-		plan.Profile.FirstAggroEffectDelay <= 0 && !plan.Profile.IsShadowEntranceAttachment() {
+		plan.Profile.FirstAggroEffectDelay <= 0 && !plan.Profile.IsIntroductionAttachment() {
 		messages = append(messages, firstAggroEffectMessage(plan.Profile.FirstAggroEffectName, source))
 	}
 	packets, err := marshalMessages(messages, "firstAggro")
@@ -666,13 +666,17 @@ func AttackStart(plan zonenpc.AttackPlan, timestamp uint64) ([][]byte, error) {
 			PositionY: source.Y, PositionZ: source.Z,
 		})
 	}
-	messages = append(messages,
-		attackTurn(plan),
-		raknet.SetAnimationStateMessage{
+	messages = append(messages, attackTurn(plan))
+	if plan.CastAnimationDelay <= 0 {
+		scale := plan.Profile.AnimationScale
+		if scale <= 0 {
+			scale = 1
+		}
+		messages = append(messages, raknet.SetAnimationStateMessage{
 			ObjectID: plan.SourceObjectID, State: util.HashID(plan.Profile.AnimationName),
-			Timestamp: timestamp, Scale: 1,
-		},
-	)
+			Timestamp: timestamp, Scale: scale,
+		})
+	}
 	if plan.Profile.AbilityName == "CitadelBasicRanged_Bolt" ||
 		plan.Profile.AbilityName == "CitadelSpecificFour_Bolt" {
 		// These profiles have no separate first-aggro presentation. Their
@@ -828,9 +832,14 @@ func AttackImpact(plan zonenpc.AttackPlan) ([]byte, error) {
 		plan.Profile.ImpactEffectName == "" {
 		return nil, errors.New("npc attack impact invalid")
 	}
+	facing := plan.TargetPosition.Sub(plan.SourcePosition)
+	if distance := facing.Length(); distance > 0 {
+		facing = facing.Scale(1 / distance)
+	}
 	packet, err := raknet.MarshalApplication(raknet.ObjectEffectMessage{
 		Asset:    util.HashID(plan.Profile.ImpactEffectName),
 		ObjectID: plan.TargetObjectID, AttackerID: plan.SourceObjectID,
+		Facing: vector(facing),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("attackImpactMarshal: %w", err)
@@ -855,19 +864,14 @@ func BeamEffect(plan zonenpc.AttackPlan) ([]byte, error) {
 
 func CryosBossChainStart(plan zonenpc.AttackPlan) ([][]byte, error) {
 	if plan.SourceObjectID == 0 || plan.TargetObjectID == 0 ||
-		plan.Profile.TrailEffectName == "" || plan.Profile.TargetEffectName == "" {
+		plan.Profile.TargetEffectName == "" {
 		return nil, errors.New("npc Cryos boss chain start invalid")
 	}
 	return marshalMessages([]raknet.ApplicationMessage{
 		raknet.AttachedEffectMessage{
 			Slot: 1, IsForceAttached: true,
-			Asset:    util.HashID(plan.Profile.TrailEffectName),
-			ObjectID: plan.SourceObjectID, SecondaryObjectID: plan.TargetObjectID,
-		},
-		raknet.AttachedEffectMessage{
-			Slot: 1, IsForceAttached: true,
 			Asset:    util.HashID(plan.Profile.TargetEffectName),
-			ObjectID: plan.TargetObjectID, SecondaryObjectID: plan.SourceObjectID,
+			ObjectID: plan.SourceObjectID, SecondaryObjectID: plan.TargetObjectID,
 		},
 	}, "cryosBossChainStart")
 }
@@ -879,11 +883,7 @@ func CryosBossChainEnd(plan zonenpc.AttackPlan) ([][]byte, error) {
 	return marshalMessages([]raknet.ApplicationMessage{
 		raknet.AttachedEffectMessage{
 			Slot: 1, ObjectID: plan.SourceObjectID,
-			IsRemovalRequested: true, IsHardStop: true,
-		},
-		raknet.AttachedEffectMessage{
-			Slot: 1, ObjectID: plan.TargetObjectID,
-			IsRemovalRequested: true, IsHardStop: true,
+			IsRemovalRequested: true,
 		},
 	}, "cryosBossChainEnd")
 }
@@ -1366,15 +1366,25 @@ func RootedHealStop(sourceObjectID uint32) ([][]byte, error) {
 func HealDelta(
 	sourceObjectID uint32, target zonenpc.Snapshot, healedAmount float32,
 ) ([][]byte, error) {
+	return HealDeltaWithCritical(sourceObjectID, target, healedAmount, false)
+}
+
+func HealDeltaWithCritical(
+	sourceObjectID uint32, target zonenpc.Snapshot, healedAmount float32, isCritical bool,
+) ([][]byte, error) {
 	if sourceObjectID == 0 || target.Plan.ObjectID == 0 || target.HitPoint <= 0 ||
 		healedAmount <= 0 {
 		return nil, errors.New("npc heal delta invalid")
 	}
 	previousHitPoint := target.HitPoint - healedAmount
 	integerChange := int32(target.HitPoint) - int32(previousHitPoint)
+	flags := uint16(0x0002)
+	if isCritical {
+		flags |= 0x0008
+	}
 	return marshalMessages([]raknet.ApplicationMessage{
 		raknet.DamageCombatEventMessage{
-			Flags: 0x0002, DeltaHealth: -healedAmount,
+			Flags: flags, DeltaHealth: -healedAmount,
 			TargetID: target.Plan.ObjectID, SourceID: sourceObjectID,
 			IntegerHPChange: -integerChange,
 		},
@@ -1535,11 +1545,15 @@ func AttackHit(
 }
 
 func PositionedEffect(effectName string, position game.Vec3) ([]byte, error) {
-	if effectName == "" || !isFiniteVec3(position) {
+	return DirectedPositionedEffect(effectName, position, game.Vec3{})
+}
+
+func DirectedPositionedEffect(effectName string, position, facing game.Vec3) ([]byte, error) {
+	if effectName == "" || !isFiniteVec3(position) || !isFiniteVec3(facing) {
 		return nil, errors.New("npc positioned effect invalid")
 	}
 	packet, err := raknet.MarshalApplication(raknet.PositionedEffectMessage{
-		Asset: util.HashID(effectName), Position: vector(position),
+		Asset: util.HashID(effectName), Position: vector(position), Facing: vector(facing),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("positionedEffectMarshal: %w", err)

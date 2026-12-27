@@ -38,7 +38,7 @@ func (e gameplayPeerSession) isOperativeCaged(at time.Time) bool {
 	if run == nil || !run.isActive() || e.zone == nil ||
 		(run.operativeCage != nil && run.operativeCage.isComplete) ||
 		run.record.TargetObjectID != e.deployedObjectID || e.deployedHitPoint() <= 0 ||
-		e.isHeroDebuffImmune(e.deployedObjectID) || e.isOverdriveActiveAt(at) || e.zone.Horde().IsActive() {
+		e.zone.Horde().IsActive() {
 		return false
 	}
 	sourceID := run.record.SourceObjectID
@@ -97,12 +97,15 @@ func (e campaignNPCActionRuntime) canApplyOperativeCage(
 	e.registry.mutex.RLock()
 	defer e.registry.mutex.RUnlock()
 	source, isFound := e.registry.sessions[sessionKey]
-	if !isFound || source.generation != generation || source.zone == nil ||
-		source.zone.NPCs().SilenceRemaining(plan.SourceObjectID, e.now()) > 0 || source.zone.Horde().IsActive() {
+	return isFound && source.generation == generation && e.canCageTargetLocked(source, plan.SourceObjectID, plan.TargetObjectID)
+}
+
+func (e campaignNPCActionRuntime) canCageTargetLocked(source gameplayPeerSession, sourceID, targetID uint32) bool {
+	if source.zone == nil || source.zone.NPCs().SilenceRemaining(sourceID, e.now()) > 0 || source.zone.Horde().IsActive() {
 		return false
 	}
 	for _, target := range e.registry.sessions {
-		if target.zone == source.zone && target.deployedObjectID == plan.TargetObjectID &&
+		if target.zone == source.zone && target.deployedObjectID == targetID &&
 			!target.isRejoinPending && target.deployedHitPoint() > 0 && target.operativeCage == nil {
 			return e.registry.hasOperativeRescuerLocked(target)
 		}
@@ -248,6 +251,13 @@ func (e *gameplaySessionRegistry) retireOperativeCageLocked(
 	for sessionKey, member := range e.sessions {
 		if member.operativeCage == run {
 			member.operativeCage = nil
+			if member.deployedObjectID == run.record.TargetObjectID {
+				attribute, attributeErr := nativeSilenceAttribute(member, e.now())
+				if attributeErr != nil {
+					return packets, fmt.Errorf("cageReleaseSilence: %w", attributeErr)
+				}
+				packets = append(packets, attribute)
+			}
 		}
 		if member.campaignNPCModifiers[run.instanceID] == run && member.zone != nil {
 			member.zone.Effect().Remove(run.instanceID)

@@ -14,17 +14,16 @@ func (e gameplayPeerSession) healingTargetProfile(creatureIndex uint32) game.Hea
 	if e.binding.Mode != game.ModeArena || creatureIndex != e.deployedCreatureIndex {
 		return profile
 	}
-	if e.isArenaHealingReductionActive(time.Now()) {
-		profile.HealingReduction += heroHealingReduction
-	}
+	profile.HealingReduction += e.arenaHealingReduction(time.Now())
 	return profile
 }
 
-func (e gameplayPeerSession) isArenaHealingReductionActive(at time.Time) bool {
+func (e gameplayPeerSession) arenaHealingReduction(at time.Time) float32 {
+	reduction := float32(0)
 	for _, status := range e.arenaHitStatuses {
 		if status != nil && status.kind == arenaBasicHealingReduction && status.matches(e) && at.Before(status.expiresAt) {
-			return true
+			reduction += heroHealingReduction
 		}
 	}
-	return false
+	return reduction
 }

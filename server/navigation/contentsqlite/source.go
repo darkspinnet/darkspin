@@ -13,6 +13,7 @@ import (
 
 type levelNavigationStore interface {
 	LevelNavigation(context.Context, string) ([]byte, error)
+	LevelPhysics(context.Context, string) (contentstore.LevelGeometry, error)
 }
 
 type navigationTuningStore interface {
@@ -52,6 +53,22 @@ func (s *Source) LoadCampaignNavigation(ctx context.Context, levelName string) (
 	mesh, err := navigation.ParseBFX(data)
 	if err != nil {
 		return nil, fmt.Errorf("navigationParse: %w", err)
+	}
+	geometry, err := s.store.LevelPhysics(ctx, levelName)
+	if err != nil {
+		return nil, fmt.Errorf("terrainRead: %w", err)
+	}
+	if geometry.Terrain != nil {
+		err = mesh.AttachTerrain(geometry.Terrain)
+		if err != nil {
+			return nil, fmt.Errorf("terrainAttach: %w", err)
+		}
+	}
+	if geometry.Scenery != nil {
+		err = mesh.AttachScenery(geometry.Scenery)
+		if err != nil {
+			return nil, fmt.Errorf("sceneryAttach: %w", err)
+		}
 	}
 	tuningStore, isAvailable := s.store.(navigationTuningStore)
 	if !isAvailable {

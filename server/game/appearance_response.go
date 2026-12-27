@@ -11,16 +11,34 @@ import (
 )
 
 func (e *API) writeCreatureAppearanceReset(ctx context.Context, writer http.ResponseWriter, user *sporenet.User, creatureID string) {
-	id, err := strconv.ParseUint(creatureID, 10, 32)
+	appearanceID, err := strconv.ParseUint(creatureID, 10, 64)
+	id := uint32(appearanceID)
+	revision := uint32(appearanceID >> 32)
 	if err != nil || id == 0 || user == nil {
 		writeXML(writer, http.StatusOK, xmlResponse(false))
 		return
 	}
 	for _, creature := range user.View().Creatures {
-		if creature == nil || creature.ID != uint32(id) {
+		if creature == nil || creature.ID != id {
 			continue
 		}
-		presentation, err := e.appearanceCreature(ctx, creature)
+		if revision != 0 {
+			presentation, err := e.appearanceCreature(ctx, creature)
+			if err != nil {
+				if e.logger != nil {
+					e.logger.Printf("Creature appearance lookup failed id=%d: %v", id, err)
+				}
+				break
+			}
+			// A cached mission appearance can refer to an older saved image.
+			if revision != presentation.Version {
+				writeXML(writer, http.StatusOK, xmlResponse(true,
+					xmlNode("creature", xmlText("version", "1")),
+				))
+				return
+			}
+		}
+		err := e.userManager.ResetCreatureAppearance(ctx, user, id, creature.Version)
 		if err != nil {
 			if e.logger != nil {
 				e.logger.Printf("Creature appearance reset failed id=%d: %v", id, err)
@@ -28,7 +46,7 @@ func (e *API) writeCreatureAppearanceReset(ctx context.Context, writer http.Resp
 			break
 		}
 		writeXML(writer, http.StatusOK, xmlResponse(true,
-			xmlNode("creature", xmlText("version", number(presentation.Version))),
+			xmlNode("creature", xmlText("version", "1")),
 		))
 		return
 	}

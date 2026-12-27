@@ -218,7 +218,7 @@ func (e *arenaSproutWorld) resolveLocked(now time.Time) error {
 func (e *arenaSproutWorld) enterTargetLocked(run *arenaSproutRun, objectID uint32, now time.Time) error {
 	targets := arenaAbilityTargets{runtime: run.runtime, source: run.source}
 	key, member, isFound := targets.member(objectID)
-	if !isFound || member.isHeroDebuffImmune(objectID) || member.isOverdriveActiveAt(now) {
+	if !isFound || member.isHeroDebuffImmune(objectID) {
 		return nil
 	}
 	instanceID, err := run.runtime.modifierPool.Allocate()
@@ -286,7 +286,7 @@ func (e *arenaSproutWorld) damageTargetLocked(target *arenaSproutTarget, now tim
 	}
 	definition := run.plan.Definition
 	definition.IsWeaponDamageRange = false
-	definition.DescriptorMask = 1<<2 | 1<<5 | 1<<7
+	definition.DescriptorMask = 1<<1 | 1<<2 | 1<<5
 	definition.IsDescriptorFound = true
 	minimum := run.creature.MinimumWeaponDamage / float32(definition.CloudLob.TickCount)
 	maximum := run.creature.MaximumWeaponDamage / float32(definition.CloudLob.TickCount)

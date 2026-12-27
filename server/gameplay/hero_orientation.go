@@ -7,6 +7,16 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 )
 
+func (e gameplayPeerSession) deployedOrientation() raknet.Quaternion {
+	if e.zone != nil && e.zone.Hero() != nil {
+		actor, isFound := e.zone.Hero().SnapshotByObjectID(e.deployedObjectID)
+		if isFound {
+			return raknet.Quaternion(actor.Orientation)
+		}
+	}
+	return raknet.Quaternion{W: 1}
+}
+
 // Command orientation is optional in older input paths. Keep their existing
 // identity fallback while retaining finite reported facing for pose baselines.
 func normalizedHeroOrientation(orientation raknet.Quaternion) game.Quaternion {

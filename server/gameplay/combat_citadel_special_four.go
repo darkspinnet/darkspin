@@ -100,7 +100,7 @@ func (e campaignCitadelRepairSchedule) produce() ([][]byte, error) {
 	}
 	timestamp := e.request.timestamp + uint64(e.profile.TickDuration/time.Millisecond)
 	// RoboRepair checks its cutoff before waiting, then commits that tick.
-	projected, err := runtime.projectNPCHealing(peerSession, e.profile)
+	projected, err := runtime.projectNPCHealing(peerSession, e.request.objectID, e.profile)
 	if err != nil {
 		runtime.registry.mutex.Unlock()
 		return e.request.fail("citadelRepairProject", err)
@@ -279,16 +279,26 @@ func (r campaignNPCActionRuntime) produceCitadelSpecialFour(
 		return nil, true, errors.New("citadel ground slam profile unavailable")
 	}
 	slamProfile = zonenpc.ApplyAffixTiming(slamProfile, enemy.Plan)
-	slamPlan, slamErr := zonenpc.PlanAttackWithProfile(
-		enemy, target.ObjectID, target.Position, slamProfile, target.ActorFootprintRadius,
+	attackProfile := slamProfile
+	isSlamReady := timestamp >= state.nextSlamTimestamp
+	if !isSlamReady {
+		punchProfile, isPunchProfileFound := zonenpc.CitadelSpecialFourPistonPunchProfile(enemy.Plan.NounName)
+		if !isPunchProfileFound {
+			r.registry.mutex.Unlock()
+			return nil, true, errors.New("citadel piston punch profile unavailable")
+		}
+		attackProfile = zonenpc.ApplyAffixTiming(punchProfile, enemy.Plan)
+	}
+	plan, planErr := zonenpc.PlanAttackWithProfile(
+		enemy, target.ObjectID, target.Position, attackProfile, target.ActorFootprintRadius,
 	)
-	if timestamp >= state.nextSlamTimestamp && slamErr == nil {
+	if isSlamReady && planErr == nil {
 		previousState := state
 		state.nextSlamTimestamp = timestamp + uint64(slamProfile.Cooldown/time.Millisecond)
 		peerSession.campaignNPCCitadelSpecialFourStates[objectID] = state
 		r.registry.sessions[sessionKey] = peerSession
 		r.registry.mutex.Unlock()
-		packets, startErr := r.startCitadelSpecialFourSlam(request, slamPlan)
+		packets, startErr := r.startCitadelSpecialFourSlam(request, plan)
 		if startErr != nil {
 			r.restoreCitadelSpecialFourState(
 				sessionKey, generation, objectID, state, previousState,
@@ -298,21 +308,16 @@ func (r campaignNPCActionRuntime) produceCitadelSpecialFour(
 		}
 		return packets, true, nil
 	}
-	punchProfile, isPunchProfileFound := zonenpc.CitadelSpecialFourPistonPunchProfile(enemy.Plan.NounName)
-	if !isPunchProfileFound {
-		r.registry.mutex.Unlock()
-		return nil, true, errors.New("citadel piston punch profile unavailable")
-	}
-	punchProfile = zonenpc.ApplyAffixTiming(punchProfile, enemy.Plan)
-	punchPlan, punchErr := zonenpc.PlanAttackWithProfile(
-		enemy, target.ObjectID, target.Position, punchProfile, target.ActorFootprintRadius,
-	)
 	r.registry.sessions[sessionKey] = peerSession
 	r.registry.mutex.Unlock()
-	if punchErr != nil {
+	if planErr != nil {
+		if !errors.Is(planErr, zonenpc.ErrControlTargetOutOfRange) {
+			packets, failErr := request.fail("citadelPlan", planErr)
+			return packets, true, failErr
+		}
 		action, actionErr := campaignNPCActionWithProfile(
 			enemy.Plan, target.ObjectID, target.Position,
-			punchProfile, target.ActorFootprintRadius,
+			attackProfile, target.ActorFootprintRadius,
 		)
 		if actionErr != nil || !action.IsPursuitNeeded {
 			return nil, true, nil
@@ -320,23 +325,23 @@ func (r campaignNPCActionRuntime) produceCitadelSpecialFour(
 		pursuitPackets, marshalErr := npcraknet.Pursuit(action)
 		if marshalErr != nil {
 			packets, failErr := request.fail(
-				"citadelPunchPursuitMarshal", marshalErr,
+				"citadelPursuitMarshal", marshalErr,
 			)
 			return packets, true, failErr
 		}
 		scheduleErr := r.pursuit.schedule(
 			packet, sessionKey, generation, objectID, timestamp,
-			action.TargetPosition, punchProfile, request.resume,
+			action.TargetPosition, attackProfile, request.resume,
 		)
 		if scheduleErr != nil {
 			packets, failErr := request.fail(
-				"citadelPunchPursuitSchedule", scheduleErr,
+				"citadelPursuitSchedule", scheduleErr,
 			)
 			return packets, true, failErr
 		}
 		return pursuitPackets, true, nil
 	}
-	packets, err := r.startCitadelSpecialFourPunch(request, punchPlan)
+	packets, err := r.startCitadelSpecialFourPunch(request, plan)
 	if err != nil {
 		failPackets, failErr := request.fail("citadelPunchStart", err)
 		return failPackets, true, failErr

@@ -8,9 +8,9 @@ import (
 )
 
 type presenceNotification struct {
-	userID   int64
-	command  uint16
-	isOnline bool
+	userID  int64
+	command uint16
+	flags   uint64
 }
 
 func summarizePresenceNotification(frame Frame) presenceNotification {
@@ -35,7 +35,7 @@ func summarizePresenceNotification(frame Frame) presenceNotification {
 		}
 	case userSessionUserUpdated:
 		presence.userID = int64(fieldInteger(fields, "ID"))
-		presence.isOnline = fieldInteger(fields, "FLGS")&2 != 0
+		presence.flags = fieldInteger(fields, "FLGS")
 	case userSessionUserRemoved:
 		presence.userID = int64(fieldInteger(fields, "BUID"))
 	case userSessionExtendedData:
@@ -85,7 +85,12 @@ func (e *Session) canSendPresenceNotification(presence presenceNotification) boo
 	case userSessionUserAdded:
 		return isOnline || e.hasSavedPresenceSubscription(presence.userID)
 	case userSessionUserUpdated:
-		if presence.isOnline {
+		// Build 103 announces each friend update even when its flags are identical.
+		flags, isKnown := e.presenceFlagsByUser[presence.userID]
+		if isKnown && flags == presence.flags {
+			return false
+		}
+		if presence.flags&2 != 0 {
 			return isOnline
 		}
 		_, isSubscribed := e.presenceSubscriptions[presence.userID]
@@ -112,6 +117,13 @@ func (e *Session) recordPresenceNotification(presence presenceNotification) {
 	}
 	if presence.command == userSessionUserRemoved {
 		delete(e.presenceSubscriptions, presence.userID)
+		delete(e.presenceFlagsByUser, presence.userID)
+	}
+	if presence.command == userSessionUserUpdated {
+		if e.presenceFlagsByUser == nil {
+			e.presenceFlagsByUser = make(map[int64]uint64)
+		}
+		e.presenceFlagsByUser[presence.userID] = presence.flags
 	}
 }
 

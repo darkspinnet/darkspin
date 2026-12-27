@@ -28,7 +28,7 @@ func (e *arenaAbilityTargets) applyBasicStatusLocked(result zonenpc.DamageResult
 	case "LightningTempest_Basic":
 		name, kind, duration = "Modifier_LightningTempest_Basic", arenaBasicEnergyVulnerability, zonenpc.BasicEnergyVulnerabilityDuration
 	case "Weakness":
-		name, kind, duration = "WeaknessDebuff", arenaBasicWeakness, 10*time.Second
+		name, kind, duration = "WeaknessDebuff", arenaBasicWeakness, 4*time.Second
 	case "Pummel":
 		return e.applyPummelStatusLocked(result, rank, timestamp)
 	case "FireRavagerBasic":
@@ -52,8 +52,7 @@ func (e *arenaAbilityTargets) applyBasicStatusLocked(result zonenpc.DamageResult
 	if !isFound || target.binding.Mode != game.ModeArena {
 		return nil
 	}
-	if kind != arenaBasicHaste && (target.isHeroDebuffImmune(result.ObjectID) ||
-		target.isOverdriveActiveAt(e.runtime.now())) {
+	if kind != arenaBasicHaste && target.isHeroDebuffImmune(result.ObjectID) {
 		if isCrowdControlStatus(kind) {
 			e.runtime.registry.queueControlImmunityLocked(&target, e.source.deployedObjectID, result.ObjectID)
 		}
@@ -76,9 +75,6 @@ func (e *arenaAbilityTargets) applyBasicStatusLocked(result zonenpc.DamageResult
 	}
 	modifierID := util.HashID(name)
 	statusKey := arenaHitStatusKey{modifierID: modifierID}
-	if kind == arenaBasicHealingReduction {
-		statusKey.sourceObjectID = e.source.deployedObjectID
-	}
 	previous := target.arenaHitStatuses[statusKey]
 	if (kind == arenaBasicEnergyVulnerability || kind == arenaBasicHaste || isStackingSlow) && previous != nil && previous.matches(target) &&
 		previous.kind == kind && e.runtime.now().Before(previous.expiresAt) {
@@ -115,9 +111,6 @@ func (e *arenaAbilityTargets) applyBasicStatusLocked(result zonenpc.DamageResult
 	if err != nil {
 		return fmt.Errorf("arenaBasicPrepare: %w", err)
 	}
-	if kind == arenaBasicHealingReduction {
-		status.isCasterUnique = true
-	}
 	if isStackingSlow {
 		status.movementScale = 1 + timeRavagerMovementAdjustmentPerStack
 		status.attackScale = 1 + timeRavagerAttackAdjustmentPerStack
@@ -151,11 +144,13 @@ func (e *arenaAbilityTargets) prepareBasicStatusLocked(key string, target gamepl
 ) (*arenaHitStatus, []byte, error) {
 	status := &arenaHitStatus{runtime: e.runtime, targetKey: key, gameID: e.source.binding.GameID,
 		objectID: objectID, index: target.deployedCreatureIndex,
-		noun:       target.binding.Creatures[target.deployedCreatureIndex].Noun,
 		generation: target.generation, transportGeneration: target.transportGeneration,
 		squad: target.squad, sourceObjectID: e.source.deployedObjectID,
 		modifierID: util.HashID(name), kind: kind, rank: rank, stackCount: stackCount,
 		duration: duration, expiresAt: e.runtime.now().Add(duration), revision: 1}
+	if key != "" {
+		status.noun = target.binding.Creatures[target.deployedCreatureIndex].Noun
+	}
 	instanceID, err := e.runtime.modifierPool.Allocate()
 	if err != nil {
 		return nil, nil, fmt.Errorf("arenaBasicAllocate: %w", err)
@@ -165,7 +160,7 @@ func (e *arenaAbilityTargets) prepareBasicStatusLocked(key string, target gamepl
 		TargetID: status.objectID, ModifierGUID: status.modifierID, InstanceID: instanceID,
 		DurationMilliseconds: uint32(duration.Milliseconds()), StackCount: stackCount,
 		StartMilliseconds: timestamp, NPCAffixAssetID: 0,
-		IsBound: kind == sim.AbilityStatusKindStun})
+		Rank: rank, IsBound: kind == sim.AbilityStatusKindStun || kind == sim.AbilityStatusKindSleep || kind == sim.AbilityStatusKindFear})
 	if err != nil {
 		return nil, nil, status.discard("arenaBasicCreate", err)
 	}
@@ -194,7 +189,7 @@ func (e *arenaAbilityTargets) applyPummelStatusLocked(result zonenpc.DamageResul
 	if previous != nil && previous.matches(target) && now.Before(previous.expiresAt) {
 		return nil
 	}
-	if target.isHeroDebuffImmune(result.ObjectID) || target.isOverdriveActiveAt(now) {
+	if target.isHeroDebuffImmune(result.ObjectID) {
 		e.runtime.registry.queueControlImmunityLocked(&target, e.source.deployedObjectID, result.ObjectID)
 		return nil
 	}
@@ -261,7 +256,7 @@ func (e *arenaHitStatus) updateBasic(target *gameplayPeerSession, timestamp uint
 	updatePacket, err := raknet.MarshalApplication(raknet.ModifierUpdatedMessage{
 		TargetID: e.objectID, InstanceID: e.instanceID,
 		StartMilliseconds: int64(timestamp), StackCount: stackCount,
-		IsBound: e.kind == sim.AbilityStatusKindStun})
+		IsBound: e.kind == sim.AbilityStatusKindStun || e.kind == sim.AbilityStatusKindSleep || e.kind == sim.AbilityStatusKindFear})
 	if err != nil {
 		return fmt.Errorf("basicUpdatePacket: %w", err)
 	}

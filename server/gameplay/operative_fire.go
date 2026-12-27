@@ -9,6 +9,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 	zone "github.com/darkspinnet/darkspin/server/zone"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
+	geometryraknet "github.com/darkspinnet/darkspin/server/zone/geometry/raknet103"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
@@ -38,17 +39,10 @@ func (e campaignNPCActionRuntime) produceFirePet(packet raknet.Packet, sessionKe
 		return nil, nil
 	}
 	enemy, isEnemyFound := member.zone.NPCs().NPC(objectID)
-	target, isTargetFound := member.campaignNPCTarget(generation, enemy.TargetObjectID)
+	target, isTargetFound := e.firePetTargetLocked(&member, enemy)
 	if !isEnemyFound || !isTargetFound {
 		e.registry.mutex.Unlock()
 		return nil, nil
-	}
-	// The authored fire condition prefers a LightningCage target, then any hostile.
-	for _, candidate := range member.zone.LiveNPCTargets() {
-		if candidate.HitPoint > 0 && hasAgentLightningCage(member, candidate.ObjectID) {
-			target = candidate
-			break
-		}
 	}
 	if target.ObjectID != enemy.TargetObjectID {
 		replaced, isReplaced, err := member.zone.NPCs().Retarget(objectID, zonenpc.Target{ObjectID: target.ObjectID, Position: target.Position, FootprintRadius: target.ActorFootprintRadius, Faction: zonenpc.FactionPlayerAligned, Owner: zonenpc.ActionOwner{UserID: target.UserID, PeerGeneration: target.PeerGeneration}, IsAlive: true})
@@ -90,6 +84,30 @@ func (e campaignNPCActionRuntime) produceFirePet(packet raknet.Packet, sessionKe
 	return packets, nil
 }
 
+func (e campaignNPCActionRuntime) firePetTargetLocked(member *gameplayPeerSession, source zonenpc.Snapshot) (zone.NPCTarget, bool) {
+	// Build 103 condition 140 prefers the first caged target in the aggro list.
+	var first zone.NPCTarget
+	threats := member.zone.NPCs().Threats(source.Plan.ObjectID)
+	if len(threats) == 0 {
+		// Targeted owned spawns can have an initial target before recording threat.
+		threats = []zonenpc.Threat{{ObjectID: source.TargetObjectID}}
+	}
+	now := e.now()
+	for _, threat := range threats {
+		target, isFound := member.campaignNPCAttackTarget(member.generation, source.Plan.ObjectID, threat.ObjectID)
+		if !isFound || e.isNPCTargetIntangibleLocked(member, target, now) {
+			continue
+		}
+		if hasAgentLightningCage(*member, target.ObjectID) {
+			return target, true
+		}
+		if first.ObjectID == 0 {
+			first = target
+		}
+	}
+	return first, first.ObjectID != 0
+}
+
 func (e operativeCageSchedule) tickFire(producer *operativeCageProducer) ([][]byte, error) {
 	e.runtime.registry.mutex.RLock()
 	member, isCurrent := e.currentLocked()
@@ -99,9 +117,9 @@ func (e operativeCageSchedule) tickFire(producer *operativeCageProducer) ([][]by
 		return e.finish(producer)
 	}
 	enemy, isEnemyFound := member.zone.NPCs().NPC(e.state.plan.SourceObjectID)
-	target, isTargetFound := member.campaignNPCTarget(e.generation, e.state.plan.TargetObjectID)
+	target, isTargetFound := e.runtime.firePetTargetLocked(&member, enemy)
 	e.runtime.registry.mutex.RUnlock()
-	if !isContinuing || !isEnemyFound || !isTargetFound {
+	if !isEnemyFound || !isTargetFound || target.ObjectID != e.state.plan.TargetObjectID {
 		return e.finish(producer)
 	}
 	arc, err := zoneability.NewMeleeArc(enemy.Plan.Position, enemy.Facing, 3+enemy.Plan.ActorFootprintRadius(), 90)
@@ -169,19 +187,23 @@ func (e campaignNPCActionRuntime) positionFirePet(packet raknet.Packet, sessionK
 	if !isLightningFound || lightning.IsDefeated {
 		return nil, false, nil
 	}
-	lightningAngle := math.Atan2(float64(lightning.Plan.Position.Y-target.Position.Y), float64(lightning.Plan.Position.X-target.Position.X))
-	fireAngle := math.Atan2(float64(enemy.Plan.Position.Y-target.Position.Y), float64(enemy.Plan.Position.X-target.Position.X))
-	if math.Abs(math.Remainder(lightningAngle-fireAngle, 2*math.Pi)) > math.Pi/4 {
+	hero, isHeroFound := member.zone.Hero().SnapshotByObjectID(target.ObjectID)
+	if !isHeroFound {
 		return nil, false, nil
 	}
-	// Lua alternates clockwise/counterclockwise 45-degree probes. Bound the
-	// reachability search to one turn so blocked geometry always retains a caller.
-	for _, angleOffset := range []float64{-45, 45, -90, 90, -135, 135, 180} {
+	forward, err := geometryraknet.RotateVector(raknet.Quaternion(hero.Orientation), game.Vec3{Y: 1})
+	if err != nil {
+		return nil, true, fmt.Errorf("firePetTargetFacing: %w", err)
+	}
+	lightningAngle := firePetRelativeAngle(forward, lightning.Plan.Position.Sub(target.Position))
+	fireAngle := firePetRelativeAngle(forward, enemy.Plan.Position.Sub(target.Position))
+	if math.Abs(lightningAngle-fireAngle) >= math.Pi/4 {
+		return nil, false, nil
+	}
+	// Chunk 261 compares the original pet angles and rotates world +Y for each probe.
+	for _, angleOffset := range [...]float64{-45, 45, -90, 90, -135, 135} {
 		angle := fireAngle + angleOffset*math.Pi/180
-		if math.Abs(math.Remainder(lightningAngle-angle, 2*math.Pi)) <= math.Pi/4 {
-			continue
-		}
-		desired := target.Position.Add(game.Vec3{X: float32(math.Cos(angle)) * 3, Y: float32(math.Sin(angle)) * 3})
+		desired := target.Position.Add(game.Vec3{X: -float32(math.Sin(angle)) * 3, Y: float32(math.Cos(angle)) * 3})
 		destination, isReachable, err := navigationClippedMovementDestination(member.zone.Navigation(), enemy.Plan.Position, desired, enemy.NavigationRadius(), enemy.Navigation)
 		if err != nil {
 			return nil, true, fmt.Errorf("firePositionReachable: %w", err)
@@ -205,4 +227,10 @@ func (e campaignNPCActionRuntime) positionFirePet(packet raknet.Packet, sessionK
 		return packets, true, nil
 	}
 	return nil, false, nil
+}
+
+func firePetRelativeAngle(forward, delta game.Vec3) float64 {
+	cross := forward.X*delta.Y - forward.Y*delta.X
+	dot := forward.X*delta.X + forward.Y*delta.Y
+	return math.Atan2(float64(cross), float64(dot))
 }

@@ -49,7 +49,7 @@ func (e *PartCatalog) arenaBotPart(template *sporenet.TemplateCreature, slot str
 	var choices []PartDefinition
 	for _, definition := range e.rigblocks {
 		if definition.SlotType != slot || definition.IsUniqueFamily ||
-			definition.MinimumLevel > definition.MaximumLevel || definition.ContentFlags&0x70 != 0 ||
+			definition.MinimumLevel > definition.MaximumLevel ||
 			definition.WeaponOwnerName != "" && !botHeroMatches(template.Name, definition.WeaponOwnerName) {
 			continue
 		}

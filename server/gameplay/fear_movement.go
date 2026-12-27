@@ -178,7 +178,7 @@ func (e campaignNPCFearExpiryStep) destination(member gameplayPeerSession, posit
 		direction = direction.Scale(1 / length)
 		lateral := game.Vec3{X: direction.Y, Y: -direction.X}.Scale(float32(member.zone.NPCRandom().Float64()*4 - 2))
 		desired := position.Add(direction.Scale(min(gap, 3))).Add(lateral)
-		goal, isFound, err := zonenavigation.DirectMovementDestination(member.zone.Navigation(), position, desired,
+		goal, isFound, err := zonenavigation.ReachableTeleportDestination(member.zone.Navigation(), position, desired,
 			member.deployedCampaignNavigationRadius())
 		if err != nil {
 			return game.Vec3{}, false, fmt.Errorf("panicMotionGoal: %w", err)
@@ -187,7 +187,7 @@ func (e campaignNPCFearExpiryStep) destination(member gameplayPeerSession, posit
 	}
 	destination, isFound, err := authoredFearDestination(position, member.zone.NPCRandom().Float64,
 		func(candidate game.Vec3) (game.Vec3, bool, error) {
-			return zonenavigation.DirectMovementDestination(member.zone.Navigation(), position, candidate, member.deployedCampaignNavigationRadius())
+			return zonenavigation.ReachableTeleportDestination(member.zone.Navigation(), position, candidate, member.deployedCampaignNavigationRadius())
 		})
 	if err != nil {
 		return game.Vec3{}, false, fmt.Errorf("fearRandomDestination: %w", err)

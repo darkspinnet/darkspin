@@ -30,6 +30,12 @@ func newTargetedAreaPayment(definition sim.AbilityDefinition, abilityID uint32, 
 	}}
 }
 
+func (e *gameplayPeerSession) isCampaignWindupInterrupted(objectID, creatureIndex uint32, at time.Time) bool {
+	return e.deployedObjectID != objectID || e.deployedCreatureIndex != creatureIndex ||
+		e.deployedHitPoint() <= 0 || e.isZoneTerminal() || e.isEnemyStunActive(at) ||
+		e.isEnemySleepActive(at) || e.isEnemyFearActive(at)
+}
+
 func (e *targetedAreaPayment) payAtImpact(runtime campaignAbilityCommandRuntime, member *gameplayPeerSession,
 	objectID, creatureIndex uint32,
 ) ([][]byte, error) {

@@ -15,13 +15,23 @@ import (
 )
 
 type heroTimedAreaRun struct {
-	objectID      uint32
-	effectPool    *attachedEffectPool
-	effectSlot    uint8
-	isEffectBound bool
-	isCommitted   bool
-	removalPacket []byte
-	cancel        raknet.CancelSchedule
+	movementRelease zoneaction.ReleaseReservation
+	objectID        uint32
+	effectPool      *attachedEffectPool
+	effectSlot      uint8
+	isEffectBound   bool
+	isCommitted     bool
+	removalPacket   []byte
+	cancel          raknet.CancelSchedule
+}
+
+func (e *gameplayPeerSession) isAbilityMovementAllowed(at time.Time) bool {
+	if e.isAbilityReleaseReady(at) {
+		return true
+	}
+	run := e.heroTimedArea
+	return run != nil && run.objectID == e.deployedObjectID &&
+		e.abilityReleaseSession().IsCurrent(run.movementRelease)
 }
 
 func (e *heroTimedAreaRun) Stop() {
@@ -42,13 +52,14 @@ func (e *heroTimedAreaRun) ReleaseEffect() bool {
 }
 
 type heroTimedAreaSchedule struct {
+	payment             *targetedAreaPayment
 	runtime             campaignAbilityCommandRuntime
 	packet              raknet.Packet
 	sessionKey          string
 	generation          uint64
 	sourceObjectID      uint32
 	creatureIndex       uint32
-	sourceCreatureIndex uint32
+	deployedNoun        uint32
 	previousManaPoint   float32
 	creature            game.GameplayCreature
 	definition          sim.AbilityDefinition
@@ -77,8 +88,7 @@ func (e heroTimedAreaSchedule) isCurrent(
 		peerSession.deployedObjectID == e.sourceObjectID &&
 		peerSession.deployedCreatureIndex == e.creatureIndex &&
 		e.creatureIndex < uint32(len(peerSession.binding.Creatures)) &&
-		e.sourceCreatureIndex < uint32(len(peerSession.binding.Creatures)) &&
-		peerSession.binding.Creatures[e.creatureIndex].Noun == e.creature.Noun
+		peerSession.binding.Creatures[e.creatureIndex].Noun == e.deployedNoun
 }
 
 func (e heroTimedAreaSchedule) tick(
@@ -94,14 +104,37 @@ func (e heroTimedAreaSchedule) tick(
 	// starts, failure must not restore the cast's captured pre-payment state.
 	e.run.isCommitted = true
 	creature := e.creature
-	if e.definition.Name == "PlasmaSentinelSupport" {
-		// Cone template170 takes a new source snapshot inside every DoDamage.
-		creature = e.runtime.registry.projectPassiveCreature(
-			peerSession, e.sourceCreatureIndex, e.runtime.now(),
-		)
+	if peerSession.binding.Mode == game.ModeArena && !peerSession.isArenaCombatActive {
+		e.runtime.registry.mutex.Unlock()
+		return nil, nil
+	}
+	var paymentPackets [][]byte
+	if e.payment != nil && !e.payment.isPaid {
+		if !isFirst {
+			e.runtime.registry.mutex.Unlock()
+			return nil, nil
+		}
+		if peerSession.isCampaignWindupInterrupted(e.sourceObjectID, e.creatureIndex, e.runtime.now()) {
+			peerSession.heroTimedArea = nil
+			e.runtime.registry.sessions[e.sessionKey] = peerSession
+			e.runtime.registry.mutex.Unlock()
+			e.run.ReleaseEffect()
+			return [][]byte{e.releasePacket}, nil
+		}
+		var payErr error
+		paymentPackets, payErr = e.payment.payAtImpact(e.runtime, &peerSession, e.sourceObjectID, e.creatureIndex)
+		if payErr != nil {
+			e.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("timedAreaPayment: %w", payErr)
+		}
+		e.runtime.registry.sessions[e.sessionKey] = peerSession
 	}
 	if peerSession.binding.Mode == game.ModeArena {
-		return e.tickArenaLocked(peerSession, creature, deadline, isFirst)
+		packets, tickErr := e.tickArenaLocked(peerSession, creature, deadline, isFirst)
+		if tickErr != nil {
+			return nil, fmt.Errorf("arenaTimedTick: %w", tickErr)
+		}
+		return append(paymentPackets, packets...), nil
 	}
 	plan, err := zoneability.PlanArea(
 		peerSession.zone.NPCs(), e.sourceObjectID,
@@ -152,7 +185,8 @@ func (e heroTimedAreaSchedule) tick(
 	if err != nil {
 		return nil, fmt.Errorf("timedAreaEffect: %w", err)
 	}
-	return append([][]byte{effectPacket, e.releasePacket}, packets...), nil
+	paymentPackets = append(paymentPackets, effectPacket, e.releasePacket)
+	return append(paymentPackets, packets...), nil
 }
 
 func (e heroTimedAreaSchedule) tickArenaLocked(
@@ -228,7 +262,7 @@ func (e heroTimedAreaSchedule) fail(scheduleErr error) {
 		peerSession.heroTimedArea = nil
 		e.run.Stop()
 		peerSession.queuePackets([][]byte{e.run.removalPacket})
-		if !e.run.isCommitted {
+		if !e.run.isCommitted && e.payment == nil {
 			manaErr := peerSession.setCampaignCharacterManaPoints(
 				e.creatureIndex, e.previousManaPoint,
 			)
@@ -236,6 +270,8 @@ func (e heroTimedAreaSchedule) fail(scheduleErr error) {
 				e.runtime.logger.Printf("RakNet timed area admission mana rollback failed for %s: %v", e.sessionKey, manaErr)
 			}
 			peerSession.abilityCooldownSession().Rollback(e.cooldownReservation)
+		}
+		if !e.run.isCommitted {
 			peerSession.abilityReleaseSession().Rollback(e.releaseReservation)
 		}
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
@@ -342,35 +378,47 @@ func (r campaignAbilityCommandRuntime) handleHeroTimedArea(
 	}
 	remainingManaPoint := peerSession.deployedManaPoint() - manaCost
 	previousManaPoint := peerSession.deployedManaPoint()
+	var payment *targetedAreaPayment
+	if projected.Name == "PlasmaSentinelSupport" {
+		// Chunks 723 and 170 pay once at the first cone tick.
+		projected.GlobalCooldown.IsManual = true
+		payment = newTargetedAreaPayment(projected, activeAbilityID, zoneability.HeroAbilityCooldown(activeAbilityID),
+			manaCost, abilityStartTime, req.packet.SourceTime)
+	}
 	start, err := abilityraknet.StartAreaBasic(abilityraknet.AreaBasicStartRequest{
 		SyncStamp: req.command.Common.Unknown[0], SourceID: req.command.Common.ObjectID,
 		AbilityID: activeAbilityID, AbilityIndex: req.command.Ability.Index,
 		SourceTime: req.packet.SourceTime, AnimationName: projected.AnimationName,
 		HitDelay: projected.HitDelay, ReleaseDelay: projected.ReleaseDelay,
-		Cooldown: projected.Cooldown,
+		Cooldown: projected.Cooldown, IsPaymentDeferred: payment != nil,
 	})
 	if err != nil {
 		r.effectPool.Release(req.command.Common.ObjectID, effectSlot)
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("timedAreaStart: %w", err)
 	}
-	manaPacket, err := abilityraknet.Mana(
-		req.command.Common.ObjectID, remainingManaPoint,
-	)
-	if err != nil {
-		r.effectPool.Release(req.command.Common.ObjectID, effectSlot)
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("timedAreaManaPacket: %w", err)
-	}
-	cooldownReservation, isCooldownReserved :=
-		peerSession.abilityCooldownSession().Reserve(
-			zoneability.HeroAbilityCooldown(activeAbilityID),
-			abilityStartTime, projected.Cooldown,
+	var manaPacket []byte
+	var cooldownReservation zoneability.CooldownReservation
+	if payment == nil {
+		var isCooldownReserved bool
+		manaPacket, err = abilityraknet.Mana(
+			req.command.Common.ObjectID, remainingManaPoint,
 		)
-	if !isCooldownReserved {
-		r.effectPool.Release(req.command.Common.ObjectID, effectSlot)
-		r.registry.mutex.Unlock()
-		return req.reject("timed area cooldown unavailable")
+		if err != nil {
+			r.effectPool.Release(req.command.Common.ObjectID, effectSlot)
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("timedAreaManaPacket: %w", err)
+		}
+		cooldownReservation, isCooldownReserved =
+			peerSession.abilityCooldownSession().Reserve(
+				zoneability.HeroAbilityCooldown(activeAbilityID),
+				abilityStartTime, projected.Cooldown,
+			)
+		if !isCooldownReserved {
+			r.effectPool.Release(req.command.Common.ObjectID, effectSlot)
+			r.registry.mutex.Unlock()
+			return req.reject("timed area cooldown unavailable")
+		}
 	}
 	releaseReservation, isReleaseReserved :=
 		peerSession.abilityReleaseSession().Reserve(
@@ -382,7 +430,9 @@ func (r campaignAbilityCommandRuntime) handleHeroTimedArea(
 		r.registry.mutex.Unlock()
 		return req.reject("timed area release unavailable")
 	}
-	err = peerSession.setDeployedManaPoints(remainingManaPoint)
+	if payment == nil {
+		err = peerSession.setDeployedManaPoints(remainingManaPoint)
+	}
 	if err != nil {
 		peerSession.abilityCooldownSession().Rollback(cooldownReservation)
 		peerSession.abilityReleaseSession().Rollback(releaseReservation)
@@ -395,21 +445,26 @@ func (r campaignAbilityCommandRuntime) handleHeroTimedArea(
 		effectSlot: effectSlot, isEffectBound: true,
 		removalPacket: removalPacket,
 	}
+	if projected.Name == "PlasmaSentinelSupport" {
+		run.movementRelease = releaseReservation
+	}
 	peerSession.heroTimedArea = run
 	generation := peerSession.generation
 	binding := peerSession.binding
 	creatureIndex := peerSession.deployedCreatureIndex
-	sourceCreatureIndex := creatureIndex
-	if req.command.Ability.Index >= 6 && req.command.Ability.Index <= 8 {
-		sourceCreatureIndex = req.command.Ability.Index - 6
+	deployedNoun := creature.Noun
+	// Chunk 170 reads the ability's stored snapshot on each cone tick.
+	if projected.Name == "PlasmaSentinelSupport" && req.command.Ability.Index >= 6 && req.command.Ability.Index <= 8 {
+		creature = r.registry.projectPassiveCreature(peerSession, req.command.Ability.Index-6, abilityStartTime)
 	}
 	r.registry.sessions[sessionKey] = peerSession
 	r.registry.mutex.Unlock()
 
 	schedule := heroTimedAreaSchedule{
+		payment: payment,
 		runtime: r, packet: req.packet, sessionKey: sessionKey,
 		generation: generation, sourceObjectID: req.command.Common.ObjectID,
-		creatureIndex: creatureIndex, sourceCreatureIndex: sourceCreatureIndex,
+		creatureIndex: creatureIndex, deployedNoun: deployedNoun,
 		previousManaPoint: previousManaPoint,
 		creature:          creature, definition: projected, binding: binding, run: run,
 		cooldownReservation: cooldownReservation,
@@ -430,9 +485,11 @@ func (r campaignAbilityCommandRuntime) handleHeroTimedArea(
 			Delay: deadline, Produce: step.produce,
 		})
 	}
-	producers = append(producers, raknet.ScheduledPacketProducer{
-		Delay: projected.Duration, Produce: schedule.finish,
-	})
+	finishDelay := projected.Duration
+	if projected.Name == "PlasmaSentinelSupport" {
+		finishDelay = projected.HitDelay + time.Duration(projected.NumberOfTicks)*projected.TickDuration
+	}
+	producers = append(producers, raknet.ScheduledPacketProducer{Delay: finishDelay, Produce: schedule.finish})
 	producers = r.registry.producerGuard.scheduledProducers(sessionKey, producers)
 	var cancel raknet.CancelSchedule
 	if req.packet.ScheduleGroupResult != nil {
@@ -467,7 +524,11 @@ func (r campaignAbilityCommandRuntime) handleHeroTimedArea(
 		"RakNet hero timed area accepted ability=%s source=%d ticks=%d",
 		projected.Name, req.command.Common.ObjectID, projected.NumberOfTicks,
 	)
-	packets := append([][]byte{start.Acknowledge, manaPacket}, start.Presentation...)
+	packets := [][]byte{start.Acknowledge}
+	if payment == nil {
+		packets = append(packets, manaPacket)
+	}
+	packets = append(packets, start.Presentation...)
 	return packets, nil
 }
 

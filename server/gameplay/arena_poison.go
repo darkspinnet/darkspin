@@ -30,7 +30,7 @@ func (e *arenaAbilityTargets) applyPoisonNova(result zonenpc.DamageResult,
 	}
 	now := e.runtime.now()
 	key, target, isFound := e.member(result.ObjectID)
-	if !isFound || target.isHeroDebuffImmune(result.ObjectID) || target.isOverdriveActiveAt(now) {
+	if !isFound || target.isHeroDebuffImmune(result.ObjectID) {
 		return nil
 	}
 	tickDefinition := definition

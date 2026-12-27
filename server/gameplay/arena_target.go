@@ -27,6 +27,8 @@ type arenaAbilityTargets struct {
 }
 
 type arenaAbilityHit struct {
+	fireRavagerDamage float32
+	isPeriodic        bool
 	// The casting object can differ from the player's deployed hero at impact.
 	sourceObjectID uint32
 	flags          uint16
@@ -81,7 +83,7 @@ func (e arenaAbilityTargets) NPC(objectID uint32) (zonenpc.Snapshot, bool) {
 		return zonenpc.Snapshot{}, false
 	}
 	e.runtime.registry.sessions[key] = member
-	profile := game.CampaignNPCProfile{FootprintRadius: member.deployedCampaignActorFootprintRadius(), IsTargetable: true}
+	profile := game.CampaignNPCProfile{NounType: game.NounTypeCreature, FootprintRadius: member.deployedCampaignActorFootprintRadius(), IsTargetable: true}
 	if member.deployedCreatureIndex < uint32(len(member.binding.Creatures)) {
 		creature := member.binding.Creatures[member.deployedCreatureIndex]
 		footprint, isFootprintFound := e.runtime.program.NavigationFootprintsByNoun[creature.Noun]
@@ -97,6 +99,19 @@ func (e arenaAbilityTargets) NPC(objectID uint32) (zonenpc.Snapshot, bool) {
 		HitPoint: member.deployedHitPoint(), ManaPoint: member.deployedManaPoint(),
 		Faction: zonenpc.FactionNonPlayerAligned, IsPublished: true,
 	}, true
+}
+
+// Stealth prevents acquisition but does not remove bodies from area or projectile contacts.
+func (e arenaAbilityTargets) visibleSnapshots() []zonenpc.Snapshot {
+	candidates := e.LiveSnapshots()
+	snapshots := candidates[:0]
+	for _, candidate := range candidates {
+		if _, hero, isHero := e.member(candidate.Plan.ObjectID); isHero && hero.isArenaStealthed() {
+			continue
+		}
+		snapshots = append(snapshots, candidate)
+	}
+	return snapshots
 }
 
 func (e arenaAbilityTargets) LiveSnapshots() []zonenpc.Snapshot {
@@ -146,6 +161,30 @@ func (e arenaAbilityTargets) HasCurseOrFear(objectID uint32, at time.Time) bool 
 }
 
 func (e *arenaAbilityTargets) Hit(req zonenpc.HitRequest) (zonenpc.DamageResult, error) {
+	result, err := e.hitLocked(req)
+	if err != nil {
+		return result, fmt.Errorf("arenaHit: %w", err)
+	}
+	if result.Damage <= 0 || e.isEnvironment || req.SourceObjectID != e.source.deployedObjectID {
+		return result, nil
+	}
+	for key, source := range e.runtime.registry.sessions {
+		if !source.isTrapperStealthed || source.binding.Mode != game.ModeArena ||
+			source.binding.GameID != e.source.binding.GameID || source.deployedObjectID != req.SourceObjectID {
+			continue
+		}
+		packets, breakErr := source.breakTrapperStealth()
+		if breakErr != nil && e.runtime.logger != nil {
+			e.runtime.logger.Printf("Arena attacker stealth break failed: %v", breakErr)
+		}
+		e.runtime.registry.sessions[key] = source
+		e.runtime.registry.queueArenaForcePulsePacketsLocked(source.binding.GameID, packets)
+		break
+	}
+	return result, nil
+}
+
+func (e *arenaAbilityTargets) hitLocked(req zonenpc.HitRequest) (zonenpc.DamageResult, error) {
 	if run, isFound := e.damageableTrap(req.TargetObjectID); isFound {
 		return e.hitTrapLocked(run, req)
 	}
@@ -175,7 +214,7 @@ func (e *arenaAbilityTargets) Hit(req zonenpc.HitRequest) (zonenpc.DamageResult,
 	if target.isHeroDamageImmune(now) {
 		flags = 0x40
 	}
-	damage := e.runtime.registry.arenaDamageAfterReduction(target, e.source, req.Damage,
+	damage := e.runtime.registry.arenaDamageAfterReduction(target, e.source, &e.runtime.program, req.Damage,
 		uint8(req.Metadata.DamageSource), req.SourceObjectID == e.source.deployedObjectID, now)
 	damage = combat.ReduceIncomingDamage(damage, target.equipmentDefense(), defenseReq)
 	if flags != 0 {
@@ -273,11 +312,23 @@ func (e *arenaAbilityTargets) Hit(req zonenpc.HitRequest) (zonenpc.DamageResult,
 	}
 	privatePackets := arenaTargetPrivateTransitionPackets(transitions)
 	target.queuePackets(privatePackets)
+	var ghostSpeedPackets [][]byte
+	if isGhostDodge {
+		ghostSpeedPackets = e.runtime.registry.stackGhostSpeedLocked(&target)
+	}
 	e.runtime.registry.sessions[key] = target
 	if !e.isEnvironment && health > 0 && damage > 0 {
 		quantumErr := e.reserveArenaQuantumStateLocked(key, &target, req.SourceObjectID)
 		if quantumErr != nil && e.runtime.logger != nil {
 			e.runtime.logger.Printf("Arena Quantum State reaction reservation failed target=%d: %v", req.TargetObjectID, quantumErr)
+		}
+		sourceQuery := arenaAbilityTargets{runtime: e.runtime, source: target}
+		sourceKey, source, isSourceFound := sourceQuery.member(req.SourceObjectID)
+		if isSourceFound {
+			quantumErr = e.reserveArenaQuantumStateLocked(sourceKey, &source, req.TargetObjectID)
+			if quantumErr != nil && e.runtime.logger != nil {
+				e.runtime.logger.Printf("Arena Quantum State reaction reservation failed source=%d: %v", req.SourceObjectID, quantumErr)
+			}
 		}
 	}
 	if req.Metadata.DescriptorMask&4 == 0 {
@@ -310,8 +361,14 @@ func (e *arenaAbilityTargets) Hit(req zonenpc.HitRequest) (zonenpc.DamageResult,
 	packets = append(packets, resourcePackets...)
 	if len(ghostPacket) != 0 {
 		packets = append(packets, ghostPacket)
+		packets = append(packets, ghostSpeedPackets...)
 	}
 	packets = append(packets, gameplayPeerPresentationPackets(transitions)...)
+	if health <= 0 && damage > 0 {
+		refreshes := e.runtime.registry.refreshArenaArborealMightLocked(target.binding.GameID,
+			target.binding.Team, game.Vec3(target.playerPosition), now, e.timestamp)
+		packets = append(packets, refreshes...)
+	}
 	if health > 0 && damage > 0 && target.deployedObjectID == req.TargetObjectID &&
 		target.plasmaSentinelActive != nil {
 		petPackets, petErr := e.runtime.npc.triggerPlasmaSentinelActive(&target, e.timestamp)
@@ -324,15 +381,31 @@ func (e *arenaAbilityTargets) Hit(req zonenpc.HitRequest) (zonenpc.DamageResult,
 			e.runtime.registry.sessions[key] = target
 		}
 	}
+	var fireRavagerDamage float32
+	if !e.isEnvironment && e.runtime.fireRavagerPacket != nil && req.SourceObjectID == e.source.deployedObjectID && health > 0 {
+		fireRavagerDamage = shield.Damage
+	}
 	e.hits[req.TargetObjectID] = arenaAbilityHit{
-		sourceObjectID: req.SourceObjectID,
-		flags:          flags, packets: packets, memberKey: key, generation: target.generation,
+		fireRavagerDamage: fireRavagerDamage,
+		isPeriodic:        req.IsPeriodic || req.Metadata.DescriptorMask&4 != 0,
+		sourceObjectID:    req.SourceObjectID,
+		flags:             flags, packets: packets, memberKey: key, generation: target.generation,
 		isTeamDefeated: target.isZoneGameOver(),
 		isLethal:       health <= 0 && damage > 0,
 		isGhostDodge:   isGhostDodge,
 	}
 	if !e.isEnvironment {
 		e.runtime.queueArenaThornLocked(key, target, req.SourceObjectID, req.Metadata.DescriptorMask, damage, now, e.timestamp)
+		if health > 0 && damage > 0 && !req.IsPeriodic && req.Metadata.DescriptorMask&4 == 0 {
+			sourceQuery := arenaAbilityTargets{runtime: e.runtime, source: target}
+			_, source, isSourceFound := sourceQuery.member(req.SourceObjectID)
+			if isSourceFound {
+				poisonErr := e.applyArenaRavagerPoisonLocked(source, req.TargetObjectID, now, nil)
+				if poisonErr != nil && e.runtime.logger != nil {
+					e.runtime.logger.Printf("Arena Viper passive failed source=%d target=%d: %v", req.SourceObjectID, req.TargetObjectID, poisonErr)
+				}
+			}
+		}
 	}
 	return zonenpc.DamageResult{
 		ObjectID: req.TargetObjectID, PreviousHealth: previousHealth, HitPoint: health,
@@ -345,6 +418,22 @@ func (e *arenaAbilityTargets) Hit(req zonenpc.HitRequest) (zonenpc.DamageResult,
 // hit publications and checks the whole opposing team, including reserve slots.
 func (e arenaAbilityTargets) finish() {
 	for objectID, hit := range e.hits {
+		if hit.fireRavagerDamage > 0 {
+			result := zoneability.AreaResult{Definition: e.definition, ActivationID: e.runtime.damage.activationID,
+				Damage: zonenpc.DamageResult{ObjectID: objectID, ResolvedDamage: hit.fireRavagerDamage}}
+			hit.fireRavagerDamage = 0
+			e.hits[objectID] = hit
+			packet := *e.runtime.fireRavagerPacket
+			packets, err := e.runtime.damage.applyFireRavagerStun(packet, packet.Address.String(), e.source.generation, hit.sourceObjectID, e.timestamp, result)
+			if err != nil && e.runtime.logger != nil {
+				e.runtime.logger.Printf("Arena Krel stun failed target=%d: %v", objectID, err)
+			}
+			if len(packets) > 0 {
+				e.runtime.registry.mutex.Lock()
+				e.runtime.registry.queueArenaForcePulsePacketsLocked(e.source.binding.GameID, packets)
+				e.runtime.registry.mutex.Unlock()
+			}
+		}
 		if hit.isLethal {
 			hit.isLethal = false
 			e.hits[objectID] = hit
@@ -368,6 +457,9 @@ func (e arenaAbilityTargets) packets(results []zoneability.AreaResult) ([][]byte
 		}
 		if result.IsCritical {
 			flags |= 8
+		}
+		if hit.isPeriodic {
+			flags |= 0x200
 		}
 		if hit.flags != 0 {
 			flags = hit.flags
@@ -427,7 +519,7 @@ func (e *gameplaySessionRegistry) abilityTargetsLocked(runtime campaignAbilityCo
 		return &arenaAbilityTargets{runtime: runtime, source: member, definition: definition,
 			timestamp: timestamp, hits: make(map[uint32]arenaAbilityHit)}
 	}
-	return member.zone.NPCs()
+	return zoneability.CampaignTargets{Session: member.zone.NPCs()}
 }
 
 func (e arenaAbilityTargets) RecentDamage(objectID uint32, now time.Time) float32 {

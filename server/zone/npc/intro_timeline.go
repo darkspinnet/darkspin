@@ -44,10 +44,10 @@ func (e Snapshot) IsIntroductionPending() bool {
 	return !e.introduction.startedAt.IsZero() && !e.introduction.isComplete
 }
 
-func (e Snapshot) ShadowEntranceEffect(at time.Time) string {
+func (e Snapshot) IntroductionEffect(at time.Time) string {
 	intro := e.introduction
 	if !e.IsPublished || e.IsBirthPending || e.IsDefeated || e.HitPoint <= 0 || !intro.isCommitted ||
-		!e.IsIntroductionPending() || !intro.profile.IsShadowEntranceAttachment() ||
+		!e.IsIntroductionPending() || !intro.profile.IsIntroductionAttachment() ||
 		!at.Before(intro.startedAt.Add(intro.profile.FirstAggroDelay)) {
 		return ""
 	}

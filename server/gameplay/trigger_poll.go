@@ -27,13 +27,14 @@ func (e *gameplaySessionRegistry) advanceCampaignTriggersLocked(
 		if candidate.binding.UserID == actor.binding.UserID {
 			candidate = actor
 		}
-		if candidate.zone != actor.zone || !isCampaignTriggerParticipant(candidate) {
+		if candidate.zone != actor.zone || !isCampaignTriggerMember(candidate) {
 			continue
 		}
+		isFallen := candidate.isHeroSelectionPending || candidate.deployedHitPoint() <= 0
 		position := game.Vec3(candidate.playerPosition)
 		if candidate.binding.UserID == actor.binding.UserID {
 			position = current
-		} else if candidate.playerMotion != nil {
+		} else if !isFallen && candidate.playerMotion != nil {
 			sampledPosition, err := candidate.playerMotion.SamplePosition(now)
 			if err != nil {
 				return nil, fmt.Errorf("triggerPosition: %w", err)
@@ -45,8 +46,9 @@ func (e *gameplaySessionRegistry) advanceCampaignTriggersLocked(
 			continue
 		}
 		participants = append(participants, game.CampaignTriggerParticipant{
-			Slot: candidate.binding.Slot, ObjectID: candidate.deployedObjectID,
-			Position: position, FootprintRadius: candidate.deployedCampaignFootprintRadius(), IsLevelBeaten: isReplay,
+			Slot: candidate.binding.Slot, ObjectID: candidate.deployedObjectID, IsFallen: isFallen,
+			Position: position, ActorFootprint: candidate.heroAuraFootprint(),
+			FootprintRadius: candidate.deployedCampaignFootprintRadius(), IsLevelBeaten: isReplay,
 		})
 	}
 	slices.SortFunc(participants, func(a, b game.CampaignTriggerParticipant) int {
@@ -62,10 +64,13 @@ func (e *gameplaySessionRegistry) advanceCampaignTriggersLocked(
 	return publications, nil
 }
 
-func isCampaignTriggerParticipant(e gameplayPeerSession) bool {
+func isCampaignTriggerMember(e gameplayPeerSession) bool {
 	return e.zone != nil && e.binding.Mode == game.ModeChain && e.stage.IsDungeon() &&
-		e.dungeonSetup.IsCommitted() && !e.isRejoinPending && !e.isZoneTerminal() &&
-		!e.isHeroSelectionPending && e.deployedObjectID != 0 && e.deployedHitPoint() > 0
+		e.dungeonSetup.IsCommitted() && !e.isRejoinPending && !e.isZoneTerminal() && e.deployedObjectID != 0
+}
+
+func isCampaignTriggerParticipant(e gameplayPeerSession) bool {
+	return isCampaignTriggerMember(e) && !e.isHeroSelectionPending && e.deployedHitPoint() > 0
 }
 
 // Polling uses the same encounter consumer as movement. A party standing in an
@@ -96,7 +101,7 @@ func (e gameplayPendingRuntime) pollCampaignTriggers(packet raknet.Packet) ([][]
 		// Sample the accepted pose while travelling or standing still. A
 		// movement segment through the finale volume does not satisfy dwell.
 		isEligible := !peerSession.isHeroSelectionPending && peerSession.deployedObjectID != 0 && peerSession.deployedHitPoint() > 0
-		isReady := peerSession.tutorialHorde != nil && peerSession.tutorialHorde.reserveStart(position, now, isEligible)
+		isReady := peerSession.tutorialHorde != nil && peerSession.tutorialHorde.reserveStart(position, now, isEligible, peerSession.heroAuraFootprint())
 		e.registry.mutex.Unlock()
 		if !isReady {
 			return nil, nil

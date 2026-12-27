@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 )
@@ -20,10 +22,16 @@ type fireRavagerStunCast struct {
 
 type fireRavagerUse struct {
 	startedAt time.Time
-	abilityID uint32
+	isBasic   bool
+}
+
+type fireRavagerGrant struct {
+	linkID         uint32
+	overdriveStart time.Time
 }
 
 type fireRavagerPassiveState struct {
+	grant             fireRavagerGrant
 	useCount          uint32
 	isReady           bool
 	isOverdrive       bool
@@ -49,9 +57,32 @@ func (e *gameplayPeerSession) clearFireRavagerCounter() {
 	e.retireFireRavagerGlow()
 }
 
-func (e gameplayPeerSession) hasFireRavagerCounterPresentation() bool {
-	return e.zone != nil && e.deployedCreatureIndex < uint32(len(e.binding.Creatures)) &&
-		e.binding.Creatures[e.deployedCreatureIndex].PassiveAbility == util.HashID("FireRavagerPassive")
+// Chunk 417 re-requests squad passives after Overdrive. A fresh grant
+// must not inherit charged hits or activation records from the previous one.
+func (e gameplayPeerSession) fireRavagerGrantAt(at time.Time) (fireRavagerGrant, bool) {
+	if e.deployedCreatureIndex >= uint32(len(e.binding.Creatures)) {
+		return fireRavagerGrant{}, false
+	}
+	id := util.HashID("FireRavagerPassive")
+	if e.binding.Creatures[e.deployedCreatureIndex].PassiveAbility == id {
+		return fireRavagerGrant{}, true
+	}
+	if e.binding.Mode != game.ModeChain || !e.hasBorrowedPassive(id, at) {
+		return fireRavagerGrant{}, false
+	}
+	if e.isOverdriveActiveAt(at) {
+		return fireRavagerGrant{overdriveStart: e.overdriveStartsAt}, true
+	}
+	link := e.activeSoulLink(at)
+	if link == nil {
+		return fireRavagerGrant{}, false
+	}
+	return fireRavagerGrant{linkID: link.instanceID}, true
+}
+
+func (e gameplayPeerSession) isFireRavagerCounterActive(at time.Time) bool {
+	grant, isActive := e.fireRavagerGrantAt(at)
+	return (e.zone != nil || e.binding.Mode == game.ModeArena && e.isArenaCombatActive) && isActive && grant == e.fireRavagerPassive.grant
 }
 
 func (e *gameplayPeerSession) retireFireRavagerGlow() {
@@ -60,12 +91,12 @@ func (e *gameplayPeerSession) retireFireRavagerGlow() {
 }
 
 type fireRavagerUseCommit struct {
+	grant        fireRavagerGrant
 	registry     *gameplaySessionRegistry
 	sessionKey   string
 	generation   uint64
 	objectID     uint32
 	activationID uint64
-	abilityID    uint32
 	isBasic      bool
 	startedAt    time.Time
 }
@@ -93,12 +124,18 @@ func (e fireRavagerUseCommit) commit() {
 	defer e.registry.mutex.Unlock()
 	peerSession, isFound := e.registry.sessions[e.sessionKey]
 	if !isFound || peerSession.generation != e.generation ||
-		peerSession.deployedObjectID != e.objectID || peerSession.deployedHitPoint() <= 0 ||
-		peerSession.deployedCreatureIndex >= uint32(len(peerSession.binding.Creatures)) ||
-		peerSession.binding.Creatures[peerSession.deployedCreatureIndex].PassiveAbility != util.HashID("FireRavagerPassive") {
+		peerSession.deployedObjectID != e.objectID || peerSession.deployedHitPoint() <= 0 {
+		return
+	}
+	grant, isActive := peerSession.fireRavagerGrantAt(e.startedAt)
+	if !isActive || grant != e.grant {
 		return
 	}
 	state := &peerSession.fireRavagerPassive
+	if state.grant != grant {
+		peerSession.retireFireRavagerGlow()
+		*state = fireRavagerPassiveState{grant: grant}
+	}
 	if state.uses == nil {
 		state.uses = make(map[uint64]fireRavagerUse)
 	}
@@ -106,7 +143,7 @@ func (e fireRavagerUseCommit) commit() {
 	if !previousUse.startedAt.IsZero() {
 		return
 	}
-	state.uses[e.activationID] = fireRavagerUse{startedAt: e.startedAt, abilityID: e.abilityID}
+	state.uses[e.activationID] = fireRavagerUse{startedAt: e.startedAt, isBasic: e.isBasic}
 	if e.isBasic {
 		e.registry.sessions[e.sessionKey] = peerSession
 		return
@@ -120,15 +157,11 @@ func (e fireRavagerUseCommit) commit() {
 	state.isOverdrive = isOverdrive
 	if !state.isReady {
 		if isOverdrive {
-			// After a proc, the native branches step 0 -> 1 -> 2.
-			// The next nonbasic use marks the passive ready.
+			// Build 103 chunk 555 increments twice on the use that reaches
+			// the ranked threshold, leaving the next use ready to stun.
 			if state.useCount < 2 {
-				// Chunk 555 requests its visible stack only on the charge
-				// from zero to the authored Overdrive threshold of one.
-				if state.useCount == 0 {
-					state.addCounterStack(peerSession.deployedPassiveModifierRank(e.startedAt), 1)
-				}
-				state.useCount++
+				state.addCounterStack(peerSession.deployedPassiveModifierRank(e.startedAt), 1)
+				state.useCount = 2
 			} else {
 				state.isReady = true
 			}
@@ -151,9 +184,8 @@ func (e campaignAbilityCommandRuntime) recordFireRavagerUse(
 	packet raknet.Packet, command raknet.ActionCommandData,
 	peerSession gameplayPeerSession, packets [][]byte, startedAt time.Time,
 ) error {
-	if command.Ability == nil ||
-		peerSession.deployedCreatureIndex >= uint32(len(peerSession.binding.Creatures)) ||
-		peerSession.binding.Creatures[peerSession.deployedCreatureIndex].PassiveAbility != util.HashID("FireRavagerPassive") {
+	grant, isActive := peerSession.fireRavagerGrantAt(startedAt)
+	if command.Ability == nil || !isActive {
 		return nil
 	}
 	abilityID, isAccepted := acceptedAbilityID(packets)
@@ -161,9 +193,10 @@ func (e campaignAbilityCommandRuntime) recordFireRavagerUse(
 		return nil
 	}
 	commit := fireRavagerUseCommit{
+		grant:    grant,
 		registry: e.registry, sessionKey: packet.Address.String(), generation: peerSession.generation,
 		objectID: peerSession.deployedObjectID, activationID: e.damage.activationID,
-		abilityID: abilityID, isBasic: command.Ability.Index == 0 || abilityID == util.HashID("FireRavagerBasic"),
+		isBasic:   command.Ability.Index == 0 || abilityID == util.HashID("FireRavagerBasic"),
 		startedAt: startedAt,
 	}
 	err := packet.AfterResponseCommit(commit.commit)
@@ -185,11 +218,12 @@ func (e campaignDamageRuntime) applyFireRavagerStun(
 	}
 	e.registry.mutex.RLock()
 	peerSession, isFound := e.registry.sessions[sessionKey]
-	isKrel := isFound && peerSession.generation == generation && peerSession.deployedObjectID == sourceObjectID &&
-		peerSession.deployedCreatureIndex < uint32(len(peerSession.binding.Creatures)) &&
-		peerSession.binding.Creatures[peerSession.deployedCreatureIndex].PassiveAbility == util.HashID("FireRavagerPassive")
+	isCurrent := isFound && peerSession.generation == generation && peerSession.deployedObjectID == sourceObjectID
+	if isCurrent {
+		_, isCurrent = peerSession.fireRavagerGrantAt(e.npc.now())
+	}
 	e.registry.mutex.RUnlock()
-	if !isKrel {
+	if !isCurrent {
 		return nil, nil
 	}
 	// Immediate area handlers can commit damage before returning their accepted
@@ -219,7 +253,7 @@ func (e campaignDamageRuntime) commitFireRavagerStun(
 	e.registry.mutex.Lock()
 	peerSession, isFound := e.registry.sessions[sessionKey]
 	if !isFound || peerSession.generation != generation || peerSession.deployedObjectID != sourceObjectID ||
-		peerSession.deployedHitPoint() <= 0 {
+		peerSession.deployedHitPoint() <= 0 || !peerSession.isFireRavagerCounterActive(e.npc.now()) {
 		e.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -233,7 +267,8 @@ func (e campaignDamageRuntime) commitFireRavagerStun(
 		e.registry.mutex.Unlock()
 		return nil, nil
 	}
-	if use, isUsed := state.uses[activationID]; isUsed && use.abilityID == util.HashID("FireRavagerBasic") {
+	use, isUsed := state.uses[activationID]
+	if (isUsed && use.isBasic) || (peerSession.binding.Mode == game.ModeArena && !isUsed) {
 		// A cloned basic snapshot retains its original definition identity even
 		// when another callback (including Expunge) selects the damage amount.
 		e.registry.mutex.Unlock()
@@ -267,11 +302,33 @@ func (e campaignDamageRuntime) commitFireRavagerStun(
 		e.registry.mutex.Unlock()
 		return nil, nil
 	}
+	if peerSession.binding.Mode == game.ModeArena {
+		cast.targets[result.Damage.ObjectID] = true
+		e.registry.sessions[sessionKey] = peerSession
+		runtime := campaignAbilityCommandRuntime{registry: e.registry, npc: e.npc, damage: e, program: e.npc.program,
+			modifierPool: e.npc.modifierPool, effectPool: peerSession.arenaEffectPool, now: e.npc.now, logger: e.logger}
+		plan := zoneability.AreaPlan{SourceObjectID: sourceObjectID, Definition: sim.AbilityDefinition{
+			Name: "FireRavagerPassive", StatusKind: sim.AbilityStatusKindStun,
+			RootModifierID: util.HashID("FireRavagerStunModifier"), StatusDuration: 3 * time.Second,
+		}}
+		packets, err := runtime.applyArenaTargetStatusLocked(sessionKey, generation, sourceObjectID, timestamp, plan, []uint32{result.Damage.ObjectID})
+		e.registry.mutex.Unlock()
+		if err != nil {
+			return nil, fmt.Errorf("arenaKrelStun: %w", err)
+		}
+		return packets, nil
+	}
+	duration, err := projectRecipientModifierDuration(3*time.Second, 1<<5, game.GameplayCreature{},
+		peerSession.deployedEquipmentAttribute(equipmentDebuffDurationIncrease))
+	if err != nil {
+		e.registry.mutex.Unlock()
+		return nil, fmt.Errorf("fireRavagerDuration: %w", err)
+	}
 	cast.targets[result.Damage.ObjectID] = true
 	e.registry.sessions[sessionKey] = peerSession
 	e.registry.mutex.Unlock()
 	packets, err := e.publishNPCStuns(packet, sessionKey, generation, sourceObjectID, timestamp,
-		[]zoneability.AreaResult{result}, util.HashID("FireRavagerStunModifier"), 3*time.Second)
+		[]zoneability.AreaResult{result}, util.HashID("FireRavagerStunModifier"), duration)
 	if err != nil {
 		return nil, fmt.Errorf("fireRavagerStun: %w", err)
 	}

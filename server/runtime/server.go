@@ -1110,6 +1110,7 @@ func New(options Options) (application *Server, resultErr error) {
 	)
 	err = game.RegisterAPI(router, game.APIOptions{
 		BotPortraitFinder: gameManager,
+		ClientPresence:    presenceRegistry,
 		IsDedicated:       isDedicated,
 		IsModded:          options.IsModded,
 		UserManager:       userManager, Template: templateDatabase, PartCatalog: partCatalog, Vendor: vendor,

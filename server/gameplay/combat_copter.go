@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
@@ -12,7 +11,6 @@ import (
 	"github.com/darkspinnet/darkspin/server/sporenet"
 	"github.com/darkspinnet/darkspin/server/util"
 	"github.com/darkspinnet/darkspin/server/zone"
-	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
@@ -34,7 +32,6 @@ type campaignScaldronCopterRun struct {
 	circleRadius     float32
 	circleExpiresAt  time.Time
 	circleTargetID   uint32
-	spawnPosition    game.Vec3
 	idleDestination  game.Vec3
 	idlePauseUntil   time.Time
 	isIdleMoving     bool
@@ -140,39 +137,6 @@ func (e *campaignScaldronCopterRun) schedule(
 	return nil
 }
 
-func campaignScaldronCopterDestination(
-	source game.Vec3, target game.Vec3, distance float32,
-	speed float32,
-	isClockwise bool,
-) (game.Vec3, bool) {
-	deltaX := source.X - target.X
-	deltaY := source.Y - target.Y
-	length := float32(math.Hypot(float64(deltaX), float64(deltaY)))
-	if length <= 0 || distance <= 0 {
-		return game.Vec3{}, false
-	}
-	directionX := deltaX / length
-	directionY := deltaY / length
-	// CircleTarget (chunk 75): project onto the 7-9 unit ring, add the
-	// tangential step, then normalize back onto that ring. Never cross the
-	// target's center as the old 90-degree destination shortcut did.
-	lateral := speed * 0.25
-	if length > distance {
-		lateral = length / distance * 5
-	}
-	if isClockwise {
-		lateral = -lateral
-	}
-	radialX := directionX*distance + directionY*lateral
-	radialY := directionY*distance - directionX*lateral
-	radialLength := float32(math.Hypot(float64(radialX), float64(radialY)))
-	return game.Vec3{
-		X: target.X + radialX/radialLength*distance,
-		Y: target.Y + radialY/radialLength*distance,
-		Z: target.Z,
-	}, true
-}
-
 func campaignScaldronCopterHelpers(
 	source zonenpc.Snapshot, snapshots []zonenpc.Snapshot,
 	profile zonenpc.ActionProfile,
@@ -184,7 +148,8 @@ func campaignScaldronCopterHelpers(
 		if candidate.Plan.ObjectID == source.Plan.ObjectID || candidate.IsDefeated ||
 			!candidate.IsPublished ||
 			campaignDifficultyNounFamily(candidate.Plan.NounName) != family ||
-			zonegeometry.Distance(source.Plan.Position, candidate.Plan.Position) > profile.Radius {
+			!zonegeometry.ContainsSphereStrict(source.Plan.Position, candidate.Plan.Position,
+				profile.Radius+candidate.Plan.SpatialRadius()) {
 			continue
 		}
 		// The client counts eligible helpers before CompareIDs selects one
@@ -201,14 +166,12 @@ func campaignScaldronCopterHelpers(
 }
 
 func campaignScaldronCopterBeamTargets(
-	targets []zone.NPCTarget, start game.Vec3, end game.Vec3,
+	campaignZone *zone.Zone, targets []zone.NPCTarget, start game.Vec3, end game.Vec3,
 ) []zone.NPCTarget {
 	result := make([]zone.NPCTarget, 0, len(targets))
 	for _, target := range targets {
 		if target.ObjectID == 0 || target.HitPoint <= 0 ||
-			!zonegeometry.SegmentIntersectsSphere(
-				start, end, target.Position, max(target.FootprintRadius, 0.25),
-			) {
+			!isCampaignLineTarget(campaignZone, start, end, target) {
 			continue
 		}
 		result = append(result, target)
@@ -260,7 +223,7 @@ func (e *campaignScaldronCopterRun) passive() ([][]byte, error) {
 		// attachment offset. Raising this segment misses small footprints.
 		start := source.Plan.Position
 		end := helper.Plan.Position
-		for _, target := range campaignScaldronCopterBeamTargets(targets, start, end) {
+		for _, target := range campaignScaldronCopterBeamTargets(peerSession.zone, targets, start, end) {
 			plan, planErr := zonenpc.PlanAreaAttackWithProfile(source, target.ObjectID, target.Position, profile)
 			if planErr != nil {
 				e.runtime.registry.mutex.Unlock()
@@ -385,6 +348,11 @@ func (e *campaignScaldronCopterRun) strafe() ([][]byte, error) {
 		}
 		return nil, nil
 	}
+	target, err := e.runtime.registry.sampleNPCTargetLocked(peerSession.zone, target, now)
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return e.fail("copterStrafeTarget", err)
+	}
 	if e.circleTargetID != target.ObjectID || !now.Before(e.circleExpiresAt) {
 		duration, radius, isClockwise := chooseCampaignCircle(peerSession.zone, source.Plan.Position, target)
 		e.circleRadius = radius
@@ -392,27 +360,15 @@ func (e *campaignScaldronCopterRun) strafe() ([][]byte, error) {
 		e.circleExpiresAt = now.Add(duration)
 		e.circleTargetID = target.ObjectID
 	}
-	destination, isDestinationFound := campaignScaldronCopterDestination(
-		source.Plan.Position, target.Position, e.circleRadius, profile.MovementSpeed, e.isClockwise,
-	)
-	if isDestinationFound {
-		var navigationErr error
-		destination, isDestinationFound, navigationErr =
-			zoneaction.NPCDirectMovementDestination(
-				peerSession.zone.Navigation(), source.Plan.Position, destination,
-				source.NavigationRadius(), source.Navigation,
-			)
-		if navigationErr != nil {
-			e.runtime.registry.mutex.Unlock()
-			return e.fail("copterStrafeNavigation", navigationErr)
-		}
+	goal, err := campaignCircleDestination(peerSession.zone.Navigation(), source, target, e.circleRadius,
+		profile.MovementSpeed, e.isClockwise)
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return e.fail("copterStrafeGoal", err)
 	}
-	if !isDestinationFound {
-		e.isClockwise = !e.isClockwise
-		destination = source.Plan.Position
-	}
+	e.isClockwise = goal.isClockwise
 	step, err := peerSession.zone.NPCs().AdvancePursuit(
-		peerSession.zone.Navigation(), e.objectID, destination, 0.1,
+		peerSession.zone.Navigation(), e.objectID, goal.position, goal.stopDistance,
 		profile.MovementSpeed, source.Plan.NPCProfile.FootprintRadius,
 		campaignScaldronCopterMoveTick,
 	)
@@ -426,9 +382,11 @@ func (e *campaignScaldronCopterRun) strafe() ([][]byte, error) {
 	var packets [][]byte
 	if step.IsBlocked {
 		packets, err = npcraknet.StopAtPose(e.objectID, step.Position, source.Facing)
+	} else if goal.isApproach {
+		packets, err = npcraknet.PursuitRedirect(e.objectID, step.Position, target.ObjectID, target.Position, goal.stopDistance)
 	} else {
 		packets, err = npcraknet.BoundedStrafe(
-			e.objectID, step.Position, destination, target.ObjectID, target.Position, 0.1,
+			e.objectID, step.Position, goal.position, target.ObjectID, target.Position, goal.stopDistance,
 		)
 	}
 	if err != nil {
@@ -487,8 +445,7 @@ func (r campaignNPCActionRuntime) produceScaldronBasicCopter(
 		runtime: r, packet: packet, sessionKey: sessionKey,
 		generation: generation, objectID: objectID,
 		passiveTimestamp: timestamp, strafeTimestamp: timestamp,
-		effectSlots:   make(map[uint32]uint8),
-		spawnPosition: source.Plan.Position,
+		effectSlots: make(map[uint32]uint8),
 	}
 	peerSession.campaignNPCCopterRuns[objectID] = run
 	r.registry.sessions[sessionKey] = peerSession

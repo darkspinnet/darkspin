@@ -74,7 +74,7 @@ func (e campaignNPCAttackSchedule) hitNomadDragMeteor() ([][]byte, error) {
 		center = e.meteor.positionSnapshot()
 	}
 	targets := campaignLobAreaTargets(
-		peerSession.zone.LiveNPCTargets(), center,
+		peerSession.zone, peerSession.zone.LiveNPCTargets(), center,
 		e.plan.Profile.Radius,
 	)
 	packets := make([][]byte, 0)

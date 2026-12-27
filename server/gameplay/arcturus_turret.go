@@ -226,8 +226,9 @@ func (e *campaignArcturusTurret) tick() ([][]byte, error) {
 		return e.cleanup(isTurretDeleteNeeded)
 	}
 	now := owner.runtime.now()
-	isAirborne := owner.state.launch != nil && now.Before(owner.state.launch.protectedUntil) &&
-		!now.Before(owner.state.launch.protectedUntil.Add(-8200*time.Millisecond))
+	launch := owner.state.launch
+	isAirborne := launch != nil && now.Before(launch.startedAt.Add(arcturusLaunchHitDelay)) &&
+		!now.Before(launch.startedAt.Add(arcturusLaunchProtectionDelay))
 	var err error
 	isPreviouslyProtected := e.isProtected
 	if !isAirborne {
@@ -262,17 +263,7 @@ func (e *campaignArcturusTurret) tick() ([][]byte, error) {
 		end := turret.Plan.Position
 		end.X += e.outerOrbit.Radius * float32(math.Cos(outerAngle+offset))
 		end.Y += e.outerOrbit.Radius * float32(math.Sin(outerAngle+offset))
-		clipped, isClipped, clipErr := navigationClippedMovementDestination(current.zone.Navigation(), start, end, 0.25)
-		if clipErr != nil {
-			err = fmt.Errorf("turretBeamClip[%d]: %w", beamIndex, clipErr)
-			break
-		}
-		if isClipped {
-			end = clipped
-		} else if current.zone.Navigation() != nil {
-			// Never damage through unavailable geometry.
-			end = start
-		}
+		// Chunk 93 uses the orbit markers for damage and raycasts only for a separate effect.
 		beamStarts[beamIndex], beamEnds[beamIndex] = start, end
 	}
 	if err == nil {
@@ -306,14 +297,17 @@ func (e *campaignArcturusTurret) tick() ([][]byte, error) {
 			current = updated
 		}
 		if err == nil {
-			for _, target := range current.zone.LiveNPCTargets() {
-				if owner.runtime.isGhostFormTarget(&current, target) {
-					continue
+			targets := current.zone.LiveNPCTargets()
+			var beamTargets []zone.NPCTarget
+			for index, start := range beamStarts {
+				for _, target := range targets {
+					if isCampaignLineTarget(current.zone, start, beamEnds[index], target) {
+						beamTargets = append(beamTargets, target)
+					}
 				}
-				// The opposing beams share one damage tick. A target touching
-				// both near the center still receives only one accepted hit.
-				if !isCampaignLineTarget(beamStarts[0], beamEnds[0], target) &&
-					!isCampaignLineTarget(beamStarts[1], beamEnds[1], target) {
+			}
+			for _, target := range beamTargets {
+				if owner.runtime.isGhostFormTarget(&current, target) {
 					continue
 				}
 				plan, planErr := zonenpc.PlanAreaAttackWithProfile(turret, target.ObjectID, target.Position, turret.Plan.ActionProfile)

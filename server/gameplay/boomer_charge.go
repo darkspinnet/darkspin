@@ -21,8 +21,8 @@ func (e campaignChargeSchedule) payBoomerChargeCooldown() bool {
 	if member.campaignNPCChargeReadiness == nil {
 		member.campaignNPCChargeReadiness = make(map[uint32]uint64)
 	}
-	// The build-103 charge template pays after delayBeforeMove.
-	member.campaignNPCChargeReadiness[e.objectID] = e.timestamp + uint64((e.plan.Profile.HitDelay+e.plan.Profile.Cooldown)/time.Millisecond)
+	// Build 103 subtracts elapsed wind-up when the charge pays its cooldown.
+	member.campaignNPCChargeReadiness[e.objectID] = e.timestamp + uint64(e.plan.Profile.Cooldown/time.Millisecond)
 	e.runtime.registry.sessions[e.sessionKey] = member
 	return true
 }

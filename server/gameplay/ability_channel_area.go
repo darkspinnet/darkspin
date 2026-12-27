@@ -44,6 +44,7 @@ type heroChannelAreaRun struct {
 	isCleaned             bool
 	isEffectPublished     bool
 	isAdmitted            bool
+	isSlamStarted         bool // Protected by the session registry lock.
 	isGettingUp           bool
 	sourceTime            uint64
 	startedAt             time.Time
@@ -80,7 +81,7 @@ func (e *heroChannelAreaRun) ReleaseTargets(targets []heroChannelAreaTarget) {
 		return
 	}
 	for _, target := range targets {
-		e.npc.ClearStunModifier(target.snapshot.Plan.ObjectID, target.instanceID)
+		e.npc.ClearGravityStormModifier(target.snapshot.Plan.ObjectID, target.instanceID)
 		err := e.modifierPool.Release(target.instanceID)
 		if err != nil {
 			log.Printf("RakNet channel modifier release failed instance=%d: %v", target.instanceID, err)
@@ -138,9 +139,9 @@ func (e heroChannelAreaSchedule) isCurrent(
 	e.run.mutex.Lock()
 	isActive := e.run.isAdmitted && !e.run.isCleaned
 	e.run.mutex.Unlock()
-	return isActive && isFound && peerSession.generation == e.generation &&
-		peerSession.deployedObjectID == e.sourceObjectID &&
-		peerSession.heroChannelArea == e.run
+	return isActive && isFound && peerSession.generation == e.generation && peerSession.zone == e.run.zone &&
+		(peerSession.heroGravitySlam == e.run ||
+			peerSession.deployedObjectID == e.sourceObjectID && peerSession.heroChannelArea == e.run)
 }
 
 func (e heroChannelAreaSchedule) lift() ([][]byte, error) {
@@ -152,19 +153,24 @@ func (e heroChannelAreaSchedule) lift() ([][]byte, error) {
 	}
 	e.run.cast.activateLocked(e.run.cast.revision)
 	targets := make([]heroChannelAreaTarget, 0)
+	controls := make([]zonenpc.PlayerControlAdmission, 0)
 	reactions := make([]laserModifierReaction, 0)
 	messages := make([]raknet.ApplicationMessage, 0)
 	for index, target := range peerSession.zone.NPCs().LiveSnapshots() {
-		if target.Faction != zonenpc.FactionNonPlayerAligned ||
-			target.Plan.IsFixture ||
-			zonegeometry.Distance(game.Vec3(e.center), target.Plan.Position) >
-				e.definition.Radius {
+		if !zoneability.IsDamageableTarget(target) ||
+			zonegeometry.Distance(game.Vec3(e.center), target.Plan.Position) >=
+				e.definition.Radius+target.Plan.SpatialRadius() {
 			continue
 		}
 		// Modifier352 waits on the caster's channel time and fixed slam/get-up
 		// animations. Captain debuff-duration scaling cannot shorten that thread.
 		duration := e.cleanupAt - e.definition.HitDelay
-		expiresAt := e.runtime.now().Add(duration)
+		at := e.runtime.now()
+		control, isAllowed := peerSession.planHeroHardControl(e.sourceObjectID, target.Plan.ObjectID, at, duration)
+		if !isAllowed {
+			continue
+		}
+		expiresAt := at.Add(duration)
 		instance, err := e.runtime.modifierPool.Allocate()
 		if err != nil {
 			e.run.ReleaseTargets(targets)
@@ -199,6 +205,7 @@ func (e heroChannelAreaSchedule) lift() ([][]byte, error) {
 		targets = append(targets, heroChannelAreaTarget{
 			snapshot: target, instanceID: instance, expiresAt: expiresAt,
 		})
+		controls = append(controls, control)
 		reactions = append(reactions, reaction)
 		messages = append(messages, raknet.ModifierCreatedMessage{
 			TargetID: target.Plan.ObjectID, ModifierGUID: e.definition.RootModifierID,
@@ -243,6 +250,9 @@ func (e heroChannelAreaSchedule) lift() ([][]byte, error) {
 		e.run.targets[index].isPublished = true
 	}
 	e.run.mutex.Unlock()
+	for _, control := range controls {
+		peerSession.zone.NPCs().RecordPlayerControl(control)
+	}
 	for _, reaction := range reactions {
 		e.runtime.registry.queueLaserControlReactionLocked(e.sessionKey, &peerSession, reaction)
 	}
@@ -272,6 +282,7 @@ func (e heroChannelAreaSchedule) startSlam() ([][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("gravitySlamTargets: %w", err)
 	}
+	e.run.isSlamStarted = true
 	return nil, nil
 }
 
@@ -390,7 +401,7 @@ func (e heroChannelAreaSchedule) release() ([][]byte, error) {
 	defer e.runtime.registry.mutex.Unlock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := e.isCurrent(peerSession, isFound)
-	if !isCurrent {
+	if !isCurrent || peerSession.heroChannelArea != e.run {
 		return nil, nil
 	}
 	e.runtime.registry.queueChannelReleaseLocked(e.run.zone, e.sessionKey, e.generation, [][]byte{e.releasePacket})
@@ -402,7 +413,11 @@ func (e heroChannelAreaSchedule) cleanup() ([][]byte, error) {
 	defer e.runtime.registry.mutex.Unlock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	if e.isCurrent(peerSession, isFound) {
-		peerSession.heroChannelArea = nil
+		if peerSession.heroGravitySlam == e.run {
+			peerSession.heroGravitySlam = nil
+		} else {
+			peerSession.heroChannelArea = nil
+		}
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 	}
 	err := e.run.retireLocked()
@@ -421,6 +436,9 @@ func (e heroChannelAreaSchedule) fail(scheduleErr error) {
 		peerSession.deployedObjectID == e.sourceObjectID && peerSession.heroChannelArea == e.run
 	if isCurrent {
 		peerSession.heroChannelArea = nil
+	}
+	if peerSession.heroGravitySlam == e.run {
+		peerSession.heroGravitySlam = nil
 	}
 	refundPacket, refundErr := e.run.cast.failLocked(&peerSession, isFound, e.run.cast.revision)
 	if isFound {
@@ -473,7 +491,7 @@ func (r campaignAbilityCommandRuntime) handleHeroChannelArea(
 		r.registry.mutex.Unlock()
 		return req.reject("channel area position unavailable")
 	}
-	if peerSession.heroChannelArea != nil {
+	if peerSession.heroChannelArea != nil || peerSession.heroGravitySlam != nil {
 		r.registry.mutex.Unlock()
 		return req.reject("channel area already active")
 	}
@@ -498,7 +516,7 @@ func (r campaignAbilityCommandRuntime) handleHeroChannelArea(
 	createPacket, err := raknet.MarshalApplication(raknet.ObjectCreateMessage{
 		ObjectID: effectObjectID, Noun: util.HashID(definition.SpawnNoun),
 		PositionX: center.X, PositionY: center.Y, PositionZ: center.Z,
-		Scale: definition.Radius, Team: 1, OwnerID: req.command.Common.ObjectID,
+		Scale: 1 + creature.PartAttribute[zoneability.AreaRadiusAttribute], Team: 1, OwnerID: req.command.Common.ObjectID,
 		IsCollisionEnabled: false,
 	})
 	if err != nil {
@@ -530,7 +548,7 @@ func (r campaignAbilityCommandRuntime) handleHeroChannelArea(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("channelAreaCooldown: %w", err)
 	}
-	timeToSlam, err := zoneability.ProjectDuration(creature, definition, definition.Duration)
+	timeToSlam, err := game.ResolveChannelDuration(definition.Duration, creature.TimingProfile)
 	if err != nil {
 		r.effectPool.Release(effectObjectID, effectSlot)
 		r.registry.mutex.Unlock()

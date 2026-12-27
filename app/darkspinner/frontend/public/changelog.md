@@ -1,7 +1,17 @@
 # Changelog
 
+### 2026-12-25
+
+- [#282](https://github.com/darkspinnet/darkspin/issues/282) Finish skipped-tutorial starter setup before the launcher refreshes profiles so a failed gameplay login cannot leave Play disabled.
+- [#281](https://github.com/darkspinnet/darkspin/issues/281) Increase opening enemies per spawn point from 1 to 2 in the final encounter of 18-1 replays.
+- [#281](https://github.com/darkspinnet/darkspin/issues/281) Make Pouncing Stalkers jump in a smooth arc toward the hero's position at takeoff so moving away can dodge the landing.
+- [#281](https://github.com/darkspinnet/darkspin/issues/281) Restore the client’s fast turning and acceleration for campaign charges, including Savage’s Wild Charge.
+
 ### 2026-12-24
 
+- [#280](https://github.com/darkspinnet/darkspin/issues/280) Search nearby walkable terrain when scenery blocks an enemy spawn during mission startup on Uranium Heights.
+- [#280](https://github.com/darkspinnet/darkspin/issues/280) Avoid teleporting ordinary melee enemies into position when they start an attack, including Dashing Brute follow-up strikes.
+- [#280](https://github.com/darkspinnet/darkspin/issues/280) Turn Shadow Fiends toward the predicted path of Poison Spit when leading a moving target.
 - Added six strands of holiday lights behind the heroes in the Arsenal.
 
 ### 2026-12-23
@@ -9,9 +19,397 @@
 - [#279](https://github.com/darkspinnet/darkspin/issues/279) Clear lingering movement when switching campaign heroes to prevent the arriving hero from drifting above the ground.
 - [#277](https://github.com/darkspinnet/darkspin/issues/277) Warn before launching when a long Windows installation path could cause hero editor crashes, with an option to remember the choice for that folder.
 - [#276](https://github.com/darkspinnet/darkspin/issues/276) Give waiting player commands priority over repeated world polls to reduce combat lag, and keep NPC strafing movements valid when a facing target is unavailable.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Fixed a timeout that removed Char’s fire elemental a few seconds after enraging it.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Savage Ally now joins Wild Charge in Arena. Both the hero and the pet knock enemy heroes into the air as they pass.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Meditron now deploys one Sentry Drone in Arena and three during Overdrive. Their lasers can miss moving targets or hit terrain.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) In Arena, Seraph-XS cloaks automatically for up to three seconds. Dealing or taking damage reveals the hero.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Goliath now marks one Arena enemy for 15% more physical and energy damage, rising to three enemies and 30% in Overdrive.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Savage Ally now increases physical damage taken by Arena enemies by 5% per hit, up to five stacks or ten when the first hit lands in Overdrive.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) In Arena, Char charges a blast that stuns nearby heroes, and Krel can stun each hero once per charged cast.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Arena companions can receive Sporogenesis healing and Viper’s poison stacks. Expunge can consume the poison before it wears off.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) In Arena, Trapper Grenade starts its fuse after it stops bouncing. Flak now triggers splash damage where it intercepts tracked missiles and Electron Sphere.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Interrupting Phantom Charge, Enrage, Shockwave, Affliction Bolt and several other Arena abilities during wind-up now avoids spending mana and starting their cooldowns.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Arena Affliction Bolt now accounts for equipment that changes curse duration and the number of damage ticks.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Knockbacks and pulls now move heroes, companions and enemies over the travel time so hits can connect before landing.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) In Arena, interrupting Gravity Storm during the lift drops its targets. Once the slam starts, damage and recovery still finish.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Sleeping Cloud and Gravity Storm now share Arena control limits, and starting another ability ends Sleeping Cloud after the new cast is accepted.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Sleeping Cloud and Psistorm now reach targets whose bodies touch the field edge. Arena Grasping Dead and Crushing Dread use the same checks.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) In Arena, Twinblaze hits the first enemy in its path and Webbed Lightning pierces enemies once per cast. Scenery now blocks both abilities and more lobbed shots.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Arena projectile dodges now grant rank 7 and 8 Ghostform speed stacks for ten seconds. Fire elemental Fireballs continue through Wraith.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Citadel grenades now roll along the ground and can detonate early when a hero, pet or obstacle gets in the way.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Meditron’s Sentry Drones now orbit their owner, fire from the orbit and avoid shooting toward the owner.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Blinks, random teleports and several enemy summons now check for enough room using the creature’s size.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Campaign heroes face the map’s intended direction when they first beam in.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Health and mana capsules now use their original pickup areas, and DNA pickup range drops from 2.5 to 2 units.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) The Catalyst Unlock tutorial now attempts one drop per party member at each eligible hero.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Nomad Shielders, Blastopods, Laser Units, Rezzers, Barracudas and Arcturus now check terrain and scenery for cover before attacking.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Burrowing enemies look for open space around their target and surface in place if they cannot reach it.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Cornered support enemies can break out toward their target when other escape routes fail.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) More than two enemies can feed on the same eligible corpse, including corpses from another faction.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Doppler counts nearby heroes and pets toward its clone limit and spends its cooldown when the area is full.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) The Drift now wanders between charges and displays its vampiric aura.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Skeets stop for a quarter second after Darting Attack connects.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Zelem Haste now marks the buffed ally for the duration of the effect.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Restore the Herbipod turret activation effect and the destruction effect on Arcturus’s turrets.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Fire elementals lose their enrage aura when the buff ends in campaign and Arena.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Arena Beast Charge and Roar of Derision start moving immediately, and Beast Charge hits enemies along the way.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Arena Pain Hounds retaliate against melee hits with Fire Thorns and can stay active through a new summon after the shield ends.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Savage Ally now shows its reduced Power cost in Arena while the pet is active.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Moving in Arena now ends Sleeping Cloud and releases affected targets.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Arboreal Might refreshes in Arena when a nearby enemy hero or pet dies.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Viper’s direct hits now stack Ravager Poison on Arena heroes for Expunge.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Healing Shot, Strangling Briars and Tree of Life now heal eligible allied pets in Arena.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Projectiles with world collision now stop at placed scenery, walls, cliffs and slopes.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Enemy gravity orbs and sinkholes now bend Twinblaze, Essence Volley, Webbed Lightning and fire elemental Fireballs in campaign.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Enemy support casters and resurrectors now move into spell range when they spot a valid target farther away.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Skeets and Copters now circle closer near walls, reverse direction when blocked, and approach their target if neither side has room.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Phantom Charge now damages and silences enemies as you pass them in campaign and Arena. The selected target can still take a separate hit on arrival.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Enemies revived by a Persistent aura no longer show the extra visual effect used by enemies that revive themselves.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Six enemy throws and six ranged attacks with tracking or leading ranks now update their aim at launch. Moving during the windup alone may no longer dodge the attack.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Scaldron now strikes as it arrives after blinking, can hit another target in its swing arc, and ends its combo early when nobody is in reach.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Scaldron now blinks to varying distances around moving targets and can land closer to walls without canceling its attack.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Haunt now shows the web cage 300 ms into its cast and links to the victim with a beam while the snare lasts.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Ragetusk now halts and recovers if it misses the final 750 ms of its charge, giving players a chance to escape the knock-up.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Fleeing enemies and Mutation Agents now account for creature size when deciding whether to retreat. Jumping frogs also keep the proper gap when approaching on foot.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Scope and its captain variants now wait 300 ms before playing their burn and energy debuff cast animations.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Dopplers and their clones now strafe at their own speeds and stop together when the original nears its goal.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Electron Bursters now wait out the remaining attack cooldown after a close-range fizzle and retreat.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Summon Beast pets stranded on disconnected terrain can burrow back to their owner in campaign and wait until they emerge to attack.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Enemies frightened by Nightmare Vines and Spectral eggs now flee faster for the duration of Fear.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Return a fallen co-op teammate to play at the resurrection capsule even when the revived hero was in reserve.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Let Arena Fireballs hit the first opponent in their path, critically hit and stay in flight across casts.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Use full creature bounds for Arena hazards and let turrets shoot as soon as a target enters range.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Restore Voodoo Charm health and mana rewards for eligible Arena hero kills.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Match basic attack animation speed to combat timing and update enemy movement on long pursuit segments.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Restore destroyed fixture visuals for players joining a mission in progress.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Place projectile muzzle effects at launch, show misses at maximum range and avoid duplicate hit effects.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Restore missing melee impacts, grenade bounce feedback and directional spell effects.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Use the actual start and destination when choosing navigation corridors and account for creature footprints during flight and retreat.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Restart basic attack combos after cancellation and restore collision avoidance after charges.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Restore marker links for placed scenery and doors and show enemy size changes during growth and enrage.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Keep bot model part sizes within the original appearance and show the correct Flak and Arena modifier ranks.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Keep Ragetusk’s original Munch expiry, restore instant Pain Hound recalls and correct enemy spawn animations.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Keep Orcus’s full summon ring and retry blocked Arcturus Scarab placements.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Track moving Ride the Lightning targets through impact and stop Arena blinks at reachable destinations.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Correct Arena Affliction Bolt contacts, periodic critical hits and healing reduction stacking.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Apply Spacetime Tempest’s slow, refresh stolen haste and let Quantum State react to outgoing damage in Arena.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Keep Arena knockback on walkable terrain and restore movement after landing.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Allow debuffs during Arena Overdrive when their own rules permit them.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Correct Arena Tree of Life healing, Sporogenesis duration and high-rank Thornado resets.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Remove departed Arena players from readiness checks and award started matches when the opposing team leaves.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Let Arena players choose a surviving hero after defeat and knock back nearby opponents on deployment.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Show Arena squad readiness, remote hero movement and swap restrictions during teleports and Overdrive.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Match complete Arena parties even when an earlier solo player cannot fit, and show each round’s duration separately.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Keep deployed Arena traps active after hero changes and preserve Fire Ravager stacks from different players.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Correct Arena pet attack timing and show Dendrones in team colors.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Show Android Field Medic and Sleeping Cloud effects on eligible targets and remove duplicate beam and sleep effects.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Time Curse of Weakness, Dimensional Rift and Meteor Strike cast effects to the hit.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Let Polaris Mark Seeker lead moving targets and restore Thorno’s reflected hit effect.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Flatten close-range tosses, correct Shielder submunition height and limit enemy projectile lead angles.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Correct hazard rest intervals and companion follow distances.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Share obelisk feedback with the group and award loot obelisk credit when the effect lands.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Wait for the tutorial security pad to power up and restore the bounce when the catalyst grid is full.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Give Drift protection during its charge and stop enemies targeting intangible companions.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Correct Corruptor chain lightning jumps, Orcus Disease Cone recovery and Arcturus launch and laser timing.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Account for creature size when deciding whether Hopper, Amphiod and Electron Burster attacks are in range.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Let airborne enemies finish knockback before their death animation and use the correct critical death and fade effects for their class.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Reduce heavy-hit feedback on periodic damage in campaign and Arena.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Keep ordered basic attacks in sequence across pauses and show the next swing correctly.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Show Quantum Blink movement before impact and play the Chrono Blink exit effect once per landing.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Carry excess Enrage healing through Soul Link and refill Arakna’s soul slots at passive ranks 2 and 4.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Restore Tree of Life size, facing and growth effects and keep its facing after reconnect.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Preserve facing through teleporters and allow immediate return travel when landing outside the return trigger.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Show resurrection feedback to each revived hero.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Clear Arakna’s stored souls on Overdrive entry and protect the Beast during its summon animation.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Correct Wild Charge speed, Affliction Bolt travel time and Flak attack speed updates.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Let Energy Sentinel repeat a valid mark and keep SRS-42 locked on destructible targets.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Allow both Twin Laser beams to hit and aim rooted Burst Shot at its target.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Keep Shadow Curse active after its caster dies and let passive hazards affect stealthed heroes.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Correct Reparatron revival timing, Ooze growth timing and the Shielder’s stance distance.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Keep friend presence and campaign progress current after signing back in.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Handle early pings and smaller connection retries during game joins.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Show Scaldron death mine impacts and orient airborne drops and projectiles along their launch direction.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Roll equipment science using its drop weights before selecting a part model.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Correct hero profile ownership, stat caps and rounding, ability field order, saved squad ordering and full-size portraits.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Use the installed game language when no preference is set and restore the default speaker setting when missing.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Keep ordinary chat separate from launcher commands.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Show current player locations in friend search and suppress repeated sign-in or sign-out announcements.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Orcus and Merak now place reinforcements closer along blocked spawn paths instead of stacking them on the boss.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Enemy thorns now use the reflecting enemy’s bonuses, party scaling and critical chance.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Cryos chargers resume attacking a quarter second after contact.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Starting a mission during maintenance now reports that the planet could not start instead of an account error.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Refresh the outgoing hero’s health and mana in the reserve portrait on swap.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Show new objectives as in progress and display bronze and silver progress for the shared obelisk objective.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Restore the remaining hero swap cooldown on reconnect.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Preserve facing through Chrono Blink, gate repulsion and random teleports.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Vary enemy charge, resurrection, pose and Doppler shot cooldowns at their authored ranks.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Stalker’s primary swipe now uses its forward melee arc at impact.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Repeated Exploder Scarab hits now refresh daze.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Hero debuff and damage-over-time duration reductions now shorten plague effects.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Correct drift aura damage scaling and stop moving plasma from burning heroes immediately or on level ground.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Align cage immunity checks with the original abilities while keeping the last player from getting trapped.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Nashira now waits for her current action to finish before splitting.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Arcturus remains untargetable until the landing animation ends.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Burns and turtle poison from different attackers now coexist.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Scaldron blink cooldowns count from the start of the cast.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Turret and Twin Laser damage now crosses navigation obstacles.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Sinkhole no longer opens if its target dies during wind-up.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Arc Weld no longer multiplies flat direct attack bonuses on jumps.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Pipe Bomb and Claymore Trap no longer damage destructible scenery.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Allow movement during the opening of Plasma Sentinel’s support cast.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Ground casts of Ride the Lightning release the hero on arrival.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Keep only one Enrage active when several players cast it on one hero or companion.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Show equipment bonuses and equipped Flair in the correct hero profile slots.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Recover rejected hero portraits using the template image without removing equipment.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Show DNA and XP from the entire chain at cash-out and keep the XP bar at the final level for high lifetime totals.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Show Charge Field’s buff icon and tooltip on recipients, including its Overdrive version.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Disable campaign hero swap buttons during Overdrive, cages and tunnel traversal.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Let Plasma Sentinel shock and burn coexist on one enemy.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Krel’s passive stun now recharges after two non-basic ability uses in Overdrive.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Virulent Vines disease ticks no longer receive energy damage bonuses.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Terrify can frighten nearby enemies even when the primary target is immune.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Merak’s Chain Lightning Bolt continues when a target dodges, resists or blocks a hit.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Let Orion’s follow-up basic attacks and completed Webbed Lightning casts finish their animations.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Apply healing-over-time bonuses to Lifeforce Siphon and current damage bonuses to Ghost Form drains.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Exclude direct owner catalyst bonuses when pets copy attributes.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Match the editor’s gear score and item points when saving equipment.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Allow weapon purchases with a full Arsenal while retaining the buyback capacity check.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Restore the muzzle positions for missile and medic basic attacks and Force Pulse.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Area-radius bonuses now also extend the cast range of area abilities.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Seraph-XS’s Trapper Grenade now starts its campaign fuse when it stops bouncing. Hitting an enemy stops further bounces at the next landing.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Campaign enemies can now critically heal using the healer’s critical rating.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Secondary carriers of the Verdanth boss plague can spread it to nearby allies.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Nomad frogs now walk instead of hopping when their landing point is four units away or closer.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Campaign teleporters block new attacks and squad casts during departure and arrival while allowing Pain Hound.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Campaign silences and cages now update the ability buttons, and silenced heroes cannot swap voluntarily.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Secondary campaign melee hits now start at the front of the hero’s footprint.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Shortened the campaign Sporogenesis healing effect from 5 to 4.1 seconds while retaining all five heals.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Lifeforce Siphon now measures campaign channel range between the edges of both characters, keeping the beam connected longer against large enemies.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Interrupting a campaign ability during its wind-up now preserves mana and cooldowns for more melee, projectile, charge and area attacks.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Shadow Sting, Expunge and Chain Lightning no longer switch to another enemy if the original target stops being hostile during wind-up.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Recasting Enrage in campaign keeps the existing buff active until the replacement lands.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) In campaign, an elemental’s Fireball can hit enemies in its path and travel past a target that moves aside.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Flak now triggers impact effects on intercepted campaign projectiles. Arcturus missiles explode where they’re intercepted and can still hurt nearby players.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Campaign Shockwave and Zetawatt Beam now spend mana and commit cooldowns at hit time, so interrupted wind-ups cost nothing.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Spiky aura reflections now include the aura carrier’s damage bonus when the aura was granted.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Horde gates now push enemies up to seven units toward the exit and show red beams at both ends.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Ride the Lightning now follows a moving campaign target during its wind-up.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Tree of Life’s final burst now rolls separately and no longer receives healing-over-time bonuses.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Campaign turrets can fire on placement and begin their one-second cooldown after each shot.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Brief stuns now interrupt pending campaign melee hits even when the stun ends before contact.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Knockback immunity now protects players from Polaris’s push.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Nomad fire and lightning pets now finish their spawn animation before attacking.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Toxic Fungus, Nightmare Vine roots and silence fields now trigger when a character’s body touches the area.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Persistent enemies no longer grant themselves their own resurrection aura.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Connected players now receive a disconnect notice when the server shuts down or retires a session, when the connection still permits it.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Affliction Bolt can curse stealthed enemies it touches in campaign without homing in on them.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Launched grenades and Baby Toss can hit after the thrower dies. Delayed melee strikes and cone damage retain their cast-time damage bonuses.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Campaign area damage now restores half as much life and power through leech.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Thorns catalysts now use the struck hero’s damage bonuses. Thorns and Ghost Form drains can critically hit.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Corrected damage scaling for Tail Zap, Munch melee attacks, Thorn Nova and exploding mines.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Weaver the Final Judge now receives the Ghostly defense bonus only once.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Campaign fire elementals can launch another Fireball while a previous shot is still in flight.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Campaign triggers that require the whole party now count fallen players during hero selection.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Ride the Lightning now tries to land beside the selected campaign enemy before falling back to a ground blink.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Chain Lightning now chooses jumps from a randomized starting point. It and Arc Weld skip props and account for enemy size.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Skullbomb now receives its damage bonus against enemies frozen by Terrifying Curse.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Flak can slow surviving enemies even when they take no damage.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Nestles now attack first and wander at combat speed between melee attacks.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Fire elementals and Sentry Drones now use cooldown reduction instead of attack speed for their shots.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Picking up catalysts in quick succession now preserves both pickups and any grid swaps made during collection.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) NPC searches, Sprite healing and Polaris’s gravity orb explosion now include the target’s size at the edge of their range.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Enemies using the default pursuit behavior now try to sidestep obstacles before retrying their approach.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Stalkers and Invincitrons now show timed resurrection and shield buffs, including after rejoining.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Campaign players can start and answer vote-kicks during mission preparation.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Campaign results now preview the next planet even when the ship needs an engine upgrade.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Player profiles can display squads with empty slots before a hero.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Pulls and knockbacks no longer displace enemies held by Gravity Storm.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Targeted squad abilities can now overlap while earlier areas are still active.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Breaking Trapper stealth starts its cooldown immediately and plays the exit effect once.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Beast Charge now damages and knocks up enemies as the hero and pet pass them in campaign.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Warp Totems and Polaris try up to 20 reachable teleport destinations and avoid snapping across ledges.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Barracuda shot and blink cooldowns now count from cast start.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Haunt Striders stay hidden when no player can be trapped by Lockdown.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) The Corruptor finishes ongoing attacks through phase changes and retains each special’s cooldown.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Nova Firebomb now chases its target during the 1.75-second countdown before exploding.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Quantum Blink and Ride the Lightning now break roots without clearing other movement restrictions.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Merak’s Chain Lightning Bolt, melee attack and Lightning Storm cooldowns now count from cast start.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Enemies remember nearby opponents during combat and can switch to an earlier threat beyond their initial detection range.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Wandering enemies cover a wider area, and idle Scaldron copters pick destinations around their current position.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Cryos Fire Wave now deals 25% damage through the first quarter of its range, then scales with distance traveled.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Damage Aura catalysts now boost nearby campaign companions’ attacks and account for the size of nearby allies.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) The Corruptor’s first portals open during the entrance. In stage two, the boss now waits for the portals and the rank-dependent delay before attacking.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Party invitation status updates now carry the invitation text in the order the client reads it.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Fleeing enemies can choose reachable destinations around obstacles and retry up to three times.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) The fire elemental’s Enrage pulses no longer gain the extra 50% damage intended for direct attacks.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Expunge now detonates poisons on the enemy the swing damaged and leaves them intact on a miss.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Campaign melee enemies can hit another valid target in their swing arc if the original target disappears during windup.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Launched basic projectiles and Rocket Barrage missiles keep flying when the firing hero dies or swaps out in campaign.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Quantum Blink now deals Spacetime damage instead of Life damage.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Plasma Wall now stops five units from its movement goal, shortening a full wall from about 19 to 15 units.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Reconstructionists now close in for Ground Slam when it is ready instead of opening with Piston Punch.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Amphiod Toss now leaves a poison pool at the nearest target even when the cage cannot be applied.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Savage Ally now spends its normal resurrection on a second revive during the same Overdrive.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Campaign encounters and the tutorial finale now detect contact with the hero’s body at the edge of trigger zones.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Party portraits now show when a teammate disconnects during a mission and reconnects to the party.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Players now leave the game when the host disbands it, including clients that ignore the game removal notice.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Campaign auras, Psistorm and plasma pools now affect actors when their bodies touch the field boundary.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) The fire elemental’s Fireball can critically hit using the pet’s mirrored critical rating in campaign.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Fire elementals more than eight units away now prioritize returning to within five units of their owner before firing again in campaign.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Interrupting Gravity Storm after the slam starts no longer cancels its damage or get-up animation in campaign.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Additional Nocturna flyer poison stacks refresh the duration without delaying the next tick.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Ghost Chargers keep their ghostly appearance while remaining visible for targeting.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Gravity orbs and sinkholes now slow heroes walking against the pull and speed them up when moving toward it.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Gravity Storm and Quantum Blink can now hit enemy destructibles.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Poison Nova, Ravager Poison and campaign burn effects can critically hit on each tick.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Nocturna leech healing scales with party size and difficulty, can critically heal and respects healing reduction.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Chargeup drones can use Build Charge before their first standard attack.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Laser Unit bolts and Arcturus’s Saw Blade Shot now hit targets as they pass through them.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Hero projectiles pass through enemies using the Invisible behavior until they reveal themselves.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Invincitron summons its drone when it acquires a target instead of waiting to reach punching range.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) In campaign, Beast Charge and Roar of Derision now hit on arrival and start their ending animations during the approach. Beast Charge releases after 0.1 seconds and Roar of Derision releases on arrival.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Roar of Derision uses its intended running animation.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) The Suppression Mechanoid’s silence reaches heroes, companions and allies whose bodies overlap its aura.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Enemy cones, ground slams and Twin Laser check where moving heroes and companions are when damage lands.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Rocket Barrage now launches from alternating sides of the hero, then shows a ground shadow as each rocket descends. Interrupting the channel leaves fired rockets in flight.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Opening another player’s hero from a squad, roster or activity feed shows that player’s hero and equipped gear.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Campaign attacks and pets no longer target noncombatant repair and laser drones.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) New campaign missions draw objectives from the level’s pool, including Destroy All Destructibles on maps with breakable objects.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Corrected catalyst bonuses for buff and debuff duration, defense, knockback, pet damage, pet health and range.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Rare and epic immunity catalysts grant two and three immunities respectively.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Damage Aura catalysts boost the wearer and nearby allied heroes.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Channel Time Decrease speeds up Lightning Tempest at both stages of its firing delay.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Campaign Thorn Bark reflections benefit from damage bonuses and can deal critical physical Life damage.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Surviving Scaldron boss portals keep spawning minions between stages until destroyed or timed out.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Campaign explosions from breakable objects, Warp Totems, fire vents and geysers now count targets whose bodies overlap the effect radius.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Rocket Barrage adjusts each scattered shot to the ground height beneath it when terrain data is available.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Sprout now lands its poison cloud at the first mapped obstacle hit by the spore when spherical scenery collision data is available.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Hero and enemy projectiles now launch from their authored center heights. Enemy shots use more of their muzzle offsets, and Cryos fire waves start ahead of the caster.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Physical and energy vulnerability bonuses on enemies now add together instead of multiplying each other.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Ray Killers no longer interrupt a ready attack to retreat just because a hero approaches or deals minor damage.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Stalkers now leap in an arc toward the position chosen at takeoff, giving heroes a chance to dodge the landing.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Lightning Juggernaut death explosions now reach 7 units instead of 10 and roll damage separately for each target without distance falloff.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Direct hits from Poison Cloud and Disease Cone can refresh plague, while temporary immunity still prevents reinfection through spread.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Enemies now finish projectile volleys when their target leaves range or they switch targets. Shots with collision detection continue toward the original aim point if the target disappears.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Decelerators can slow other nearby heroes and companions while fighting their main target.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Revived enemies retain Carapace damage limits and Shielded recharge progress.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Orcus now aims Ground Slam and melee at the nearest eligible enemy and can use Disease Cone when nobody is close enough for Ground Slam.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Fast Swipe, Citadel and Ruption enemies can now face their targets while waiting for an attack to recharge.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Silence now blocks new enemy casts while allowing attacks and channels already underway to finish.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Heroes and enemies now turn closer to corners instead of veering toward the middle of wide openings.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Enemies with strafing pursuit now zigzag on the first approach as well as subsequent chases.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Tree of Life now lasts longer and can provide extra healing ticks with area duration bonuses.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Player pets now use their owner's difficulty when rolling critical attacks and Sprite healing.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Gravity orbs and sinkholes now bend hostile collision-based shots more strongly near the center and leave allied shots alone.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Beast Sentinel pets now scale melee and charge damage with their owner’s primary attribute instead of always using Mind.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Ghost and Drift enemies now commit to their charge direction before windup, giving heroes time to dodge.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Captains now halve the duration of energy vulnerability, beast pet vulnerability and healing reduction.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Projectiles now use destructible objects’ scaled collision boxes when available.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Sprout poison now uses basic attack bonuses instead of energy damage bonuses.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Wormhole now lands beside a moving enemy in campaign and centers its damage and freeze on the landing point.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Target Lock now starts stacking when a hero reaches a clicked destination without a stop command.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Munch now hits one target per melee attack.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Light damage no longer breaks Omicron’s cage or prevents it from casting.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Co-op teammates now receive the fallen hero’s squad health update before the enemy kill notification on the client running that attack.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Equipped weapons retain fractional damage through level scaling and equipment bonuses.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Flak no longer removes the slow from enemies missed by a later burst.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Wild Charge and its pet now knock enemies into the air in campaign and respect roots and knockback immunity.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Feared heroes can flee across connected terrain and follow paths around obstacles.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Higher-tier enemies now use rank one for Fear Nova after a stealth attack, Stagnant Nova after burrowing and the ranged shot after blinking.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Soul Link and Overdrive now grant borrowed saplings, sentry drones, shields, stealth, fire charges and vulnerability marks in campaign and retire them when the grant ends.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Enemies now finish five targeted spells against the original target if it moves out of casting range during windup, including both Operative cages.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Nashira’s duplicates now rotate attacks on separate cooldowns and cast curses in the two higher tiers.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Campaign heroes borrowing Soul Ravager’s passive through Soul Link or Overdrive now collect their own souls for bonus damage and extra shots.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Rocket Barrage now fires faster with Channel Time Decrease and rounds fractional extra shots up with Area Duration Increase.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Plunge, disease spread, Consume and enemy detonations now catch targets whose bodies overlap the edge of the effect.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) In campaign, rank 7 and 8 Ghostform now grant up to 50% movement speed for ten seconds after projectiles pass through Wraith.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Krel’s Twinblaze shots now hit the first enemy in their path in campaign, including when aimed at the ground.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Nomad frog tosses, Shielder grenade fragments and Scaldron death mines now stop at mapped solid obstacles along their flight paths.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Sage now grows one sapling per spawn or replacement interval, including during Overdrive.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Merak now counts damage from the whole party toward summoning reinforcements.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Repulsion Wave, Quantum State and hero swaps now push enemies up to walls instead of skipping obstructed knockbacks.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Knocked-back enemies clear their previous movement goal on landing so they no longer walk back toward it.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Returning players now receive their join confirmation in an ongoing game, and restored campaign checkpoints identify the game as a campaign.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Laser Tank beams now hit on entry and share one periodic damage timer per tank, reducing repeated damage from overlapping beams.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) The editor now lets ten Detail items of the same design share a slot across different affixes and item IDs.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Short movement clicks now follow clear ground directly and use a distance-based snapping tolerance near obstacles.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Roar of Derision now respects taunt immunity and diminishing returns before redirecting enemies.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Gravity Storm and Sleeping Cloud now count toward campaign crowd-control immunity, while their scripted wake-up and slam sequences stay intact.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Arc Weld now chooses its next target after each hit, so enemies that die or move away can be replaced by a nearby enemy.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Elite enemies now use their promoted ability rank for more attacks and heals, including Thorn Dart, Poison Cloud, Robo Repair, Sinkhole and Mana Drain.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Campaign beams and moving Plasma Walls now hit bodies overlapping either end of the beam, including targets above or below it.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Arc Weld and Energy Sentinel’s passive now find enemies whose bodies overlap the search radius. Delaying Sphere also accounts for projectile size.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Campaign matchmaking can group players on an earlier mission in the same tier when their search settings allow it. Exact searches stay on the chosen mission.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Campaign projectiles now use creature body dimensions when checking hits against enemies, heroes and companions.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Buff duration bonuses now extend Shadow Cloak’s damage immunity.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Campaign debuff duration bonuses now extend hero taunts, Entangling Rush roots, Phantom Charge silence, and both the slow and root from Strangling Briars.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Virulent Vines now respects debuff duration bonuses for the root and spreading disease, and can infect enemies whose bodies overlap the spread radius.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Rezzers can move into range to fire Ghostly Bolt when there is no ally to revive.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Nocturna flyer curse damage now scales with difficulty, party size and the attacker’s stats.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Nocturna stealth attackers now wind up, retreat when too close, and chase their target into melee range before striking.
 
 ### 2026-12-22
 
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Bosses lose their initial stealth detection when they first gain aggro.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) NPC attack speed buffs and slows now affect basic attacks only. Haste no longer reduces basic attack cooldowns twice.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Savage Ally can now inflict vulnerability and taunt enemies while its owner borrows Savage’s passive through Soul Link or Overdrive.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Allow a new accepted ability to end Sleeping Cloud after its campaign windup instead of locking casts for six seconds.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Syndrome Shift now transfers Cryos boss shock and Verdanth melee slow and includes targets overlapping the edge of its area.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Tree of Life now heals deployed heroes and companions overlapping its area in campaign. Reserve heroes can still receive Soul Link overflow.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Captains now halve the duration of Curse of Weakness and Shadow Sting’s vulnerability while taking the full primary duration of Terrifying Curse.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Enemy melee swings can hit another hero or companion in the attack arc when the original target dodges away.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Apply elite rank to more Zelem, Cryos and Nocturna attacks, including Chain Lightning, Spread Shot and Boomer death explosions.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Show Savage Ally’s half Power cost in campaign while its pet is alive.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Char’s squad ability now hits the first enemy for 9–18 base damage and reduces healing by 50% for all enemies in the area on each pulse.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Keep Savage Ally, Pain Hounds and Dendrones from starting fights with idle enemies during campaign.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Savage Ally, Pain Hounds and Dendrones now start their melee cooldown when they swing, removing an extra delay between attacks.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Give The Corruptor its second-phase health and movement speed when it transforms.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Bring players from separate parties into one co-op group when matchmaking puts them in the same game.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Restore Spacetime Agent cage damage every 2, 1.5 or 1 seconds depending on rank.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Scale Nomad Shielder attacks and shield setup, and both Nomad cage abilities, with elite rank.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Elite Nomads use their promoted rank for Swipe, Jump Attack, Hurl Magma, Meteor and Charge cooldowns, and for Jump Attack, Hurl Magma and Charge range.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Nocturna stealth enemies now start visible when they roll the 25% chance to wander.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Stop enemy shots and piercing attacks at mapped obstacles before they hit players behind cover.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Let summoned enemies use their authored strafing, turning and wandering behavior between attacks.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Let players cast Pain Hounds again when the shield ends and cooldown is ready, even while earlier hounds are alive.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Remove Acid Shell’s extra direct hit on every poison pulse. Poison now applies independently of the removed hit roll.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Include Rampant Growth’s damage bonus in Poison Nova and Ravager Poison, including poison consumed by Expunge.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Restore Pain Hound’s Fire Thorns aura and retaliation against melee attackers in campaign.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Let campaign heroes charge Krel’s passive stun during Soul Link and Overdrive, and apply their debuff duration bonus to the stun.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Combine enemy slows with speed bonuses additively. A Swift enemy in Delaying Sphere now moves at 140% of base speed instead of 80%.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Let Webbed Lightning pierce enemies along each bolt’s path, with one hit per enemy per cast and arcs aligned to the hero’s facing.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Apply campaign debuff duration bonuses to Wormhole, Fire Tempest’s passive stun, Dimensional Rift and Curse of Weakness.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Count targets overlapping the edge of Gravity Storm, Dimensional Rift, Curse of Weakness, Delaying Sphere, Binary Sentinel’s cones, trap explosions and Fire Tempest’s area attacks.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Let Sporogenesis and Strangling Briars heal allies whose bodies overlap the edge of the healing area.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Apply campaign stun and fear diminishing returns to Wormhole, Terrifying Curse and Fire Tempest’s passive stun.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Let Affliction Bolt infect enemies affected by Curse of Weakness without removing their damage modifiers.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Keep Twin Laser aimed at its original position when players leave range during the windup.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Let campaign Ride the Lightning ground casts and Wormhole land short when the requested destination is unreachable.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Approach the reachable side of a blocked movement destination when no detour or traversal is available.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Use target size for point-blank attacks, tosses and enemy blasts, including hits that overlap a large target’s edge.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Account for enemy size when Web Transfusion, Plasma Wreath, lightning strikes and Terrifying Curse select nearby targets.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Apply the recipient’s buff duration bonus to Ghost Form, Quantum State, Omni Shield and Field Medic’s maximum health boost.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Apply the caster’s debuff duration bonus to Campaign stuns from Ride the Lightning, Shockwave and meteor impacts, and to Terrifying Curse and Affliction Bolt.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Prevent Campaign enemies from pulling or knocking back heroes during Overdrive.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Let Grasping Dead slow enemies chasing teammates, with the strongest overlapping aura taking effect.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Share the Poison Ravager’s poison and Voodoo Tempest’s charm through Soul Link and Overdrive.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Let idle Campaign pets find enemies and attack while their owner stands still.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Use the attack’s forward arc and movement allowance to decide whether Campaign enemy melee strikes land.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Stop Campaign burst shots, Sentry Drone lasers and Fire Tempest pet shots at mapped obstacles before they reach enemies.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Keep Sentry Drones firing at nearby enemies when a shot lands before the next attack is ready.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Keep Campaign heroes in place when Shift-attacking near an enemy and stop a quick tap from repeating on its own.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Apply each Campaign boss’s banish, knockback and crowd control duration rules. Captains can be pushed unless a separate immunity protects them.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Prevent roots and slows on Surefooted enemies and respect enemy defenses when applying slows, pushes and pulls.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Let ready Campaign teammates start when another player leaves or loses their last connection before launch.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Grant supported reserve hero passives at rank 3 during Overdrive, including Charge Field, Thorn Bark and Target Lock.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Restore Shock Field’s 5% chance to shock a melee attacker.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Keep non-basic hit and release timing independent of cooldown reduction and apply Channel Time Decrease to Gravity Storm.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Apply cooldown reduction once to charge abilities, Field Medic and Repulsion Wave, and restore it on six abilities including Shadow Cloak and Curse of Weakness.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Include passive and aura bonuses to critical hits and backstabs on primary and secondary melee targets.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Let Char replace a dead fire elemental and enrage a living one again after the previous enrage expires.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Remove departed teammates from the Campaign loading roster so other players can finish loading.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Make Curse of Weakness increase physical and energy damage taken by cursed Campaign enemies while reducing their outgoing damage.
+- [#275](https://github.com/darkspinnet/darkspin/issues/275) Give Campaign heroes 5 maximum health per Strength point and 1 maximum energy per Mind point from catalysts.
 - [#274](https://github.com/darkspinnet/darkspin/issues/274) Keep Arcturus missiles and laser markers from consuming enemy and loot IDs, position turret beams before showing them, and remove Arcturus when his death animation ends.
 - [#274](https://github.com/darkspinnet/darkspin/issues/274) Clear held attacks on Scarab daze, accept attack releases while dazed, and let a new basic attack interrupt Reconstruct.
 - [#274](https://github.com/darkspinnet/darkspin/issues/274) Keep defeated heroes in place during hero selection and let wandering enemies notice stationary heroes.

@@ -186,7 +186,12 @@ func (e *agentSupportState) tick() ([][]byte, error) {
 			position = game.Vec3{}
 		} else {
 			position = position.Add(owner.Facing.Scale(owner.Plan.ActorFootprintRadius() + 4))
-			projected, isProjected, projectionErr := zoneaction.NPCProjectPosition(member.zone.Navigation(), position, max(npcProfile.FootprintRadius, float32(0.1)))
+			radius, radiusErr := member.zone.SummonSpawnRadius(nounName, npcProfile.FootprintRadius)
+			if radiusErr != nil {
+				e.runtime.registry.mutex.Unlock()
+				return nil, fmt.Errorf("agentChildRadius: %w", radiusErr)
+			}
+			projected, isProjected, projectionErr := zoneaction.NPCProjectPosition(member.zone.Navigation(), position, max(radius, float32(0.1)))
 			if projectionErr != nil {
 				e.runtime.registry.mutex.Unlock()
 				return nil, fmt.Errorf("agentChildPosition: %w", projectionErr)
@@ -271,7 +276,7 @@ func (e *agentSupportState) tick() ([][]byte, error) {
 		child, isChildFound := member.zone.NPCs().NPC(e.childObjectIDs[0])
 		if isChildFound && !child.IsDefeated && child.Plan.OwnerObjectID == e.ownerObjectID {
 			profile := zonenpc.ActionProfile{MinimumHealing: 3, MaximumHealing: 3}
-			projected, err := e.runtime.projectNPCHealing(member, profile)
+			projected, err := e.runtime.projectNPCHealing(member, child.Plan.ObjectID, profile)
 			if err != nil {
 				e.runtime.registry.mutex.Unlock()
 				return nil, fmt.Errorf("agentDroneHealProject: %w", err)

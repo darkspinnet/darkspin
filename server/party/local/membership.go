@@ -25,6 +25,15 @@ func (e Membership) ClaimParty(userID int64, partyID uint32) bool {
 	return user.ClaimPlaygroup(partyID)
 }
 
+// JoinMatchParty checks the active game and replaces the old membership in one operation.
+func (e Membership) JoinMatchParty(userID int64, gameID, previousID, partyID uint32) bool {
+	if e.userManager == nil {
+		return false
+	}
+	user := e.userManager.UserByID(userID)
+	return user != nil && user.JoinMatchPlaygroup(gameID, previousID, partyID)
+}
+
 // ReleaseParty clears one matching active-user party projection.
 func (e Membership) ReleaseParty(userID int64, partyID uint32) {
 	if e.userManager == nil {

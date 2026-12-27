@@ -2,12 +2,9 @@ package gameplay
 
 import (
 	"fmt"
-	"math"
 	"time"
 
-	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
-	"github.com/darkspinnet/darkspin/server/util"
 	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
@@ -23,18 +20,15 @@ func (e *campaignScaldronCopterRun) idleLocked(
 		return nil, nil
 	}
 	if !e.isIdleMoving {
-		angle := member.zone.NPCRandom().Float64() * 2 * math.Pi
-		distance := float32(member.zone.NPCRandom().Float64()) * 5
-		desired := e.spawnPosition.Add(game.Vec3{
-			X: float32(math.Cos(angle)) * distance, Y: float32(math.Sin(angle)) * distance,
-		})
-		destination, isFound, err := zoneaction.NPCDirectMovementDestination(
-			member.zone.Navigation(), source.Plan.Position, desired, source.NavigationRadius(), source.Navigation,
+		desired := source.Plan.Position.Add(behaviorSquareOffset(member.zone.NPCRandom(), 5))
+		mesh := member.zone.Navigation()
+		destination, isFound, err := zoneaction.NPCProjectPosition(
+			mesh, desired, source.NavigationRadius(), source.Navigation,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("copterWanderGoal: %w", err)
 		}
-		if !isFound {
+		if mesh != nil && !isFound {
 			e.idlePauseUntil = now.Add(campaignScaldronCopterTick)
 			return nil, nil
 		}
@@ -46,7 +40,7 @@ func (e *campaignScaldronCopterRun) idleLocked(
 		return nil, nil
 	}
 	step, err := member.zone.NPCs().AdvancePursuit(member.zone.Navigation(), e.objectID,
-		e.idleDestination, 0.1, profile.NonCombatMovementSpeed, source.NavigationRadius(), campaignScaldronCopterMoveTick)
+		e.idleDestination, source.NavigationRadius()*1.5, profile.NonCombatMovementSpeed, source.NavigationRadius(), campaignScaldronCopterMoveTick)
 	if err != nil {
 		return nil, fmt.Errorf("copterWanderMove: %w", err)
 	}
@@ -59,13 +53,6 @@ func (e *campaignScaldronCopterRun) idleLocked(
 		}
 		if member.zone.NPCRandom().Float64() < 0.35 {
 			e.idlePauseUntil = now.Add(4400 * time.Millisecond)
-			animationPacket, animationErr := raknet.MarshalApplication(raknet.SetAnimationStateMessage{
-				ObjectID: e.objectID, State: util.HashID("wander_flavor"), Timestamp: e.strafeTimestamp, Scale: 1,
-			})
-			if animationErr != nil {
-				return nil, fmt.Errorf("copterWanderAnimation: %w", animationErr)
-			}
-			packets = append(packets, animationPacket)
 		}
 		return packets, nil
 	}

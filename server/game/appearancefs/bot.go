@@ -59,7 +59,7 @@ func (e Store) generateBot(ctx context.Context, sourceID, sourceVersion, noun ui
 		}
 	}
 	// Invalidate older variation recipes while retaining the native carrier footer.
-	identity := append([]byte("darkspin-bot-appearance-v4"), source...)
+	identity := append([]byte("darkspin-bot-appearance-v5"), source...)
 	identity = binary.LittleEndian.AppendUint64(identity, seed)
 	digest := sha256.Sum256(identity)
 	id := binary.LittleEndian.Uint32(digest[:4]) | 0x80000000

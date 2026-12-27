@@ -23,7 +23,7 @@ func (e heroDrainSchedule) tickArenaWebTransfusionLocked(
 	).(*arenaAbilityTargets)
 	snapshots := make([]zonenpc.Snapshot, 0)
 	for _, target := range targets.LiveSnapshots() {
-		if zonegeometry.Distance(game.Vec3(peerSession.playerPosition), target.Plan.Position) <= radius {
+		if zonegeometry.Distance(game.Vec3(peerSession.playerPosition), target.Plan.Position) < radius+target.Plan.SpatialRadius() {
 			snapshots = append(snapshots, target)
 		}
 	}

@@ -1302,7 +1302,7 @@ func (e *Zone) playerAlignedTargets(isStealthIncluded bool) []zonenpc.Target {
 			member.PeerGeneration != current.PeerGeneration {
 			continue
 		}
-		if !current.IsTargetable {
+		if !current.IsTargetable || current.IsIntangible {
 			continue
 		}
 		target = append(target, zonenpc.Target{
@@ -1396,12 +1396,21 @@ func (e *Zone) NPCTarget(objectID uint32) (NPCTarget, bool) {
 // NPCTargetForNPC applies the visibility check for an identified attacking NPC.
 // A zero source keeps the ordinary source-independent visibility filter.
 func (e *Zone) NPCTargetForNPC(sourceObjectID uint32, objectID uint32) (NPCTarget, bool) {
+	return e.npcTarget(sourceObjectID, objectID, false)
+}
+
+// NPCContactTarget resolves a hostile volume contact independently of AI visibility.
+func (e *Zone) NPCContactTarget(objectID uint32) (NPCTarget, bool) {
+	return e.npcTarget(0, objectID, true)
+}
+
+func (e *Zone) npcTarget(sourceObjectID uint32, objectID uint32, isStealthIncluded bool) (NPCTarget, bool) {
 	if e == nil || objectID == 0 {
 		return NPCTarget{}, false
 	}
 	hero, isHeroFound := e.info.Hero.SnapshotByObjectID(objectID)
 	if isHeroFound && hero.HitPoint > 0 {
-		if hero.IsStealthed && !e.info.NPCs.CanDetectStealth(sourceObjectID) {
+		if hero.IsStealthed && !isStealthIncluded && !e.info.NPCs.CanDetectStealth(sourceObjectID) {
 			return NPCTarget{}, false
 		}
 		return NPCTarget{
@@ -1415,7 +1424,7 @@ func (e *Zone) NPCTargetForNPC(sourceObjectID uint32, objectID uint32) (NPCTarge
 		}, true
 	}
 	companion, isCompanionFound := e.info.Companion.Snapshot(objectID)
-	if !isCompanionFound || !companion.IsTargetable || companion.HitPoint <= 0 {
+	if !isCompanionFound || !companion.IsTargetable || companion.IsIntangible || companion.HitPoint <= 0 {
 		return NPCTarget{}, false
 	}
 	return NPCTarget{
@@ -1483,6 +1492,22 @@ func (e *Zone) SetHeroStealthed(
 
 func (e *Zone) LiveNPCTargets() []NPCTarget {
 	return e.LiveNPCTargetsForAttack(0, 0)
+}
+
+// LiveNPCContactTargets supplies living opponents for native passive volumes.
+func (e *Zone) LiveNPCContactTargets() []NPCTarget {
+	if e == nil {
+		return nil
+	}
+	candidates := e.playerAlignedTargets(true)
+	targets := make([]NPCTarget, 0, len(candidates))
+	for _, candidate := range candidates {
+		target, isFound := e.NPCContactTarget(candidate.ObjectID)
+		if isFound {
+			targets = append(targets, target)
+		}
+	}
+	return targets
 }
 
 // LiveNPCTargetsForAttack adds the attack's selected target when the source

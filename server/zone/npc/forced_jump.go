@@ -1,16 +1,50 @@
 package npc
 
-import "time"
+import (
+	"errors"
+	"time"
 
-func (e *Session) HoldForcedJump(objectID uint32, expiresAt time.Time) {
+	"github.com/darkspinnet/darkspin/server/game"
+	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
+)
+
+// IsJumping identifies a sampled pose that can change within one movement revision.
+func (e Snapshot) IsJumping() bool {
+	return e.forcedTravel != nil && e.Plan.Position != e.forcedTravel.Destination && e.LandingDelay() > 0
+}
+
+func (e Snapshot) LandingDelay() time.Duration {
+	return max(0, time.Until(e.status.forcedJumpExpiresAt))
+}
+
+// BeginForcedJump publishes a new movement revision and its action hold atomically.
+func (e *Session) BeginForcedJump(plan AttackPlan, destination game.Vec3, at time.Time, travel, outro time.Duration) error {
+	if !zonegeometry.IsFinite(plan.TargetPosition) || !zonegeometry.IsFinite(destination) || travel < 0 || outro < 0 {
+		return errors.New("invalid forced jump")
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	objectID := plan.TargetObjectID
 	actor, isFound := e.npcs[objectID]
-	if !isFound || actor.IsDefeated || !actor.status.forcedJumpExpiresAt.Before(expiresAt) {
-		return
+	if !isFound || actor.IsDefeated {
+		return errors.New("jump target unavailable")
 	}
-	actor.status.forcedJumpExpiresAt = expiresAt
+	actor.forcedTravel = &game.ForcedTravel{Origin: plan.TargetPosition, Destination: destination, StartedAt: at, Duration: travel}
+	actor.Plan.Position = destination
+	actor.PositionRevision++
+	expiresAt := at.Add(travel + outro)
+	if actor.status.forcedJumpExpiresAt.Before(expiresAt) {
+		actor.status.forcedJumpExpiresAt = expiresAt
+	}
 	e.npcs[objectID] = actor
+	return nil
+}
+
+func (e Snapshot) sampleJump(at time.Time) Snapshot {
+	if e.forcedTravel != nil && e.Plan.Position == e.forcedTravel.Destination {
+		e.Plan.Position = e.forcedTravel.PositionAt(at)
+	}
+	return e
 }
 
 func (e *Session) BeginBinaryBossDisplacement(objectID, instanceID uint32, expiresAt time.Time) bool {

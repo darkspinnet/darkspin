@@ -57,7 +57,7 @@ func (e campaignDamageRuntime) applyNPCSupportThorns(sessionKey string, generati
 				AbilityName: abilityName, DamageType: 3, DamageSource: 1,
 				DescriptorMask: 1<<4 | 1<<11 | 1<<15 | 1<<18, IsDamageProfileKnown: true}}
 		hitPackets, targetStatDelta, isApplied, err := e.npc.applyEnemyReflectedDamage(&member,
-			generation, plan, zonenpc.AttackResult{Damage: reflectedDamage}, timestamp)
+			generation, plan, result.Snapshot, reflectedDamage, timestamp)
 		if err != nil {
 			e.registry.mutex.Unlock()
 			return nil, sporenet.PlayerStatDelta{}, fmt.Errorf("supportReflect: %w", err)

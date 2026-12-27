@@ -25,15 +25,6 @@ func isNomadShielderBashTarget(enemy zonenpc.Snapshot, target zone.NPCTarget) bo
 		campaignNPCWithinStopDistance(enemy.Plan, target.Position, target.ActorFootprintRadius, profile)
 }
 
-func isNomadShielderAttackPosition(enemy zonenpc.Snapshot, target zone.NPCTarget, profile zonenpc.ActionProfile, angle float32) bool {
-	plan, err := campaignNPCActionWithProfile(enemy.Plan, target.ObjectID, target.Position, profile, target.ActorFootprintRadius)
-	if err != nil || plan.IsPursuitNeeded {
-		return false
-	}
-	return isCampaignConeTarget(enemy.Plan.Position, enemy.Facing, target,
-		profile.Range+enemy.Plan.ActorFootprintRadius(), angle)
-}
-
 func isNomadShielderShieldFacingTarget(enemy zonenpc.Snapshot, target zone.NPCTarget) bool {
 	delta := target.Position.Sub(enemy.Plan.Position)
 	facing := enemy.Facing
@@ -46,16 +37,15 @@ func isNomadShielderShieldFacingTarget(enemy zonenpc.Snapshot, target zone.NPCTa
 
 func (e campaignNPCActionRuntime) produceShieldedNomadAction(
 	packet raknet.Packet, sessionKey string, generation uint64,
-	enemy zonenpc.Snapshot, target zone.NPCTarget, isTargetFound bool,
+	enemy zonenpc.Snapshot, target zone.NPCTarget, isVisible bool,
 	timestamp uint64,
 ) ([][]byte, bool, error) {
-	grenade, isGrenadeFound := zonenpc.NomadShielderGrenadeProfile(enemy.Plan.NounName)
-	shield, isShieldFound := zonenpc.NomadShielderDirectionalShieldProfile(enemy.Plan.NounName)
+	grenade, isGrenadeFound := zonenpc.NomadShielderGrenadeProfile(enemy.Plan)
+	shield, isShieldFound := zonenpc.NomadShielderDirectionalShieldProfile(enemy.Plan)
 	// The initial setup faces the target. Once the shield is up, retain that
 	// stance within the build-103 NeedsFacingAndRange facing window.
-	grenade.Range = min(shield.Range, grenade.Range)
-	isPositioned := isTargetFound && isGrenadeFound && isShieldFound &&
-		isNomadShielderAttackPosition(enemy, target, grenade, 360) &&
+	isPositioned := isVisible && isGrenadeFound && isShieldFound &&
+		campaignNPCSurfaceDistance(enemy.Plan, target.Position, target.ActorFootprintRadius) <= shield.Range &&
 		isNomadShielderShieldFacingTarget(enemy, target)
 	if !isPositioned {
 		e.registry.mutex.Lock()
@@ -76,7 +66,8 @@ func (e campaignNPCActionRuntime) produceShieldedNomadAction(
 	if isNomadShielderBashTarget(enemy, target) {
 		return nil, false, nil
 	}
-	if e.isNomadShielderGrenadeReady(sessionKey, generation, enemy.Plan.ObjectID, timestamp) {
+	if campaignNPCWithinStopDistance(enemy.Plan, target.Position, target.ActorFootprintRadius, grenade) &&
+		e.isNomadShielderGrenadeReady(sessionKey, generation, enemy.Plan.ObjectID, timestamp) {
 		return nil, false, nil
 	}
 	const retryDelay = 250 * time.Millisecond

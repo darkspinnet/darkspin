@@ -48,7 +48,7 @@ func (e gameplayPendingRuntime) pollTeleporters(packet raknet.Packet) ([][]byte,
 		e.registry.mutex.Unlock()
 		return nil, nil
 	}
-	orientation := raknet.Quaternion{W: 1}
+	orientation := peerSession.deployedOrientation()
 	packets, route, isTeleported, err := peerSession.pollTeleporterContacts(now, packet.SourceTime, orientation)
 	publications := make([]game.CampaignDirectorPublication, 0)
 	if err == nil && isTeleported && peerSession.binding.Mode == game.ModeChain {
@@ -203,7 +203,7 @@ func (e *gameplayPeerSession) enterHordeGate(objectID uint32, previous game.Vec3
 			contact.ReturnPosition = previous
 		}
 	}
-	packets, err := horderaknet.GateRepel(objectID, contact)
+	packets, err := horderaknet.GateRepel(objectID, contact, e.deployedOrientation())
 	if err != nil {
 		return nil, previous, fmt.Errorf("hordeGatePackets: %w", err)
 	}

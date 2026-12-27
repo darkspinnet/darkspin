@@ -10,7 +10,6 @@ import (
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
-	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 )
 
 // The shared 250 ms aura scan owns field entry, one-second damage ticks and
@@ -20,9 +19,15 @@ func (e heroAuraAreaSchedule) reconcileArenaControlAuraLocked(
 ) error {
 	e.runtime.registry.sessions[e.sessionKey] = *peerSession
 	targets := arenaAbilityTargets{runtime: e.runtime, source: *peerSession}
+	e.run.mutex.Lock()
+	defer e.run.mutex.Unlock()
+	if e.run.isCleaned || e.run.isStopping {
+		return nil
+	}
 	liveTargets := make(map[uint32]string)
+	insideTargets := make(map[uint32]struct{})
 	for _, target := range targets.LiveSnapshots() {
-		if zonegeometry.Distance(game.Vec3(e.center), target.Plan.Position) > e.definition.Radius {
+		if target.Plan.AuraDistance(game.Vec3(e.center)) > e.definition.Radius {
 			continue
 		}
 		key, member, isFound := targets.member(target.Plan.ObjectID)
@@ -30,18 +35,29 @@ func (e heroAuraAreaSchedule) reconcileArenaControlAuraLocked(
 		if !isFound || e.definition.Name == "Psistorm" && member.isHeroIntangible(at) {
 			continue
 		}
-		if member.isHeroDebuffImmune(target.Plan.ObjectID) || member.isOverdriveActiveAt(at) {
+		insideTargets[target.Plan.ObjectID] = struct{}{}
+		if e.run.isSleepingCloud && e.run.arenaStatuses[target.Plan.ObjectID] != nil {
+			liveTargets[target.Plan.ObjectID] = key
+			continue
+		}
+		if member.isHeroDebuffImmune(target.Plan.ObjectID) {
 			if _, isAttempted := e.run.sleepAttempts[target.Plan.ObjectID]; !e.run.isSleepingCloud || !isAttempted {
 				e.runtime.registry.queueControlImmunityLocked(peerSession, e.sourceObjectID, target.Plan.ObjectID)
+			}
+			if e.run.isSleepingCloud {
+				if e.run.sleepAttempts == nil {
+					e.run.sleepAttempts = make(map[uint32]struct{})
+				}
+				e.run.sleepAttempts[target.Plan.ObjectID] = struct{}{}
 			}
 			continue
 		}
 		liveTargets[target.Plan.ObjectID] = key
 	}
-	e.run.mutex.Lock()
-	defer e.run.mutex.Unlock()
-	if e.run.isCleaned || e.run.isStopping {
-		return nil
+	for objectID := range e.run.sleepAttempts {
+		if _, isInside := insideTargets[objectID]; !isInside {
+			delete(e.run.sleepAttempts, objectID)
+		}
 	}
 	for objectID, status := range e.run.arenaStatuses {
 		if _, isInside := liveTargets[objectID]; isInside {
@@ -56,13 +72,27 @@ func (e heroAuraAreaSchedule) reconcileArenaControlAuraLocked(
 		if e.run.arenaStatuses[objectID] != nil {
 			continue
 		}
+		member := e.runtime.registry.sessions[key]
+		match := e.runtime.registry.arenaMatches[peerSession.binding.GameID]
+		controlTarget := arenaControlTarget{userID: member.binding.UserID, objectID: objectID}
+		controlSlot := 0
+		now := e.runtime.now()
 		if e.run.isSleepingCloud {
-			if _, isAttempted := e.run.sleepAttempts[objectID]; isAttempted {
+			if _, isAttempted := e.run.sleepAttempts[objectID]; isAttempted || match == nil {
+				continue
+			}
+			// Chunk 398 controls sleep by field membership, even on a reduced slot.
+			var isAdmitted bool
+			controlSlot, isAdmitted = match.controlSlot(controlTarget, arenaHardControl, now)
+			if !isAdmitted {
+				if e.run.sleepAttempts == nil {
+					e.run.sleepAttempts = make(map[uint32]struct{})
+				}
+				e.run.sleepAttempts[objectID] = struct{}{}
 				continue
 			}
 		}
-		member := e.runtime.registry.sessions[key]
-		duration := max(heroAuraAreaScanInterval, expiresAt.Sub(e.runtime.now()))
+		duration := max(heroAuraAreaScanInterval, expiresAt.Sub(now))
 		name := "PsistormDebuff"
 		kind := sim.AbilityStatusKindSilence
 		if e.run.isSleepingCloud {
@@ -121,6 +151,8 @@ func (e heroAuraAreaSchedule) reconcileArenaControlAuraLocked(
 		}
 		e.run.arenaStatuses[objectID] = status
 		if e.run.isSleepingCloud {
+			match.recordControl(controlTarget, arenaHardControl, controlSlot, status.instanceID, now)
+			e.runtime.registry.interruptArenaGravityLocked(member)
 			if e.run.sleepAttempts == nil {
 				e.run.sleepAttempts = make(map[uint32]struct{})
 			}

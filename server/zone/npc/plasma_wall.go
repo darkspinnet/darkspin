@@ -33,14 +33,14 @@ func PlasmaWallBurnProfile(rank int32) ActionProfile {
 
 // Chunk467 rotates the direction away from the target by [0, 2*pi] at five
 // units, reducing the maximum angle linearly to zero at fifteen units.
-func PlasmaWallDestination(source game.Vec3, target game.Vec3, randomFraction float64) game.Vec3 {
+func PlasmaWallDestination(source game.Vec3, target game.Vec3, footprintDistance float32, randomFraction float64) game.Vec3 {
 	direction := source.Sub(target)
 	distance := direction.Length()
 	if distance == 0 {
 		return target
 	}
 	direction = direction.Scale(1 / distance)
-	angleLimit := 2 * math.Pi * float64(max(float32(0), min(float32(1), (15-distance)/10)))
+	angleLimit := 2 * math.Pi * float64(max(float32(0), min(float32(1), (15-footprintDistance)/10)))
 	angle := angleLimit * randomFraction
 	direction = game.Vec3{X: direction.X*float32(math.Cos(angle)) - direction.Y*float32(math.Sin(angle)),
 		Y: direction.X*float32(math.Sin(angle)) + direction.Y*float32(math.Cos(angle)), Z: direction.Z}

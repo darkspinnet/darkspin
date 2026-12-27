@@ -2,12 +2,33 @@ package navigation
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/darkspinnet/darkspin/server/sim"
 )
 
-// FirstProjectileObstacleContact sweeps the projectile against the existing
-// marker boxes. A sphere keeps its shape when transformed into each box's frame.
+// Build 103 A29870 uses the full actor pose for physics, even when
+// navigation uses only the planar heading.
+func projectileBoxAxes(rotation Vec3) *[3]Vec3 {
+	sx, cx := math.Sincos(float64(rotation.X) * math.Pi / 180)
+	sy, cy := math.Sincos(float64(rotation.Y) * math.Pi / 180)
+	sz, cz := math.Sincos(float64(rotation.Z) * math.Pi / 180)
+	return &[3]Vec3{
+		{float32(cz * cy), float32(sz * cy), float32(-sy)},
+		{float32(cz*sy*sx - sz*cx), float32(sz*sy*sx + cz*cx), float32(cy * sx)},
+		{float32(cz*sy*cx + sz*sx), float32(sz*sy*cx - cz*sx), float32(cy * cx)},
+	}
+}
+
+func (e Obstacle) projectileLocal(direction Vec3) Vec3 {
+	axes := e.projectileAxes
+	if axes == nil {
+		return e.localDirection(direction)
+	}
+	return Vec3{dot(direction, axes[0]), dot(direction, axes[1]), dot(direction, axes[2])}
+}
+
+// FirstProjectileObstacleContact returns the earliest terrain, scenery or marker hit.
 func (e *Mesh) FirstProjectileObstacleContact(start, direction Vec3, distance float32, volume sim.ProjectileVolume) (float32, bool, error) {
 	nearest, isHit, err := e.firstProjectileObstacleContact(start, direction, distance, volume, false)
 	if err != nil {
@@ -40,13 +61,19 @@ func (e *Mesh) firstProjectileObstacleContact(start, direction Vec3, distance fl
 	}
 	nearest := distance
 	isHit := false
+	if e.terrain != nil || e.scenery != nil {
+		nearest, isHit = e.staticContact(start, direction, distance, volume)
+		if isHit && nearest == 0 {
+			return 0, true, nil
+		}
+	}
 	for _, obstacle := range e.obstacles {
 		if obstacle.IsNavigationOnly || isStaticOnly && !obstacle.IsStaticProjectileBlocker || obstacle.isDisabled != nil && obstacle.isDisabled.Load() {
 			continue
 		}
 		contact, err := sim.ResolveProjectileVolumeCollision(sim.ProjectileBoxCollisionInput{
-			ProjectilePosition:  sim.Position(obstacle.local(start)),
-			ProjectileDirection: sim.Position(obstacle.localDirection(direction)),
+			ProjectilePosition:  sim.Position(obstacle.projectileLocal(subtract(start, obstacle.Position))),
+			ProjectileDirection: sim.Position(obstacle.projectileLocal(direction)),
 			TargetMinimum:       sim.Position(obstacle.Minimum), TargetMaximum: sim.Position(obstacle.Maximum),
 			MaximumDistance: nearest,
 		}, volume)

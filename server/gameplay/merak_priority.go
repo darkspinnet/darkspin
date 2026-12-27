@@ -80,7 +80,7 @@ func (e campaignNPCActionRuntime) produceMerakPriority(
 				return nil, fmt.Errorf("merakClosest: %w", sampleErr)
 			}
 			cast.profile = melee
-			cast.targetObjectID = merakClosestTarget(source, targets)
+			cast.targetObjectID = merakClosestTarget(member.zone, source, targets)
 		}
 	}
 	e.registry.mutex.RUnlock()
@@ -114,12 +114,15 @@ func (e campaignNPCActionRuntime) merakTargetsLocked(member *gameplayPeerSession
 	return samples, nil
 }
 
-func merakClosestTarget(source zonenpc.Snapshot, targets []zone.NPCTarget) uint32 {
+func merakClosestTarget(world *zone.Zone, source zonenpc.Snapshot, targets []zone.NPCTarget) uint32 {
 	var objectID uint32
 	distance := float32(merakClosestRadius)
 	for _, target := range targets {
 		separation := target.Position.Sub(source.Plan.Position).Length()
-		if separation <= distance && (objectID == 0 || separation < distance || target.ObjectID < objectID) {
+		if separation >= merakClosestRadius+world.NPCTargetSpatialRadius(target) {
+			continue
+		}
+		if objectID == 0 || separation < distance || (separation == distance && target.ObjectID < objectID) {
 			objectID = target.ObjectID
 			distance = separation
 		}
@@ -177,7 +180,7 @@ func (e merakCast) begin(timestamp uint64) ([][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("merakTargetSample: %w", err)
 	}
-	if isMelee && target.Position.Sub(source.Plan.Position).Length() > merakClosestRadius {
+	if isMelee && target.Position.Sub(source.Plan.Position).Length() >= merakClosestRadius+member.zone.NPCTargetSpatialRadius(target) {
 		err = e.step.retryMerak(timestamp)
 		if err != nil {
 			return nil, fmt.Errorf("merakRadius: %w", err)
@@ -216,6 +219,7 @@ func (e merakCast) pursue(source zonenpc.Snapshot, target zone.NPCTarget, profil
 
 func (e merakCast) schedule(plan zonenpc.AttackPlan, timestamp uint64) ([][]byte, error) {
 	runtime := e.step.runtime
+	startedAt := runtime.now()
 	packets, err := runtime.startNPCAttack(e.step.sessionKey, e.step.generation, plan, timestamp)
 	if err != nil {
 		return nil, fmt.Errorf("merakAttackStart: %w", err)
@@ -230,12 +234,12 @@ func (e merakCast) schedule(plan zonenpc.AttackPlan, timestamp uint64) ([][]byte
 	if profile.Family == zonenpc.ActionMelee {
 		request := campaignNPCAttackRequest{runtime: runtime, packet: e.step.packet, sessionKey: e.step.sessionKey,
 			generation: e.step.generation, objectID: e.step.objectID, timestamp: timestamp, kind: campaignNPCAttackMelee}
-		hit := campaignNPCAttackSchedule{request: request, plan: plan}
+		hit := campaignNPCAttackSchedule{request: request, plan: plan, startedAt: startedAt}
 		producers = append(producers, raknet.ScheduledPacketProducer{Delay: profile.HitDelay, Produce: hit.hit})
 	} else {
 		hit := campaignConeSchedule{runtime: runtime, packet: e.step.packet, sessionKey: e.step.sessionKey,
 			generation: e.step.generation, actionGeneration: e.step.actionGeneration, objectID: e.step.objectID,
-			timestamp: timestamp, nextDelay: profile.ReleaseDelay, plan: plan, isMerak: true}
+			timestamp: timestamp, nextDelay: profile.ReleaseDelay, plan: plan, isMerak: true, startedAt: startedAt}
 		producers = append(producers, raknet.ScheduledPacketProducer{Delay: profile.HitDelay, Produce: hit.hit})
 	}
 	producers = append(producers, raknet.ScheduledPacketProducer{Delay: profile.ReleaseDelay, Produce: release.produce})

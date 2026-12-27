@@ -49,7 +49,7 @@ func (e arenaAbilityTargets) isGhostFormTarget(objectID uint32) bool {
 
 // Terminal-only projectile schedules have no further motion sample to run.
 // Resolve their final step as a miss and release the registry lock.
-func (e campaignProjectileStep) finishGhostContactLocked(objectID uint32, position sim.Position) ([][]byte, error) {
+func (e campaignProjectileStep) finishGhostContactLocked(targets *arenaAbilityTargets, objectID uint32, position sim.Position) ([][]byte, error) {
 	schedule := e.schedule
 	defer schedule.runtime.registry.mutex.Unlock()
 	effectPacket, err := ghostFormPassthroughPacket(objectID)
@@ -61,11 +61,13 @@ func (e campaignProjectileStep) finishGhostContactLocked(objectID uint32, positi
 	if err != nil {
 		return nil, fmt.Errorf("basicProjectilePassthroughResolve: %w", err)
 	}
-	return append(packets, effectPacket), nil
+	packets = append(packets, effectPacket)
+	return append(packets, targets.ghostSpeedPacketsLocked(objectID)...), nil
 }
 
 type ghostFormProjectileContacts struct {
-	passedIDs map[uint32]struct{}
+	newContactIDs []uint32
+	passedIDs     map[uint32]struct{}
 }
 
 // Pass through each incorporeal contact before the nearest solid impact, once
@@ -99,6 +101,7 @@ func (e *ghostFormProjectileContacts) advance(
 			for _, objectID := range passedIDs {
 				e.passedIDs[objectID] = struct{}{}
 			}
+			e.newContactIDs = passedIDs
 			*flight = preview
 			return result, packets, nil
 		}

@@ -74,6 +74,7 @@ func merakGeyserCreate(geyser zonenpc.MerakGeyser) ([]byte, error) {
 	packet, err := raknet.MarshalApplication(raknet.ObjectCreateMessage{
 		ObjectID: geyser.ObjectID, Noun: util.HashID("PlasmaGeyser.Noun"), Scale: 1,
 		PositionX: geyser.Position.X, PositionY: geyser.Position.Y, PositionZ: geyser.Position.Z,
+		IsCollisionEnabled: true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("geyserCreate: %w", err)

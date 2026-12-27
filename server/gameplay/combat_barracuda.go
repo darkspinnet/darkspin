@@ -51,6 +51,7 @@ func planCampaignNPCZelemBlink(
 }
 
 type campaignZelemBlinkSchedule struct {
+	startedAt  time.Time
 	runtime    campaignNPCActionRuntime
 	packet     raknet.Packet
 	sessionKey string
@@ -61,7 +62,8 @@ type campaignZelemBlinkSchedule struct {
 }
 
 type campaignBarracudaShotCooldown struct {
-	schedule campaignNPCProjectileSchedule
+	startedAt time.Time
+	schedule  campaignNPCProjectileSchedule
 }
 
 func (e campaignBarracudaShotCooldown) pay() ([][]byte, error) {
@@ -76,7 +78,7 @@ func (e campaignBarracudaShotCooldown) pay() ([][]byte, error) {
 		!member.isCampaignNPCActionActiveAt(schedule.generation, schedule.sourceObjectID, now) {
 		return nil, nil
 	}
-	member.zone.NPCs().PayBarracudaCooldown(schedule.plan, now)
+	member.zone.NPCs().PayBarracudaCooldown(schedule.plan, e.startedAt)
 	return nil, nil
 }
 
@@ -151,7 +153,7 @@ func (e campaignZelemBlinkSchedule) hit() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return e.afterHit()
 	}
-	current.zone.NPCs().PayBarracudaCooldown(e.plan, e.runtime.now())
+	current.zone.NPCs().PayBarracudaCooldown(e.plan, e.startedAt)
 	var err error
 	current, err = e.runtime.pursuit.advanceTargetPoseLocked(current, e.plan.TargetObjectID)
 	if err != nil {
@@ -179,7 +181,7 @@ func (e campaignZelemBlinkSchedule) hit() ([][]byte, error) {
 		current.zone.Navigation(), current.zone.NPCRandom(), currentNPC.Plan.Position,
 		zonenavigation.RandomTeleportRequest{
 			SourcePosition:  target.Position,
-			FootprintRadius: currentNPC.Plan.NPCProfile.FootprintRadius,
+			FootprintRadius: currentNPC.NavigationRadius(),
 			MinimumDistance: plan.Profile.TeleportMinimumDistance,
 			NormalDistance:  plan.Profile.TeleportNormalDistance,
 			MaximumDistance: plan.Profile.TeleportMaximumDistance,
@@ -200,7 +202,9 @@ func (e campaignZelemBlinkSchedule) hit() ([][]byte, error) {
 		return e.fail("barracudaPosition", err)
 	}
 	current.zone.NPCs().ResetBarracudaShotCooldown(e.plan)
-	shotProfile := zonenpc.ApplyAffixTiming(zonenpc.ZelemRangedShotProfile(), currentNPC.Plan)
+	shotProfile := zonenpc.ZelemRangedShotProfile()
+	shotProfile.AbilityRank = 1 // Build 103 chunk 622 omits the seventh RequestAbility argument.
+	shotProfile = zonenpc.ApplyAffixTiming(shotProfile, currentNPC.Plan)
 	shotProfile.AnimationName = "zlm_minn_sp_1_attack1"
 	e.runtime.registry.sessions[e.sessionKey] = current
 	e.runtime.registry.mutex.Unlock()
@@ -305,7 +309,7 @@ func (e campaignNPCActionRuntime) produceZelemBlink(
 	schedule := campaignZelemBlinkSchedule{
 		runtime: e, packet: packet, sessionKey: sessionKey,
 		generation: generation, objectID: objectID, timestamp: timestamp,
-		plan: blinkPlan,
+		plan: blinkPlan, startedAt: now,
 	}
 	hitProducer := raknet.ScheduledPacketProducer{
 		Delay: blinkPlan.Profile.HitDelay, Produce: schedule.hit,

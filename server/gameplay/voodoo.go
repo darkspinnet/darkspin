@@ -22,6 +22,7 @@ type voodooActorKey struct {
 type voodooActor struct {
 	key           voodooActorKey
 	position      game.Vec3
+	footprint     *game.NavigationFootprint
 	member        gameplayPeerSession
 	hitPoint      float32
 	deathRevision uint64
@@ -29,6 +30,7 @@ type voodooActor struct {
 }
 
 type voodooCharmProvider struct {
+	isOverdrive   bool
 	radius        float32
 	charm         voodooCharmReturn
 	contacts      map[voodooActorKey]bool
@@ -96,7 +98,8 @@ func (e *gameplaySessionRegistry) voodooActorsLocked(now time.Time) []voodooActo
 	}
 	actors := make([]voodooActor, 0, len(members))
 	for _, member := range members {
-		if member.zone == nil || member.deployedObjectID == 0 ||
+		isArena := member.binding.Mode == game.ModeArena && member.isArenaCombatActive
+		if (member.zone == nil && !isArena) || member.deployedObjectID == 0 ||
 			(!member.stage.IsDungeon() && !member.isRejoinPending) || !member.dungeonSetup.IsCommitted() ||
 			member.isZoneTerminal() || member.deployedCreatureIndex >= uint32(len(member.binding.Creatures)) {
 			continue
@@ -114,7 +117,8 @@ func (e *gameplaySessionRegistry) voodooActorsLocked(now time.Time) []voodooActo
 		}
 		actors = append(actors, voodooActor{
 			key: voodooActorIdentity(member), position: position, member: member,
-			hitPoint: member.deployedHitPoint(), deathRevision: member.voodooDeathRevision,
+			footprint: member.heroAuraFootprint(),
+			hitPoint:  member.deployedHitPoint(), deathRevision: member.voodooDeathRevision,
 		})
 		actors = append(actors, voodooCompanionActors(member, now)...)
 	}
@@ -157,6 +161,7 @@ func (e *gameplaySessionRegistry) refreshVoodooCharmsLocked(now time.Time) {
 		world.owners = make(map[voodooActorKey]voodooActorKey)
 		world.deaths = make(map[voodooActorKey]uint64)
 	}
+	passiveID := util.HashID("VoodooTempestPassive")
 	providers := make(map[voodooActorKey]voodooActor)
 	targets := make(map[voodooActorKey]voodooActor, len(actors))
 	for _, actor := range actors {
@@ -166,7 +171,8 @@ func (e *gameplaySessionRegistry) refreshVoodooCharmsLocked(now time.Time) {
 		}
 		world.deaths[actor.key] = actor.deathRevision
 		if !actor.isCompanion && actor.hitPoint > 0 &&
-			actor.member.binding.Creatures[actor.key.creatureIndex].PassiveAbility == util.HashID("VoodooTempestPassive") {
+			(actor.member.binding.Creatures[actor.key.creatureIndex].PassiveAbility == passiveID ||
+				actor.member.hasBorrowedPassive(passiveID, now)) {
 			providers[actor.key] = actor
 		}
 	}
@@ -174,14 +180,15 @@ func (e *gameplaySessionRegistry) refreshVoodooCharmsLocked(now time.Time) {
 	// accepted child, leaving other providers' rejected contacts unchanged.
 	for key, provider := range world.providers {
 		source, isSourceFound := providers[key]
-		if !isSourceFound || provider.deathRevision != source.deathRevision {
+		if !isSourceFound || provider.deathRevision != source.deathRevision ||
+			source.member.isOverdriveActiveAt(now) != provider.isOverdrive {
 			world.removeProvider(key)
 			continue
 		}
 		for targetKey := range provider.contacts {
 			target, isTargetFound := targets[targetKey]
 			if !isTargetFound || target.member.binding.Team != source.member.binding.Team ||
-				source.position.Sub(target.position).Length() > provider.radius {
+				target.footprint.AuraDistance(source.position, target.position, 1) > provider.radius {
 				world.removeContact(key, targetKey)
 			}
 		}
@@ -205,16 +212,17 @@ func (e *gameplaySessionRegistry) refreshVoodooCharmsLocked(now time.Time) {
 		if provider == nil {
 			provider = &voodooCharmProvider{radius: 8, charm: voodooCharmReturn{manaRatio: 0.02}, contacts: make(map[voodooActorKey]bool)}
 			provider.deathRevision = source.deathRevision
-			if source.member.isOverdriveActiveAt(now) {
+			provider.isOverdrive = source.member.isOverdriveActiveAt(now)
+			if provider.isOverdrive {
 				provider.radius = 12
 				provider.charm = voodooCharmReturn{manaRatio: 0.04, healthRatio: 0.04}
 			}
 			world.providers[source.key] = provider
 		}
 		for _, target := range actors {
-			if target.key.zone != source.key.zone ||
+			if target.key.zone != source.key.zone || target.key.member.gameID != source.key.member.gameID ||
 				target.member.binding.Team != source.member.binding.Team ||
-				source.position.Sub(target.position).Length() > provider.radius ||
+				target.footprint.AuraDistance(source.position, target.position, 1) > provider.radius ||
 				target.hitPoint <= 0 {
 				continue
 			}

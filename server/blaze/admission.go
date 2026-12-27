@@ -62,6 +62,8 @@ func admissionFrameFailure(reply Frame, err error) dispatchResult {
 	if !errors.As(err, &closed) {
 		return dispatchResult{reply: reply}
 	}
+	// Build 103 maps ERR_SYSTEM to an account error, even for a closed mission gate.
+	reply.ErrorCode = 0x0132
 	response := admissionLoginFailure(closed.State)
 	payload := databuffer.New()
 	encodeErr := tdf.Encode(payload, response.Fields)

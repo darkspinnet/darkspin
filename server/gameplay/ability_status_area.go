@@ -24,6 +24,11 @@ type heroStatusAreaTarget struct {
 	kind       sim.AbilityStatusKind
 }
 
+type heroStatusAreaKey struct {
+	abilityID uint32
+	targetID  uint32
+}
+
 type heroStatusAreaRun struct {
 	mutex        sync.Mutex
 	npc          *zonenpc.Session
@@ -88,11 +93,23 @@ func (r campaignAbilityCommandRuntime) applyAcceptedHitStatus(
 ) ([][]byte, error) {
 	targetObjectIDs := make([]uint32, 0, len(results))
 	for _, result := range results {
-		if result.Damage.IsDamageImmune || result.Damage.IsDefeated ||
-			result.Damage.Damage <= 0 {
+		if result.Damage.IsDefeated || (plan.Definition.Name != "MissileTempestSupport" &&
+			(result.Damage.IsDamageImmune || result.Damage.Damage <= 0)) {
 			continue
 		}
 		targetObjectIDs = append(targetObjectIDs, result.Damage.ObjectID)
+	}
+	if plan.Definition.Name == "MissileTempestSupport" {
+		// Build 103 chunk 693 requests RocketSlow separately on each hit creature.
+		var packets [][]byte
+		for _, targetID := range targetObjectIDs {
+			added, err := r.applyTargetStatus(packet, sessionKey, generation, sourceObjectID, hitTimestamp, plan, []uint32{targetID})
+			if err != nil {
+				return packets, fmt.Errorf("flakSlow: %w", err)
+			}
+			packets = append(packets, added...)
+		}
+		return packets, nil
 	}
 	return r.applyTargetStatus(
 		packet, sessionKey, generation, sourceObjectID, hitTimestamp,
@@ -144,14 +161,14 @@ func (r campaignAbilityCommandRuntime) applyTargetStatus(
 	}
 	run.npc = peerSession.zone.NPCs()
 	for index, targetObjectID := range targetObjectIDs {
-		duration := definition.StatusDuration
-		if definition.StatusKind != sim.AbilityStatusKindPhysicalVulnerability {
-			target, isTargetFound := run.npc.NPC(targetObjectID)
-			if !isTargetFound {
-				continue
-			}
-			duration = zonenpc.CrowdControlDuration(target.Plan, duration)
+		target, isTargetFound := run.npc.NPC(targetObjectID)
+		if !isTargetFound {
+			continue
 		}
+		if definition.StatusKind == sim.AbilityStatusKindSlow && target.BlocksControlModifier("slow", r.now()) {
+			continue
+		}
+		duration := zonenpc.CrowdControlDuration(target.Plan, definition.StatusDuration)
 		expiresAt := r.now().Add(duration)
 		instanceID, err := r.modifierPool.Allocate()
 		if err != nil {
@@ -183,11 +200,11 @@ func (r campaignAbilityCommandRuntime) applyTargetStatus(
 			}
 			continue
 		}
-		target := heroStatusAreaTarget{
+		statusTarget := heroStatusAreaTarget{
 			objectID: targetObjectID, instanceID: instanceID,
 			expiresAt: expiresAt, kind: definition.StatusKind,
 		}
-		if !run.Add(target) {
+		if !run.Add(statusTarget) {
 			clearAcceptedHitNPCStatus(
 				run.npc, targetObjectID, instanceID, expiresAt, definition.StatusKind,
 			)
@@ -215,10 +232,18 @@ func (r campaignAbilityCommandRuntime) applyTargetStatus(
 		return nil, nil
 	}
 	if peerSession.heroStatusAreas == nil {
-		peerSession.heroStatusAreas = make(map[uint32]*heroStatusAreaRun)
+		peerSession.heroStatusAreas = make(map[heroStatusAreaKey]*heroStatusAreaRun)
 	}
-	previous := peerSession.heroStatusAreas[plan.AbilityID]
-	peerSession.heroStatusAreas[plan.AbilityID] = run
+	key := heroStatusAreaKey{abilityID: plan.AbilityID}
+	if definition.Name == "MissileTempestSupport" {
+		key.targetID = targetObjectIDs[0]
+	}
+	previous := peerSession.heroStatusAreas[key]
+	peerSession.heroStatusAreas[key] = run
+	var removed []heroStatusAreaTarget
+	if previous != nil && key.targetID != 0 {
+		removed = previous.Cleanup()
+	}
 	r.registry.sessions[sessionKey] = peerSession
 	r.registry.mutex.Unlock()
 	if previous != nil {
@@ -228,7 +253,7 @@ func (r campaignAbilityCommandRuntime) applyTargetStatus(
 	schedule := heroStatusAreaSchedule{
 		runtime: r, packet: packet, sessionKey: sessionKey,
 		generation: generation, sourceObjectID: sourceObjectID,
-		abilityID: plan.AbilityID, definition: definition, run: run,
+		heroStatusAreaKey: key, definition: definition, run: run,
 	}
 	producers := []raknet.ScheduledPacketProducer{{
 		Delay: definition.StatusDuration, Produce: schedule.expire,
@@ -239,18 +264,28 @@ func (r campaignAbilityCommandRuntime) applyTargetStatus(
 		err = errors.New("nil cancellation")
 	}
 	if err != nil {
-		r.stopAcceptedHitStatus(sessionKey, generation, plan.AbilityID, run)
+		r.stopAcceptedHitStatus(sessionKey, generation, key, run)
 		return nil, fmt.Errorf("hitStatusSchedule: %w", err)
 	}
 	run.mutex.Lock()
 	run.cancel = cancel
 	run.mutex.Unlock()
 
-	packets := make([][]byte, 0, len(messages))
+	packets := make([][]byte, 0, len(messages)+len(removed))
+	for _, target := range removed {
+		deleted, err := raknet.MarshalApplication(raknet.ModifierDeletedMessage{
+			TargetID: target.objectID, InstanceID: target.instanceID,
+		})
+		if err != nil {
+			r.stopAcceptedHitStatus(sessionKey, generation, key, run)
+			return nil, fmt.Errorf("statusReplace: %w", err)
+		}
+		packets = append(packets, deleted)
+	}
 	for index, message := range messages {
 		modifierPacket, err := raknet.MarshalApplication(message)
 		if err != nil {
-			r.stopAcceptedHitStatus(sessionKey, generation, plan.AbilityID, run)
+			r.stopAcceptedHitStatus(sessionKey, generation, key, run)
 			return nil, fmt.Errorf("hitStatusMarshal[%d]: %w", index, err)
 		}
 		packets = append(packets, modifierPacket)
@@ -298,15 +333,15 @@ func clearAcceptedHitNPCStatus(
 }
 
 func (r campaignAbilityCommandRuntime) stopAcceptedHitStatus(
-	sessionKey string, generation uint64, abilityID uint32,
+	sessionKey string, generation uint64, key heroStatusAreaKey,
 	run *heroStatusAreaRun,
 ) {
 	r.registry.mutex.Lock()
 	peerSession, isFound := r.registry.sessions[sessionKey]
 	isCurrent := isFound && peerSession.generation == generation &&
-		peerSession.heroStatusAreas[abilityID] == run
+		peerSession.heroStatusAreas[key] == run
 	if isCurrent {
-		delete(peerSession.heroStatusAreas, abilityID)
+		delete(peerSession.heroStatusAreas, key)
 		r.registry.sessions[sessionKey] = peerSession
 	}
 	r.registry.mutex.Unlock()
@@ -330,14 +365,14 @@ func (e *heroStatusAreaRun) Stop() {
 }
 
 type heroStatusAreaSchedule struct {
-	tick                uint32
-	isPaymentOnly       bool
-	runtime             campaignAbilityCommandRuntime
-	packet              raknet.Packet
-	sessionKey          string
-	generation          uint64
-	sourceObjectID      uint32
-	abilityID           uint32
+	tick           uint32
+	isPaymentOnly  bool
+	runtime        campaignAbilityCommandRuntime
+	packet         raknet.Packet
+	sessionKey     string
+	generation     uint64
+	sourceObjectID uint32
+	heroStatusAreaKey
 	creatureIndex       uint32
 	statusRank          uint32
 	durationIncrease    float32
@@ -355,7 +390,7 @@ func (e heroStatusAreaSchedule) isCurrent(
 	peerSession gameplayPeerSession, isFound bool,
 ) bool {
 	return isFound && peerSession.generation == e.generation &&
-		peerSession.heroStatusAreas[e.abilityID] == e.run
+		peerSession.heroStatusAreas[e.heroStatusAreaKey] == e.run
 }
 
 func (e heroStatusAreaSchedule) apply() ([][]byte, error) {
@@ -370,7 +405,7 @@ func (e heroStatusAreaSchedule) apply() ([][]byte, error) {
 		var payErr error
 		paymentPackets, payErr = e.payment.payAtImpact(e.runtime, &peerSession, e.sourceObjectID, e.creatureIndex)
 		if payErr != nil {
-			delete(peerSession.heroStatusAreas, e.abilityID)
+			delete(peerSession.heroStatusAreas, e.heroStatusAreaKey)
 			peerSession.abilityReleaseSession().Rollback(e.releaseReservation)
 			e.runtime.registry.sessions[e.sessionKey] = peerSession
 			e.runtime.registry.mutex.Unlock()
@@ -384,6 +419,20 @@ func (e heroStatusAreaSchedule) apply() ([][]byte, error) {
 	if e.isPaymentOnly {
 		e.runtime.registry.mutex.Unlock()
 		return paymentPackets, nil
+	}
+	if e.tick == 0 && isDeferredStatusMuzzle(e.definition.Name) && e.definition.MuzzleEffectName != "" {
+		muzzle, err := raknet.MarshalApplication(raknet.ObjectPresentationMessage{
+			Asset: util.HashID(e.definition.MuzzleEffectName), ObjectID: e.sourceObjectID,
+		})
+		if err != nil {
+			e.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("statusAreaMuzzle: %w", err)
+		}
+		paymentPackets = append(paymentPackets, muzzle)
+		if peerSession.binding.Mode == game.ModeArena {
+			e.runtime.registry.queueFieldMedicRealmPacketsLocked(nil, peerSession.binding.GameID,
+				[][]byte{muzzle}, peerSession.binding.UserID)
+		}
 	}
 	if peerSession.binding.Mode == game.ModeArena && e.definition.Name == "VoodooTempestSupport" {
 		packets, err := e.applyArenaVoodooLocked(peerSession)
@@ -404,8 +453,8 @@ func (e heroStatusAreaSchedule) apply() ([][]byte, error) {
 	targets := make([]zonenpc.Snapshot, 0)
 	for _, target := range peerSession.zone.NPCs().LiveSnapshots() {
 		if target.Faction != zonenpc.FactionNonPlayerAligned ||
-			zonegeometry.Distance(game.Vec3(e.center), target.Plan.Position) >
-				e.definition.Radius {
+			zonegeometry.Distance(game.Vec3(e.center), target.Plan.Position) >=
+				e.definition.Radius+target.Plan.SpatialRadius() {
 			continue
 		}
 		if e.definition.StatusKind == sim.AbilityStatusKindBanish {
@@ -425,10 +474,9 @@ func (e heroStatusAreaSchedule) apply() ([][]byte, error) {
 	}
 	for index, target := range targets {
 		at := e.runtime.now()
-		duration := e.definition.Duration
+		duration := zonenpc.CrowdControlDuration(target.Plan, e.definition.Duration)
 		var control zonenpc.PlayerControlAdmission
 		if e.definition.StatusKind == sim.AbilityStatusKindBanish {
-			duration = zonenpc.CrowdControlDuration(target.Plan, duration)
 			if e.definition.Name == "SpacetimeRandom" && e.definition.RootModifierID == util.HashID("BanishedModifier") {
 				var isAdmitted bool
 				control, isAdmitted = peerSession.zone.NPCs().PlanPlayerControl(target.Plan.ObjectID,
@@ -540,6 +588,10 @@ func (e heroStatusAreaSchedule) apply() ([][]byte, error) {
 	return packets, nil
 }
 
+func isDeferredStatusMuzzle(name string) bool {
+	return name == "VoodooTempestSupport" || name == "SpacetimeRandom"
+}
+
 func (e heroStatusAreaSchedule) release() ([][]byte, error) {
 	e.runtime.registry.mutex.RLock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
@@ -556,7 +608,7 @@ func (e heroStatusAreaSchedule) expire() ([][]byte, error) {
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := e.isCurrent(peerSession, isFound)
 	if isCurrent {
-		delete(peerSession.heroStatusAreas, e.abilityID)
+		delete(peerSession.heroStatusAreas, e.heroStatusAreaKey)
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 	}
 	e.runtime.registry.mutex.Unlock()
@@ -582,7 +634,7 @@ func (e heroStatusAreaSchedule) fail(scheduleErr error) {
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := e.isCurrent(peerSession, isFound)
 	if isCurrent {
-		delete(peerSession.heroStatusAreas, e.abilityID)
+		delete(peerSession.heroStatusAreas, e.heroStatusAreaKey)
 		if e.payment == nil {
 			_ = peerSession.setCampaignCharacterManaPoints(e.creatureIndex, e.previousManaPoint)
 			peerSession.abilityCooldownSession().Rollback(e.cooldownReservation)
@@ -628,7 +680,7 @@ func (r campaignAbilityCommandRuntime) handleHeroStatusArea(
 		r.registry.mutex.Unlock()
 		return req.reject("status area position unavailable")
 	}
-	if peerSession.heroStatusAreas[activeAbilityID] != nil {
+	if peerSession.heroStatusAreas[heroStatusAreaKey{abilityID: activeAbilityID}] != nil {
 		r.registry.mutex.Unlock()
 		return req.reject("status area already active")
 	}
@@ -636,6 +688,14 @@ func (r campaignAbilityCommandRuntime) handleHeroStatusArea(
 	if err != nil {
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("statusAreaTiming: %w", err)
+	}
+	if peerSession.binding.Mode == game.ModeChain {
+		projected.Duration, err = projectRecipientModifierDuration(projected.Duration, 1<<5,
+			game.GameplayCreature{}, creature.PartAttribute[equipmentDebuffDurationIncrease])
+		if err != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("statusDebuffDuration: %w", err)
+		}
 	}
 	if projected.IsTargetedAreaTemplate {
 		projected.NumberOfTicks, err = game.ResolveTargetedAreaTickCount(
@@ -670,11 +730,15 @@ func (r campaignAbilityCommandRuntime) handleHeroStatusArea(
 		r.registry.mutex.Unlock()
 		return req.reject("status area cooldown unavailable")
 	}
+	muzzleEffectName := projected.MuzzleEffectName
+	if isDeferredStatusMuzzle(projected.Name) {
+		muzzleEffectName = ""
+	}
 	start, err := abilityraknet.StartAreaBasic(abilityraknet.AreaBasicStartRequest{
 		SyncStamp: req.command.Common.Unknown[0], SourceID: req.command.Common.ObjectID,
 		AbilityID: activeAbilityID, AbilityIndex: req.command.Ability.Index,
 		SourceTime: req.packet.SourceTime, AnimationName: projected.AnimationName,
-		MuzzleEffectName: projected.MuzzleEffectName,
+		MuzzleEffectName: muzzleEffectName,
 		HitDelay:         projected.HitDelay, ReleaseDelay: projected.ReleaseDelay,
 		Cooldown: projected.Cooldown, IsPaymentDeferred: payment != nil,
 	})
@@ -722,9 +786,9 @@ func (r campaignAbilityCommandRuntime) handleHeroStatusArea(
 		run.npc = peerSession.zone.NPCs()
 	}
 	if peerSession.heroStatusAreas == nil {
-		peerSession.heroStatusAreas = make(map[uint32]*heroStatusAreaRun)
+		peerSession.heroStatusAreas = make(map[heroStatusAreaKey]*heroStatusAreaRun)
 	}
-	peerSession.heroStatusAreas[activeAbilityID] = run
+	peerSession.heroStatusAreas[heroStatusAreaKey{abilityID: activeAbilityID}] = run
 	generation := peerSession.generation
 	creatureIndex := peerSession.deployedCreatureIndex
 	r.registry.sessions[sessionKey] = peerSession
@@ -733,7 +797,7 @@ func (r campaignAbilityCommandRuntime) handleHeroStatusArea(
 	schedule := heroStatusAreaSchedule{
 		runtime: r, packet: req.packet, sessionKey: sessionKey,
 		generation: generation, sourceObjectID: req.command.Common.ObjectID,
-		abilityID: activeAbilityID, creatureIndex: creatureIndex,
+		heroStatusAreaKey: heroStatusAreaKey{abilityID: activeAbilityID}, creatureIndex: creatureIndex,
 		statusRank:        uint32(max(int32(1), req.command.Ability.Rank)),
 		durationIncrease:  creature.PartAttribute[equipmentDebuffDurationIncrease],
 		previousManaPoint: previousManaPoint, center: center,

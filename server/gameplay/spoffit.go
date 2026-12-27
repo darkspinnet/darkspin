@@ -205,7 +205,7 @@ func (e *spoffitRun) advanceLocked(now time.Time) ([][]byte, error) {
 			e.isAbilityFollowing = false
 		}
 	}
-	distance := float32(2) // Behavior70 FollowAsPet between ordinary actions.
+	distance := companionOwnerFollowDistance + member.deployedCampaignActorFootprintRadius()
 	if !now.Before(e.nextAbilityAt) {
 		e.nextAbilityAt = now.Add(5 * time.Second)
 		e.isAbilityFollowing = true // Ability975's blocking MoveTowardObject.

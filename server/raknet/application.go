@@ -351,6 +351,7 @@ type ObjectCreateMessage struct {
 }
 
 type EnemyObjectCreateMessage struct {
+	SourceMarkerID    uint32
 	IsInitiallyHidden bool
 	ObjectID          uint32
 	Noun              uint32
@@ -545,6 +546,10 @@ func (m EnemyObjectCreateMessage) EncodePayload() []byte {
 	}
 	if m.MovementType != 0 {
 		payload = append(payload, 19, m.MovementType)
+	}
+	if m.SourceMarkerID != 0 {
+		payload = append(payload, 22)
+		payload = binary.LittleEndian.AppendUint32(payload, m.SourceMarkerID)
 	}
 	return append(payload, 0xff)
 }
@@ -748,11 +753,12 @@ func (m ObjectPresentationMessage) EncodePayload() []byte {
 // the shared melee template after accepted damage. It does not allocate an
 // attached-effect slot and therefore requires no removal packet.
 type ObjectEffectMessage struct {
-	IsCritical bool
-	Asset      uint32
-	ObjectID   uint32
-	AttackerID uint32
-	Facing     Vector3
+	IsAttackerOmitted bool
+	IsCritical        bool
+	Asset             uint32
+	ObjectID          uint32
+	AttackerID        uint32
+	Facing            Vector3
 }
 
 func (ObjectEffectMessage) PacketID() PacketID { return ServerEvent }
@@ -765,8 +771,10 @@ func (m ObjectEffectMessage) EncodePayload() []byte {
 	payload = binary.LittleEndian.AppendUint32(payload, m.Asset)
 	payload = append(payload, 7)
 	payload = binary.LittleEndian.AppendUint32(payload, m.ObjectID)
-	payload = append(payload, 9)
-	payload = binary.LittleEndian.AppendUint32(payload, m.AttackerID)
+	if !m.IsAttackerOmitted {
+		payload = append(payload, 9)
+		payload = binary.LittleEndian.AppendUint32(payload, m.AttackerID)
+	}
 	payload = append(payload, 11)
 	payload = appendVector3(payload, m.Facing.X, m.Facing.Y, m.Facing.Z)
 	return append(payload, 0xff)

@@ -88,11 +88,14 @@ func (e campaignDamageRuntime) applyBasicHitModifier(packet raknet.Packet, sessi
 	if !isTargetFound || target.IsDefeated {
 		return nil, nil
 	}
-	if kind == zonenpc.BasicModifierKnockback && (target.IsMutationKnockbackImmune() || target.Plan.IsBoss || target.IsTurtleActive || target.HasAffixModifier(surefootedNPCAffixModifierName)) {
-		if target.HitPoint > 0 && !result.Damage.IsDamageImmune {
+	if kind == zonenpc.BasicModifierKnockback {
+		isBlocked, isImmune := npc.TemplateKnockbackBlock(target.Plan.ObjectID, e.npc.now(), peerSession.binding.Mode == game.ModeChain)
+		if isImmune && target.HitPoint > 0 && !result.Damage.IsDamageImmune {
 			e.registry.queueControlImmunityLocked(&peerSession, sourceID, result.Damage.ObjectID)
 		}
-		return nil, nil
+		if isBlocked {
+			return nil, nil
+		}
 	}
 	modifierKey := zonenpc.BasicModifierKey{Kind: kind}
 	if kind == zonenpc.BasicModifierBurn || kind == zonenpc.BasicModifierKnockback {
@@ -241,7 +244,7 @@ func (e campaignDamageRuntime) applyBasicHitModifier(packet raknet.Packet, sessi
 		packets = append(packets, silencePacket)
 	}
 	if kind == zonenpc.BasicModifierKnockback {
-		movementPackets, movementErr := e.applyBasicKnockbackLocked(sessionKey, &peerSession, target, timestamp)
+		movementPackets, movementErr := e.applyBasicKnockbackLocked(packet, sessionKey, &peerSession, target, timestamp)
 		if movementErr != nil {
 			return nil, fmt.Errorf("basicKnockback: %w", movementErr)
 		}

@@ -2,6 +2,7 @@ package blaze
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -28,14 +29,14 @@ func playgroupAttributeHandler(service *party.Service, isMemberUpdate bool) Hand
 		attributeMap := fieldValue(req.Fields, "ATTR")
 		if groupID == 0 || groupID > math.MaxUint32 || attributeMap.Type != tdf.Map ||
 			attributeMap.KeyType != tdf.String || attributeMap.ValueType != tdf.String {
-			return &Response{ErrorCode: 0x0006}, nil
+			return &Response{ErrorCode: playgroupJoinInvalidEntity}, nil
 		}
 		notification := uint16(0x36)
 		memberID := int64(0)
 		if isMemberUpdate {
 			id := fieldInteger(req.Fields, "EID")
 			if id == 0 || id > math.MaxInt64 {
-				return &Response{ErrorCode: 0x0006}, nil
+				return &Response{ErrorCode: playgroupJoinInvalidEntity}, nil
 			}
 			memberID = int64(id)
 			notification = 0x4b
@@ -54,8 +55,14 @@ func playgroupAttributeHandler(service *party.Service, isMemberUpdate bool) Hand
 		}
 		group, err := service.SetAttributes(ctx, party.AttributeRequest{PartyID: uint32(groupID),
 			ActorID: actor.Account.ID, MemberID: memberID, Attributes: attributes})
+		if errors.Is(err, party.ErrPartyMissing) {
+			return &Response{ErrorCode: playgroupJoinNotFound}, nil
+		}
+		if errors.Is(err, party.ErrNotAuthorized) {
+			return &Response{ErrorCode: playgroupJoinNotAuthorized}, nil
+		}
 		if err != nil {
-			return &Response{ErrorCode: 0x0006}, nil
+			return nil, fmt.Errorf("partyAttributeSet: %w", err)
 		}
 		if len(attributes) == 0 {
 			return &Response{}, nil

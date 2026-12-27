@@ -16,6 +16,7 @@ import (
 )
 
 type ghostFormCast struct {
+	rank               int32
 	runtime            campaignAbilityCommandRuntime
 	identity           gameplayProducerIdentity
 	objectID           uint32
@@ -26,7 +27,6 @@ type ghostFormCast struct {
 	releasePacket      []byte
 	cancel             raknet.CancelSchedule
 	run                *activeGhostForm
-	drain              game.DamageRange
 }
 
 // The caller holds the registry lock after checking squad admission.
@@ -42,12 +42,9 @@ func (e campaignAbilityCommandRuntime) startGhostFormLocked(req campaignCharacte
 	if err != nil {
 		return nil, fmt.Errorf("ghostFormTiming: %w", err)
 	}
-	var drain game.DamageRange
-	if rank := req.command.Ability.Rank; rank == 5 || rank == 6 {
-		drain, err = zoneability.ProjectDamage(req.deployedCreature, ghostFormDrainDefinition(), 3, 6)
-		if err != nil {
-			return nil, fmt.Errorf("ghostDrain: %w", err)
-		}
+	definition.Duration, err = projectRecipientModifierDuration(definition.Duration, 1<<4, req.deployedCreature, 0)
+	if err != nil {
+		return nil, fmt.Errorf("ghostDuration: %w", err)
 	}
 	// Build 103 waits for the hit, pays, then starts a separate release wait.
 	definition.ReleaseDelay += definition.HitDelay
@@ -73,7 +70,7 @@ func (e campaignAbilityCommandRuntime) startGhostFormLocked(req campaignCharacte
 		return req.reject("Ghost Form release unavailable")
 	}
 	cast := &ghostFormCast{
-		drain:   drain,
+		rank:    req.command.Ability.Rank,
 		runtime: e, identity: gameplayProducerIdentityFromSession(sessionKey, member, true),
 		objectID: member.deployedObjectID, creatureIndex: member.deployedCreatureIndex, definition: definition,
 		payment: manualAbilityPayment{abilityID: ability.ID, key: key, manaCost: manaCost,
@@ -144,6 +141,14 @@ func (e *ghostFormCast) apply() ([][]byte, error) {
 		e.runtime.logger.Printf("Ghost Form application unavailable object=%d: %v", e.objectID, err)
 		return packets, nil
 	}
+	if e.rank == 5 || e.rank == 6 {
+		drainEffect, drainErr := run.AttachDrainEffect()
+		if drainErr != nil {
+			e.runtime.logger.Printf("Ghost Form drain attachment unavailable object=%d: %v", e.objectID, drainErr)
+		} else {
+			effects = append(effects, drainEffect)
+		}
+	}
 	if previous := member.ghostFormRun; previous != nil {
 		previous.Cancel()
 		cleanup, cleanupErr := previous.CleanupPackets()
@@ -153,7 +158,7 @@ func (e *ghostFormCast) apply() ([][]byte, error) {
 		e.runtime.releaseGhostFormInstance(previous.InstanceID())
 		packets = append(packets, cleanup...)
 	}
-	e.run = &activeGhostForm{GhostFormRun: run, drain: e.drain}
+	e.run = &activeGhostForm{GhostFormRun: run, rank: e.rank}
 	run.SetCancel(e.cancel)
 	member.ghostFormRun = e.run
 	e.runtime.registry.sessions[e.identity.sessionKey] = member
@@ -218,8 +223,8 @@ func (e campaignAbilityCommandRuntime) releaseGhostFormInstance(instanceID uint3
 }
 
 type activeGhostForm struct {
+	rank int32
 	*abilityraknet.GhostFormRun
-	drain game.DamageRange
 }
 
 // Build 103 chunk 29 adds one LifeSteal only to the rank 5–6 Dodged snapshot.
@@ -231,7 +236,7 @@ func ghostFormDrainDefinition() sim.AbilityDefinition {
 }
 
 func (e campaignNPCActionRuntime) scheduleGhostFormDrainLocked(member *gameplayPeerSession, plan zonenpc.AttackPlan, timestamp uint64) {
-	if !member.isGhostFormActive() || member.ghostFormRun.drain.Maximum <= 0 ||
+	if !member.isGhostFormActive() || (member.ghostFormRun.rank != 5 && member.ghostFormRun.rank != 6) ||
 		member.deployedObjectID != plan.TargetObjectID || plan.SourceObjectID == 0 {
 		return
 	}
@@ -240,10 +245,17 @@ func (e campaignNPCActionRuntime) scheduleGhostFormDrainLocked(member *gameplayP
 		attacker.IsDefeated || attacker.HitPoint <= 0 {
 		return
 	}
-	damage, err := member.ghostFormRun.drain.Select(member.zone.NPCRandom(), 1)
+	creature := e.registry.projectPassiveCreature(*member, member.deployedCreatureIndex, e.now())
+	definition := ghostFormDrainDefinition()
+	drain, err := zoneability.ProjectDamage(creature, definition, 3, 6)
+	if err != nil {
+		e.logger.Printf("Ghost Form drain projection failed object=%d: %v", plan.TargetObjectID, err)
+		return
+	}
+	damage, err := drain.Select(member.zone.NPCRandom(), 1)
 	if err != nil {
 		e.logger.Printf("Ghost Form drain failed object=%d: %v", plan.TargetObjectID, err)
 		return
 	}
-	e.scheduleHeroReactionLocked(member, plan, timestamp, []float32{damage}, ghostFormDrainDefinition(), 1)
+	e.scheduleHeroReactionLocked(member, plan, timestamp, []float32{damage}, definition, 1, reactionCriticalProfile(creature))
 }

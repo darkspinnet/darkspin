@@ -44,6 +44,7 @@ type campaignAcceptedHitPushResetStep struct {
 	objectID         uint32
 	timestamp        uint64
 	positionRevision uint64
+	isStopOnly       bool
 	effects          *channelEffects
 }
 
@@ -66,19 +67,21 @@ func (e campaignAcceptedHitPushResetStep) produce() ([][]byte, error) {
 	}
 	e.effects.Retire()
 	e.runtime.registry.commitChannelRemovalsLocked()
+	var destination game.Vec3
 	if isCurrent {
 		target, isTargetFound := peerSession.zone.NPCs().LiveNPC(e.objectID)
+		destination = target.Plan.Position
 		isCurrent = isTargetFound && target.PositionRevision == e.positionRevision
 	}
 	e.runtime.registry.mutex.Unlock()
 	if !isCurrent {
 		return nil, nil
 	}
-	packet, err := npcraknet.ResetAnimation(e.objectID, e.timestamp)
+	packets, err := npcraknet.KnockbackLanding(e.objectID, destination, e.timestamp, e.isStopOnly)
 	if err != nil {
 		return nil, fmt.Errorf("heroPushResetMarshal: %w", err)
 	}
-	return [][]byte{packet}, nil
+	return packets, nil
 }
 
 func (e *gameplayPeerSession) retireAcceptedHitPushEffect(objectID uint32) {
@@ -118,21 +121,8 @@ func (e campaignDamageRuntime) applyAcceptedHitPushes(
 	packet raknet.Packet, sessionKey string, generation uint64, sourceObjectID uint32,
 	timestamp uint64, plan zoneability.AreaPlan, results []zoneability.AreaResult,
 ) ([][]byte, error) {
-	pushDistance := binarySentinelPushDistance
-	pushSpeed := binarySentinelPushSpeed
-	pushOutro := binarySentinelPushOutro
-	isComet := plan.Definition.Name == "SpacetimeRandom3"
-	if isComet {
-		// Build 103 CometKnockback inherits the shared jump template and
-		// overrides distance, speed and recovery, without an attached effect.
-		pushDistance = 4
-		pushSpeed = 12
-		pushOutro = 500 * time.Millisecond
-	} else if plan.Definition.Name != binarySentinelSupportName {
+	if plan.Definition.Name != "SpacetimeRandom3" && plan.Definition.Name != binarySentinelSupportName {
 		return nil, nil
-	}
-	if packet.ScheduleFunc == nil {
-		return nil, errors.New("hero push reset schedule unavailable")
 	}
 	e.registry.mutex.Lock()
 	defer e.registry.mutex.Unlock()
@@ -149,39 +139,69 @@ func (e campaignDamageRuntime) applyAcceptedHitPushes(
 	if !isHeroFound || hero.ObjectID != sourceObjectID {
 		return nil, nil
 	}
+	packets, err := e.applyHitPushesLocked(&peerSession, packet, sessionKey, generation, sourceObjectID, hero.Position, timestamp, plan, results)
+	if err != nil {
+		return packets, fmt.Errorf("hitPush: %w", err)
+	}
+	return packets, nil
+}
+
+func (e campaignDamageRuntime) applyHitPushesLocked(peerSession *gameplayPeerSession,
+	packet raknet.Packet, sessionKey string, generation uint64, sourceObjectID uint32, sourcePosition game.Vec3,
+	timestamp uint64, plan zoneability.AreaPlan, results []zoneability.AreaResult,
+) ([][]byte, error) {
+	if packet.ScheduleFunc == nil {
+		return nil, errors.New("hero push reset schedule unavailable")
+	}
+	isBinary := plan.Definition.Name == binarySentinelSupportName
+	isCharge := plan.Definition.Name == "BeastCharge"
+	pushDistance := binarySentinelPushDistance
+	pushSpeed := binarySentinelPushSpeed
+	pushOutro := binarySentinelPushOutro
+	isComet := plan.Definition.Name == "SpacetimeRandom3"
+	if isComet {
+		// Build 103 CometKnockback inherits the shared jump template and
+		// overrides distance, speed and recovery, without an attached effect.
+		pushDistance = 4
+		pushSpeed = 12
+		pushOutro = 500 * time.Millisecond
+	} else if isCharge {
+		// Build 103 chunk 692 overrides the knockback template's short hop and recovery.
+		pushDistance, pushSpeed, pushOutro = 0.2, 0.75, time.Second
+	}
 	packets := make([][]byte, 0)
 	for _, result := range results {
 		if result.Damage.IsDamageImmune || result.Damage.IsDefeated ||
-			result.Damage.IsTurtleStarted || (!isComet && result.Damage.Damage <= 0) {
+			result.Damage.IsTurtleStarted || (isBinary && result.Damage.Damage <= 0) {
 			continue
 		}
 		target, isTargetFound := peerSession.zone.NPCs().NPC(result.Damage.ObjectID)
 		if !isTargetFound || target.IsDefeated || target.IsTurtleActive {
 			continue
 		}
-		if !isComet && target.Plan.NPCProfile.NPCType == 2 {
-			err := e.applyBinaryBossDisplacementLocked(sessionKey, &peerSession, sourceObjectID, hero.Position, target, timestamp, false)
+		if isBinary && target.Plan.NPCProfile.NPCType == 2 {
+			err := e.applyBinaryBossDisplacementLocked(sessionKey, peerSession, sourceObjectID, sourcePosition, target, timestamp, false)
 			if err != nil {
 				return packets, fmt.Errorf("binaryBossPush[%d]: %w", result.Damage.ObjectID, err)
 			}
 			continue
 		}
-		// Binary Sentinel uses native NPCType above. Comet keeps the
-		// existing broader encounter-boss exclusion.
-		if target.IsMutationKnockbackImmune() || isComet && target.Plan.IsBoss || target.HasAffixModifier(surefootedNPCAffixModifierName) {
+		isBlocked, isImmune := peerSession.zone.NPCs().TemplateKnockbackBlock(
+			target.Plan.ObjectID, e.npc.now(), peerSession.binding.Mode == game.ModeChain)
+		if isImmune {
+			e.registry.queueControlImmunityLocked(peerSession, sourceObjectID, target.Plan.ObjectID)
+		}
+		if isBlocked {
 			continue
 		}
-		if peerSession.zone.NPCs().RootRemaining(target.Plan.ObjectID, e.npc.now()) > 0 {
-			continue
-		}
-		delta := target.Plan.Position.Sub(hero.Position)
+		delta := target.Plan.Position.Sub(sourcePosition)
 		distance := delta.Length()
-		if distance <= 0 {
+		if distance <= 0 && !isCharge {
 			delta = game.Vec3{X: 1}
 			distance = 1
 		}
 		desired := target.Plan.Position.Add(
-			delta.Scale(pushDistance / distance),
+			delta.Scale(pushDistance / max(distance, 0.0001)),
 		)
 		var cometPlan zonenpc.AttackPlan
 		if isComet {
@@ -199,7 +219,7 @@ func (e campaignDamageRuntime) applyAcceptedHitPushes(
 		}
 		interruptionPackets, err :=
 			e.registry.interruptCampaignNPCForForcedMovementLocked(
-				sessionKey, &peerSession, target.Plan.ObjectID,
+				sessionKey, peerSession, target.Plan.ObjectID,
 			)
 		if err != nil {
 			return packets, fmt.Errorf(
@@ -210,7 +230,7 @@ func (e campaignDamageRuntime) applyAcceptedHitPushes(
 		attackPlan := zonenpc.AttackPlan{
 			SourceObjectID: sourceObjectID,
 			TargetObjectID: target.Plan.ObjectID,
-			SourcePosition: hero.Position,
+			SourcePosition: sourcePosition,
 			TargetPosition: target.Plan.Position,
 			Profile: zonenpc.ActionProfile{
 				ForcedMovementSpeed:        pushSpeed,
@@ -219,36 +239,29 @@ func (e campaignDamageRuntime) applyAcceptedHitPushes(
 			},
 		}
 		arcParameters := [3]float32{2, 2, 4}
-		if isComet {
-			attackPlan = cometPlan
+		if isCharge {
+			attackPlan.Profile.ForcedMovementReactionName = "react_knockup"
+			arcParameters = [3]float32{2, 4, 0.1}
+		} else if isComet || isBinary {
+			if isComet {
+				attackPlan = cometPlan
+			}
 			arcParameters = [3]float32{2, 4, 4}
 		}
-		// The shared knockback template supplies a two-unit arc and a
-		// four-unit distance threshold; Kinetic Wave overrides speed/distance.
 		movementPackets, err := npcraknet.ForcedJump(
 			attackPlan, destination, timestamp, arcParameters,
 		)
 		if err != nil {
 			return packets, fmt.Errorf("heroPushMarshal[%d]: %w", target.Plan.ObjectID, err)
 		}
-		err = peerSession.zone.NPCs().SetPosition(
-			target.Plan.ObjectID, destination,
-		)
+		movementDuration := basicKnockbackTravel(attackPlan, destination)
+		err = peerSession.zone.NPCs().BeginForcedJump(attackPlan, destination, e.npc.now(), movementDuration, pushOutro)
 		if err != nil {
 			return packets, fmt.Errorf("heroPushMove[%d]: %w", target.Plan.ObjectID, err)
 		}
 		packets = append(packets, movementPackets...)
-		movementDistance := destination.Sub(target.Plan.Position).Length()
-		movementDuration := time.Duration(
-			float64(movementDistance/pushSpeed) * float64(time.Second),
-		)
 		resetDelay := movementDuration + pushOutro
-		// JumpInDirection owns locomotion until landing and the modifier's
-		// outro completes; do not let AI pursuit overwrite that client mover.
-		peerSession.zone.NPCs().HoldForcedJump(
-			target.Plan.ObjectID, e.npc.now().Add(resetDelay),
-		)
-		if isComet {
+		if !isBinary {
 			latestTarget, isLatestTargetFound := peerSession.zone.NPCs().NPC(target.Plan.ObjectID)
 			if !isLatestTargetFound {
 				continue
@@ -261,7 +274,7 @@ func (e campaignDamageRuntime) applyAcceptedHitPushes(
 			}
 			err = packet.ScheduleFunc(movementDuration, reset.produce)
 			if err != nil {
-				return packets, fmt.Errorf("cometResetSchedule[%d]: %w", target.Plan.ObjectID, err)
+				return packets, fmt.Errorf("jumpResetSchedule[%d]: %w", target.Plan.ObjectID, err)
 			}
 			continue
 		}
@@ -307,15 +320,15 @@ func (e campaignDamageRuntime) applyAcceptedHitPushes(
 			peerSession.campaignAcceptedHitPushEffects = make(map[uint32]*channelEffects)
 		}
 		peerSession.campaignAcceptedHitPushEffects[target.Plan.ObjectID] = effects
-		e.registry.sessions[sessionKey] = peerSession
+		e.registry.sessions[sessionKey] = *peerSession
 		err = e.registry.publishChannelEffectsLocked(effects, [][]byte{effectPacket})
 		if err != nil {
 			peerSession.retireAcceptedHitPushEffect(target.Plan.ObjectID)
 			e.registry.commitChannelRemovalsLocked()
 			return packets, fmt.Errorf("heroPushEffectPublish[%d]: %w", target.Plan.ObjectID, err)
 		}
-		peerSession = e.registry.sessions[sessionKey]
+		*peerSession = e.registry.sessions[sessionKey]
 	}
-	e.registry.sessions[sessionKey] = peerSession
+	e.registry.sessions[sessionKey] = *peerSession
 	return packets, nil
 }

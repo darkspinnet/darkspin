@@ -43,7 +43,7 @@ func BasicKnockbackProfile() ActionProfile {
 }
 
 func (e BasicModifier) IsDebuff() bool {
-	return e.Key.Kind == BasicModifierBurn || e.Key.Kind == BasicModifierEnergyVulnerability || e.Key.Kind == BasicModifierWeakness
+	return e.Key.Kind == BasicModifierBurn || e.Key.Kind == BasicModifierEnergyVulnerability
 }
 
 func (e *Session) ApplyBasicModifier(objectID uint32, key BasicModifierKey, rank uint32, at time.Time) (BasicModifier, bool) {
@@ -108,6 +108,8 @@ func (e *Session) applyBasicModifier(objectID uint32, key BasicModifierKey, rank
 		// ResetDuration keeps the lifetime accepted on the first stack.
 		if isActive && previous.duration > 0 {
 			duration = previous.duration
+		} else {
+			duration = CrowdControlDuration(npc.Plan, duration)
 		}
 		current.duration = duration
 	case BasicModifierHaste:
@@ -227,11 +229,7 @@ func (e *Snapshot) refreshHasteProfile(at time.Time) {
 		}
 	}
 	if e.status.isHasteProfileStored {
-		profile := e.status.hasteActionProfile
-		profile.HitDelay = time.Duration(float64(profile.HitDelay) / float64(1+attackSpeed))
-		profile.ReleaseDelay = time.Duration(float64(profile.ReleaseDelay) / float64(1+attackSpeed))
-		profile.Cooldown = time.Duration(float64(profile.Cooldown) / float64(1+attackSpeed) * float64(1-cooldownReduction))
-		e.Plan.ActionProfile = profile
+		e.Plan.ActionProfile = ScaleActionTiming(e.status.hasteActionProfile, attackSpeed, cooldownReduction)
 		e.Plan.IsActionKnown = true
 	}
 	e.Plan.MovementSpeedBuff = movementSpeed

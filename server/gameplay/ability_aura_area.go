@@ -250,6 +250,11 @@ func (e heroAuraAreaSchedule) tick(
 			e.fail(fmt.Errorf("auraAreaPayment: %w", err))
 			return nil, nil
 		}
+		// Build 103 chunk 398 keeps the field until StartedNewAction. After
+		// payment, allow a replacement cast to reach that event.
+		if e.run.isSleepingCloud {
+			cast.release.Complete(cast.releaseReservation, now)
+		}
 		if len(muzzlePacket) != 0 {
 			paymentPackets = append(paymentPackets, muzzlePacket)
 		}
@@ -420,9 +425,16 @@ func (e heroAuraAreaSchedule) reconcile(
 	}
 	live := make(map[uint32]zonenpc.Snapshot)
 	for _, target := range peerSession.zone.NPCs().LiveSnapshots() {
-		if target.Faction != zonenpc.FactionNonPlayerAligned ||
-			zonegeometry.Distance(game.Vec3(e.center), target.Plan.Position) >
-				e.definition.Radius {
+		if target.Faction != zonenpc.FactionNonPlayerAligned {
+			continue
+		}
+		// Build 103 Delaying Sphere queries objects, while Sleeping Cloud uses a trigger volume.
+		if e.run.isTimeBubble {
+			distance := zonegeometry.Distance(game.Vec3(e.center), target.Plan.Position)
+			if distance >= e.definition.Radius+target.Plan.SpatialRadius() {
+				continue
+			}
+		} else if target.Plan.AuraDistance(game.Vec3(e.center)) > e.definition.Radius {
 			continue
 		}
 		live[target.Plan.ObjectID] = target
@@ -446,12 +458,27 @@ func (e heroAuraAreaSchedule) reconcile(
 		delete(e.run.targets, objectID)
 		e.run.releaseAuraInstance(tracked.instanceID)
 	}
-	for objectID := range live {
+	for objectID, actor := range live {
+		if e.definition.StatusKind == sim.AbilityStatusKindSlow && actor.BlocksControlModifier("slow", now) {
+			continue
+		}
 		if _, isTracked := e.run.targets[objectID]; isTracked {
 			continue
 		}
+		var control zonenpc.PlayerControlAdmission
 		if e.run.isSleepingCloud {
 			if _, isAttempted := e.run.sleepAttempts[objectID]; isAttempted {
+				continue
+			}
+			// Chunk 398 ties wake-up to cloud exit or damage. Count the
+			// control instance without inventing a separate sleep timer.
+			if e.run.sleepAttempts == nil {
+				e.run.sleepAttempts = make(map[uint32]struct{})
+			}
+			e.run.sleepAttempts[objectID] = struct{}{}
+			var isAllowed bool
+			control, isAllowed = peerSession.planHeroHardControl(e.sourceObjectID, objectID, now, remaining)
+			if !isAllowed {
 				continue
 			}
 		}
@@ -467,12 +494,6 @@ func (e heroAuraAreaSchedule) reconcile(
 		target := heroAuraAreaTarget{instanceID: instanceID, expiresAt: expiresAt}
 		isApplied := false
 		if e.run.isSleepingCloud {
-			// The Lua cloud retains idModifiers[target] after damage ends the
-			// sleep. A membership scan must not turn that into another entry.
-			if e.run.sleepAttempts == nil {
-				e.run.sleepAttempts = make(map[uint32]struct{})
-			}
-			e.run.sleepAttempts[objectID] = struct{}{}
 			target.sleep, isApplied, err = e.applySleepingCloudTarget(objectID, instanceID, expiresAt)
 		} else if e.definition.StatusKind == sim.AbilityStatusKindSilence {
 			isApplied, err = peerSession.zone.NPCs().AdmitSilenceModifier(objectID, instanceID, now, expiresAt)
@@ -500,6 +521,7 @@ func (e heroAuraAreaSchedule) reconcile(
 			e.run.releaseAuraInstance(instanceID)
 			continue
 		}
+		peerSession.zone.NPCs().RecordPlayerControl(control)
 		e.run.targets[objectID] = target
 		e.queueNPCMembershipLocked(peerSession, packets, true)
 	}
@@ -628,11 +650,15 @@ func marshalAuraAreaSpawn(
 		definition.Radius <= 0 {
 		return nil, errors.New("aura area spawn invalid")
 	}
+	scale := definition.Radius
+	if definition.Name == "Psistorm" {
+		scale = 1
+	}
 	messages := []raknet.ApplicationMessage{
 		raknet.ObjectCreateMessage{
 			ObjectID: objectID, Noun: util.HashID(definition.SpawnNoun),
 			PositionX: position.X, PositionY: position.Y, PositionZ: position.Z,
-			Scale: definition.Radius, Team: team, OwnerID: ownerObjectID,
+			Scale: scale, Team: team, OwnerID: ownerObjectID,
 			IsCollisionEnabled: false,
 		},
 	}
@@ -839,10 +865,11 @@ func (r campaignAbilityCommandRuntime) handleHeroAuraArea(
 		return nil, fmt.Errorf("auraAreaCommit: %w", err)
 	}
 	run := &heroAuraAreaRun{
-		cast:            cast,
-		payment:         payment,
-		cloudAction:     cloudAction,
-		cloudReply:      cloudActionReply{syncStamp: req.command.Common.Unknown[0], abilityID: activeAbilityID, abilityIndex: req.command.Ability.Index},
+		cast:        cast,
+		payment:     payment,
+		cloudAction: cloudAction,
+		cloudReply: cloudActionReply{syncStamp: req.command.Common.Unknown[0], abilityID: activeAbilityID,
+			abilityIndex: req.command.Ability.Index, animation: projected.OutAnimationName},
 		isSleepingCloud: isSleepingCloud, expiresAt: abilityStartTime.Add(projected.ReleaseDelay),
 		runtime: r, originalZone: peerSession.zone,
 		isTimeBubble: isTimeBubble,

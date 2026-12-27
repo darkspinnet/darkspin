@@ -183,8 +183,11 @@ func (e gameplayPeerSession) lightspeedPassiveBonuses(creatureIndex uint32, at t
 	}
 	creature := e.binding.Creatures[creatureIndex]
 	if creature.PassiveAbility != util.HashID("LightspeedTempestPassive") {
-		if e.hasSoulLinkPassive(util.HashID("LightspeedTempestPassive"), at) {
+		if e.hasBorrowedPassive(util.HashID("LightspeedTempestPassive"), at) {
 			healthRatio := e.passiveHealthRatio(creatureIndex)
+			if e.isOverdriveActiveAt(at) {
+				return healthRatio * 0.30, healthRatio * 0.35
+			}
 			return healthRatio * 0.20, healthRatio * 0.25
 		}
 		return 0, 0

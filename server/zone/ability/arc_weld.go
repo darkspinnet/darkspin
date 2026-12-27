@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	campaignArcWeldMaximumChain   = 4
+	ArcWeldMaximumJumps           = 4
 	campaignArcWeldDamageIncrease = float32(0.25)
 	ArcWeldTimeBetweenChain       = 100 * time.Millisecond
 )
@@ -49,8 +49,8 @@ func PlanArcWeld(
 		return AreaPlan{}, fmt.Errorf("arcWeldDamage: %w", err)
 	}
 	primary, isPrimaryFound := enemies.NPC(targetObjectID)
-	admissionRange := game.AbilityAdmissionRange(
-		projected.Range, creature.RangeIncrease, projected.DescriptorMask,
+	admissionRange := creature.AbilityAdmissionRange(
+		projected.Range, projected.DescriptorMask,
 		projected.IsDescriptorFound,
 	)
 	if !isPrimaryFound || !IsHostileMeleeTarget(primary) {
@@ -61,54 +61,70 @@ func PlanArcWeld(
 		admissionRange+sourceFootprint+primaryFootprintRadius {
 		return AreaPlan{}, errors.New("Arc Weld target unavailable or out of range")
 	}
-	target := []zonenpc.Snapshot{primary}
-	visited := map[uint32]bool{targetObjectID: true}
-	currentPosition := primary.Plan.Position
-	for range campaignArcWeldMaximumChain {
-		candidate := make([]zonenpc.Snapshot, 0)
-		for _, enemy := range enemies.LiveSnapshots() {
-			if enemy.Plan.ObjectID == sourceObjectID || visited[enemy.Plan.ObjectID] ||
-				!IsHostileMeleeTarget(enemy) ||
-				positionDistance(currentPosition, enemy.Plan.Position) > projected.ChainLightning.LeapRadius {
-				continue
-			}
-			candidate = append(candidate, enemy)
-		}
-		if len(candidate) == 0 {
-			break
-		}
-		slices.SortFunc(candidate, func(left zonenpc.Snapshot, right zonenpc.Snapshot) int {
-			leftDistance := positionDistance(currentPosition, left.Plan.Position)
-			rightDistance := positionDistance(currentPosition, right.Plan.Position)
-			if leftDistance < rightDistance {
-				return -1
-			}
-			if leftDistance > rightDistance {
-				return 1
-			}
-			return int(left.Plan.ObjectID) - int(right.Plan.ObjectID)
-		})
-		next := candidate[0]
-		target = append(target, next)
-		visited[next.Plan.ObjectID] = true
-		currentPosition = next.Plan.Position
-	}
 	return AreaPlan{
 		SourceObjectID: sourceObjectID, AbilityID: util.HashID(projected.Name),
-		Definition: projected, Damage: damage, Center: sourcePosition, Target: target,
+		Definition: projected, Damage: damage, Center: sourcePosition, Target: []zonenpc.Snapshot{primary},
 	}, nil
 }
 
-func ArcWeldHitPlan(plan AreaPlan, index int) (AreaPlan, error) {
-	if index < 0 || index >= len(plan.Target) || index > campaignArcWeldMaximumChain {
-		return AreaPlan{}, errors.New("Arc Weld hit index unavailable")
+// ArcWeldChain stores each victim's position at impact, before the 100 ms wait
+// and fresh target search in build 103 TargetUtils (406).
+type ArcWeldChain struct {
+	victims []uint32
+	origin  game.Vec3
+}
+
+func (e *ArcWeldChain) NextHit(enemies *zonenpc.Session, plan AreaPlan, creature game.GameplayCreature, index int) (AreaPlan, uint32, bool, error) {
+	if index != len(e.victims) || index > ArcWeldMaximumJumps || len(plan.Target) != 1 {
+		return AreaPlan{}, 0, false, nil
 	}
-	hitPlan := plan
-	hitPlan.Target = []zonenpc.Snapshot{plan.Target[index]}
-	multiplier := 1 + campaignArcWeldDamageIncrease*float32(index)
-	hitPlan.Damage.Minimum *= multiplier
-	hitPlan.Damage.Maximum *= multiplier
-	return hitPlan, nil
+	previous := plan.SourceObjectID
+	var target zonenpc.Snapshot
+	if index == 0 {
+		primary, isFound := enemies.NPC(plan.Target[0].Plan.ObjectID)
+		if !isFound || !IsHostileMeleeTarget(primary) {
+			return AreaPlan{}, 0, false, nil
+		}
+		target = primary
+	} else {
+		previous = e.victims[index-1]
+		var nearest float32
+		for _, enemy := range enemies.LiveSnapshots() {
+			id := enemy.Plan.ObjectID
+			if enemy.Plan.NPCProfile.NounType != game.NounTypeCreature || id == plan.SourceObjectID ||
+				slices.Contains(e.victims, id) || !IsHostileMeleeTarget(enemy) {
+				continue
+			}
+			distance := positionDistance(e.origin, enemy.Plan.Position)
+			if distance >= plan.Definition.ChainLightning.LeapRadius+enemy.Plan.SpatialRadius() {
+				continue
+			}
+			if target.Plan.ObjectID == 0 || distance < nearest || distance == nearest && id < target.Plan.ObjectID {
+				target, nearest = enemy, distance
+			}
+		}
+		if target.Plan.ObjectID == 0 {
+			return AreaPlan{}, 0, false, nil
+		}
+	}
+	plan.Target = []zonenpc.Snapshot{target}
+	if index > 0 {
+		// Chunk 966 scales each jump's base range before TakeDamage adds
+		// the flat Direct Attack Damage contribution.
+		multiplier := 1 + campaignArcWeldDamageIncrease*float32(index)
+		damage, err := ProjectDamage(creature, plan.Definition,
+			plan.Definition.MinimumDamage*multiplier, plan.Definition.MaximumDamage*multiplier)
+		if err != nil {
+			return AreaPlan{}, 0, false, fmt.Errorf("arcWeldJump: %w", err)
+		}
+		plan.Damage = damage
+	}
+	return plan, previous, true, nil
+}
+
+func (e *ArcWeldChain) RecordHit(target zonenpc.Snapshot) {
+	e.victims = append(e.victims, target.Plan.ObjectID)
+	e.origin = target.Plan.Position
 }
 
 func ArcWeldBeamAsset(index int) uint32 {

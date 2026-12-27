@@ -32,7 +32,6 @@ type appearanceVariation struct {
 	blocks         []appearanceBlock
 	blockIndex     int
 	partKey        int
-	scalesByParts  map[int]float64
 	offsetsByParts map[int]map[string]float64
 	err            error
 }
@@ -84,7 +83,7 @@ func varyAppearanceXML(model []byte, seed uint64) ([]byte, error) {
 	}
 	random := rand.New(rand.NewPCG(seed, seed^0x6d6f64656c))
 	variation := appearanceVariation{random: random, hueShift: 0.12 + random.Float64()*0.76,
-		blocks: blocks, scalesByParts: make(map[int]float64), offsetsByParts: make(map[int]map[string]float64)}
+		blocks: blocks, offsetsByParts: make(map[int]map[string]float64)}
 	model = appearanceColorPattern.ReplaceAllFunc(model, variation.color)
 	model = appearanceSeedPattern.ReplaceAllFunc(model, variation.detail)
 	model = appearanceBlockPattern.ReplaceAllFunc(model, variation.block)
@@ -165,13 +164,7 @@ func (e *appearanceVariation) block(match []byte) []byte {
 		e.err = errors.New("invalid part scale")
 		return match
 	}
-	multiplier, isFound := e.scalesByParts[key]
-	if !isFound {
-		multiplier = 0.75 + e.random.Float64()*0.50
-		e.scalesByParts[key] = multiplier
-	}
-	replacement := []byte(string(groups[1]) + strconv.FormatFloat(max(0.000016, scale*multiplier), 'f', 6, 64) + string(groups[3]))
-	match = bytes.Replace(match, groups[0], replacement, 1)
+	// Build 103 validates inherited per-part limits. Keep the source scale and vary morphs.
 	e.partKey = key
 	return appearanceWeightPattern.ReplaceAllFunc(match, e.morph)
 }

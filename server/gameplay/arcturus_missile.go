@@ -1,13 +1,39 @@
 package gameplay
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
+	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
 	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
+
+// Chunk 444 uses the projectile template's radius-four impact even on a
+// forced collision. Keep the sampled height instead of projecting to ground.
+func (e campaignArcturusMissile) interceptLocked(now time.Time, snapshot abilityraknet.ProjectileSnapshot) error {
+	registry := e.launch.runtime.registry
+	if !registry.beginCampaignProjectilePublicationLocked(e.retirement) {
+		return errors.New("missile no longer active")
+	}
+	e.position = game.Vec3(snapshot.Position)
+	e.direction = snapshot.Direction
+	e.flightDelay = max(0, now.Sub(e.startedAt))
+	e.timestamp += uint64(e.flightDelay / time.Millisecond)
+	packets, impactErr := e.impactLocked()
+	retireErr := registry.finishCampaignProjectilePublicationLocked(e.retirement, e.launch.sessionKey, packets, impactErr)
+	if !e.retirement.isPublished {
+		// A poll may already have sampled the shadow before Flak took the lock.
+		e.retirement.isRetired = true
+	}
+	err := errors.Join(impactErr, retireErr)
+	if err != nil {
+		return fmt.Errorf("interceptImpact: %w", err)
+	}
+	return nil
+}
 
 func (e campaignArcturusMissile) pollTracked() ([][]byte, error) {
 	run := e.launch

@@ -21,51 +21,74 @@ func (e *beastPetResurrectionRun) syncSign(isEligible bool, at time.Time) ([][]b
 		}
 		return nil, nil
 	}
+	packets, err := e.createOwnerMarker(&e.signInstanceID, util.HashID("BeastPetResSign"), at)
+	if err != nil {
+		return nil, fmt.Errorf("signCreate: %w", err)
+	}
+	return packets, nil
+}
+
+func (e *beastPetResurrectionRun) createOwnerMarker(id *uint32, guid uint32, at time.Time) ([][]byte, error) {
 	instanceID, err := e.runtime.modifierPool.Allocate()
 	if err != nil {
-		return nil, fmt.Errorf("signAllocate: %w", err)
+		return nil, fmt.Errorf("markerAllocate: %w", err)
 	}
 	packet, err := effectraknet.ModifierCreate(effectraknet.ModifierCreateRequest{
 		SourceObjectID: e.petObjectID, TargetObjectID: e.ownerObjectID,
-		ModifierID: util.HashID("BeastPetResSign"), InstanceID: instanceID, Timestamp: e.timestamp(at), IsIndefinite: true,
+		ModifierID: guid, InstanceID: instanceID, Timestamp: e.timestamp(at), StackCount: 1, IsIndefinite: true,
 	})
 	if err != nil {
 		releaseErr := e.runtime.modifierPool.Release(instanceID)
-		return nil, fmt.Errorf("signCreate: %w", errors.Join(err, releaseErr))
+		return nil, fmt.Errorf("markerCreate: %w", errors.Join(err, releaseErr))
 	}
-	e.signInstanceID = instanceID
-	err = e.zone.Effect().Put(zoneeffect.Modifier{InstanceID: instanceID, GUID: util.HashID("BeastPetResSign"), SourceObjectID: e.petObjectID, TargetObjectID: e.ownerObjectID, Rank: 1, Kind: zoneeffect.ModifierKindBuff, IsIndefinite: true, StackCount: 1})
+	*id = instanceID
+	if e.arenaWorld != nil {
+		return [][]byte{packet}, nil
+	}
+	err = e.zone.Effect().Put(zoneeffect.Modifier{InstanceID: instanceID, GUID: guid, SourceObjectID: e.petObjectID, TargetObjectID: e.ownerObjectID, Rank: 1, Kind: zoneeffect.ModifierKindBuff, IsIndefinite: true, StackCount: 1})
 	if err != nil {
 		releaseErr := e.runtime.modifierPool.Release(instanceID)
-		e.signInstanceID = 0
-		return nil, fmt.Errorf("signRecord: %w", errors.Join(err, releaseErr))
+		*id = 0
+		return nil, fmt.Errorf("markerRecord: %w", errors.Join(err, releaseErr))
 	}
 	return [][]byte{packet}, nil
 }
 
 func (e *beastPetResurrectionRun) removeSign() ([][]byte, error) {
-	if e.signInstanceID == 0 {
+	packets, err := e.removeOwnerMarker(&e.signInstanceID, util.HashID("BeastPetResSign"))
+	if err != nil {
+		return nil, fmt.Errorf("signRemove: %w", err)
+	}
+	return packets, nil
+}
+
+func (e *beastPetResurrectionRun) removeOwnerMarker(id *uint32, guid uint32) ([][]byte, error) {
+	if *id == 0 {
 		return nil, nil
 	}
-	for _, modifier := range e.zone.Effect().Snapshot() {
-		if modifier.InstanceID == e.signInstanceID &&
-			(modifier.TargetObjectID != e.ownerObjectID || modifier.SourceObjectID != e.petObjectID || modifier.GUID != util.HashID("BeastPetResSign")) {
-			return nil, errors.New("beast resurrection sign identity changed")
+	if e.arenaWorld == nil {
+		for _, modifier := range e.zone.Effect().Snapshot() {
+			if modifier.InstanceID == *id &&
+				(modifier.TargetObjectID != e.ownerObjectID || modifier.SourceObjectID != e.petObjectID || modifier.GUID != guid) {
+				return nil, errors.New("beast marker identity changed")
+			}
 		}
 	}
-	packet, err := effectraknet.ModifierDelete(e.ownerObjectID, e.signInstanceID)
+	packet, err := effectraknet.ModifierDelete(e.ownerObjectID, *id)
 	if err != nil {
-		return nil, fmt.Errorf("signDelete: %w", err)
+		return nil, fmt.Errorf("markerDelete: %w", err)
 	}
-	err = e.runtime.modifierPool.Release(e.signInstanceID)
+	err = e.runtime.modifierPool.Release(*id)
 	if err != nil {
-		return nil, fmt.Errorf("signRelease: %w", err)
+		return nil, fmt.Errorf("markerRelease: %w", err)
 	}
-	removed, isRemoved := e.zone.Effect().Remove(e.signInstanceID)
-	if isRemoved && removed.TargetObjectID != e.ownerObjectID {
-		return nil, errors.New("beast resurrection sign target changed")
+	if e.arenaWorld == nil {
+		removed, isRemoved := e.zone.Effect().Remove(*id)
+		if isRemoved && removed.TargetObjectID != e.ownerObjectID {
+			return nil, errors.New("beast marker target changed")
+		}
 	}
-	e.signInstanceID = 0
+	*id = 0
 	return [][]byte{packet}, nil
 }
 
@@ -74,7 +97,7 @@ func (e *beastPetResurrectionRun) removeSign() ([][]byte, error) {
 func marshalBeastResurrectionSigns(peerSession gameplayPeerSession, ownerUserID uint64) ([][]byte, error) {
 	packets := make([][]byte, 0)
 	for _, modifier := range peerSession.zone.Effect().Snapshot() {
-		if modifier.GUID != util.HashID("BeastPetResSign") || !modifier.IsIndefinite {
+		if !modifier.IsIndefinite || (modifier.GUID != util.HashID("BeastPetResSign") && modifier.GUID != util.HashID("BeastPetTracker")) {
 			continue
 		}
 		pet, isPetFound := peerSession.zone.Companion().Snapshot(modifier.SourceObjectID)

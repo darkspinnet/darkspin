@@ -23,14 +23,6 @@ type campaignChronoStrikerFleeResume struct {
 	objectID   uint32
 }
 
-type campaignRayKillerFleeResume struct {
-	runtime    campaignNPCActionRuntime
-	packet     raknet.Packet
-	sessionKey string
-	generation uint64
-	objectID   uint32
-}
-
 type campaignMendingTanglidFleeResume struct {
 	runtime          campaignNPCActionRuntime
 	packet           raknet.Packet
@@ -42,17 +34,18 @@ type campaignMendingTanglidFleeResume struct {
 }
 
 type campaignElectronBursterFleeStep struct {
-	runtime    campaignNPCActionRuntime
-	packet     raknet.Packet
-	sessionKey string
-	generation uint64
-	objectID   uint32
-	timestamp  uint64
+	actionGeneration uint64
+	runtime          campaignNPCActionRuntime
+	packet           raknet.Packet
+	sessionKey       string
+	generation       uint64
+	objectID         uint32
+	timestamp        uint64
 }
 
 func (e campaignElectronBursterFleeStep) produce() ([][]byte, error) {
 	return e.runtime.produceElectronBursterFlee(
-		e.packet, e.sessionKey, e.generation, e.objectID, e.timestamp,
+		e.packet, e.sessionKey, e.generation, e.objectID, e.timestamp, e.actionGeneration,
 	)
 }
 
@@ -68,14 +61,6 @@ func (e campaignChronoStrikerFleeResume) produce(
 	timestamp uint64,
 ) ([][]byte, error) {
 	return e.runtime.produceEnemyMelee(
-		e.packet, e.sessionKey, e.generation, e.objectID, timestamp,
-	)
-}
-
-func (e campaignRayKillerFleeResume) produce(
-	timestamp uint64,
-) ([][]byte, error) {
-	return e.runtime.produceZelemShot(
 		e.packet, e.sessionKey, e.generation, e.objectID, timestamp,
 	)
 }
@@ -135,7 +120,7 @@ func campaignChronoStrikerFleeDestination(
 	}
 	baseAngle := math.Atan2(float64(deltaY/length), float64(deltaX/length))
 	span := math.Pi / 3
-	for range 3 {
+	for range 4 {
 		angle := baseAngle + (randomScalar()*2-1)*span
 		distance := 3 + float32(randomScalar()*3)
 		candidate := game.Vec3{
@@ -199,7 +184,7 @@ func (r campaignNPCActionRuntime) produceMendingTanglidFlee(
 		source.Plan.Position, target.Position,
 		peerSession.zone.NPCRandom().Float64,
 		func(candidate game.Vec3) (game.Vec3, bool, error) {
-			return zoneaction.NPCDirectMovementDestination(
+			return zoneaction.NPCFearDestination(
 				peerSession.zone.Navigation(), source.Plan.Position, candidate,
 				source.NavigationRadius(), source.Navigation,
 			)
@@ -211,13 +196,13 @@ func (r campaignNPCActionRuntime) produceMendingTanglidFlee(
 	}
 	if !isDestinationFound || zonegeometry.Distance(
 		source.Plan.Position, destination,
-	) < source.Plan.NPCProfile.FootprintRadius {
+	) < source.Plan.ActorFootprintRadius() {
 		return nil, false, nil
 	}
 	fleeProfile := zonenpc.ActionProfile{
 		Family: zonenpc.ActionMelee, AbilityName: "Flee",
 		MovementSpeed: profile.MovementSpeed,
-		Range:         1.5 * source.Plan.NPCProfile.FootprintRadius,
+		Range:         1.5 * source.Plan.ActorFootprintRadius(),
 	}
 	action := zonenpc.FirstActionPlan{
 		ObjectID: source.Plan.ObjectID, TargetObjectID: target.ObjectID,
@@ -241,11 +226,11 @@ func (r campaignNPCActionRuntime) produceMendingTanglidFlee(
 
 func (r campaignNPCActionRuntime) produceElectronBursterFlee(
 	packet raknet.Packet, sessionKey string, generation uint64,
-	objectID uint32, timestamp uint64,
+	objectID uint32, timestamp, actionGeneration uint64,
 ) ([][]byte, error) {
 	r.registry.mutex.Lock()
 	peerSession, isFound := r.registry.sessions[sessionKey]
-	isCurrent := isFound && peerSession.isCampaignNPCSourceActive(generation, objectID)
+	isCurrent := isFound && peerSession.isCampaignNPCSourceGenerationActive(generation, objectID, actionGeneration)
 	if !isCurrent {
 		r.registry.mutex.Unlock()
 		return nil, nil
@@ -269,7 +254,10 @@ func (r campaignNPCActionRuntime) produceElectronBursterFlee(
 	}
 	profile := zonenpc.ActionProfile{
 		Family: zonenpc.ActionMelee, AbilityName: "Flee", MovementSpeed: 5,
-		Range: 1.5 * enemy.Plan.NPCProfile.FootprintRadius,
+		Range: 1.5 * enemy.Plan.ActorFootprintRadius(),
+	}
+	if movementProfile, isFound := zonenpc.ActionProfileForPlan(enemy.Plan); isFound {
+		profile.MovementSpeed = movementProfile.MovementSpeed
 	}
 	destination := target.Position
 	if zonegeometry.Distance(enemy.Plan.Position, target.Position) > 10 {
@@ -280,7 +268,7 @@ func (r campaignNPCActionRuntime) produceElectronBursterFlee(
 			enemy.Plan.Position, target.Position,
 			peerSession.zone.NPCRandom().Float64,
 			func(candidate game.Vec3) (game.Vec3, bool, error) {
-				return zoneaction.NPCDirectMovementDestination(
+				return zoneaction.NPCFearDestination(
 					peerSession.zone.Navigation(), enemy.Plan.Position, candidate,
 					enemy.NavigationRadius(), enemy.Navigation,
 				)
@@ -384,7 +372,7 @@ func (r campaignNPCActionRuntime) produceChronoStrikerFlee(
 			enemy.Plan.Position, target.Position,
 			peerSession.zone.NPCRandom().Float64,
 			func(candidate game.Vec3) (game.Vec3, bool, error) {
-				return zoneaction.NPCDirectMovementDestination(
+				return zoneaction.NPCFearDestination(
 					peerSession.zone.Navigation(), enemy.Plan.Position, candidate,
 					enemy.NavigationRadius(), enemy.Navigation,
 				)
@@ -421,80 +409,6 @@ func (r campaignNPCActionRuntime) produceChronoStrikerFlee(
 	)
 	if err != nil {
 		return nil, false, fmt.Errorf("enemyFleeSchedule: %w", err)
-	}
-	return packets, true, nil
-}
-
-func (r campaignNPCActionRuntime) produceRayKillerFlee(
-	packet raknet.Packet, sessionKey string, generation uint64,
-	objectID uint32, timestamp uint64,
-) ([][]byte, bool, error) {
-	r.registry.mutex.Lock()
-	peerSession, isFound := r.registry.sessions[sessionKey]
-	isCurrent := isFound && peerSession.isCampaignNPCSourceActive(generation, objectID)
-	if !isCurrent {
-		r.registry.mutex.Unlock()
-		return nil, false, nil
-	}
-	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(objectID)
-	if !isEnemyFound {
-		r.registry.mutex.Unlock()
-		return nil, false, nil
-	}
-	profile, isProfileFound := zonenpc.ActionProfileForPlan(enemy.Plan)
-	if !isProfileFound || profile.AbilityName != "CryosElementalSpecialThree" {
-		r.registry.mutex.Unlock()
-		return nil, false, nil
-	}
-	target, isTargetFound := peerSession.campaignNPCTarget(
-		generation, enemy.TargetObjectID,
-	)
-	if !isTargetFound {
-		r.registry.mutex.Unlock()
-		return nil, false, nil
-	}
-	isDamaged := peerSession.zone.NPCs().ConsumeDamageFlee(objectID)
-	if !isDamaged && zonegeometry.Distance(enemy.Plan.Position, target.Position) >=
-		profile.Range*0.5 {
-		r.registry.mutex.Unlock()
-		return nil, false, nil
-	}
-	destination, isDestinationFound, err := campaignRayKillerFleeDestination(
-		peerSession.zone.Navigation(), enemy, target.Position, profile.Range,
-	)
-	if err != nil {
-		r.registry.mutex.Unlock()
-		return nil, false, fmt.Errorf("rayKillerFleeDestination: %w", err)
-	}
-	if !isDestinationFound {
-		r.registry.mutex.Unlock()
-		return nil, false, nil
-	}
-	// Retain the projectile family so pursuit accepts this ranged NPC's action.
-	profile.AbilityName = "Flee"
-	profile.Range = 0.25
-	r.registry.sessions[sessionKey] = peerSession
-	r.registry.mutex.Unlock()
-	action := zonenpc.FirstActionPlan{
-		ObjectID: objectID, TargetObjectID: target.ObjectID,
-		ActionGeneration: enemy.ActionGeneration,
-		SourcePosition:   enemy.Plan.Position, TargetPosition: destination,
-		Profile: profile, IsPursuitNeeded: true,
-	}
-	packets, err := npcraknet.Pursuit(action)
-	if err != nil {
-		return nil, false, fmt.Errorf("rayKillerFleeMarshal: %w", err)
-	}
-	resume := campaignRayKillerFleeResume{
-		runtime: r, packet: packet, sessionKey: sessionKey,
-		generation: generation, objectID: objectID,
-	}
-	err = r.pursuit.schedule(
-		packet, sessionKey, generation, objectID, timestamp,
-		destination, profile, resume.produce,
-	)
-	if err != nil {
-		return nil, false, fmt.Errorf("rayKillerFleeSchedule: %w", err)
 	}
 	return packets, true, nil
 }

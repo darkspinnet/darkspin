@@ -42,15 +42,14 @@ func startTrapperStealth(
 	registry.mutex.Lock()
 	peerSession, isFound := registry.sessions[sessionKey]
 	isCurrent := isFound && peerSession.generation == generation &&
-		peerSession.deployedCreatureIndex < uint32(len(peerSession.binding.Creatures)) &&
-		peerSession.binding.Creatures[peerSession.deployedCreatureIndex].PassiveAbility ==
-			util.HashID("TrapperStealthModifier")
+		peerSession.hasActivePassive(util.HashID("TrapperStealthModifier"), runtime.npc.now())
 	if !isCurrent {
 		registry.mutex.Unlock()
 		return nil
 	}
 	peerSession.trapperStealthEpoch++
 	peerSession.isTrapperStealthed = false
+	peerSession.trapperStealthReadyAt = time.Time{}
 	epoch := peerSession.trapperStealthEpoch
 	cooldown := peerSession.trapperStealthCooldownAt(time.Now())
 	registry.sessions[sessionKey] = peerSession
@@ -73,11 +72,21 @@ func (e trapperStealthStep) produce() ([][]byte, error) {
 		peerSession.zone != nil &&
 		peerSession.trapperStealthEpoch == e.epoch &&
 		peerSession.deployedHitPoint() > 0 &&
-		peerSession.deployedCreatureIndex < uint32(len(peerSession.binding.Creatures)) &&
-		peerSession.binding.Creatures[peerSession.deployedCreatureIndex].PassiveAbility ==
-			util.HashID("TrapperStealthModifier")
+		peerSession.hasActivePassive(util.HashID("TrapperStealthModifier"), e.runtime.npc.now())
 	if !isCurrent {
 		e.runtime.registry.mutex.Unlock()
+		return nil, nil
+	}
+	// The shortest cooldown equals the stealth duration, so the original
+	// exit callback can resume a broken cycle without delaying its next entry.
+	if e.isExit && !peerSession.isTrapperStealthed {
+		delay := max(time.Duration(0), time.Until(peerSession.trapperStealthReadyAt))
+		e.runtime.registry.mutex.Unlock()
+		e.isExit = false
+		err := e.packet.ScheduleFunc(delay, e.produce)
+		if err != nil {
+			return nil, fmt.Errorf("trapperResume: %w", err)
+		}
 		return nil, nil
 	}
 	peerSession.isTrapperStealthed = !e.isExit
@@ -137,6 +146,8 @@ func (e *gameplayPeerSession) breakTrapperStealth() ([][]byte, error) {
 		return nil, nil
 	}
 	e.isTrapperStealthed = false
+	now := time.Now()
+	e.trapperStealthReadyAt = now.Add(e.trapperStealthCooldownAt(now))
 	isVisibilityChanged := !e.isShadowCloaked()
 	if e.zone != nil && isVisibilityChanged {
 		_, err := e.zone.SetHeroStealthed(
@@ -180,7 +191,12 @@ func (e *gameplayPeerSession) stopTrapperStealth() ([][]byte, error) {
 		return nil, nil
 	}
 	e.trapperStealthEpoch++
-	return e.breakTrapperStealth()
+	packets, err := e.breakTrapperStealth()
+	e.trapperStealthReadyAt = time.Time{}
+	if err != nil {
+		return nil, fmt.Errorf("stopStealth: %w", err)
+	}
+	return packets, nil
 }
 
 func trapperStealthPackets(objectID uint32, isStealthed bool, isVisibilityChanged bool) ([][]byte, error) {

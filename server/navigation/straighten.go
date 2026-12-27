@@ -7,14 +7,77 @@ type pathPortal struct {
 	end   Vec3
 }
 
-// straightenPath skips unnecessary portal-midpoint turns only when the segment
-// crosses every intervening portal in order. Crossing heights remain on the
-// authored mesh, including slope changes. Convex polygons make each segment
-// between successive crossings traversable within the selected corridor.
+// Build 103 0xa50ce0 narrows the visible corridor between portal endpoints.
+// Keep one crossing per polygon so slopes retain their authored heights.
 func straightenPath(points []Vec3, portals []pathPortal) []Vec3 {
 	if len(points) < 3 || len(portals) != len(points)-2 {
 		return points
 	}
+	goal := points[len(points)-1]
+	path := make([]Vec3, 1, len(points))
+	path[0] = points[0]
+	for first := 0; first < len(portals); {
+		origin := path[len(path)-1]
+		corner, count := nextPortalCorner(origin, goal, portals[first:])
+		crossed := portals[first : first+count]
+		if !isCorridorSegment(origin, corner, crossed) {
+			// Collinear or degenerate edges can make a corner ambiguous.
+			return midpointPath(points, portals)
+		}
+		for _, portal := range crossed {
+			point, isFound := pathPortalCrossing(origin, corner, portal)
+			if !isFound {
+				return midpointPath(points, portals)
+			}
+			path = append(path, point)
+		}
+		first += count
+		if first == len(portals) {
+			break
+		}
+		path = append(path, corner)
+		first++
+	}
+	return append(path, goal)
+}
+
+func portalTurn(origin, a, b Vec3) float64 {
+	return (float64(a.X)-float64(origin.X))*(float64(b.Y)-float64(origin.Y)) -
+		(float64(a.Y)-float64(origin.Y))*(float64(b.X)-float64(origin.X))
+}
+
+// The returned count excludes the portal containing the turn itself.
+func nextPortalCorner(origin, goal Vec3, portals []pathPortal) (Vec3, int) {
+	left, right := origin, origin
+	leftIndex, rightIndex := 0, 0
+	for index := 0; index <= len(portals); index++ {
+		nextLeft, nextRight := goal, goal
+		if index < len(portals) {
+			portal := portals[index]
+			width := planarDistance(portal.start, portal.end)
+			if width <= bfxTurnEpsilon {
+				return portal.start, index
+			}
+			inset := scale(subtract(portal.end, portal.start), min(float32(0.25), 0.1/width))
+			nextLeft, nextRight = add(portal.start, inset), subtract(portal.end, inset)
+		}
+		if portalTurn(origin, right, nextRight) >= 0 {
+			if left != origin && portalTurn(origin, left, nextRight) > 0 {
+				return left, leftIndex
+			}
+			right, rightIndex = nextRight, index
+		}
+		if portalTurn(origin, left, nextLeft) <= 0 {
+			if right != origin && portalTurn(origin, right, nextLeft) < 0 {
+				return right, rightIndex
+			}
+			left, leftIndex = nextLeft, index
+		}
+	}
+	return goal, len(portals)
+}
+
+func midpointPath(points []Vec3, portals []pathPortal) []Vec3 {
 	results := make([]Vec3, 0, len(points))
 	results = append(results, points[0])
 	for anchor := 0; anchor+1 < len(points); {

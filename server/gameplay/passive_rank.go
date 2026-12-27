@@ -19,7 +19,11 @@ func (e gameplayPeerSession) deployedPassiveModifierRank(now time.Time) uint32 {
 // implicit common helper IsInOverdrive (chunk827). Ordinary defaults are
 // recovered with the binding; these additions operate on a temporary copy.
 func projectOverdrivePassiveRank(creature game.GameplayCreature) game.GameplayCreature {
-	switch creature.PassiveAbility {
+	return applyOverdrivePassiveRank(creature, creature.PassiveAbility)
+}
+
+func applyOverdrivePassiveRank(creature game.GameplayCreature, passiveID uint32) game.GameplayCreature {
+	switch passiveID {
 	case util.HashID("CrushingDread"):
 		// Chunk944: radius {12,12,16,16}, both reductions {.15,.15,.30,.30}.
 		creature.PassiveAuraRadius = 16

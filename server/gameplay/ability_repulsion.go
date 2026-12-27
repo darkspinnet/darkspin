@@ -97,7 +97,7 @@ func (e heroRepulsionPulse) hit() ([][]byte, error) {
 		}
 		desired := knockbackDestination(e.center, target.Plan.Position, repulsionKnockbackDistance)
 		destination, isDestinationFound, err :=
-			zoneaction.NPCDirectMovementDestination(
+			zoneaction.NPCKnockbackDestination(
 				peerSession.zone.Navigation(), target.Plan.Position, desired,
 				max(target.NavigationRadius(), float32(0.25)), target.Navigation,
 			)
@@ -137,14 +137,13 @@ func (e heroRepulsionPulse) hit() ([][]byte, error) {
 			e.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("heroRepulsionMarshal: %w", err)
 		}
-		err = peerSession.zone.NPCs().SetPosition(target.Plan.ObjectID, destination)
+		movementDuration := basicKnockbackTravel(plan, destination)
+		err = peerSession.zone.NPCs().BeginForcedJump(plan, destination, e.runtime.now(), movementDuration, repulsionKnockbackOutro)
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("heroRepulsionMove: %w", err)
 		}
 		packets = append(packets, movementPackets...)
-		movementDuration := basicKnockbackTravel(plan, destination)
-		peerSession.zone.NPCs().HoldForcedJump(target.Plan.ObjectID, e.runtime.now().Add(movementDuration+repulsionKnockbackOutro))
 		moved, isMovedFound := peerSession.zone.NPCs().LiveNPC(target.Plan.ObjectID)
 		if !isMovedFound {
 			continue
@@ -321,17 +320,17 @@ func (r campaignAbilityCommandRuntime) handleHeroRepulsion(
 		r.registry.mutex.Unlock()
 		return req.reject("repulsion definition unavailable")
 	}
-	projected, err := zoneability.ProjectTiming(creature, definition)
-	if err != nil {
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("heroRepulsionTiming: %w", err)
-	}
 	rank := int32(1)
 	if req.command.Ability.Rank > 0 {
 		rank = req.command.Ability.Rank
 	}
 	if rank%2 == 0 {
-		projected.Cooldown = 4 * time.Second
+		definition.Cooldown = 4 * time.Second
+	}
+	projected, err := zoneability.ProjectTiming(creature, definition)
+	if err != nil {
+		r.registry.mutex.Unlock()
+		return nil, fmt.Errorf("heroRepulsionTiming: %w", err)
 	}
 	if rank == 5 || rank == 6 {
 		projected.MinimumDamage = 10
@@ -366,11 +365,7 @@ func (r campaignAbilityCommandRuntime) handleHeroRepulsion(
 		r.registry.mutex.Unlock()
 		return req.reject("power unavailable")
 	}
-	cooldown, err := zoneability.ProjectCooldown(creature, projected)
-	if err != nil {
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("heroRepulsionCooldown: %w", err)
-	}
+	cooldown := projected.Cooldown
 	ackPacket, err := abilityraknet.Acknowledge(abilityraknet.AcknowledgeRequest{
 		SyncStamp:    req.command.Common.Unknown[0],
 		ResponseType: raknet.ActionResponseAccepted,

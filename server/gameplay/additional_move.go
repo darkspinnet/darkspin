@@ -9,7 +9,9 @@ import (
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
+	"github.com/darkspinnet/darkspin/server/zone"
 	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
+	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
@@ -17,6 +19,7 @@ import (
 type additionalKitMove struct {
 	step                          additionalKitStep
 	profile                       zonenpc.ActionProfile
+	targetObjectID                uint32
 	destination                   game.Vec3
 	intangibleEnd                 time.Time
 	effects                       *channelEffects
@@ -24,7 +27,7 @@ type additionalKitMove struct {
 	wasNavigationCollisionEnabled bool
 }
 
-func (e additionalKitStep) startMove(profile zonenpc.ActionProfile, actor zonenpc.Snapshot, target game.Vec3) ([][]byte, error) {
+func (e additionalKitStep) startMove(profile zonenpc.ActionProfile, actor zonenpc.Snapshot, target zone.NPCTarget) ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	member, isFound := e.runtime.registry.sessions[e.sessionKey]
 	if !isFound || !member.isCampaignNPCSourceGenerationActive(e.generation, e.objectID, actor.ActionGeneration) {
@@ -32,50 +35,22 @@ func (e additionalKitStep) startMove(profile zonenpc.ActionProfile, actor zonenp
 		return nil, nil
 	}
 	isBurrow := profile.AbilityName == "Burrow"
-	direction := actor.Plan.Position.Sub(target)
-	length := direction.Length()
-	if length == 0 {
-		direction = actor.Facing
-		length = 1
-	}
-	direction = direction.Scale(1 / length)
-	destination := target.Add(direction.Scale(actor.Plan.ActorFootprintRadius() + 0.95))
+	move := &additionalKitMove{step: e, profile: profile, targetObjectID: target.ObjectID, isBurrow: isBurrow,
+		intangibleEnd: e.runtime.now().Add(10 * time.Second), wasNavigationCollisionEnabled: actor.IsNavigationCollisionEnabled}
 	if !isBurrow {
-		if length > 10 {
-			// Native Flee first approaches a distant best target to safeDistance8.
-			destination = target.Add(direction.Scale(8))
-		} else {
-			angle := float64(0)
-			if member.zone.NPCRandom() != nil {
-				angle = member.zone.NPCRandom().Float64()*2*math.Pi/3 - math.Pi/3
-			}
-			travel := float32(3)
-			if member.zone.NPCRandom() != nil {
-				travel += float32(member.zone.NPCRandom().Float64()) * 3
-			}
-			direction = game.Vec3{X: direction.X*float32(math.Cos(angle)) - direction.Y*float32(math.Sin(angle)), Y: direction.X*float32(math.Sin(angle)) + direction.Y*float32(math.Cos(angle))}
-			destination = actor.Plan.Position.Add(direction.Scale(travel))
+		projected, isProjected, err := additionalFleeDestination(member, actor, target.Position)
+		if err != nil {
+			e.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("additionalLanding: %w", err)
 		}
-	}
-	projected, isProjected, err := zoneaction.NPCProjectPosition(member.zone.Navigation(), destination, actor.Plan.ActorFootprintRadius())
-	if err != nil {
-		e.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("additionalLanding: %w", err)
-	}
-	if !isProjected {
-		member.zone.NPCs().PayAdditionalKitCooldown(e.objectID, profile.AbilityName, e.timestamp+uint64(profile.Cooldown/time.Millisecond))
-		e.runtime.registry.mutex.Unlock()
-		e.timestamp += 250
-		cancel, scheduleErr := scheduleNPCProducers(e.runtime.registry, e.packet, []raknet.ScheduledPacketProducer{{Delay: 250 * time.Millisecond, Produce: e.next}})
-		if scheduleErr != nil {
-			return nil, fmt.Errorf("additionalLandingRetry: %w", scheduleErr)
+		if !isProjected {
+			member.zone.NPCs().PayAdditionalKitCooldown(e.objectID, profile.AbilityName, e.timestamp+uint64(profile.Cooldown/time.Millisecond))
+			e.runtime.registry.mutex.Unlock()
+			return e.retryMove()
 		}
-		if cancel == nil {
-			return nil, fmt.Errorf("additionalLandingRetry: unavailable")
-		}
-		return nil, nil
+		move.destination = projected
 	}
-	move := &additionalKitMove{step: e, profile: profile, destination: projected, isBurrow: isBurrow, intangibleEnd: e.runtime.now().Add(10 * time.Second), wasNavigationCollisionEnabled: actor.IsNavigationCollisionEnabled}
+	member.zone.NPCs().PayAdditionalKitCooldown(e.objectID, profile.AbilityName, e.timestamp+uint64(profile.Cooldown/time.Millisecond))
 	if member.additionalKitMoves == nil {
 		member.additionalKitMoves = make(map[uint32]*additionalKitMove)
 	}
@@ -83,7 +58,6 @@ func (e additionalKitStep) startMove(profile zonenpc.ActionProfile, actor zonenp
 	if isBurrow {
 		member.zone.NPCs().SetAdditionalKitHitAnimation(e.objectID, true)
 	}
-	member.zone.NPCs().PayAdditionalKitCooldown(e.objectID, profile.AbilityName, e.timestamp+uint64(profile.Cooldown/time.Millisecond))
 	e.runtime.registry.sessions[e.sessionKey] = member
 	e.runtime.registry.mutex.Unlock()
 	if !isBurrow {
@@ -111,6 +85,72 @@ func (e additionalKitStep) startMove(profile zonenpc.ActionProfile, actor zonenp
 	return [][]byte{hitAnimationPacket, animation, effect}, nil
 }
 
+func (e additionalKitStep) retryMove() ([][]byte, error) {
+	e.timestamp += 250
+	cancel, err := scheduleNPCProducers(e.runtime.registry, e.packet, []raknet.ScheduledPacketProducer{{Delay: 250 * time.Millisecond, Produce: e.next}})
+	if err != nil {
+		return nil, fmt.Errorf("additionalLandingRetry: %w", err)
+	}
+	if cancel == nil {
+		return nil, errors.New("additional landing retry unavailable")
+	}
+	return nil, nil
+}
+
+func additionalFleeDestination(member gameplayPeerSession, actor zonenpc.Snapshot, target game.Vec3) (game.Vec3, bool, error) {
+	direction := actor.Plan.Position.Sub(target)
+	length := direction.Length()
+	if length == 0 {
+		direction = actor.Facing
+		length = 1
+	}
+	direction = direction.Scale(1 / length)
+	destination := target.Add(direction.Scale(8))
+	if length <= 10 {
+		angle := float64(0)
+		travel := float32(3)
+		if random := member.zone.NPCRandom(); random != nil {
+			angle = random.Float64()*2*math.Pi/3 - math.Pi/3
+			travel += float32(random.Float64()) * 3
+		}
+		sin, cos := math.Sincos(angle)
+		direction = game.Vec3{X: direction.X*float32(cos) - direction.Y*float32(sin), Y: direction.X*float32(sin) + direction.Y*float32(cos)}
+		destination = actor.Plan.Position.Add(direction.Scale(travel))
+	}
+	projected, isFound, err := zoneaction.NPCProjectPosition(member.zone.Navigation(), destination, actor.Plan.ActorFootprintRadius())
+	if err != nil {
+		return game.Vec3{}, false, fmt.Errorf("additionalFleeProject: %w", err)
+	}
+	return projected, isFound, nil
+}
+
+func (e *additionalKitMove) burrowDestination(member gameplayPeerSession, actor zonenpc.Snapshot) (game.Vec3, bool, error) {
+	target, isFound := member.zone.NPCContactTarget(e.targetObjectID)
+	if !isFound {
+		return game.Vec3{}, false, nil
+	}
+	target, err := e.step.runtime.registry.sampleNPCTargetLocked(member.zone, target, e.step.runtime.now())
+	if err != nil {
+		return game.Vec3{}, false, fmt.Errorf("burrowTargetPose: %w", err)
+	}
+	source := actor.Plan.Position
+	mesh := member.zone.Navigation()
+	radius := actor.NavigationRadius()
+	destination, isFound, err := zonenavigation.FindMeleePosition(mesh, source, target.Position,
+		radius, actor.Plan.ActorFootprintRadius()+target.ActorFootprintRadius)
+	if err != nil {
+		return game.Vec3{}, false, fmt.Errorf("burrowMeleePosition: %w", err)
+	}
+	if isFound {
+		return destination, true, nil
+	}
+	destination, isFound, err = zoneaction.NPCSpawnDestination(mesh, source, target.Position, radius)
+	if err != nil {
+		return game.Vec3{}, false, fmt.Errorf("burrowFallbackPosition: %w", err)
+	}
+	return destination, isFound, nil
+}
+
 func (e *additionalKitMove) move() ([][]byte, error) {
 	runtime := e.step.runtime
 	runtime.registry.mutex.Lock()
@@ -135,6 +175,15 @@ func (e *additionalKitMove) move() ([][]byte, error) {
 	}
 	if e.isBurrow {
 		e.step.timestamp += 2330
+		destination, isFound, err := e.burrowDestination(member, actor)
+		if err != nil || !isFound {
+			runtime.registry.mutex.Unlock()
+			if err != nil {
+				return e.fail("burrowDestination", err)
+			}
+			return e.arrive(e.step.timestamp)
+		}
+		e.destination = destination
 	}
 	profile := e.profile
 	profile.Range = 0.95

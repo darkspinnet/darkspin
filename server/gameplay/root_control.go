@@ -52,6 +52,36 @@ func (e *gameplayPeerSession) refreshEnemyImmobilizedAttributes(at time.Time) ([
 	return append(append(packets, frozenPackets...), mindControlPackets...), nil
 }
 
+// Build 103 chunks 577 and 129 send BreakRoot only after the cast is accepted.
+func (e campaignAbilityCommandRuntime) breakCastRootLocked(source *gameplayPeerSession) {
+	now := e.now()
+	if !source.isEnemyRootActive(now) {
+		return
+	}
+	for _, status := range source.arenaHitStatuses {
+		if status != nil && status.kind == arenaChargeRoot && status.matches(*source) {
+			status.retire(source)
+		}
+	}
+	if !source.isHeroControlActive(heroControlRoot, now) {
+		return
+	}
+	err := e.npc.removeHeroControlRunsLocked(source, source, heroControlRoot)
+	if err != nil && e.logger != nil {
+		e.logger.Printf("Root removal failed actor=%d: %v", source.deployedObjectID, err)
+	}
+	source.clearHeroControlKind(heroControlRoot)
+	source.enemyRootExpiresAt = time.Time{}
+	source.enemyRootTargetObjectID = 0
+	packets, err := source.refreshEnemyImmobilizedAttributes(now)
+	if err == nil {
+		err = e.registry.queueHeroPoseLocked(source, packets)
+	}
+	if err != nil && e.logger != nil {
+		e.logger.Printf("Root presentation failed actor=%d: %v", source.deployedObjectID, err)
+	}
+}
+
 func marshalEnemyImmobilizedAttribute(objectID uint32, amount float32) ([]byte, error) {
 	packet, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
 		ObjectID: objectID, Value: map[uint8]float32{enemyImmobilizedAttribute: amount},

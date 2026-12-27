@@ -20,17 +20,19 @@ const (
 	stealtherStealthModifierID uint32 = 0x29296981
 	stealtherFearModifierID    uint32 = 0xbacab933
 	stealtherFearHitDelay             = 300 * time.Millisecond
+	stealtherTravelDuration           = 20 * time.Second
 )
 
 type campaignStealtherSchedule struct {
-	runtime    campaignNPCActionRuntime
-	packet     raknet.Packet
-	sessionKey string
-	generation uint64
-	objectID   uint32
-	timestamp  uint64
-	plan       zonenpc.AttackPlan
-	modifier   *campaignNPCModifierRun
+	runtime      campaignNPCActionRuntime
+	packet       raknet.Packet
+	sessionKey   string
+	generation   uint64
+	objectID     uint32
+	timestamp    uint64
+	plan         zonenpc.AttackPlan
+	modifier     *campaignNPCModifierRun
+	isRetreating bool
 }
 
 type campaignNPCFearRun struct {
@@ -63,73 +65,49 @@ func (r campaignNPCActionRuntime) startStealtherStealth(
 		r.registry == nil || r.now == nil {
 		return nil, errors.New("enemy stealth runtime unavailable")
 	}
-	r.registry.mutex.RLock()
-	peerSession, isFound := r.registry.sessions[sessionKey]
-	isCurrent := isFound && peerSession.isCampaignNPCAttackActiveAt(
-		generation, enemy.Plan.ObjectID, target.ObjectID, r.now(),
-	)
-	if !isCurrent || peerSession.zone.NPCRandom() == nil {
-		r.registry.mutex.RUnlock()
-		return nil, nil
-	}
-	destination, isDestinationFound, err :=
-		zonenavigation.RandomStealthMovementDestination(
-			peerSession.zone.Navigation(), peerSession.zone.NPCRandom(),
-			enemy.Plan.Position, target.Position,
-			enemy.NavigationRadius(), enemy.Navigation,
-		)
-	r.registry.mutex.RUnlock()
-	if err != nil {
-		return nil, fmt.Errorf("enemyStealthDestination: %w", err)
-	}
-	if !isDestinationFound {
-		return nil, nil
-	}
-	moveProfile := profile
-	moveProfile.Range = 0.1
-	moveProfile.MinimumRange = 0
-	action := zonenpc.FirstActionPlan{
-		ObjectID: enemy.Plan.ObjectID, TargetObjectID: target.ObjectID,
-		SourcePosition: enemy.Plan.Position, TargetPosition: destination,
-		Profile: moveProfile, IsPursuitNeeded: enemy.Plan.Position != destination,
+	plan := zonenpc.AttackPlan{
+		SourceObjectID: enemy.Plan.ObjectID, TargetObjectID: target.ObjectID,
+		SourcePosition: enemy.Plan.Position, TargetPosition: target.Position,
+		ActionGeneration: enemy.ActionGeneration, Profile: profile,
 	}
 	schedule := campaignStealtherSchedule{
 		runtime: r, packet: packet, sessionKey: sessionKey,
 		generation: generation, objectID: enemy.Plan.ObjectID,
-		timestamp: timestamp,
-		plan:      zonenpc.AttackPlan{ActionGeneration: enemy.ActionGeneration, Profile: profile},
+		timestamp: timestamp, plan: plan,
 	}
-	previousPackets := schedule.retirePreviousStealth()
-	if !action.IsPursuitNeeded {
-		castPackets, castErr := schedule.cast(timestamp)
-		if castErr != nil {
-			return nil, fmt.Errorf("stealthImmediateCast: %w", castErr)
-		}
-		return append(previousPackets, castPackets...), nil
-	}
-	packets, err := npcraknet.Pursuit(action)
+	packets := schedule.retirePreviousStealth()
+	animation, err := r.startNPCAttack(sessionKey, generation, plan, timestamp)
 	if err != nil {
-		return nil, fmt.Errorf("enemyStealthMoveMarshal: %w", err)
+		return nil, fmt.Errorf("stealthStart: %w", err)
 	}
-	resetPacket, err := npcraknet.ResetAnimation(enemy.Plan.ObjectID, timestamp)
+	cancel, err := scheduleNPCProducers(r.registry, packet, []raknet.ScheduledPacketProducer{{
+		Delay: profile.HitDelay, Produce: schedule.startTravel,
+	}})
+	if err != nil || cancel == nil {
+		return nil, fmt.Errorf("stealthWindup: %w", errors.Join(err, errors.New("stealth schedule unavailable")))
+	}
+	return append(packets, animation...), nil
+}
+
+func (e campaignStealtherSchedule) startTravel() ([][]byte, error) {
+	e.timestamp += uint64(e.plan.Profile.HitDelay / time.Millisecond)
+	reset, err := npcraknet.ResetAnimation(e.objectID, e.timestamp)
 	if err != nil {
-		return nil, fmt.Errorf("stealthTravelReset: %w", err)
+		return nil, fmt.Errorf("stealthReset: %w", err)
 	}
-	packets = append([][]byte{resetPacket}, packets...)
-	stealthPackets, err := schedule.beginTravelStealth(profile)
+	packets, err := e.beginTravelStealth(e.plan.Profile)
 	if err != nil {
 		return nil, fmt.Errorf("stealthTravel: %w", err)
 	}
-	err = r.pursuit.schedule(
-		packet, sessionKey, generation, enemy.Plan.ObjectID, timestamp,
-		destination, moveProfile, schedule.cast,
-	)
-	if err != nil {
-		schedule.rollbackStealth(schedule.modifier)
-		return nil, fmt.Errorf("enemyStealthMoveSchedule: %w", err)
+	if e.modifier == nil {
+		return nil, nil
 	}
-	previousPackets = append(previousPackets, stealthPackets...)
-	return append(previousPackets, packets...), nil
+	moves, err := e.advance(e.timestamp)
+	if err != nil {
+		e.rollbackStealth(e.modifier)
+		return nil, fmt.Errorf("stealthApproach: %w", err)
+	}
+	return append(append(packets, reset), moves...), nil
 }
 
 // A failed approach releases the action lease before the travel expiry fires.
@@ -177,21 +155,21 @@ func (e campaignStealtherSchedule) ownStealthModifier(modifier *campaignNPCModif
 }
 
 func (e *campaignStealtherSchedule) beginTravelStealth(profile zonenpc.ActionProfile) ([][]byte, error) {
+	e.runtime.registry.mutex.Lock()
+	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
+	if !isFound || !peerSession.isCampaignNPCAttackGenerationActiveAt(
+		e.generation, e.objectID, e.plan.TargetObjectID, e.plan.ActionGeneration, e.runtime.now(),
+	) {
+		e.runtime.registry.mutex.Unlock()
+		return nil, nil
+	}
 	modifier, err := newCampaignNPCModifierRun(e.runtime.modifierPool)
 	if err != nil {
+		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("travelModifier: %w", err)
 	}
 	e.ownStealthModifier(modifier)
 	e.modifier = modifier
-	e.plan.Profile = profile
-	e.runtime.registry.mutex.Lock()
-	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
-	if !isFound || !peerSession.isCampaignNPCSourceActive(e.generation, e.objectID) {
-		e.runtime.registry.mutex.Unlock()
-		isCreated, releaseErr := modifier.release(e.runtime.modifierPool)
-		return nil, fmt.Errorf("travelSource: %w", errors.Join(
-			fmt.Errorf("stealth source unavailable (created=%t)", isCreated), releaseErr))
-	}
 	err = peerSession.trackCampaignNPCModifier(modifier)
 	if err == nil {
 		err = peerSession.zone.NPCs().ApplyStealth(e.objectID)
@@ -217,7 +195,7 @@ func (e *campaignStealtherSchedule) beginTravelStealth(profile zonenpc.ActionPro
 		return nil, fmt.Errorf("travelCreate: %w", err)
 	}
 	cancel, err := scheduleNPCProducers(e.runtime.registry, e.packet, []raknet.ScheduledPacketProducer{{
-		Delay: profile.Cooldown, Produce: e.expireTravelStealth,
+		Delay: stealtherTravelDuration, Produce: e.expireTravelStealth,
 	}})
 	if err != nil || cancel == nil {
 		e.rollbackStealth(modifier)
@@ -228,117 +206,75 @@ func (e *campaignStealtherSchedule) beginTravelStealth(profile zonenpc.ActionPro
 }
 
 func (e campaignStealtherSchedule) expireTravelStealth() ([][]byte, error) {
-	return e.finishStealth(false, e.timestamp+uint64(e.plan.Profile.Cooldown/time.Millisecond)), nil
+	e.runtime.registry.mutex.Lock()
+	member, isFound := e.runtime.registry.sessions[e.sessionKey]
+	if isFound && member.generation == e.generation && member.zone != nil &&
+		member.campaignNPCModifiers[e.modifier.instanceID] == e.modifier {
+		actor, isReplaced := member.zone.NPCs().SupersedeAction(e.objectID, e.plan.ActionGeneration)
+		if isReplaced {
+			e.plan.ActionGeneration = actor.ActionGeneration
+		}
+	}
+	e.runtime.registry.mutex.Unlock()
+	return e.finishStealth(false, e.timestamp+uint64(stealtherTravelDuration/time.Millisecond)), nil
 }
 
-func (e campaignStealtherSchedule) cast(timestamp uint64) ([][]byte, error) {
-	e.runtime.registry.mutex.Lock()
-	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
-	isCurrent := isFound && peerSession.isCampaignNPCSourceActive(
-		e.generation, e.objectID,
-	)
-	if e.modifier != nil && peerSession.campaignNPCModifiers[e.modifier.instanceID] != e.modifier {
-		isCurrent = false
-	}
-	if !isCurrent {
-		e.runtime.registry.mutex.Unlock()
+func (e campaignStealtherSchedule) advance(timestamp uint64) ([][]byte, error) {
+	e.runtime.registry.mutex.RLock()
+	member, isFound := e.runtime.registry.sessions[e.sessionKey]
+	if !isFound || !member.isCampaignNPCSourceGenerationActive(e.generation, e.objectID, e.plan.ActionGeneration) ||
+		member.campaignNPCModifiers[e.modifier.instanceID] != e.modifier {
+		e.runtime.registry.mutex.RUnlock()
 		return nil, nil
 	}
-	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(e.objectID)
-	if e.modifier != nil && !peerSession.zone.NPCs().IsStealthed(e.objectID) {
-		e.runtime.registry.mutex.Unlock()
+	enemy, isEnemyFound := member.zone.NPCs().NPC(e.objectID)
+	target, isTargetFound := member.campaignNPCTarget(e.generation, e.plan.TargetObjectID)
+	if !isEnemyFound || !isTargetFound || enemy.TargetObjectID != target.ObjectID ||
+		!member.zone.NPCs().IsStealthed(e.objectID) || member.zone.NPCRandom() == nil {
+		e.runtime.registry.mutex.RUnlock()
 		return e.finishStealth(false, timestamp), nil
 	}
-	target, isTargetFound := peerSession.campaignNPCTarget(
-		e.generation, enemy.TargetObjectID,
+	// Build 103 StealthAttack retreats once, then closes on the target's live position.
+	gap := campaignNPCSurfaceDistance(enemy.Plan, target.Position, target.ActorFootprintRadius)
+	profile := e.plan.Profile
+	if timestamp == e.timestamp {
+		e.isRetreating = gap < profile.Range
+	}
+	if gap > profile.Range {
+		e.isRetreating = false
+	}
+	if !e.isRetreating && gap < profile.MinimumRange {
+		e.runtime.registry.mutex.RUnlock()
+		e.timestamp = timestamp
+		e.plan.Profile.Range = profile.MinimumRange
+		return e.hit()
+	}
+	destination, isReachable, err := zonenavigation.RandomStealthMovementDestination(
+		member.zone.Navigation(), member.zone.NPCRandom(), enemy.Plan.Position, target.Position,
+		enemy.NavigationRadius(), enemy.Navigation, e.isRetreating,
 	)
-	profile, isProfileFound := zonenpc.StealtherStealthProfile(zonenpc.ActionNounName(enemy.Plan))
-	if !isEnemyFound || !isTargetFound || !isProfileFound {
-		e.runtime.registry.mutex.Unlock()
-		e.runtime.releaseAction(e.sessionKey, e.generation, e.objectID)
-		return e.finishStealth(true, timestamp), nil
-	}
-	profile = zonenpc.ApplyAffixTiming(profile, enemy.Plan)
-	plan, err := zonenpc.PlanAttackWithProfile(
-		enemy, target.ObjectID, target.Position, profile, target.ActorFootprintRadius,
-	)
+	e.runtime.registry.mutex.RUnlock()
 	if err != nil {
-		e.runtime.registry.mutex.Unlock()
-		e.runtime.releaseAction(e.sessionKey, e.generation, e.objectID)
-		return e.finishStealth(true, timestamp), nil
+		return e.finishStealth(false, timestamp), fmt.Errorf("stealthGoal: %w", err)
 	}
-	isTravelStealth := e.modifier != nil
-	modifier := e.modifier
-	if modifier == nil {
-		modifier, err = newCampaignNPCModifierRun(e.runtime.modifierPool)
-		if err != nil {
-			e.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("enemyStealthModifierRun: %w", err)
-		}
-		e.ownStealthModifier(modifier)
-		err = peerSession.zone.NPCs().ApplyStealth(e.objectID)
-		if err != nil {
-			e.runtime.registry.mutex.Unlock()
-			_, releaseErr := modifier.release(e.runtime.modifierPool)
-			return nil, fmt.Errorf(
-				"enemyStealthState: %w", errors.Join(err, releaseErr),
-			)
-		}
-		err = peerSession.trackCampaignNPCModifier(modifier)
-		if err != nil {
-			peerSession.zone.NPCs().ClearStealth(e.objectID)
-			e.runtime.registry.mutex.Unlock()
-			_, releaseErr := modifier.release(e.runtime.modifierPool)
-			return nil, fmt.Errorf(
-				"enemyStealthModifierTrack: %w", errors.Join(err, releaseErr),
-			)
-		}
+	if !isReachable {
+		return e.finishStealth(false, timestamp), nil
 	}
-	e.runtime.registry.sessions[e.sessionKey] = peerSession
-	e.runtime.registry.mutex.Unlock()
-
-	animationPackets, err := e.runtime.startNPCAttack(e.sessionKey, e.generation, plan, timestamp)
-	if err != nil {
-		e.rollbackStealth(modifier)
-		return nil, fmt.Errorf("enemyStealthAnimation: %w", err)
-	}
-	stealthPacket, err := npcraknet.StealthState(
-		e.objectID, profile.StealthType,
-	)
-	if err != nil {
-		e.rollbackStealth(modifier)
-		return nil, fmt.Errorf("enemyStealthPresentation: %w", err)
-	}
-	modifierPacket, err := raknet.MarshalApplication(raknet.ModifierCreatedMessage{
-		TargetID: e.objectID, ModifierGUID: stealtherStealthModifierID,
-		InstanceID: modifier.instanceID, DurationMilliseconds: 0,
-		StackCount: 1, StartMilliseconds: timestamp, NPCAffixAssetID: 0,
+	profile.Range, profile.MinimumRange = 0.1, 0
+	packets, err := npcraknet.Pursuit(zonenpc.FirstActionPlan{
+		ObjectID: e.objectID, TargetObjectID: target.ObjectID,
+		SourcePosition: enemy.Plan.Position, TargetPosition: destination,
+		Profile: profile, IsPursuitNeeded: true,
 	})
 	if err != nil {
-		e.rollbackStealth(modifier)
-		return nil, fmt.Errorf("enemyStealthModifierCreate: %w", err)
+		return e.finishStealth(false, timestamp), fmt.Errorf("stealthPursuit: %w", err)
 	}
-	e.plan = plan
-	e.modifier = modifier
-	e.timestamp = timestamp
-	cancel, scheduleErr := scheduleNPCProducers(e.runtime.registry, e.packet, []raknet.ScheduledPacketProducer{{
-		Delay: profile.HitDelay, Produce: e.hit,
-	}, {
-		Delay: profile.ReleaseDelay, Produce: e.resetAnimation,
-	}})
-	if scheduleErr == nil && cancel == nil {
-		scheduleErr = errors.New("nil cancellation")
+	err = e.runtime.pursuit.schedule(e.packet, e.sessionKey, e.generation, e.objectID,
+		timestamp, destination, profile, e.advance)
+	if err != nil {
+		return e.finishStealth(false, timestamp), fmt.Errorf("stealthSchedule: %w", err)
 	}
-	if scheduleErr != nil {
-		e.rollbackStealth(modifier)
-		return nil, fmt.Errorf("enemyStealthHitSchedule: %w", scheduleErr)
-	}
-	modifier.create()
-	if isTravelStealth {
-		return animationPackets, nil
-	}
-	packets := append([][]byte{stealthPacket}, animationPackets...)
-	return append(packets, modifierPacket), nil
+	return packets, nil
 }
 
 func (e campaignStealtherSchedule) rollbackStealth(
@@ -375,8 +311,8 @@ func (e campaignStealtherSchedule) hit() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	isAttackActive := peerSession.isCampaignNPCAttackActiveAt(
-		e.generation, e.objectID, e.plan.TargetObjectID, e.runtime.now(),
+	isAttackActive := peerSession.isCampaignNPCAttackGenerationActiveAt(
+		e.generation, e.objectID, e.plan.TargetObjectID, e.plan.ActionGeneration, e.runtime.now(),
 	) && peerSession.zone.NPCs().IsStealthed(e.objectID)
 	if !isAttackActive {
 		e.runtime.registry.mutex.Unlock()
@@ -406,7 +342,7 @@ func (e campaignStealtherSchedule) hit() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("enemyStealthCommit: %w", err)
 	}
-	hitTimestamp := e.timestamp + uint64(e.plan.Profile.HitDelay/time.Millisecond)
+	hitTimestamp := e.timestamp
 	packets, statDelta, reflection, isApplied, err :=
 		e.runtime.applyEnemyAttackDamage(
 			&peerSession, e.generation, plan, result, hitTimestamp,
@@ -450,6 +386,8 @@ func (e campaignStealtherSchedule) hit() ([][]byte, error) {
 	}
 	cancel, scheduleErr := scheduleNPCProducers(e.runtime.registry, e.packet, []raknet.ScheduledPacketProducer{{
 		Delay: stealtherFearHitDelay, Produce: e.fear,
+	}, {
+		Delay: e.plan.Profile.ReleaseDelay, Produce: e.resetAnimation,
 	}})
 	if scheduleErr == nil && cancel == nil {
 		scheduleErr = errors.New("nil cancellation")
@@ -564,8 +502,7 @@ func (e campaignStealtherSchedule) scheduleNext(timestamp uint64) {
 }
 
 func (e campaignStealtherSchedule) fear() ([][]byte, error) {
-	fearTimestamp := e.timestamp +
-		uint64((e.plan.Profile.HitDelay+stealtherFearHitDelay)/time.Millisecond)
+	fearTimestamp := e.timestamp + uint64(stealtherFearHitDelay/time.Millisecond)
 	e.runtime.registry.mutex.RLock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := isFound && peerSession.isCampaignNPCSourceActive(

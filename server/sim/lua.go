@@ -1409,7 +1409,7 @@ func (c *luaCompiler) registerGlobals() {
 		"Position": 0, "Targeted": 1, "SelfCast": 2, "AutoTarget": 3,
 		"CreatureTarget": 4, "TerrainPoint": 5, "CreatureTargetDefaultSelf": 6,
 	})
-	registerLuaEnum("nAbilityAnimationSelection", "Sequence")
+	registerLuaNumberEnum("nAbilityAnimationSelection", map[string]uint32{"Sequence": 0, "Random": 1, "Rank": 2})
 	registerLuaEnum("nObjectiveFns", "Init", "HandleEvent", "ObjectiveStatus")
 	registerLuaNumberEnum("nObjectiveEvents", map[string]uint32{
 		"TouchedObelisk": 1, "Damage": 2, "Death": 4, "FullClear": 8,
@@ -2505,14 +2505,23 @@ func (c *luaCompiler) callClosure(closure *luaClosure, arguments []luaValue) ([]
 			if left.kind != luaNumber || right.kind != luaNumber {
 				return nil, fmt.Errorf("mulNumber[%d]", pc)
 			}
-			registers[instruction.A()] = numberLuaValue(left.number * right.number)
+			product := left.number * right.number
+			if c.input.objectiveID != 0 {
+				// The build-103 objective VM stores numeric products as float32 (0x8FF3DF).
+				product = float64(float32(left.number) * float32(right.number))
+			}
+			registers[instruction.A()] = numberLuaValue(product)
 		case contentlua.OpcodeDiv:
 			left := c.rk(prototype, registers, instruction.B())
 			right := c.rk(prototype, registers, instruction.C())
 			if left.kind != luaNumber || right.kind != luaNumber {
 				return nil, fmt.Errorf("divNumber[%d]", pc)
 			}
-			registers[instruction.A()] = numberLuaValue(left.number / right.number)
+			quotient := left.number / right.number
+			if c.input.objectiveID != 0 {
+				quotient = float64(float32(left.number) / float32(right.number))
+			}
+			registers[instruction.A()] = numberLuaValue(quotient)
 		case contentlua.OpcodeMod:
 			left := c.rk(prototype, registers, instruction.B())
 			right := c.rk(prototype, registers, instruction.C())

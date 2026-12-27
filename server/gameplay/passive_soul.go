@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
@@ -22,6 +23,42 @@ const (
 	soulRavagerEmptyEffect = "trapped_soul_slot.ServerEventDef"
 	soulRavagerFullEffect  = "trapped_soul.ServerEventDef"
 )
+
+// Chunk 124 stores souls on the granted modifier. A fresh Soul Link or
+// Overdrive must not inherit another grant's kills or modify the donor.
+type borrowedSoulGrant struct {
+	objectID       uint32
+	linkInstanceID uint32
+	linkExpiry     time.Time
+	activation     uint64
+	isOverdrive    bool
+}
+
+func (e gameplayPeerSession) soulGrant(at time.Time) borrowedSoulGrant {
+	if e.binding.Mode != game.ModeChain || !e.hasBorrowedPassive(util.HashID("SoulRavagerPassive"), at) {
+		return borrowedSoulGrant{}
+	}
+	grant := borrowedSoulGrant{objectID: e.deployedObjectID, activation: e.overdriveActivation, isOverdrive: e.isOverdriveActiveAt(at)}
+	if link := e.activeSoulLink(at); link != nil {
+		grant.linkInstanceID = link.instanceID
+		grant.linkExpiry = link.expiresAt
+		if at.Before(e.overdriveStartsAt) && grant.activation > 0 {
+			grant.activation--
+		}
+	}
+	return grant
+}
+
+func (e gameplayPeerSession) soulCount(at time.Time) uint32 {
+	grant := e.soulGrant(at)
+	if grant.objectID == 0 {
+		return e.passiveKillStack[e.deployedCreatureIndex]
+	}
+	if grant != e.borrowedSoulSource {
+		return 0
+	}
+	return e.borrowedSoulCount
+}
 
 func startSoulRavagerPresentation(
 	runtime campaignDamageRuntime, sessionKey string, generation uint64,
@@ -49,8 +86,8 @@ func (s *gameplayPeerSession) syncSoulRavagerPresentation(registry *gameplaySess
 	}
 	isActive := s.deployedObjectID != 0 &&
 		s.deployedCreatureIndex < uint32(len(s.binding.Creatures)) &&
-		s.binding.Creatures[s.deployedCreatureIndex].PassiveAbility ==
-			util.HashID("SoulRavagerPassive")
+		(s.binding.Creatures[s.deployedCreatureIndex].PassiveAbility == util.HashID("SoulRavagerPassive") ||
+			s.soulGrant(time.Now()).objectID != 0)
 	if !isActive || (s.soulRavagerOwnerObjectID != 0 &&
 		s.soulRavagerOwnerObjectID != s.deployedObjectID) {
 		packets, err := s.clearSoulRavagerPresentation()
@@ -73,10 +110,7 @@ func (s *gameplayPeerSession) syncSoulRavagerPresentation(registry *gameplaySess
 		}
 		return packets, nil
 	}
-	stack := min(
-		uint32(soulRavagerSlotCount),
-		s.passiveKillStack[s.deployedCreatureIndex],
-	)
+	stack := min(uint32(soulRavagerSlotCount), s.soulCount(time.Now()))
 	if stack == s.soulRavagerVisualStack {
 		return nil, nil
 	}
@@ -90,7 +124,7 @@ func (s *gameplayPeerSession) syncSoulRavagerPresentation(registry *gameplaySess
 		}
 		removePacket, err := raknet.MarshalApplication(raknet.AttachedEffectMessage{
 			Slot: soulRavagerEffectSlot, ObjectID: objectID,
-			IsRemovalRequested: true, IsHardStop: true,
+			IsRemovalRequested: true,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("soulEffectRemove[%d]: %w", index, err)
@@ -127,10 +161,7 @@ func (s *gameplayPeerSession) createSoulRavagerPresentation(registry *gameplaySe
 	if err != nil {
 		return nil, fmt.Errorf("soulObjectReserve: %w", err)
 	}
-	stack := min(
-		uint32(soulRavagerSlotCount),
-		s.passiveKillStack[s.deployedCreatureIndex],
-	)
+	stack := min(uint32(soulRavagerSlotCount), s.soulCount(time.Now()))
 	packets := make([][]byte, 0, soulRavagerSlotCount*2)
 	objectIDs := [soulRavagerSlotCount]uint32{}
 	for index := range soulRavagerSlotCount {

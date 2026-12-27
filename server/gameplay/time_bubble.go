@@ -7,6 +7,7 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/util"
 	"github.com/darkspinnet/darkspin/server/zone"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
@@ -35,7 +36,18 @@ func (e heroAuraAreaSchedule) reconcileTimeBubbleLocked(peerSession *gameplayPee
 	liveProjectiles := make(map[uint32]*abilityraknet.ProjectileRun)
 	for _, owner := range e.runtime.registry.hostileProjectileOwnersLocked(peerSession, e.sessionKey) {
 		snapshot := owner.run.Snapshot(now)
-		if snapshot.IsActive && zonegeometry.Distance(game.Vec3(e.center), game.Vec3(snapshot.Position)) <= e.definition.Radius {
+		if !snapshot.IsActive {
+			continue
+		}
+		radius := e.definition.Radius
+		footprint, isKnown := e.runtime.program.NavigationFootprintsByNoun[util.HashID(snapshot.ProjectileNoun)]
+		if isKnown {
+			bodyRadius, err := footprint.SpatialRadius(1)
+			if err == nil {
+				radius += bodyRadius
+			}
+		}
+		if zonegeometry.ContainsSphereStrict(game.Vec3(e.center), game.Vec3(snapshot.Position), radius) {
 			liveProjectiles[owner.objectID] = owner.run
 		}
 	}

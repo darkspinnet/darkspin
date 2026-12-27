@@ -37,6 +37,16 @@ func (e gameplayPendingRuntime) poll(ctx context.Context, req raknet.Packet) ([]
 		return nil, fmt.Errorf("serverBotPoll: %w", err)
 	}
 	packets = append(packets, botPackets...)
+	borrowedPackets, err := e.pollBorrowedPassives(req)
+	if err != nil {
+		return nil, fmt.Errorf("borrowedPoll: %w", err)
+	}
+	packets = append(packets, borrowedPackets...)
+	companionPackets, err := e.pollCampaignCompanions(req)
+	if err != nil {
+		return nil, fmt.Errorf("companionPoll: %w", err)
+	}
+	packets = append(packets, companionPackets...)
 	combatPackets, err := e.heroCombatPackets(req)
 	if err != nil {
 		return nil, fmt.Errorf("heroCombatPoll: %w", err)

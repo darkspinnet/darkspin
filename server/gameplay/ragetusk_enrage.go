@@ -5,13 +5,12 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
 	"github.com/darkspinnet/darkspin/server/zone"
 	zoneeffect "github.com/darkspinnet/darkspin/server/zone/effect"
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
-	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
+	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
 const ragetuskEnrageModifierID = 0x7ce2ea5d
@@ -93,7 +92,7 @@ func (r campaignDamageRuntime) publishRagetuskEnrageLocked(key ragetuskEnrageKey
 	if previous != nil && previous.expiresAt.Equal(enrage.ExpiresAt) {
 		return nil, nil
 	}
-	scalePacket, err := ragetuskEnrageScale(actor, now)
+	scalePackets, err := npcraknet.BodyScale(actor.Plan, actor.BodyScaleAt(now))
 	if err != nil {
 		return nil, fmt.Errorf("enrageScale: %w", err)
 	}
@@ -117,7 +116,7 @@ func (r campaignDamageRuntime) publishRagetuskEnrageLocked(key ragetuskEnrageKey
 	expiry := ragetuskEnrageExpiry{runtime: r, key: key, run: run}
 	run.timer = time.AfterFunc(duration, expiry.expire)
 	r.registry.ragetuskEnrageRuns[key] = run
-	return append(packets, scalePacket), nil
+	return append(packets, scalePackets...), nil
 }
 
 func (r campaignDamageRuntime) ragetuskEnragePresentation(key ragetuskEnrageKey,
@@ -180,20 +179,9 @@ func (r campaignDamageRuntime) retireRagetuskEnrageLocked(key ragetuskEnrageKey)
 	if !isFound {
 		return [][]byte{deletePacket}, nil
 	}
-	scalePacket, err := ragetuskEnrageScale(actor, time.Now())
+	scalePackets, err := npcraknet.BodyScale(actor.Plan, actor.BodyScaleAt(time.Now()))
 	if err != nil {
 		return [][]byte{deletePacket}, fmt.Errorf("enrageScaleReset: %w", err)
 	}
-	return [][]byte{deletePacket, scalePacket}, nil
-}
-
-func ragetuskEnrageScale(actor zonenpc.Snapshot, at time.Time) ([]byte, error) {
-	packet, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
-		ObjectID: actor.Plan.ObjectID,
-		Value:    map[uint8]float32{uint8(game.AttributeBodyScale): actor.BodyScaleAt(at)},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("enrageScaleMarshal: %w", err)
-	}
-	return packet, nil
+	return append([][]byte{deletePacket}, scalePackets...), nil
 }

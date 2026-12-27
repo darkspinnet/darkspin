@@ -9,6 +9,12 @@ import (
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
+func (e gameplayPeerSession) canUseTCShield(index uint32, at time.Time) bool {
+	id := util.HashID("TCShieldedSentinelPassive")
+	return index < uint32(len(e.binding.Creatures)) && (e.binding.Creatures[index].PassiveAbility == id ||
+		index == e.deployedCreatureIndex && e.hasActivePassive(id, at))
+}
+
 // activateTCShield follows chunk747 Activate -> GenerateShield. A broken shield
 // continues to use the separate delayed recharge path in absorbTCShield.
 func (e *gameplayPeerSession) activateTCShield(
@@ -37,7 +43,7 @@ func (e *gameplayPeerSession) generateTCShield(
 ) ([][]byte, error) {
 	if e == nil || now.IsZero() || creatureIndex >= uint32(len(e.binding.Creatures)) ||
 		creatureIndex >= uint32(len(e.tcShieldAmount)) ||
-		e.binding.Creatures[creatureIndex].PassiveAbility != util.HashID("TCShieldedSentinelPassive") {
+		!e.canUseTCShield(creatureIndex, now) {
 		return nil, nil
 	}
 	shieldStrength := e.tcShieldStrength(creatureIndex, now)

@@ -114,9 +114,8 @@ func (r campaignNPCActionRuntime) producePolarisPose(packet raknet.Packet, sessi
 	}
 	boss, isBossFound := member.zone.NPCs().NPC(objectID)
 	target, isTargetFound := member.campaignNPCAttackTarget(generation, objectID, boss.TargetObjectID)
-	random := member.zone.NPCRandom()
 	r.registry.mutex.RUnlock()
-	if !isBossFound || !isTargetFound || random == nil {
+	if !isBossFound || !isTargetFound {
 		r.releaseAction(sessionKey, generation, objectID)
 		return nil, nil
 	}
@@ -138,14 +137,12 @@ func (r campaignNPCActionRuntime) producePolarisPose(packet raknet.Packet, sessi
 		}
 		return packets, nil
 	}
-	poses := [...]string{"zlm_boss_pose_1", "zlm_boss_pose_2", "zlm_boss_pose_3"}
-	durations := [...]time.Duration{2400 * time.Millisecond, 1800 * time.Millisecond, 2267 * time.Millisecond}
-	index := min(int(random.Float64()*float64(len(poses))), len(poses)-1)
-	pose, err := npcraknet.AnimationState(objectID, poses[index], timestamp)
+	// Build 103 PreloadAnimation returns only the first of the supplied names.
+	pose, err := npcraknet.AnimationState(objectID, "zlm_boss_pose_1", timestamp)
 	if err != nil {
 		return nil, fmt.Errorf("polarisPoseAnimation: %w", err)
 	}
-	delay := max(2*time.Second, durations[index])
+	const delay = 2400 * time.Millisecond
 	step.timestamp = timestamp + uint64(delay/time.Millisecond)
 	err = scheduleNPCProducer(r.registry, packet, delay, step.produce)
 	if err != nil {

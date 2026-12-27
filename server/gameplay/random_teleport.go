@@ -31,7 +31,7 @@ func (e *gameplayPeerSession) advanceRandomTeleport(now time.Time, timestamp uin
 	}
 	packets := make([][]byte, 0)
 	if !state.isMoved && !now.Before(state.moveAt) {
-		movementPackets, err := marshalPlayerMovementCorrection(state.objectID, raknet.Vector3(state.destination), raknet.Quaternion{W: 1})
+		movementPackets, err := marshalPlayerMovementCorrection(state.objectID, raknet.Vector3(state.destination), e.deployedOrientation())
 		if err != nil {
 			return nil, fmt.Errorf("teleportPlacement: %w", err)
 		}

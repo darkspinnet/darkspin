@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
 	"github.com/darkspinnet/darkspin/server/zone"
@@ -15,6 +16,7 @@ import (
 )
 
 const drifterChild = "NocturnaSpecialDrift_HealthLeechModifier"
+const drifterAuraEffect = "vampiric_aura_effect.ServerEventDef"
 
 type drifterAuraMembership struct {
 	plan           zonenpc.AttackPlan
@@ -23,9 +25,40 @@ type drifterAuraMembership struct {
 	effects        *channelEffects
 }
 
+func (e gameplayPendingRuntime) syncDrifterAuraEffectLocked(world *zone.Zone, objectID uint32) error {
+	for _, effects := range e.registry.channelEffects {
+		if effects.isDrifterAura && effects.world == world && effects.slots[0].objectID == objectID {
+			return nil
+		}
+	}
+	effects, err := e.registry.publishNPCAttachmentLocked(world, e.effectPool, objectID, drifterAuraEffect)
+	if err != nil {
+		return fmt.Errorf("drifterAuraEffect: %w", err)
+	}
+	effects.isDrifterAura = true
+	return nil
+}
+
+func (e *channelEffects) isDrifterAuraObsolete() bool {
+	if !e.isDrifterAura {
+		return false
+	}
+	if e.world.Context().Err() != nil {
+		return true
+	}
+	source, isFound := e.world.NPCs().NPC(e.slots[0].objectID)
+	return !isFound || !source.IsPublished || source.IsDefeated || source.HitPoint <= 0 || !zonenpc.HasDrifterAura(source.Plan)
+}
+
 func (e gameplayPendingRuntime) pollDrifterAuraLocked(member *gameplayPeerSession, timestamp uint64) ([][]byte, error) {
 	at := e.now()
 	sources := member.zone.NPCs().SelectedSnapshots(zonenpc.SelectDrifterAura)
+	for _, source := range sources {
+		err := e.syncDrifterAuraEffectLocked(member.zone, source.Plan.ObjectID)
+		if err != nil && e.logger != nil {
+			e.logger.Printf("Drift aura deferred object=%d: %v", source.Plan.ObjectID, err)
+		}
+	}
 	memberships := make(map[uint32]*campaignNPCModifierRun)
 	for _, run := range member.campaignNPCModifiers {
 		if run.drifterAura != nil {
@@ -46,7 +79,15 @@ func (e gameplayPendingRuntime) pollDrifterAuraLocked(member *gameplayPeerSessio
 			return packets, fmt.Errorf("drifterTargetPose: %w", err)
 		}
 		run := memberships[target.ObjectID]
-		selected := selectDrifterSource(sources, sampled, run)
+		footprint := member.heroAuraFootprint()
+		if !sampled.IsHero {
+			actor, isFound := member.zone.Companion().Snapshot(sampled.ObjectID)
+			if !isFound {
+				continue
+			}
+			footprint = actor.ActorFootprint
+		}
+		selected := selectDrifterSource(sources, sampled, run, footprint)
 		delete(memberships, target.ObjectID)
 		if run != nil && run.record.SourceObjectID != selected.Plan.ObjectID {
 			deleted, deleteErr := e.retireDrifterAuraLocked(member, run)
@@ -95,11 +136,11 @@ func isDrifterTargetIntangible(member gameplayPeerSession, target zone.NPCTarget
 	return isFound && companion.IsIntangible
 }
 
-func selectDrifterSource(sources []zonenpc.Snapshot, target zone.NPCTarget, run *campaignNPCModifierRun) zonenpc.Snapshot {
+func selectDrifterSource(sources []zonenpc.Snapshot, target zone.NPCTarget, run *campaignNPCModifierRun, footprint *game.NavigationFootprint) zonenpc.Snapshot {
 	var selected zonenpc.Snapshot
 	for _, source := range sources {
 		profile := zonenpc.NocturnaSpecialDriftAuraProfile(source.Plan)
-		if source.Plan.Position.Sub(target.Position).Length() > profile.Radius {
+		if footprint.AuraDistance(source.Plan.Position, target.Position, 1) > profile.Radius {
 			continue
 		}
 		// The child is Unique. An overlapping source does not replace a live
@@ -155,7 +196,7 @@ func (e gameplayPendingRuntime) admitDrifterAuraLocked(member *gameplayPeerSessi
 		var effectPacket []byte
 		effectPacket, effectErr = raknet.MarshalApplication(raknet.AttachedEffectMessage{
 			ObjectID: target.ObjectID, Slot: slot.slot + 1, IsForceAttached: true,
-			Asset: util.HashID("vampiric_aura_effect.ServerEventDef"), SecondaryObjectID: source.Plan.ObjectID,
+			Asset: util.HashID(drifterAuraEffect), SecondaryObjectID: source.Plan.ObjectID,
 		})
 		if effectErr == nil {
 			effectErr = e.registry.publishChannelEffectsLocked(effects, [][]byte{effectPacket})

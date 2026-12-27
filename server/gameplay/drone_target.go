@@ -6,20 +6,26 @@ import (
 	"math"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/zone"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
-const nomadDroneSearchRadius = 15
+const droneSearchRadius = 15
 const nomadDroneTargetRetry = 250 * time.Millisecond
 
 func isAutonomousNomadDrone(drone zonenpc.Snapshot) bool {
 	return campaignDifficultyNounFamily(drone.Plan.NounName) == "nomaddrone" && drone.IsScenarioAIEnabled()
 }
 
-// Build-103 DroneTargeting searches from the drone. Its exclusion cone is
-// relative to the orbit owner, regardless of who the owner is fighting.
+// Build 103 DroneTargeting (chunk 785) excludes the horizontal cone toward the owner.
+func isDroneTargetDirection(ownerDirection, delta game.Vec3) bool {
+	lengths := math.Hypot(float64(ownerDirection.X), float64(ownerDirection.Y)) * math.Hypot(float64(delta.X), float64(delta.Y))
+	dot := float64(ownerDirection.X)*float64(delta.X) + float64(ownerDirection.Y)*float64(delta.Y)
+	return lengths == 0 || dot < 0.5*lengths
+}
+
 func (e campaignNPCActionRuntime) selectNomadDroneTargetLocked(member *gameplayPeerSession, drone zonenpc.Snapshot) (zone.NPCTarget, bool, error) {
 	owner, isOwnerFound := member.zone.NPCs().NPC(drone.Plan.OwnerObjectID)
 	_, isInvincitron := zonenpc.NomadWithDroneShieldDuration(owner.Plan.NounName)
@@ -35,19 +41,16 @@ func (e campaignNPCActionRuntime) selectNomadDroneTargetLocked(member *gameplayP
 		return zone.NPCTarget{}, true, fmt.Errorf("droneTargetPoses: %w", err)
 	}
 	ownerDirection := owner.Plan.Position.Sub(drone.Plan.Position)
-	ownerLength := math.Hypot(float64(ownerDirection.X), float64(ownerDirection.Y))
 	var closest zone.NPCTarget
 	var closestDistance float32
 	for _, target := range targets {
 		delta := target.Position.Sub(drone.Plan.Position)
 		distance := delta.Length()
-		if distance >= nomadDroneSearchRadius+target.FootprintRadius ||
+		if distance >= droneSearchRadius+target.FootprintRadius ||
 			e.isNPCTargetIntangibleLocked(member, target, now) {
 			continue
 		}
-		lengths := ownerLength * math.Hypot(float64(delta.X), float64(delta.Y))
-		dot := float64(ownerDirection.X)*float64(delta.X) + float64(ownerDirection.Y)*float64(delta.Y)
-		if lengths > 0 && dot >= 0.5*lengths {
+		if !isDroneTargetDirection(ownerDirection, delta) {
 			continue
 		}
 		if closest.ObjectID == 0 || distance < closestDistance ||

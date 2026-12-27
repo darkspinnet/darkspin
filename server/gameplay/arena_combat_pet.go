@@ -43,11 +43,13 @@ type arenaCombatPetRun struct {
 	modifierPacket     []byte
 	modifierInstanceID uint32
 	teamColor          *channelEffects
+	fireThorns         *channelEffects
 	plasmaOwner        *plasmaSentinelActiveRun
 	plasmaIndex        int
 	attackCancel       raknet.CancelSchedule
 	activeAttack       *abilityraknet.MeleeRun
 	attackRevision     uint64
+	isCharging         bool
 	cycleCancel        raknet.CancelSchedule
 	expireCancel       raknet.CancelSchedule
 	lifetimeCancel     func()
@@ -75,6 +77,7 @@ func (e *arenaCombatPetRun) currentLocked() (gameplayPeerSession, zonecompanion.
 }
 
 func (e *arenaCombatPetRun) stopAttackLocked() {
+	e.isCharging = false
 	if e.activeAttack != nil {
 		e.activeAttack.Stop()
 		e.activeAttack = nil
@@ -101,10 +104,26 @@ func (e *arenaCombatPetRun) retireLocked() {
 	if e.world.combatPets[e.objectID] != e {
 		return
 	}
+	e.world.retireCompanionStatusesLocked(e.objectID)
 	delete(e.world.combatPets, e.objectID)
 	e.teamColor.Retire()
 	e.teamColor = nil
+	e.fireThorns.Retire()
+	e.fireThorns = nil
 	e.stopAttackLocked()
+	if e.kind == arenaCombatPetFire {
+		owner := e.runtime.registry.sessions[e.sessionKey]
+		if fire := owner.fireTempestActive; fire != nil && fire.petObjectID == e.objectID {
+			fire.retireEnrageEffect()
+			fire.stopFireballs()
+			if fire.attack != nil {
+				fire.attack.Stop()
+				fire.attack = nil
+				fire.attackTargetObjectID = 0
+				fire.isAttackLaunched = false
+			}
+		}
+	}
 	if !e.isCorpseRetained {
 		e.world.companion.Remove(e.objectID)
 	}
@@ -113,8 +132,8 @@ func (e *arenaCombatPetRun) retireLocked() {
 		e.plasmaOwner.pets[e.plasmaIndex] = plasmaSentinelPetRun{}
 		if !e.plasmaOwner.isShieldActive && !e.plasmaOwner.hasPets() {
 			owner, isOwnerFound := e.runtime.registry.sessions[e.sessionKey]
-			if isOwnerFound && owner.generation == e.generation && owner.plasmaSentinelActive == e.plasmaOwner {
-				owner.plasmaSentinelActive = nil
+			if isOwnerFound && owner.generation == e.generation {
+				owner.removePlasmaCast(e.plasmaOwner)
 				e.runtime.registry.sessions[e.sessionKey] = owner
 			}
 		}
@@ -143,7 +162,7 @@ func (e *gameplaySessionRegistry) syncArenaPetTeamColorsLocked(gameID uint32) er
 	}
 	for _, run := range match.abilityWorld.combatPets {
 		switch run.kind {
-		case arenaCombatPetBeast, arenaCombatPetPlasma, arenaCombatPetFire:
+		case arenaCombatPetBeast, arenaCombatPetPlasma, arenaCombatPetFire, arenaCombatPetSage:
 		default:
 			continue
 		}
@@ -197,6 +216,15 @@ func (e *gameplaySessionRegistry) retireArenaCombatPetsLocked(gameID uint32) {
 		run.retireLocked()
 	}
 	clear(match.abilityWorld.sages)
+	for sourceID := range match.abilityWorld.droneGroups {
+		e.retireArenaDronesLocked(match, gameID, sourceID)
+	}
+	for sourceID := range match.abilityWorld.sentinelMarks {
+		match.abilityWorld.retireMarksLocked(sourceID)
+	}
+	for objectID := range match.abilityWorld.fireCharges {
+		e.retireArenaFireChargeLocked(match, gameID, objectID)
+	}
 }
 
 func (e *gameplaySessionRegistry) retireArenaCombatPetsForOwnerLocked(gameID uint32, objectID uint32) {
@@ -205,6 +233,9 @@ func (e *gameplaySessionRegistry) retireArenaCombatPetsForOwnerLocked(gameID uin
 		return
 	}
 	delete(match.abilityWorld.sages, objectID)
+	e.retireArenaDronesLocked(match, gameID, objectID)
+	match.abilityWorld.retireMarksLocked(objectID)
+	e.retireArenaFireChargeLocked(match, gameID, objectID)
 	for _, run := range match.abilityWorld.combatPets {
 		if run.ownerObjectID == objectID {
 			owner, isOwnerFound := e.sessions[run.sessionKey]

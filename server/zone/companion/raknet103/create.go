@@ -12,6 +12,16 @@ import (
 
 // Create initializes a hero-owned companion before its attributes and effects.
 func Create(req raknet.ObjectCreateMessage) ([][]byte, error) {
+	return createCompanion(req, nil)
+}
+
+// CreateOrbit restores the radial offset after birth so mode 5 does not normalize the height into it.
+func CreateOrbit(req raknet.ObjectCreateMessage, direction game.Vec3) ([][]byte, error) {
+	offset := raknet.Vector3(direction)
+	return createCompanion(req, &offset)
+}
+
+func createCompanion(req raknet.ObjectCreateMessage, offset *raknet.Vector3) ([][]byte, error) {
 	position := game.Vec3{X: req.PositionX, Y: req.PositionY, Z: req.PositionZ}
 	if req.ObjectID == 0 || req.OwnerID == 0 ||
 		req.OwnerID >= zonehero.FirstSharedObjectID() || !isFinitePosition(position) {
@@ -26,9 +36,11 @@ func Create(req raknet.ObjectCreateMessage) ([][]byte, error) {
 			ObjectID: req.ObjectID, PositionX: position.X, PositionY: position.Y,
 			PositionZ: position.Z, IsVisible: !req.IsInitiallyHidden,
 		},
-		raknet.ObjectPlayerMoveMessage{
-			ObjectID: req.ObjectID, GoalFlags: 0x20, GoalPosition: raknet.Vector3(position),
-		},
+	}
+	if offset != nil {
+		messages = append(messages, raknet.LocomotionUpdateContractMessage{ObjectID: req.ObjectID, Locomotion: raknet.LocomotionReflection{Offset: offset}})
+	} else {
+		messages = append(messages, raknet.ObjectPlayerMoveMessage{ObjectID: req.ObjectID, GoalFlags: 0x20, GoalPosition: raknet.Vector3(position)})
 	}
 	packets := make([][]byte, 0, len(messages))
 	for index, message := range messages {

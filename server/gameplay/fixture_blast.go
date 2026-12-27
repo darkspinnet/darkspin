@@ -111,7 +111,7 @@ func (e campaignFixtureBlastStep) produce() ([][]byte, error) {
 		// hurts other NPCs on its side, including destructibles, rather than heroes.
 		if target.Plan.ObjectID == e.source.Plan.ObjectID || !target.IsPublished ||
 			target.Faction != e.source.Faction ||
-			target.Plan.Position.Sub(e.source.Plan.Position).Length() > profile.Radius {
+			target.Plan.Position.Sub(e.source.Plan.Position).Length() >= profile.Radius+target.Plan.SpatialRadius() {
 			continue
 		}
 		if zonenpc.IsMutationEgg(e.source.Plan.NounName) && target.Plan.IsFixture {
@@ -304,7 +304,7 @@ func (e campaignFixtureBlastStep) publishDamage(
 			return packets, fmt.Errorf("fixtureDeathDefinition: %w", err)
 		}
 		publication, err := marshalZoneNPCDamage(definition, zoneNPCDamageResult{
-			hitPoint: damage.HitPoint, isDefeated: true, isFound: true,
+			hitPoint: damage.HitPoint, isDefeated: true, isFound: true, isPeriodic: damage.IsPeriodic,
 		}, e.source.Plan.ObjectID, damage.ResolvedDamage, false, e.timestamp, r.effectPool)
 		if err != nil {
 			return packets, fmt.Errorf("fixtureDeathMarshal: %w", err)

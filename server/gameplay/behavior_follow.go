@@ -2,7 +2,6 @@ package gameplay
 
 import (
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
@@ -96,15 +95,14 @@ func (e *campaignNPCBehaviorRun) followSideDestination(member *gameplayPeerSessi
 	}
 	var offset game.Vec3
 	if random.Float64() < float64(float32(0.8)) {
-		distance := float32(4 + int(random.Float64()*4))
+		distance := float32(4 + int(random.Float64()*3))
 		if e.isFollowMirrored {
 			distance = -distance
 		}
 		offset = game.Vec3{X: source.Facing.Y * distance, Y: -source.Facing.X * distance}
 	} else {
-		radius := float32(2 + int(random.Float64()*3))
-		angle := random.Float64() * 2 * math.Pi
-		offset = game.Vec3{X: radius * float32(math.Cos(angle)), Y: radius * float32(math.Sin(angle))}
+		radius := float32(2 + int(random.Float64()*2))
+		offset = behaviorSquareOffset(random, radius)
 	}
 	destination, isProjected, err := zoneaction.NPCProjectPosition(member.zone.Navigation(),
 		source.Plan.Position.Add(offset), source.NavigationRadius(), source.Navigation)

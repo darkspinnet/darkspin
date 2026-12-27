@@ -77,8 +77,12 @@ func authoredInvisibleEntrance(plan SpawnPlan, profile ActionProfile) ActionProf
 }
 
 const shadowEntranceEffectName = "shadow_doppler_void_zone_effect.ServerEventDef"
+const TurretEntranceEffectName = "bee_turret_active_effect.ServerEventDef"
 
-func (e ActionProfile) IsShadowEntranceAttachment() bool {
+func (e ActionProfile) IsIntroductionAttachment() bool {
+	if e.FirstAggroAbilityName == "FirstAggro_Turret" {
+		return e.FirstAggroEffectName == TurretEntranceEffectName
+	}
 	return e.FirstAggroEffectName == shadowEntranceEffectName &&
 		(e.FirstAggroAbilityName == "FirstAggro_ShadowSpawn" || e.FirstAggroAbilityName == "FirstAggro_ShadowSpawnLeech")
 }
@@ -104,6 +108,6 @@ func authoredShadowEntrance(plan SpawnPlan, profile ActionProfile) (ActionProfil
 	profile.FirstAggroEffectDelay = 0
 	profile.FirstAggroDelay = 1059999942 * time.Nanosecond
 	profile.IsFirstAggroDurationKnown = true
-	profile.IsFirstAggroFacingSuppressed = true
+	profile.IsFirstAggroFacingSuppressed = false
 	return profile, true
 }

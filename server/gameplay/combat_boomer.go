@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sporenet"
-	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
@@ -32,9 +30,7 @@ func (e campaignBoomerDeathSchedule) detonate() ([][]byte, error) {
 		return nil, nil
 	}
 	source, isSourceFound := peerSession.zone.NPCs().NPC(e.objectID)
-	profile, isProfileFound := zonenpc.BoomerDeathDetonationProfile(
-		source.Plan.NounName,
-	)
+	profile, isProfileFound := zonenpc.BoomerDeathDetonationProfile(source.Plan)
 	if !isSourceFound || !source.IsDefeated || !isProfileFound {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
@@ -42,7 +38,7 @@ func (e campaignBoomerDeathSchedule) detonate() ([][]byte, error) {
 	packets := make([][]byte, 0)
 	statDelta := sporenet.PlayerStatDelta{}
 	for _, target := range campaignLobAreaTargets(
-		peerSession.zone.LiveNPCTargets(), source.Plan.Position, profile.Radius,
+		peerSession.zone, peerSession.zone.LiveNPCTargets(), source.Plan.Position, profile.Radius,
 	) {
 		plan, err := zonenpc.PlanRetainedAreaAttackWithProfile(
 			source, target.ObjectID, target.Position, profile,
@@ -50,7 +46,6 @@ func (e campaignBoomerDeathSchedule) detonate() ([][]byte, error) {
 		if err != nil {
 			continue
 		}
-		plan = scaleBoomerDeathDamage(plan, target.FootprintRadius)
 		result, err := zonenpc.CommitAttack(
 			peerSession.zone.NPCRandom(), plan,
 			source.EffectiveCriticalRating(), e.runtime.program.Critical,
@@ -89,27 +84,6 @@ func (e campaignBoomerDeathSchedule) detonate() ([][]byte, error) {
 	return packets, nil
 }
 
-func scaleBoomerDeathDamage(
-	plan zonenpc.AttackPlan, targetFootprintRadius float32,
-) zonenpc.AttackPlan {
-	radius := plan.Profile.Radius
-	if radius <= 0 || plan.Damage.Maximum <= plan.Damage.Minimum {
-		return plan
-	}
-	distance := max(
-		float32(0),
-		zonegeometry.Distance(plan.SourcePosition, plan.TargetPosition)-
-			max(float32(0), targetFootprintRadius),
-	)
-	distanceRatio := min(float32(1), distance/radius)
-	damage := plan.Damage.Maximum -
-		(plan.Damage.Maximum-plan.Damage.Minimum)*distanceRatio
-	roundedDamage := float32(math.Round(float64(damage)))
-	plan.Damage.Minimum = roundedDamage
-	plan.Damage.Maximum = roundedDamage
-	return plan
-}
-
 func (r campaignNPCActionRuntime) scheduleBoomerDeathDetonation(
 	packet raknet.Packet, sessionKey string, generation uint64,
 	objectID uint32, timestamp uint64,
@@ -126,9 +100,7 @@ func (r campaignNPCActionRuntime) scheduleBoomerDeathDetonation(
 		return false, nil
 	}
 	source, isSourceFound := peerSession.zone.NPCs().NPC(objectID)
-	profile, isProfileFound := zonenpc.BoomerDeathDetonationProfile(
-		source.Plan.NounName,
-	)
+	profile, isProfileFound := zonenpc.BoomerDeathDetonationProfile(source.Plan)
 	r.registry.mutex.RUnlock()
 	if !isSourceFound || !source.IsDefeated || !isProfileFound {
 		return false, nil

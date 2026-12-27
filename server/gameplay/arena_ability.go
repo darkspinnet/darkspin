@@ -48,6 +48,16 @@ func (e campaignAbilityCommandRuntime) handleArenaAbility(
 		definition, isFound = e.program.PlayerBasicAbility[creature.Noun]
 	}
 	definition = projectHeroAbilityRank(definition, command.Ability.Rank)
+	if command.Ability.TargetID != 0 && (definition.Kind == sim.AbilityKindMelee || definition.Kind == sim.AbilityKindProjectile) {
+		e.registry.mutex.RLock()
+		targets := arenaAbilityTargets{runtime: e, source: member}
+		_, victim, isEnemy := targets.member(command.Ability.TargetID)
+		isHidden := isEnemy && victim.isArenaStealthed()
+		e.registry.mutex.RUnlock()
+		if isHidden {
+			return e.rejectArenaCharacter(command, "target unavailable")
+		}
+	}
 	if isFound && (ability.AssetName == "ClaymoreTrap" || ability.AssetName == "PipeBomb" || ability.AssetName == "TurretTrap") {
 		packets, err := e.handleArenaClaymore(packet, command, member, ability.ID, definition)
 		if err != nil {

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
+	"github.com/darkspinnet/darkspin/server/sim"
 )
 
 // These are server balance policies, not recovered retail formulas. NPC rating
@@ -16,9 +17,9 @@ const (
 	maximumPhaseReduction   = float32(0.75)
 )
 
-// ConfigureDefense selects the same authored difficulty conversion used for
-// hero ratings. Session ownership covers dynamically summoned and restored NPCs.
-func (e *Session) ConfigureDefense(difficulty uint32, conversions []float32) error {
+// ConfigureCombat binds rating conversion and critical tuning for the zone's NPCs.
+func (e *Session) ConfigureCombat(difficulty uint32, tuning sim.CriticalTuning) error {
+	conversions := tuning.RatingConversions
 	if e == nil || difficulty == 0 || difficulty > uint32(len(conversions)) {
 		return fmt.Errorf("defenseDifficulty: %d", difficulty)
 	}
@@ -28,6 +29,7 @@ func (e *Session) ConfigureDefense(difficulty uint32, conversions []float32) err
 	}
 	e.mu.Lock()
 	e.defenseConversion = conversion
+	e.criticalTuning = tuning
 	e.affixDifficulty = difficulty
 	e.mu.Unlock()
 	return nil
@@ -39,7 +41,7 @@ func (e *Session) reduceDamage(npc Snapshot, profile ActionProfile, damage float
 	incoming := damage
 	rating := float32(0)
 	if isPhysical {
-		rating = npc.Plan.NPCProfile.DodgeRating + profile.PassivePhysicalDefense +
+		rating = npc.Plan.NPCProfile.DodgeRating +
 			npc.Plan.affixDefenseRating(ghostlyModifierName)
 	}
 	if isEnergy {

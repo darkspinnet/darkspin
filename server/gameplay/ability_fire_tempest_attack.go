@@ -56,13 +56,12 @@ type fireTempestPetAttackStep struct {
 	plan               zonecompanion.Attack
 	projectileObjectID uint32
 	damage             float32
+	criticalProfile    sim.CriticalProfile
 	launchDeadline     time.Duration
 	impactDeadline     time.Duration
 	repeatDeadline     time.Duration
 	launchPosition     game.Vec3
-	targetPosition     game.Vec3
-	travelDistance     float32
-	geometry           zonenpc.ProjectileGeometry
+	flight             *sim.ProjectileFlight
 	run                *abilityraknet.ProjectileRun
 }
 
@@ -93,13 +92,23 @@ func (r campaignDamageRuntime) startFireTempestPetAttack(
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
+	isFollowing, followErr := ownerRun.followBeforeAttackLocked(peerSession, r.npc.now())
+	if followErr != nil {
+		r.registry.mutex.Unlock()
+		return nil, fmt.Errorf("fireTempestFollow: %w", followErr)
+	}
+	if isFollowing {
+		r.registry.mutex.Unlock()
+		return nil, nil
+	}
 	ability := r.npc.program.FireTempestPetBasic
 	if ability.ReleaseDelay < ability.HitDelay {
 		ability.ReleaseDelay = ability.HitDelay
 	}
+	startedAt := r.npc.now()
 	plan, isPlanFound, err := r.registry.reserveCompanionAttackWithAuraLocked(
 		peerSession, peerSession.zone.Companion(), ownerRun.petObjectID, peerSession.zone.NPCs().LiveSnapshots(),
-		ability.Range, r.npc.now(), ability.Cooldown,
+		ability.Range, startedAt, ability.Cooldown,
 	)
 	if err != nil {
 		r.registry.mutex.Unlock()
@@ -126,7 +135,10 @@ func (r campaignDamageRuntime) startFireTempestPetAttack(
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
-	geometry, _, geometryErr := campaignTargetProjectileGeometry(r.npc.program, target)
+	geometry, isFallback, geometryErr := campaignTargetProjectileGeometry(r.npc.program, target)
+	if isFallback && geometry.TargetMinimum == geometry.TargetMaximum && geometryErr == nil {
+		geometryErr = errors.New("missing fireball aim bounds")
+	}
 	if geometryErr != nil {
 		peerSession.zone.Companion().ReleaseAttack(plan.ObjectID, plan.TargetObjectID)
 		r.registry.mutex.Unlock()
@@ -161,14 +173,26 @@ func (r campaignDamageRuntime) startFireTempestPetAttack(
 	launchPosition := campaignProjectileLaunchPosition(
 		plan.Position, targetPosition, fireTempestFallbackFootprint,
 	)
-	distance := launchPosition.Sub(targetPosition).Length()
-	travelDuration := time.Duration(float64(distance/ability.Speed) * float64(time.Second))
-	impactDeadline := ability.HitDelay + travelDuration
-	repeatDeadline := max(impactDeadline, ability.Cooldown)
 	facing := targetPosition.Sub(plan.Position)
 	if facing.Length() > 0 {
 		facing = facing.Scale(1 / facing.Length())
 	}
+	// Chunk 989 uses the straight projectile template without stopAtTargetDistance.
+	distance := ability.Distance
+	flight, err := sim.NewProjectileFlight(sim.ProjectileFlightInput{
+		Position: sim.Position(launchPosition), Direction: sim.Position(facing),
+		Volume: geometry.ProjectileVolume, Speed: ability.Speed, Acceleration: ability.Acceleration,
+		MaximumDistance: distance,
+	})
+	if err != nil {
+		peerSession.zone.Companion().ReleaseAttack(plan.ObjectID, plan.TargetObjectID)
+		r.registry.mutex.Unlock()
+		return nil, fmt.Errorf("fireballFlight: %w", err)
+	}
+	travelDuration := flight.Duration()
+	impactDeadline := ability.HitDelay + min(abilityraknet.ProjectileCollisionTick, travelDuration)
+	repeatDeadline := max(ability.ReleaseDelay, plan.CooldownEnd.Sub(startedAt))
+	targetPosition = launchPosition.Add(facing.Scale(distance))
 	projectileRun, packets, runErr := abilityraknet.NewProjectileRun(
 		abilityraknet.ProjectileInput{
 			Ability: ability, ActorObjectID: plan.ObjectID,
@@ -177,6 +201,7 @@ func (r campaignDamageRuntime) startFireTempestPetAttack(
 			ActorFacing: sim.Position(facing), ImpactPosition: sim.Position(targetPosition),
 			FootprintRadius: fireTempestFallbackFootprint, CollisionDelay: travelDuration,
 			IsDirectHit: true, IsCollisionExternallyDriven: true,
+			IsCollisionSampled: true, StartedAt: startedAt,
 			Damage: damage, TargetHitPoint: plan.TargetHitPoint,
 			ActorTeam: 1, SourceTime: sourceTime,
 			IsCooldownSuppressed: true,
@@ -203,20 +228,22 @@ func (r campaignDamageRuntime) startFireTempestPetAttack(
 		zone: peerSession.zone, attackRevision: attackRevision,
 		movementRevision:   pet.FollowRevision,
 		projectileObjectID: projectileObjectID, damage: damage,
-		launchDeadline: ability.HitDelay,
-		impactDeadline: impactDeadline, launchPosition: launchPosition,
+		criticalProfile: sim.CriticalProfile{Rating: pet.MirroredAttributes.CriticalRating},
+		launchDeadline:  ability.HitDelay,
+		impactDeadline:  impactDeadline, launchPosition: launchPosition,
 		repeatDeadline: repeatDeadline,
-		targetPosition: targetPosition, travelDistance: distance,
-		geometry: geometry, run: projectileRun,
+		flight:         flight, run: projectileRun,
 	}
 	if !r.registry.setCompanionAttackRelease(sessionKey, generation,
-		plan.ObjectID, plan.TargetObjectID, r.npc.now().Add(impactDeadline)) {
+		plan.ObjectID, plan.TargetObjectID, startedAt.Add(ability.ReleaseDelay)) {
 		return nil, errors.New("fire tempest pet release unavailable")
 	}
 	producers := r.registry.producerGuard.scheduledProducers(
 		sessionKey, []raknet.ScheduledPacketProducer{
 			{Delay: ability.HitDelay, Produce: step.launch},
+			{Delay: ability.ReleaseDelay, Produce: step.release},
 			{Delay: impactDeadline, Produce: step.impact},
+			{Delay: repeatDeadline, Produce: step.repeat},
 		},
 	)
 	var cancel raknet.CancelSchedule
@@ -301,6 +328,10 @@ func (e fireTempestPetAttackStep) launch() ([][]byte, error) {
 	)
 	if err == nil {
 		e.ownerRun.isAttackLaunched = true
+		if e.ownerRun.fireballs == nil {
+			e.ownerRun.fireballs = make(map[uint32]*abilityraknet.ProjectileRun)
+		}
+		e.ownerRun.fireballs[e.projectileObjectID] = e.run
 	}
 	e.runtime.registry.mutex.Unlock()
 	if err != nil {
@@ -309,46 +340,92 @@ func (e fireTempestPetAttackStep) launch() ([][]byte, error) {
 	return packets, nil
 }
 
+// Chunk 38 releases the caster while the projectile's own thread continues.
+func (e fireTempestPetAttackStep) release() ([][]byte, error) {
+	e.runtime.registry.mutex.Lock()
+	defer e.runtime.registry.mutex.Unlock()
+	member, isFound := e.runtime.registry.sessions[e.sessionKey]
+	if !e.isCurrent(member, isFound) || member.zone != e.zone {
+		return nil, nil
+	}
+	e.ownerRun.attack = nil
+	e.ownerRun.attackTargetObjectID = 0
+	e.ownerRun.isAttackLaunched = false
+	e.zone.Companion().ReleaseAttack(e.plan.ObjectID, e.plan.TargetObjectID)
+	return nil, nil
+}
+
 func (e fireTempestPetAttackStep) impact() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
-	isCurrent := e.isCurrent(peerSession, isFound) && peerSession.zone != nil &&
-		e.ownerRun.isAttackLaunched
+	isCurrent := isFound && peerSession.generation == e.generation && peerSession.zone == e.zone &&
+		peerSession.fireTempestActive == e.ownerRun && e.ownerRun.fireballs[e.projectileObjectID] == e.run
 	if !isCurrent {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
 	now := e.runtime.npc.now()
-	remaining := e.run.RemainingFlightDelay(now)
-	if remaining > abilityraknet.ProjectileCollisionTick {
+	snapshot, segments := e.run.SampleCollisionMotion(now)
+	projectile := e.runtime.npc.program.ProjectileDefinition(e.runtime.npc.program.FireTempestPetBasic.ProjectileNoun, 0)
+	segments, err := clipProjectileObstacles(peerSession.zone.Navigation(), segments, projectile.OtherVolume)
+	if err != nil {
 		e.runtime.registry.mutex.Unlock()
-		err := scheduleNPCProducer(e.runtime.registry, e.packet,
-			min(remaining, campaignProjectileMotionPollInterval), e.impact)
+		return nil, fmt.Errorf("fireballObstacles: %w", err)
+	}
+	var targets []sim.ProjectileCollisionTarget
+	for _, candidate := range peerSession.zone.NPCs().LiveSnapshots() {
+		if !zoneability.IsDamageableTarget(candidate) || candidate.IsIntangibleAt(now) {
+			continue
+		}
+		geometry, isFallback, geometryErr := campaignTargetProjectileGeometry(e.runtime.npc.program, candidate)
+		if geometryErr != nil {
+			e.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("fireballBounds: %w", geometryErr)
+		}
+		if isFallback && geometry.TargetMinimum == geometry.TargetMaximum {
+			continue
+		}
+		targets = append(targets, sim.ProjectileCollisionTarget{
+			ObjectID: candidate.Plan.ObjectID, Position: sim.Position(candidate.Plan.Position),
+			Minimum: geometry.TargetMinimum, Maximum: geometry.TargetMaximum,
+		})
+	}
+	collision, err := e.flight.AdvanceMotion(e.impactDeadline-e.launchDeadline, segments,
+		snapshot.IsActive && snapshot.RemainingDistance <= 0, targets)
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("fireballContact: %w", err)
+	}
+	if !collision.IsResolved {
+		e.runtime.registry.mutex.Unlock()
+		e.impactDeadline += abilityraknet.ProjectileCollisionTick
+		err = scheduleNPCProducer(e.runtime.registry, e.packet, abilityraknet.ProjectileCollisionTick, e.impact)
 		if err != nil {
-			return nil, fmt.Errorf("tempestSlowResume: %w", err)
+			e.fail(err)
+			return nil, fmt.Errorf("fireballResume: %w", err)
 		}
 		return nil, nil
 	}
-	target, isTargetFound := peerSession.zone.NPCs().NPC(e.plan.TargetObjectID)
-	isTargetValid := isTargetFound && zoneability.IsHostileTarget(target) && !target.IsIntangibleAt(now)
-	var err error
-	collision := sim.ProjectileBoxCollision{Position: sim.Position(e.targetPosition)}
-	if isTargetValid {
-		collision, err = zonenpc.ResolveProjectileCollision(
-			e.launchPosition, e.targetPosition, target.Plan.Position,
-			e.travelDistance, e.geometry,
-		)
-		if err != nil {
-			e.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("fireTempestPetCollision: %w", err)
-		}
-	}
-	isHit := isTargetValid && collision.IsDirectHit
+	target, isTargetFound := peerSession.zone.NPCs().NPC(collision.TargetObjectID)
+	isHit := collision.TargetObjectID != 0 && isTargetFound
 	result := zonenpc.DamageResult{}
 	transition := campaignDamageTransition{}
+	critical := sim.CriticalDamageResult{Damage: e.damage}
 	if isHit {
+		err = e.run.SetImpactTarget(target.Plan.ObjectID, sim.Position(target.Plan.Position))
+		if err != nil {
+			e.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("fireballTarget: %w", err)
+		}
+		critical, err = sim.ResolveCriticalDamage(peerSession.zone.NPCRandom(), e.damage,
+			peerSession.binding.Difficulty, e.criticalProfile, e.runtime.npc.program.Critical)
+		if err != nil {
+			e.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("fireTempestPetCritical: %w", err)
+		}
 		result, err = peerSession.zone.NPCs().Hit(zonenpc.HitRequest{
-			SourceObjectID: e.plan.ObjectID, TargetObjectID: e.plan.TargetObjectID, Damage: e.damage,
+			SourceObjectID: e.plan.ObjectID, TargetObjectID: target.Plan.ObjectID,
+			Damage: critical.Damage, IsCritical: critical.IsCritical,
 			SourcePosition: &e.launchPosition, Metadata: zoneability.NPCDamageMetadata(e.runtime.npc.program.FireTempestPetBasic),
 		})
 		if err == nil {
@@ -364,23 +441,12 @@ func (e fireTempestPetAttackStep) impact() ([][]byte, error) {
 	if isTargetFound {
 		targetHitPoint = target.HitPoint
 	}
-	facing := impactPosition.Sub(e.plan.Position)
-	if facing.Length() > 0 {
-		facing = facing.Scale(1 / facing.Length())
-	}
+	facing := snapshot.Direction
 	packets, err := e.run.ResolveCollision(
 		context.Background(), e.impactDeadline, isHit, isHit,
-		targetHitPoint, e.damage, false, sim.Position(impactPosition), sim.Position(facing),
+		targetHitPoint, critical.Damage, critical.IsCritical, sim.Position(impactPosition), facing,
 	)
-	e.ownerRun.attack = nil
-	e.ownerRun.attackTargetObjectID = 0
-	e.ownerRun.isAttackLaunched = false
-	peerSession.zone.Companion().ReleaseAttack(e.plan.ObjectID, e.plan.TargetObjectID)
-	pet, isPetFound := peerSession.zone.Companion().Snapshot(e.plan.ObjectID)
-	if isPetFound {
-		remaining := max(time.Duration(0), pet.CooldownEnd.Sub(e.runtime.npc.now()))
-		e.repeatDeadline = e.impactDeadline + min(e.repeatDeadline-e.impactDeadline, remaining)
-	}
+	delete(e.ownerRun.fireballs, e.projectileObjectID)
 	binding := peerSession.binding
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
@@ -392,30 +458,13 @@ func (e fireTempestPetAttackStep) impact() ([][]byte, error) {
 		resultPackets, publishErr := e.runtime.publishAreaResults(
 			e.packet, e.sessionKey, e.generation, e.plan.ObjectID,
 			e.sourceTime+uint64(e.impactDeadline/time.Millisecond), binding,
-			[]zoneability.AreaResult{{Snapshot: target, Damage: result}},
+			[]zoneability.AreaResult{{Snapshot: target, Damage: result, IsCritical: critical.IsCritical}},
 			[]campaignDamageTransition{transition}, nil, false,
 		)
 		if publishErr != nil {
 			return nil, fmt.Errorf("fireTempestPetPublish: %w", publishErr)
 		}
 		packets = append(packets, resultPackets...)
-	}
-	repeatDelay := e.repeatDeadline - e.impactDeadline
-	if repeatDelay <= 0 {
-		repeatPackets, repeatErr := e.repeat()
-		if repeatErr != nil {
-			return nil, fmt.Errorf("fireTempestPetRepeatImmediate: %w", repeatErr)
-		}
-		return append(packets, repeatPackets...), nil
-	}
-	producers := e.runtime.registry.producerGuard.scheduledProducers(
-		e.sessionKey, []raknet.ScheduledPacketProducer{{
-			Delay: repeatDelay, Produce: e.repeat,
-		}},
-	)
-	_, err = e.packet.ScheduleProducers(producers)
-	if err != nil {
-		return nil, fmt.Errorf("fireTempestPetRepeatSchedule: %w", err)
 	}
 	return packets, nil
 }
@@ -444,6 +493,10 @@ func (e fireTempestPetAttackStep) fail(scheduleErr error) {
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := e.isCurrent(peerSession, isFound)
+	isInFlight := e.ownerRun.fireballs[e.projectileObjectID] == e.run
+	if isInFlight {
+		delete(e.ownerRun.fireballs, e.projectileObjectID)
+	}
 	if isCurrent {
 		e.ownerRun.attack = nil
 		e.ownerRun.attackTargetObjectID = 0
@@ -456,7 +509,7 @@ func (e fireTempestPetAttackStep) fail(scheduleErr error) {
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 	}
 	e.runtime.registry.mutex.Unlock()
-	if !isCurrent {
+	if !isCurrent && !isInFlight {
 		return
 	}
 	e.run.Stop()

@@ -176,7 +176,7 @@ type zoneEffectPresentation struct {
 	passiveAuraRecipients               map[passiveAuraRecipient]passiveAuraStatus
 	passiveAuraArenaRound               int
 	targetLockGlow                      *channelEffects
-	borrowedTargetLockScanner           *channelEffects
+	targetLockScanner                   *channelEffects
 	graspingDeadAura                    *channelEffects
 	rampantGrowthAura                   *channelEffects
 	thornBarkAura                       *channelEffects
@@ -204,7 +204,6 @@ type zoneEffectPresentation struct {
 	campaignNPCSinkholeReadiness        map[uint32]uint64
 	campaignNPCSinkholeEffectSlots      map[uint32]uint8
 	campaignNPCSinkholeFields           map[uint32]sinkholeField
-	campaignNPCNestleWanderReadiness    map[uint32]uint64
 	campaignNPCCopterRuns               map[uint32]*campaignScaldronCopterRun
 	campaignNPCDopplerCloneReadiness    map[uint32]uint64
 	campaignNPCDopplerFakeObjectIDs     map[uint32]uint32
@@ -234,7 +233,7 @@ type zoneEffectPresentation struct {
 	campaignNPCShielderShields          map[uint32]*campaignNomadShielderShieldRun
 	campaignNPCGravityOrbs              map[uint32]*campaignNPCGravityOrbRun
 	campaignNPCDeathMines               map[uint32]*campaignScaldronDeathMineRun
-	campaignPlasmaModifiers             map[uint32]*campaignPlasmaModifierRun
+	campaignPlasmaModifiers             map[campaignPlasmaModifierKey]*campaignPlasmaModifierRun
 	campaignNPCProjectiles              map[uint32]*abilityraknet.ProjectileRun
 }
 
@@ -280,9 +279,7 @@ type zonePresentationRuntime struct {
 	securityTeleporterStates                map[uint32]bool
 	campaignTeleporterStates                map[uint32]bool
 	campaignTeleporterTransitions           map[uint32]*campaignTeleporterTransition
-	campaignTunnelExitSource                game.Vec3
-	campaignTunnelExitRadius                float32
-	isCampaignTunnelExitPending             bool
+	campaignTunnelExitRoute                 *game.CampaignTeleportRoute
 	campaignTunnelTransfer                  *campaignTunnelTransfer
 	isClientBossBoundaryPending             bool
 }
@@ -290,11 +287,13 @@ type zonePresentationRuntime struct {
 // chainPeerRuntime survives the boundary between one completed zone and the
 // next zone selected by the same connected player.
 type chainPeerRuntime struct {
-	chainCashOutMask      uint32
-	chainResult           *zoneresult.Session
-	chainPlanetsCompleted uint8
-	chainMedalCounts      [4]zoneresult.MedalCount
-	chainStats            [4]zoneresult.PlayerStat
+	chainCashOutMask        uint32
+	chainResult             *zoneresult.Session
+	chainPlanetsCompleted   uint8
+	chainStartingExperience uint32
+	chainDNAAwards          [4]uint32
+	chainMedalCounts        [4]zoneresult.MedalCount
+	chainStats              [4]zoneresult.PlayerStat
 }
 
 type zoneMembership struct {
@@ -389,6 +388,8 @@ type controlledHeroState struct {
 	campaignLavaSpoutKey          uint64
 	nightmareRootDamageReadyAts   map[uint32]time.Time
 	passiveKillStack              [squad.Size]uint32
+	borrowedSoulSource            borrowedSoulGrant
+	borrowedSoulCount             uint32
 	voodooDeathRevision           uint64
 	soulRavagerObjectIDs          [5]uint32
 	soulRavagerOwnerObjectID      uint32
@@ -398,8 +399,6 @@ type controlledHeroState struct {
 	passiveReductionExpiresAt     [squad.Size]time.Time
 	hardenedMantleRun             *hardenedMantleRun
 	passiveStationarySince        [squad.Size]time.Time
-	isMissileTargetingPresented   [squad.Size]bool
-	missileTargetingEffectSlots   [squad.Size]uint8
 	fireRavagerBasicCount         [squad.Size]uint32
 	fireRavagerPassive            fireRavagerPassiveState
 	tcShieldAmount                [squad.Size]float32
@@ -577,6 +576,8 @@ type controlledHeroPresentation struct {
 	plasmaWreathStoppedRuns      []*abilityraknet.PlasmaWreathRun
 	enrageRuns                   map[uint32]enrageTargetRun
 	ghostFormRun                 *activeGhostForm
+	ghostSpeed                   *ghostSpeedBuff
+	borrowedEffects              borrowedPassiveEffects
 	heroModifierRuns             map[heroModifierKey]*heroModifierRun
 	equipmentShock               *equipmentShockResponse
 	omniShields                  map[uint32]*omniShieldRun
@@ -597,10 +598,11 @@ type controlledHeroPresentation struct {
 	heroTraps                    map[uint32]*heroTrapRun
 	heroDrain                    *heroDrainRun
 	heroTimedArea                *heroTimedAreaRun
-	heroStatusAreas              map[uint32]*heroStatusAreaRun
+	heroStatusAreas              map[heroStatusAreaKey]*heroStatusAreaRun
 	arenaHitStatuses             map[arenaHitStatusKey]*arenaHitStatus
 	arenaHitPushes               map[uint32]*arenaHitPushRun
 	heroChannelArea              *heroChannelAreaRun
+	heroGravitySlam              *heroChannelAreaRun
 	heroQuantumBlink             *heroQuantumBlinkRun
 	fireTempestActive            *fireTempestActiveRun
 	plasmaSentinelActive         *plasmaSentinelActiveRun
@@ -619,10 +621,10 @@ type controlledHeroPresentation struct {
 	energySentinelPassive        *energySentinelPassiveRun
 	tossAttacks                  map[uint32]*campaignTossRun
 	cloudLobAttacks              map[uint32]*campaignCloudLobRun
-	sphereAttack                 *abilityraknet.TargetedAOERun
-	sphereObjectID               uint32
+	sphereAttacks                map[uint32]*abilityraknet.TargetedAOERun
 	sagePassive                  *summonPassiveRun
 	sagePassiveSchedule          *sagePassivePoll
+	nextCompanionScan            time.Time
 	sagePassiveActivations       map[uint32]summonCompanionActivation
 	fieldMedicDroneObjectIDs     []uint32
 	fieldMedicDroneAttacks       map[uint32]*abilityraknet.ProjectileRun
@@ -633,6 +635,7 @@ type controlledHeroPresentation struct {
 	beastPetResurrection         *beastPetResurrectionRun
 	heroSummons                  map[uint32]*heroSummonRun
 	trapperStealthEpoch          uint64
+	trapperStealthReadyAt        time.Time
 	isTrapperStealthed           bool
 	treeOfLifeObjectID           uint32
 	treeOfLifeRun                *abilityraknet.AreaHealingRun
@@ -710,7 +713,6 @@ type gameplayPeerSession struct {
 	campaignNPCSupportReadiness    map[campaignNPCSupportKey]uint64
 	campaignMerakStormReadiness    map[uint32]uint64
 	campaignMerakStormRuns         map[uint32]*campaignMerakStormRun
-	campaignMerakPassiveStates     map[uint32]campaignMerakPassiveState
 }
 
 func (s *gameplayPeerSession) publishPackets(packets [][]byte) error {
@@ -1314,6 +1316,9 @@ func (s *gameplayPeerSession) stopCampaignNPCProjectiles() {
 		if run.cancel != nil {
 			run.cancel()
 		}
+		if run.cancelFlight != nil {
+			run.cancelFlight()
+		}
 		delete(s.campaignNPCLobs, objectID)
 	}
 	clear(s.campaignNPCChargeReadiness)
@@ -1326,7 +1331,6 @@ func (s *gameplayPeerSession) stopCampaignNPCProjectiles() {
 	clear(s.campaignNPCSinkholeReadiness)
 	clear(s.campaignNPCSinkholeEffectSlots)
 	clear(s.campaignNPCSinkholeFields)
-	clear(s.campaignNPCNestleWanderReadiness)
 	for objectID, run := range s.campaignNPCCopterRuns {
 		cleanupPackets, cleanupErr := run.releaseLinks()
 		if cleanupErr != nil {
@@ -1375,7 +1379,6 @@ func (s *gameplayPeerSession) stopCampaignNPCProjectiles() {
 	clear(s.agentSupports)
 	clear(s.droneFollows)
 	s.clearNPCSupportIdles(0)
-	clear(s.campaignMerakPassiveStates)
 	for objectID, run := range s.campaignNPCShielderShields {
 		run.stop()
 		delete(s.campaignNPCShielderShields, objectID)
@@ -1543,6 +1546,10 @@ func (e *gameplayPeerSession) advancePlayerMovementMode(
 func (e *gameplayPeerSession) advancePlayerPosition(
 	now time.Time, reportedPosition raknet.Vector3,
 ) error {
+	if e.isKnockbackActive(now) {
+		e.advanceJump(now)
+		return nil
+	}
 	if e.isEnemyRootActive(now) || e.isSleepingCloudActive(now) {
 		// Attacks also report a predicted client pose. Rooted heroes keep the
 		// authoritative position captured when their movement was stopped.
@@ -1971,6 +1978,9 @@ func (s *gameplayPeerSession) interruptBasicForMovement() *abilityraknet.MeleeRu
 	s.basicAttack = nil
 	s.basicAttackSyncStamp = 0
 	s.basicSequenceSession().ReleaseHeld()
+	if run != nil {
+		s.basicSequence.ResetCombo()
+	}
 	s.campaignPlayerPursuitSession().Cancel()
 	return run
 }
@@ -1998,7 +2008,7 @@ func (s *gameplayPeerSession) resetInterruptibleActionAdmission() *abilityraknet
 	if s == nil {
 		return nil
 	}
-	s.retireChannelsLocked()
+	s.interruptChannelsLocked()
 	run := s.resetSharedActionAdmission()
 	if s.heroDrain != nil {
 		s.heroDrain.Stop()
@@ -2023,6 +2033,10 @@ func (s *gameplayPeerSession) resetInterruptibleActionAdmission() *abilityraknet
 }
 
 func (s *gameplayPeerSession) resetAbilityAdmissionForSwitch() *abilityraknet.MeleeRun {
+	return s.resetHeroAbilityAdmission(false)
+}
+
+func (s *gameplayPeerSession) resetHeroAbilityAdmission(isFlightRetained bool) *abilityraknet.MeleeRun {
 	s.cancelPendingOmniShieldsLocked()
 	if s == nil {
 		return nil
@@ -2032,16 +2046,27 @@ func (s *gameplayPeerSession) resetAbilityAdmissionForSwitch() *abilityraknet.Me
 	s.retireChargeRunsLocked()
 	s.retireBeastChargePets(time.Time{})
 	if s.basicProjectileRegistry != nil {
-		s.basicProjectileRegistry.retireHeroBasicProjectilesLocked(s)
+		s.basicProjectileRegistry.retireHeroBasicProjectilesLocked(s, isFlightRetained)
 	}
-	for _, attack := range s.sageAttacks {
+	for objectID, attack := range s.sageAttacks {
+		if isFlightRetained && s.basicProjectileRegistry != nil {
+			retirement := s.basicProjectileRegistry.projectileRetirements[attack]
+			if retirement != nil && retirement.isPublished && retirement.isMemberRealm(*s) {
+				continue
+			}
+		}
 		attack.Stop()
+		delete(s.sageAttacks, objectID)
 	}
-	s.sageAttacks = nil
-	for _, attack := range s.heroBurstAttacks {
+	for objectID, attack := range s.heroBurstAttacks {
+		// Chunk 287 gives launched rockets their own thread. Channel interruption
+		// has already stopped new launches, and the finish callback owns cleanup.
+		if isFlightRetained && attack.Definition().Name == "MissileTempestActive" {
+			continue
+		}
 		attack.Stop()
+		delete(s.heroBurstAttacks, objectID)
 	}
-	s.heroBurstAttacks = nil
 	if s.heroTimedArea != nil {
 		s.heroTimedArea.Stop()
 		s.queuePackets([][]byte{s.heroTimedArea.removalPacket})
@@ -2164,9 +2189,12 @@ func (e *gameplayPeerSession) resetFailedActionAdmission(
 	e.cloudLobAttacks = nil
 	// Strangling Briars' accepted damageTicks thread belongs to its effect
 	// object; rejecting another command is not its native deactivation event.
-	if e.sphereAttack != nil && !e.sphereAttack.IsAcceptedAbility(supportHealerName) {
-		e.sphereAttack.Stop()
-		e.sphereAttack = nil
+	for objectID, run := range e.sphereAttacks {
+		if run.IsAcceptedAbility(supportHealerName) {
+			continue
+		}
+		run.Stop()
+		delete(e.sphereAttacks, objectID)
 	}
 	_, _ = e.stopFireTempestActive()
 	plasmaPackets, plasmaErr := e.stopPlasmaSentinelActive()
@@ -2224,6 +2252,7 @@ func (e *gameplayPeerSession) resetFailedActionAdmission(
 		delete(e.enrageRuns, objectID)
 	}
 	e.retireGhostForm(modifierInstancePool)
+	e.ghostSpeed = nil
 	isEquipmentHastePresent := e.heroModifier(util.HashID(equipmentHasteModifier)) != nil
 	for _, modifierRun := range e.heroModifierRuns {
 		modifierRun.Cancel()
@@ -2836,12 +2865,17 @@ func (e gameplaySessionLifecycle) discardMember(
 	}
 	delete(e.registry.memberTransports, memberKey)
 	delete(e.registry.memberEndpoints, memberKey)
-	isArenaForfeit := e.registry.forfeitEmptyArenaLocked(departedArenaMember)
+	for _, departed := range peerSessions {
+		e.registry.departLoadingPlayerLocked(departed)
+	}
+	arenaJob, isArenaForfeit := e.registry.forfeitEmptyArenaLocked(departedArenaMember, modifierInstancePool)
 	if cancel := e.registry.retireArenaResultLocked(gameID); cancel != nil {
 		cancellations = append(cancellations, cancel)
 	}
 	e.registry.mutex.Unlock()
-	if isArenaForfeit {
+	if arenaJob != nil {
+		arenaJob.schedule()
+	} else if isArenaForfeit {
 		e.saveArenaForfeit(gameID)
 	}
 	for _, fixtureBatch := range fixtureBatches {
@@ -3028,9 +3062,12 @@ func (e gameplaySessionLifecycle) disconnect(
 		return
 	}
 	e.registry.mutex.Lock()
-	isArenaForfeit := e.registry.forfeitEmptyArenaLocked(currentSession)
+	e.registry.departLoadingPlayerLocked(currentSession)
+	arenaJob, isArenaForfeit := e.registry.forfeitEmptyArenaLocked(currentSession, modifierInstancePool)
 	e.registry.mutex.Unlock()
-	if isArenaForfeit {
+	if arenaJob != nil {
+		arenaJob.schedule()
+	} else if isArenaForfeit {
 		e.saveArenaForfeit(currentSession.binding.GameID)
 	}
 }
@@ -3716,7 +3753,7 @@ func (e campaignActionAuthority) cancel(
 	basicAttack := peerSession.basicAttack
 	basicSyncStamp := peerSession.basicAttackSyncStamp
 	heroDrain := peerSession.heroDrain
-	peerSession.retireChannelsLocked(sourceTimes...)
+	peerSession.interruptChannelsLocked(sourceTimes...)
 	peerSession.heroDrain = nil
 	var healingChannel *heroHealingTicksRun
 	if peerSession.heroHealingTicks != nil && peerSession.heroHealingTicks.isChanneled {
@@ -4077,7 +4114,8 @@ func (s *gameplayPeerSession) applyDamageHitPointsWithOutcome(
 			return nil, fmt.Errorf("gameOverMarshal: %w", err)
 		}
 		transitionPackets = [][]byte{packet}
-	} else if isLethal && !isExpectedGameOver && !s.squad.IsResurrectionPending() {
+	} else if isLethal && !isExpectedGameOver && !s.squad.IsResurrectionPending() &&
+		(s.binding.Mode != game.ModeArena || s.binding.IsServerBot) {
 		for index := uint32(0); index < squad.Size; index++ {
 			// The lethal HP update is committed below. The current slot still
 			// appears alive here and must not become its own replacement.
@@ -4107,7 +4145,7 @@ func (s *gameplayPeerSession) applyDamageHitPointsWithOutcome(
 		if s.binding.Mode != game.ModeArena {
 			deployCooldownDeadline += uint64(campaignCreatureSwapCooldown / time.Millisecond)
 		}
-		packets, err := marshalCampaignCharacterSwitch(
+		packets, err := s.marshalCampaignCharacterSwitch(
 			uint8(s.binding.Slot), s.deployedObjectID, targetObjectID, livingIndex,
 			s.binding.Creatures[s.deployedCreatureIndex], s.binding.Creatures[livingIndex],
 			0, s.deployedManaPoint(), targetCharacter.HitPoints, targetCharacter.ManaPoints,
@@ -4133,6 +4171,13 @@ func (s *gameplayPeerSession) applyDamageHitPointsWithOutcome(
 	}
 	if hitPoints < previousHitPoint {
 		transitionPackets = append(s.breakShadowCloakOnDamage(timestamp), transitionPackets...)
+		if s.binding.Mode == game.ModeArena && s.isTrapperStealthed {
+			stealthPackets, stealthErr := s.breakTrapperStealth()
+			if stealthErr != nil {
+				log.Printf("Arena stealth damage break failed: %v", stealthErr)
+			}
+			transitionPackets = append(transitionPackets, stealthPackets...)
+		}
 	}
 	if isLethal && s.binding.Mode == game.ModeArena {
 		s.clearScenarioHeroAbilityRank()
@@ -4160,6 +4205,13 @@ func (s *gameplayPeerSession) applyDamageHitPointsWithOutcome(
 		return transitionPackets, nil
 	}
 	if s.squad.IsResurrectionPending() {
+		return transitionPackets, nil
+	}
+	if s.binding.Mode == game.ModeArena && !s.binding.IsServerBot && s.squad.LivingCount() > 0 {
+		s.squad.ResetDeployCooldown()
+		s.basicSequenceSession().ReleaseHeld()
+		s.campaignPlayerPursuitSession().Cancel()
+		s.isHeroSelectionPending = true
 		return transitionPackets, nil
 	}
 	if livingIndex >= squad.Size {
@@ -4226,7 +4278,7 @@ func (s *gameplayPeerSession) deployZoneCharacter(
 }
 
 func (s *gameplayPeerSession) healLivingZoneCompanions(
-	roll heroHealingRoll, position raknet.Vector3, radius float32,
+	roll heroHealingRoll, position raknet.Vector3, radius float32, at time.Time,
 ) ([]zoneSquadHealing, error) {
 	if s == nil || s.zone == nil {
 		return nil, errors.New("invalid zone companion healing")
@@ -4238,9 +4290,12 @@ func (s *gameplayPeerSession) healLivingZoneCompanions(
 	pending := make([]pendingHealing, 0)
 	for _, companion := range s.zone.Companion().Snapshots() {
 		if !isPartyCompanionOwner(companion, *s) ||
-			!isInsideZoneTrigger(raknet.Vector3(companion.Position), position, radius) ||
 			companion.PeerGeneration != s.generation ||
 			!companion.IsTargetable || companion.HitPoint <= 0 {
+			continue
+		}
+		bodyRadius := s.zone.NPCTargetSpatialRadius(zone.NPCTarget{ObjectID: companion.ObjectID, FootprintRadius: companion.FootprintRadius})
+		if companion.PositionAt(at).Sub(game.Vec3(position)).Length() >= radius+bodyRadius {
 			continue
 		}
 		critical, err := roll.resolve()
@@ -4290,11 +4345,11 @@ func (s *gameplayPeerSession) healLivingZoneSquadByMaximum(
 	if maximumFraction <= 0 || maximumFraction > 1 {
 		return nil, errors.New("invalid zone squad healing fraction")
 	}
-	return s.healLivingZoneSquadScaled(maximumFraction, nil)
+	return s.healLivingZoneSquadScaled(maximumFraction, nil, false)
 }
 
 func (s *gameplayPeerSession) healLivingZoneSquadScaled(
-	maximumFraction float32, roll *heroHealingRoll,
+	maximumFraction float32, roll *heroHealingRoll, isDeployedOnly bool,
 ) ([]zoneSquadHealing, error) {
 	if s == nil || s.squad == nil || (roll == nil && maximumFraction <= 0) {
 		return nil, errors.New("invalid zone squad healing")
@@ -4305,6 +4360,9 @@ func (s *gameplayPeerSession) healLivingZoneSquadScaled(
 	healing := make([]zoneSquadHealing, 0, squad.Size)
 	overflow := float32(0)
 	for index := uint32(0); index < squad.Size; index++ {
+		if isDeployedOnly && index != s.deployedCreatureIndex {
+			continue
+		}
 		character, isFound := s.squad.Character(index)
 		maximumHitPoint := s.characterHitPointMaximum(index)
 		if !isFound || !character.IsAvailable || character.HitPoints <= 0 ||
@@ -4851,6 +4909,9 @@ func (r gameplaySwitchRuntime) handle(
 		deathSelectionDelay = commandSession.heroSelectionReadyAt.Sub(switchStartTime)
 	}
 	switchPresentationTime := switchStartTime.Add(deathSelectionDelay)
+	if !isDeathSelection && commandSession.isEnemySilenceActive(switchStartTime) {
+		return r.reject(command, commandSession, switchStartTime, "silenced")
+	}
 	if !isDeathSelection && commandSession.isOverdriveActiveAt(switchStartTime) {
 		return r.reject(command, commandSession, switchStartTime, "overdrive swap disabled")
 	}
@@ -4970,6 +5031,7 @@ func (r gameplaySwitchRuntime) handle(
 		((peerSession.isHeroSelectionPending &&
 			peerSession.deployedHitPoint() <= 0) ||
 			(peerSession.deployedObjectID == command.Common.ObjectID &&
+				!peerSession.isEnemySilenceActive(switchStartTime) &&
 				peerSession.squad.IsDeployReady(switchStartTime)))
 	if !isCurrent {
 		r.registry.mutex.Unlock()
@@ -5085,7 +5147,7 @@ func (r gameplaySwitchRuntime) handle(
 	if isVoluntarySwitch {
 		arrivalTimestamp += uint64(campaignCreatureWarpOutDelay / time.Millisecond)
 	}
-	switchPackets, err = marshalCampaignCharacterSwitch(
+	switchPackets, err = peerSession.marshalCampaignCharacterSwitch(
 		uint8(peerSession.binding.Slot), sourceObjectID, targetObjectID,
 		command.Value, sourceCreature, targetCreature,
 		sourceCharacter.HitPoints, sourceCharacter.ManaPoints,
@@ -5112,12 +5174,7 @@ func (r gameplaySwitchRuntime) handle(
 	}
 	previousCreatureIndex := peerSession.deployedCreatureIndex
 	peerSession.resetPassiveDamageReduction(previousCreatureIndex)
-	missileTargetingStopPacket, targetingStopErr :=
-		peerSession.stopMissileTargetingPresentation(previousCreatureIndex, r.effectPool)
-	if targetingStopErr != nil {
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("switchMissileTargetingStop: %w", targetingStopErr)
-	}
+	peerSession.retireTargetLockPresentation()
 	peerSession.resetFireRavagerBasic(previousCreatureIndex)
 	shieldPackets, shieldErr := peerSession.stopTCShield(
 		previousCreatureIndex, r.effectPool,
@@ -5130,7 +5187,11 @@ func (r gameplaySwitchRuntime) handle(
 	r.registry.retirePlasmaWreathLocked(&peerSession)
 	infectionPackets := peerSession.takeHeroInfections()
 	departurePackets = append(departurePackets, infectionPackets...)
-	interruptedBasic = peerSession.resetAbilityAdmissionForSwitch()
+	interruptedBasic = peerSession.resetHeroAbilityAdmission(peerSession.binding.Mode == game.ModeChain)
+	peerSession.ghostSpeed = nil
+	peerSession.borrowedEffects = borrowedPassiveEffects{}
+	peerSession.borrowedSoulSource = borrowedSoulGrant{}
+	peerSession.borrowedSoulCount = 0
 	if peerSession.ghostFormRun != nil {
 		stoppedGhostRun = peerSession.ghostFormRun
 		stoppedGhostPackets, err = stoppedGhostRun.ExpiryPackets(
@@ -5361,12 +5422,6 @@ func (r gameplaySwitchRuntime) handle(
 	switchPackets = append(switchPackets, trapperStealthPackets...)
 	switchPackets = append(switchPackets, shieldPackets...)
 	switchPackets = append(switchPackets, initialShieldPackets...)
-	if missileTargetingStopPacket != nil {
-		departurePackets = append([][]byte{missileTargetingStopPacket}, departurePackets...)
-		if !isVoluntarySwitch {
-			switchPackets = append([][]byte{missileTargetingStopPacket}, switchPackets...)
-		}
-	}
 	switchPackets = append(switchPackets, stoppedSagePackets...)
 	if startedPassive != nil {
 		schedule := gameplaySwitchPassiveSchedule{
@@ -5595,8 +5650,9 @@ func (s gameplayPeerSession) characterResourceMaximums(
 		powerPoint = s.maximumManaPoints[creatureIndex]
 	}
 	attributes := s.crystalInventory.Attributes()
-	hitPoint += attributes[4]
-	powerPoint += attributes[5]
+	// Build 103 derives capacities from modified Strength and Mind at 0x9e2580.
+	hitPoint += attributes[4] + 5*attributes[0]
+	powerPoint += attributes[5] + attributes[2]
 	if s.scenarioHitPointMaximums[creatureIndex] > 0 {
 		hitPoint = s.scenarioHitPointMaximums[creatureIndex]
 	}
@@ -5959,7 +6015,7 @@ func (s *gameplayPeerSession) applyCampaignDamageHitPacketsWithCommit(
 				s.heroDeployShield = nil
 			}
 			hitPackets = append(hitPackets, s.takeHeroInfections()...)
-			interruptedBasic := s.resetAbilityAdmissionForSwitch()
+			interruptedBasic := s.resetHeroAbilityAdmission(s.binding.Mode == game.ModeChain)
 			if interruptedBasic != nil {
 				interruptedBasic.Stop()
 			}

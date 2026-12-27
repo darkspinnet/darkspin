@@ -82,7 +82,7 @@ func (e blastopodPositionStep) position(member gameplayPeerSession, source zonen
 	if !isInRange || !isClear {
 		profile.Range = blastopodAttackDistance
 		if !isClear {
-			profile.Range = 2
+			profile.Range = blockedPositionRange
 		}
 		action, err := campaignNPCActionWithProfile(source.Plan, target.ObjectID, target.Position, profile, target.ActorFootprintRadius)
 		if err != nil {
@@ -95,12 +95,16 @@ func (e blastopodPositionStep) position(member gameplayPeerSession, source zonen
 			}
 			return nil, nil
 		}
+		packets, err := npcraknet.Pursuit(action)
+		if err != nil {
+			return nil, fmt.Errorf("blastopodMove: %w", err)
+		}
 		err = e.selection.runtime.pursuit.schedule(e.selection.packet, e.selection.sessionKey, e.selection.generation,
 			e.selection.objectID, e.selection.timestamp, action.TargetPosition, action.Profile, e.resume)
 		if err != nil {
 			return nil, fmt.Errorf("blastopodPursuit: %w", err)
 		}
-		return nil, nil
+		return packets, nil
 	}
 	if !blastopodFacingWithin(source, target.Position, min(stanceAngle, 25)) {
 		plan := zonenpc.AttackPlan{SourceObjectID: e.selection.objectID, TargetObjectID: target.ObjectID,

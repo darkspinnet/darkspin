@@ -11,14 +11,16 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/blaze/tdf"
 	"github.com/darkspinnet/darkspin/server/databuffer"
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/matchmaking"
 )
 
 const (
-	ErrorNone              uint16 = 0
-	ErrorSystem            uint16 = 0x4001
-	ErrorComponentNotFound uint16 = 0x4002
-	ErrorCommandNotFound   uint16 = 0x4003
+	ErrorNone                   uint16 = 0
+	ErrorSystem                 uint16 = 0x4001
+	ErrorComponentNotFound      uint16 = 0x4002
+	ErrorCommandNotFound        uint16 = 0x4003
+	ErrorAuthenticationRequired uint16 = 0x4004
 )
 
 // Request is a decoded Blaze RPC request.
@@ -133,6 +135,7 @@ type Registry struct {
 	// Serialize ship disconnect cleanup against replacement authentication and
 	// ordinary party/game admission. This gate is never held for socket writes.
 	partyLifecycle      sync.Mutex
+	gameManager         *game.Manager
 	playgroupDisconnect *playgroupShipDisconnect
 	roomDisconnect      *roomDisconnect
 	// Serialize authenticated index changes and last-session checks across listeners.

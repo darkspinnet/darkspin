@@ -8,6 +8,7 @@ import (
 // ChainLightningDefinition carries the operands of OnHitTarget calls to
 // TargetUtils.ChainHitTargets in Chain Lightning and Arc Weld.
 type ChainLightningDefinition struct {
+	IsRandomStart      bool
 	LeapRadius         float32
 	UpgradedLeapRadius float32
 	MaximumHopCount    uint32
@@ -18,7 +19,8 @@ type ChainLightningDefinition struct {
 
 func loadChainLightning(definition AbilityDefinition, table *luaTable) (AbilityDefinition, error) {
 	var err error
-	chain := ChainLightningDefinition{}
+	// Build 103 chunks 750 and 966 pass opposite final flags to ChainHitTargets.
+	chain := ChainLightningDefinition{IsRandomStart: definition.Name == "LightningTempest_Support"}
 	chain.LeapRadius, err = luaAbilityRankFloat32(table, "chainLeapRadius", 1)
 	if err != nil {
 		return AbilityDefinition{}, fmt.Errorf("chainRadius: %w", err)

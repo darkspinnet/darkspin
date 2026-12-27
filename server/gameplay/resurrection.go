@@ -7,8 +7,11 @@ import (
 	"sort"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/squad"
+	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	heroraknet "github.com/darkspinnet/darkspin/server/zone/hero/raknet103"
+	interactraknet "github.com/darkspinnet/darkspin/server/zone/interact/raknet103"
 )
 
 type capsuleRecipientRecovery struct {
@@ -24,6 +27,7 @@ type capsuleRecipientRecovery struct {
 // rejected party operation cannot leave a partial recovery behind.
 func (e gameplayPeerSession) prepareCapsuleRecovery(
 	fraction float32, activeHitPoint float32, activeMaximumHitPoint float32,
+	position raknet.Vector3, timestamp uint64, now time.Time,
 ) (gameplayPeerSession, [][]byte, error) {
 	if e.squad == nil || math.IsNaN(float64(fraction)) || math.IsInf(float64(fraction), 0) {
 		return e, nil, errors.New("capsule recovery input invalid")
@@ -56,13 +60,6 @@ func (e gameplayPeerSession) prepareCapsuleRecovery(
 			return e, nil, fmt.Errorf("capsuleResource[%d]: %w", index, err)
 		}
 		packets := [][]byte{packet}
-		if index == e.deployedCreatureIndex {
-			worldPacket, worldErr := heroraknet.HitPoint(e.deployedObjectID, hitPoint)
-			if worldErr != nil {
-				return e, nil, fmt.Errorf("capsuleWorld: %w", worldErr)
-			}
-			packets = append(packets, worldPacket)
-		}
 		next := e
 		nextSquad := *e.squad
 		next.squad = &nextSquad
@@ -70,7 +67,8 @@ func (e gameplayPeerSession) prepareCapsuleRecovery(
 		if err != nil {
 			return e, nil, fmt.Errorf("capsuleHealth: %w", err)
 		}
-		if index == e.deployedCreatureIndex && hitPoint > 0 {
+		isWiped := e.squad.IsGameOver() && activeHitPoint <= 0 && hitPoint > 0
+		if (index == e.deployedCreatureIndex && hitPoint > 0) || isWiped {
 			// A restored live object no longer waits for death-driven selection.
 			next.isHeroSelectionPending = false
 			next.isHeroSelectionScheduled = false
@@ -79,9 +77,70 @@ func (e gameplayPeerSession) prepareCapsuleRecovery(
 			next.heroInputLockedUntil = time.Time{}
 			next.isPartyDefeatQueued = false
 		}
+
+		// Build 103 passes the capsule position to the DeployNextCreature
+		// helper when the revived hero is the player's only survivor.
+		if isWiped {
+			deploymentPackets, deployErr := next.deployCapsuleHero(index, position, timestamp, now)
+			if deployErr != nil {
+				return e, nil, fmt.Errorf("capsuleDeploy: %w", deployErr)
+			}
+			packets = append(packets, deploymentPackets...)
+		} else if index == e.deployedCreatureIndex {
+			worldPacket, worldErr := heroraknet.HitPoint(e.deployedObjectID, hitPoint)
+			if worldErr != nil {
+				return e, nil, fmt.Errorf("capsuleWorld: %w", worldErr)
+			}
+			packets = append(packets, worldPacket)
+		}
+		effectPacket, err := interactraknet.OrbRestoreEffect(interactraknet.OrbPickupRequest{
+			ActiveObjectID: next.deployedObjectID, Kind: interactraknet.OrbResurrection,
+			Position: raknet.Vector3(next.playerPosition), Restored: uint32(math.Ceil(float64(hitPoint - oldHitPoint))),
+		})
+		if err != nil {
+			return e, nil, fmt.Errorf("capsuleEffect: %w", err)
+		}
+		packets = append(packets, effectPacket)
 		return next, packets, nil
 	}
 	return e, nil, nil
+}
+
+func (e *gameplayPeerSession) deployCapsuleHero(
+	index uint32, position raknet.Vector3, timestamp uint64, now time.Time,
+) ([][]byte, error) {
+	previous := *e
+	sourceMana := e.deployedManaPoint()
+	motion, err := zoneaction.NewMotion(toSimPosition(position), now)
+	if err != nil {
+		return nil, fmt.Errorf("capsuleMotion: %w", err)
+	}
+	// Keep the original movement and attack state intact until pickup commit.
+	e.playerMotion = motion
+	e.playerPosition = position
+	e.basicSequence = nil
+	e.squad.ResetDeployCooldown()
+	err = e.deployZoneCharacter(index, now, campaignCreatureSwapCooldown)
+	if err != nil {
+		return nil, fmt.Errorf("capsuleCharacter: %w", err)
+	}
+	motion.SetActorNavigation(e.zone.Navigation(), e.deployedCampaignNavigationRadius(), e.deployedObjectID, uint8(e.binding.Mode))
+	e.beginHeroArrival(now)
+	target, isFound := e.squad.Character(index)
+	if !isFound {
+		return nil, errors.New("capsule character missing")
+	}
+	packets, err := previous.marshalCampaignCharacterSwitch(
+		uint8(e.binding.Slot), previous.deployedObjectID, e.deployedObjectID, index,
+		e.binding.Creatures[previous.deployedCreatureIndex], e.binding.Creatures[index],
+		0, sourceMana, target.HitPoints, target.ManaPoints,
+		previous.playerPosition, raknet.Quaternion{W: 1}, timestamp,
+		timestamp+uint64(campaignCreatureSwapCooldown/time.Millisecond), true, position,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("capsuleSwitch: %w", err)
+	}
+	return packets, nil
 }
 
 // The caller holds registry.mutex throughout preparation, checkpoint updates,
@@ -104,6 +163,7 @@ func (e resurrectionPickupStep) recoverPartyLocked(
 			e.runtime.registry.sessions[sessionKeys[right]].binding.Slot
 	})
 	recoveries := make([]capsuleRecipientRecovery, 0, len(sessionKeys))
+	now := e.runtime.now()
 	baseFraction := source.zone.DirectorDefinition().PickupTuning.ResurrectionHealthFraction
 	for _, sessionKey := range sessionKeys {
 		candidate := e.runtime.registry.sessions[sessionKey]
@@ -118,7 +178,9 @@ func (e resurrectionPickupStep) recoverPartyLocked(
 		// read the picker's projection for another recipient.
 		orbEffectiveness := candidate.binding.Creatures[candidate.deployedCreatureIndex].PartAttribute[campaignOrbEffectAttribute]
 		fraction := float32(baseFraction * float32(1+orbEffectiveness))
-		next, packets, err := candidate.prepareCapsuleRecovery(fraction, actor.HitPoint, actor.MaximumHitPoint)
+		next, packets, err := candidate.prepareCapsuleRecovery(
+			fraction, actor.HitPoint, actor.MaximumHitPoint, e.position, e.timestamp, now,
+		)
 		if err != nil {
 			return nil, fmt.Errorf("capsulePrepare[%d]: %w", candidate.binding.UserID, err)
 		}

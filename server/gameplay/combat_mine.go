@@ -129,7 +129,7 @@ func (e campaignScaldronDeathMineSchedule) explode() ([][]byte, error) {
 	packets := [][]byte{explosionPacket}
 	statDelta := sporenet.PlayerStatDelta{}
 	for _, target := range campaignLobAreaTargets(
-		peerSession.zone.LiveNPCTargets(), e.run.position, e.profile.Radius,
+		peerSession.zone, peerSession.zone.LiveNPCTargets(), e.run.position, e.profile.Radius,
 	) {
 		plan, planErr := zonenpc.PlanRetainedAreaAttackWithProfile(
 			e.source, target.ObjectID, target.Position, e.profile,
@@ -145,7 +145,7 @@ func (e campaignScaldronDeathMineSchedule) explode() ([][]byte, error) {
 			e.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("deathMineCommit: %w", commitErr)
 		}
-		hitPackets, targetStatDelta, _, damageErr :=
+		hitPackets, targetStatDelta, isApplied, damageErr :=
 			e.runtime.applyEnemyStatusDamage(
 				&peerSession, e.generation, plan, result, e.timestamp,
 			)
@@ -154,6 +154,16 @@ func (e campaignScaldronDeathMineSchedule) explode() ([][]byte, error) {
 			return nil, fmt.Errorf("deathMineDamage: %w", damageErr)
 		}
 		packets = append(packets, hitPackets...)
+		if isApplied {
+			impact, impactErr := raknet.MarshalApplication(raknet.ObjectEffectMessage{
+				Asset: util.HashID(e.profile.ImpactEffectName), ObjectID: target.ObjectID, AttackerID: e.source.Plan.ObjectID,
+			})
+			if impactErr != nil {
+				e.runtime.registry.mutex.Unlock()
+				return nil, fmt.Errorf("deathMineImpact: %w", impactErr)
+			}
+			packets = append(packets, impact)
+		}
 		statDelta.PVEDamageTaken += targetStatDelta.PVEDamageTaken
 	}
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
@@ -243,6 +253,7 @@ func (r campaignNPCActionRuntime) spawnScaldronDeathMines(
 		r.registry.mutex.Unlock()
 		return nil, false, nil
 	}
+	profile = zonenpc.RankedActionProfile(profile, source.Plan)
 	objectCount := profile.ProjectileShotCount * 2
 	firstObjectID, err := peerSession.reserveCampaignProjectileIDs(objectCount, 1000)
 	if err != nil {
@@ -296,11 +307,18 @@ func (r campaignNPCActionRuntime) spawnScaldronDeathMines(
 		if lobErr != nil {
 			continue
 		}
+		volume := r.program.ProjectileDefinition(profile.ProjectileNoun, 0).OtherVolume
+		flight, clipErr := clipLobObstacles(peerSession.zone.Navigation(), zoneability.TossPlan{
+			LaunchPosition: launchPosition, Destination: landingPosition, Lob: lob,
+		}, volume)
+		if clipErr != nil {
+			continue
+		}
 		projectileObjectID := firstObjectID + mineIndex*2
 		mineObjectID := projectileObjectID + 1
 		run := &campaignScaldronDeathMineRun{
 			projectileObjectID: projectileObjectID,
-			mineObjectID:       mineObjectID, position: destination,
+			mineObjectID:       mineObjectID, position: game.Vec3(flight.Destination),
 		}
 		peerSession.campaignNPCDeathMines[mineObjectID] = run
 		schedules = append(schedules, campaignScaldronDeathMineSchedule{
@@ -321,8 +339,8 @@ func (r campaignNPCActionRuntime) spawnScaldronDeathMines(
 						Radius:               profile.Radius,
 					},
 				},
-				LaunchPosition: launchPosition, Destination: landingPosition,
-				Lob: lob,
+				LaunchPosition: launchPosition, Destination: flight.Destination,
+				Lob: flight.Lob,
 			},
 			run: run,
 		})

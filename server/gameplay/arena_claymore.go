@@ -19,6 +19,7 @@ import (
 // Arena mines live in the match world, so their IDs and expiry remain unique
 // across both teams without manufacturing a campaign NPC or companion zone.
 type arenaClaymoreRun struct {
+	turretReadyAt      time.Duration
 	runtime            campaignAbilityCommandRuntime
 	packet             raknet.Packet
 	world              *arenaAbilityWorld
@@ -94,7 +95,7 @@ func (e *gameplaySessionRegistry) retireArenaClaymoresForOwnerLocked(gameID uint
 		return
 	}
 	for _, run := range match.abilityWorld.claymores {
-		if run.ownerObjectID == ownerObjectID {
+		if run.ownerObjectID == ownerObjectID && !run.isSpawnProduced {
 			run.retireLocked()
 		}
 	}
@@ -169,8 +170,8 @@ func (e *arenaClaymoreRun) commitManualSpawn() {
 		return
 	}
 	e.isPublished = true
-	source, isCurrent := e.isCurrentLocked()
-	if isCurrent && source.deployedObjectID == e.ownerObjectID && source.deployedHitPoint() > 0 {
+	_, isCurrent := e.isCurrentLocked()
+	if isCurrent {
 		return
 	}
 	if e.world.claymores[e.objectID] == e {
@@ -178,8 +179,7 @@ func (e *arenaClaymoreRun) commitManualSpawn() {
 	}
 	match := e.runtime.registry.arenaMatches[e.gameID]
 	if match != nil && match.abilityWorld == e.world {
-		// The caster can retire the trap while its create is in flight. Its
-		// deletion must follow the create for both caster and observers.
+		// The round can end while the trap's creation is in flight.
 		e.runtime.registry.queueArenaForcePulsePacketsLocked(e.gameID, [][]byte{e.deletePacket})
 	}
 }
@@ -583,8 +583,8 @@ func (e campaignAbilityCommandRuntime) handleArenaClaymore(
 	producers = append(producers, raknet.ScheduledPacketProducer{Delay: projected.ReleaseDelay, Produce: run.release})
 	timeout := projected.Duration + projected.TickDuration
 	if isTurret {
-		timeout = projected.Duration
-		for delay := projected.HitDelay + time.Second; delay < timeout; delay += time.Second {
+		timeout = projected.HitDelay + projected.Duration
+		for delay := projected.HitDelay; delay < timeout; delay += campaignNPCBehaviorTick {
 			fire := &arenaTurretStep{run: run, deadline: delay}
 			producers = append(producers, raknet.ScheduledPacketProducer{Delay: delay, Produce: fire.produce})
 			producers = append(producers, raknet.ScheduledPacketProducer{Delay: delay + turretLaserDuration, Produce: fire.releaseLaser})

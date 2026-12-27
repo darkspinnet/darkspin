@@ -20,20 +20,21 @@ func (e *Resurrection) IsEligible(isOverdrive bool, isNormalAvailable bool) bool
 	return e != nil && ((isOverdrive && !e.IsOverdriveUsed) || isNormalAvailable)
 }
 
-// Begin consumes the OD bit even before the hit, matching the authored request
-// branch. During OD the player allowance is never consumed by that branch.
-func (e *Resurrection) Begin(at time.Time, isOverdrive bool) bool {
+// Begin reports whether the cast started and whether it spends the squad allowance.
+// Build 103 modifier 375 grants only one extra resurrection per Overdrive.
+func (e *Resurrection) Begin(at time.Time, isOverdrive bool) (isStarted, isNormalUsed bool) {
 	if e == nil || e.IsCasting || e.IsBurrowing || at.IsZero() {
-		return false
+		return false, false
 	}
 	e.IsCasting = true
 	e.IsHitApplied = false
 	e.HitAt = at.Add(time.Second)
 	e.ReleaseAt = at.Add(1400 * time.Millisecond)
-	if isOverdrive {
+	if isOverdrive && !e.IsOverdriveUsed {
 		e.IsOverdriveUsed = true
+		return true, false
 	}
-	return true
+	return true, true
 }
 
 func (e *Resurrection) ObserveOverdrive(isOverdrive bool) {

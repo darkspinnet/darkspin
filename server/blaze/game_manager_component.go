@@ -27,6 +27,10 @@ const gameSlotTypePublicParticipant = uint64(0)
 const gamePlayerStateConnecting = uint64(2)
 const gamePlayerStateConnected = uint64(4)
 const gameManagerErrorPermissionDenied = uint16(0x001e)
+const gameManagerErrorInvalidSettings = uint16(0x0001)
+const gameManagerErrorInProgress = uint16(0x000b)
+const gameManagerErrorAlreadyMember = uint16(0x0067)
+const gameManagerErrorEntryCriteria = uint16(0x006f)
 const gameSetupContextCreate = uint64(0)
 const gameSetupContextJoin = uint64(1)
 const gameSetupContextIndirectJoin = uint64(2)
@@ -95,6 +99,9 @@ func RegisterGameManagerComponent(
 	if err != nil {
 		return fmt.Errorf("gameRegister: %w", err)
 	}
+	registry.mu.Lock()
+	registry.gameManager = gameManager
+	registry.mu.Unlock()
 	return nil
 }
 
@@ -165,18 +172,18 @@ func resetDedicatedServerHandler(
 				parsedSelection, parseErr := strconv.ParseUint(rawSelection, 10, 32)
 				if parseErr != nil {
 					gameManager.Remove(instance.ID)
-					return &Response{ErrorCode: 0x0004}, nil
+					return &Response{ErrorCode: gameManagerErrorInvalidSettings}, nil
 				}
 				selection = uint32(parsedSelection)
 			}
 			if selection == 0 || selection > account.ChainProgression+1 {
 				gameManager.Remove(instance.ID)
-				return &Response{ErrorCode: 0x0004}, nil
+				return &Response{ErrorCode: gameManagerErrorEntryCriteria}, nil
 			}
 			level, isFound := gameManager.ChainLevelForSelection(selection)
 			if !isFound {
 				gameManager.Remove(instance.ID)
-				return &Response{ErrorCode: 0x0004}, nil
+				return &Response{ErrorCode: gameManagerErrorInvalidSettings}, nil
 			}
 			instance.Info.Level = level
 			instance.Info.Attributes["SelectedDifficulty"] = strconv.FormatUint(uint64(selection), 10)
@@ -208,13 +215,13 @@ func resetDedicatedServerHandler(
 			err = gameManager.SelectCampaignDestination(instance)
 			if err != nil {
 				rollbackResetGame(gameManager, instance, user, false)
-				return &Response{ErrorCode: 0x0004}, nil
+				return &Response{ErrorCode: gameManagerErrorInvalidSettings}, nil
 			}
 			if instance.Info.Mode == game.ModeArena {
 				err = assignDirectArenaTeams(instance)
 				if err != nil {
 					rollbackResetGame(gameManager, instance, user, false)
-					return &Response{ErrorCode: 0x0004}, nil
+					return &Response{ErrorCode: gameManagerErrorInvalidSettings}, nil
 				}
 			}
 		}
@@ -472,6 +479,23 @@ func destroyGameHandler(
 		)
 		gameManager.Remove(gameID)
 		discardGameCheckpoint(resumeSource, gameID)
+		// Build 103 E0C95F ignores GameRemoved except on the topology host
+		// for peer-hosted games. Other clients need their own PlayerRemoved.
+		for _, player := range players {
+			if player == nil || player.Account.ID == user.Account.ID &&
+				(instance.Info.NetworkTopology == 1 || instance.Info.NetworkTopology == 0x84) {
+				continue
+			}
+			err := request.QueueUserNotification(player.Account.ID, GameManagerComponentID, 0x28, []tdf.Field{
+				tdf.FieldNamed("CNTX", tdf.IntegerValue(0)),
+				tdf.FieldNamed("GID", tdf.IntegerValue(uint64(gameID))),
+				tdf.FieldNamed("PID", tdf.IntegerValue(uint64(player.Account.ID))),
+				tdf.FieldNamed("REAS", tdf.IntegerValue(4)), // GAME_DESTROYED
+			})
+			if err != nil {
+				return nil, fmt.Errorf("destroyPlayer: %w", err)
+			}
+		}
 		err := queueGameNotification(request, players, 0x10, []tdf.Field{
 			tdf.FieldNamed("GID", tdf.IntegerValue(uint64(gameID))),
 			tdf.FieldNamed("REAS", tdf.IntegerValue(fieldInteger(request.Fields, "REAS"))),
@@ -502,7 +526,7 @@ func joinGameHandler(gameManager *game.Manager) Handler {
 		}
 		isReserved := instance.HasPlayer(user.Account.ID)
 		if instance.IsAdmissionReserved() && !isReserved {
-			return &Response{ErrorCode: 0x0004}, nil
+			return &Response{ErrorCode: gameManagerErrorPermissionDenied}, nil
 		}
 		hostNetwork, err := sessionGameHostNetwork(
 			request.Session, instance.Info.HostNetwork,
@@ -512,12 +536,19 @@ func joinGameHandler(gameManager *game.Manager) Handler {
 		}
 		err = gameManager.ValidateCampaignAdmission(instance, user.PresenceSnapshot().ChainProgression)
 		if err != nil {
-			return &Response{ErrorCode: 0x0004}, nil
+			return &Response{ErrorCode: gameManagerErrorEntryCriteria}, nil
 		}
 		existingPlayers := instance.Players()
 		if !instance.AddPlayer(user) {
+			if instance.IsStartPublished() {
+				return &Response{ErrorCode: gameManagerErrorInProgress}, nil
+			}
+			if currentGameID := user.CurrentGameID(); currentGameID != 0 && currentGameID != gameID {
+				return &Response{ErrorCode: gameManagerErrorAlreadyMember}, nil
+			}
 			return &Response{ErrorCode: 0x0004}, nil
 		}
+		isLiveRejoin := isReserved && instance.IsStartPublished()
 		setupContext := gameSetupContextJoin
 		if gameManager.IsScenarioContinueHost(gameID, user.Account.ID) {
 			setupContext = gameSetupContextCreate
@@ -535,6 +566,13 @@ func joinGameHandler(gameManager *game.Manager) Handler {
 		)
 		if err != nil {
 			return nil, fmt.Errorf("joinSetup: %w", err)
+		}
+		if isLiveRejoin {
+			// Build 103 0xC3A9D0 posts the local joined event only on 0x1e.
+			err = queuePlayerConnected(request, []*sporenet.User{user}, gameID, user.Account.ID)
+			if err != nil {
+				return nil, fmt.Errorf("rejoinComplete: %w", err)
+			}
 		}
 		joiningFields := []tdf.Field{
 			tdf.FieldNamed("GID", tdf.IntegerValue(uint64(gameID))),
@@ -569,6 +607,7 @@ func removePlayerHandler(
 		isGameDestroyed := false
 		isCampaignCashOut := false
 		isCampaignDeparture := false
+		var waitingGame *game.Instance
 		if instance != nil {
 			players = instance.Players()
 			user := requestUser(request)
@@ -616,7 +655,7 @@ func removePlayerHandler(
 				gameManager.Remove(gameID)
 				discardGameCheckpoint(resumeSource, gameID)
 				isGameDestroyed = true
-			} else {
+			} else if waitingGame = gameManager.RemoveWaitingCampaignMember(gameID, personaID); waitingGame == nil {
 				gameManager.RemoveMember(gameID, personaID)
 			}
 		}
@@ -651,6 +690,10 @@ func removePlayerHandler(
 		})
 		if err != nil {
 			return nil, fmt.Errorf("removeNotify: %w", err)
+		}
+		err = startRemainingCampaign(request, waitingGame)
+		if err != nil {
+			return nil, fmt.Errorf("removeStart: %w", err)
 		}
 		err = finishGameMemberPartyLeave(ctx, request, personaID, isCampaignCashOut || isCampaignDeparture)
 		if err != nil {
@@ -705,6 +748,38 @@ func finalizeGameHandler(gameManager *game.Manager) Handler {
 	}
 }
 
+func startRemainingCampaign(req *Request, instance *game.Instance) error {
+	if instance == nil {
+		return nil
+	}
+	isStarted, isPending := instance.TryStartReadyPlayers()
+	if !isStarted || !isPending {
+		return nil
+	}
+	err := publishGameStart(req, instance)
+	if err != nil {
+		return fmt.Errorf("remainingStart: %w", err)
+	}
+	return nil
+}
+
+func queuePlayerConnected(req *Request, players []*sporenet.User, gameID uint32, playerID int64) error {
+	fields := []tdf.Field{
+		tdf.FieldNamed("GID", tdf.IntegerValue(uint64(gameID))),
+		tdf.FieldNamed("PID", tdf.IntegerValue(uint64(playerID))),
+	}
+	err := queueGameNotification(req, players, 0x74, append(fields,
+		tdf.FieldNamed("STAT", tdf.IntegerValue(gamePlayerStateConnected))))
+	if err != nil {
+		return fmt.Errorf("joinStatus: %w", err)
+	}
+	err = queueGameNotification(req, players, 0x1e, fields)
+	if err != nil {
+		return fmt.Errorf("joinComplete: %w", err)
+	}
+	return nil
+}
+
 func publishGameStart(request *Request, instance *game.Instance) error {
 	if request == nil || instance == nil {
 		return errors.New("game start unavailable")
@@ -725,20 +800,7 @@ func publishGameStart(request *Request, instance *game.Instance) error {
 		if !isJoinPublicationReserved {
 			continue
 		}
-		err = queueGameNotification(request, players, 0x74, []tdf.Field{
-			tdf.FieldNamed("GID", tdf.IntegerValue(uint64(instance.ID))),
-			tdf.FieldNamed("PID", tdf.IntegerValue(uint64(player.Account.ID))),
-			tdf.FieldNamed("STAT", tdf.IntegerValue(gamePlayerStateConnected)),
-		})
-		if err != nil {
-			instance.CancelPlayerJoinPublication(player.Account.ID)
-			instance.CancelStartPublication()
-			return fmt.Errorf("startStatus[%d]: %w", player.Account.ID, err)
-		}
-		err = queueGameNotification(request, players, 0x1e, []tdf.Field{
-			tdf.FieldNamed("GID", tdf.IntegerValue(uint64(instance.ID))),
-			tdf.FieldNamed("PID", tdf.IntegerValue(uint64(player.Account.ID))),
-		})
+		err = queuePlayerConnected(request, players, instance.ID, player.Account.ID)
 		if err != nil {
 			instance.CancelPlayerJoinPublication(player.Account.ID)
 			instance.CancelStartPublication()
@@ -949,7 +1011,7 @@ func startMatchmakingHandler(
 			return &Response{ErrorCode: matchmakingAuthenticationRequired}, nil
 		}
 		if user.CurrentGameID() != 0 {
-			return &Response{ErrorCode: 0x0004}, nil
+			return &Response{ErrorCode: gameManagerErrorAlreadyMember}, nil
 		}
 		timeout, err := matchmakingTimeout(request.Fields)
 		if err != nil {
@@ -1398,7 +1460,7 @@ func applyGameRequest(instance *game.Instance, fields []tdf.Field) {
 	instance.Info.TeamCapacity = uint16(fieldInteger(fields, "TCAP"))
 	instance.Info.TeamIndex = uint16(fieldInteger(fields, "TIDX"))
 	instance.Info.PlaygroupID = fieldString(fields, "PGID")
-	instance.Info.IsResettable = fieldInteger(fields, "NRES") != 0
+	instance.Info.IsResettable = fieldInteger(fields, "NRES") == 0
 	instance.Info.IsIgnored = fieldInteger(fields, "IGNO") != 0
 	attributes, isFound := tdf.Find(fields, "ATTR")
 	if isFound && attributes.Type == tdf.Map {
@@ -1552,7 +1614,7 @@ func gameSetupFields(
 			tdf.FieldNamed("HSLT", tdf.IntegerValue(uint64(hostSlot))),
 		)),
 		tdf.FieldNamed("PRES", tdf.IntegerValue(uint64(instance.Info.PresenceMode))),
-		tdf.FieldNamed("PSAS", tdf.StringValue("ams")),
+		tdf.FieldNamed("PSAS", tdf.StringValue(defaultPingSite)),
 		tdf.FieldNamed("QCAP", tdf.IntegerValue(uint64(instance.Info.QueueCapacity))),
 		tdf.FieldNamed("SEED", tdf.IntegerValue(0)),
 		tdf.FieldNamed("TCAP", tdf.IntegerValue(uint64(instance.Info.TeamCapacity))),

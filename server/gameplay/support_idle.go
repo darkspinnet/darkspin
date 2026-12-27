@@ -188,7 +188,8 @@ func (e campaignNPCActionRuntime) produceNPCSupportIdle(packet raknet.Packet,
 	if isOmicron {
 		safeDistance = 15
 	}
-	if isOmicron && source.Plan.Position.Sub(target.Position).Length() > safeDistance {
+	distance := campaignNPCSurfaceDistance(source.Plan, target.Position, target.ActorFootprintRadius)
+	if isOmicron && distance > safeDistance {
 		e.registry.mutex.Unlock()
 		approachPackets, approachErr := e.produceOmicronApproach(packet, sessionKey,
 			generation, source, target.ObjectID, target.Position, profile, resume, timestamp)
@@ -197,7 +198,7 @@ func (e campaignNPCActionRuntime) produceNPCSupportIdle(packet raknet.Packet,
 		}
 		return approachPackets, nil
 	}
-	if !isOmicron && source.Plan.Position.Sub(target.Position).Length() >= safeDistance {
+	if !isOmicron && distance >= safeDistance {
 		e.registry.mutex.Unlock()
 		if isFacing {
 			turnPlan := zonenpc.AttackPlan{SourceObjectID: source.Plan.ObjectID, TargetObjectID: target.ObjectID,
@@ -225,6 +226,14 @@ func (e campaignNPCActionRuntime) produceNPCSupportIdle(packet raknet.Packet,
 		e.registry.mutex.Unlock()
 		return nil, fmt.Errorf("supportRetreat: %w", err)
 	}
+	isEscape := !isDestinationFound && !isOmicron
+	if isEscape {
+		destination, isDestinationFound, err = npcCornerEscapeDestination(member, source, target.Position)
+		if err != nil {
+			e.registry.mutex.Unlock()
+			return nil, fmt.Errorf("supportCornerEscape: %w", err)
+		}
+	}
 	if !isDestinationFound || destination.Sub(source.Plan.Position).Length() < source.Plan.ActorFootprintRadius() {
 		e.registry.sessions[sessionKey] = member
 		e.registry.mutex.Unlock()
@@ -235,7 +244,7 @@ func (e campaignNPCActionRuntime) produceNPCSupportIdle(packet raknet.Packet,
 		return append(packets, waitPackets...), nil
 	}
 	profile.AbilityName = "SupportFlee"
-	if isFacing {
+	if isFacing && !isEscape {
 		profile.AbilityName = "SupportFleeFacing"
 	}
 	profile.Range = 1.5 * source.Plan.ActorFootprintRadius()
@@ -245,7 +254,7 @@ func (e campaignNPCActionRuntime) produceNPCSupportIdle(packet raknet.Packet,
 		ActionGeneration: source.ActionGeneration, SourcePosition: source.Plan.Position, TargetPosition: destination,
 		Profile: profile, IsPursuitNeeded: true}
 	movementPackets, err := npcraknet.Pursuit(action)
-	if isFacing {
+	if isFacing && !isEscape {
 		movementPackets, err = npcraknet.BoundedStrafe(source.Plan.ObjectID, source.Plan.Position, destination,
 			target.ObjectID, target.Position, profile.Range)
 	}
@@ -257,6 +266,17 @@ func (e campaignNPCActionRuntime) produceNPCSupportIdle(packet raknet.Packet,
 		return nil, fmt.Errorf("supportRetreatSchedule: %w", err)
 	}
 	return append(packets, movementPackets...), nil
+}
+
+// Build 103 Flee (chunk 861) tries a point a quarter of the way toward its
+// target after the five normal retreat searches fail.
+func npcCornerEscapeDestination(member gameplayPeerSession, source zonenpc.Snapshot, target game.Vec3) (game.Vec3, bool, error) {
+	candidate := source.Plan.Position.Add(target.Sub(source.Plan.Position).Scale(0.25))
+	destination, isFound, err := zoneaction.NPCProjectPosition(member.zone.Navigation(), candidate, source.NavigationRadius(), source.Navigation)
+	if err != nil {
+		return game.Vec3{}, false, fmt.Errorf("cornerEscapeProject: %w", err)
+	}
+	return destination, isFound, nil
 }
 
 func npcSupportMovementAttribute(objectID uint32, movementBuff float32) ([]byte, error) {
@@ -362,7 +382,7 @@ func supportRetreatDestination(member gameplayPeerSession, source zonenpc.Snapsh
 		distance := minimumDistance + float32(member.zone.NPCRandom().Float64())*(maximumDistance-minimumDistance)
 		candidate := game.Vec3{X: source.Plan.Position.X + float32(math.Cos(heading))*distance,
 			Y: source.Plan.Position.Y + float32(math.Sin(heading))*distance, Z: source.Plan.Position.Z}
-		destination, isFound, err := zoneaction.NPCDirectMovementDestination(member.zone.Navigation(), source.Plan.Position,
+		destination, isFound, err := zoneaction.NPCFearDestination(member.zone.Navigation(), source.Plan.Position,
 			candidate, source.NavigationRadius(), source.Navigation)
 		if err != nil {
 			return game.Vec3{}, false, fmt.Errorf("supportRetreatProject: %w", err)

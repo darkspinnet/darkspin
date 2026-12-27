@@ -14,6 +14,46 @@ func IsMerakNoun(nounName string) bool {
 	return cryosBossRank(nounName) != 0
 }
 
+// AccrueMerakDamage shares chunk 607's summon threshold across all attackers.
+func (e *Session) AccrueMerakDamage(objectID uint32, damage, threshold float32, limit int) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	actor, isFound := e.npcs[objectID]
+	if !isFound || actor.IsDefeated || !IsMerakNoun(actor.Plan.NounName) ||
+		damage <= 0 || threshold <= 0 || limit <= 0 {
+		return 0
+	}
+	total := actor.merakDamage + damage
+	if math.IsNaN(float64(total)) || math.IsInf(float64(total), 0) {
+		return 0
+	}
+	// Equality retains the full budget. Excess summons beyond the cap are spent.
+	count := 0
+	if total > threshold {
+		earned := math.Floor(float64(total / threshold))
+		if math.IsInf(earned, 0) {
+			return 0
+		}
+		total -= float32(earned) * threshold
+		count = int(min(earned, float64(limit)))
+	}
+	actor.merakDamage = total
+	e.npcs[objectID] = actor
+	return count
+}
+
+// RestoreMerakDamage keeps unpaid summons available if admission or publication failed.
+func (e *Session) RestoreMerakDamage(objectID uint32, damage float32) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	actor, isFound := e.npcs[objectID]
+	if !isFound || actor.IsDefeated || !IsMerakNoun(actor.Plan.NounName) {
+		return
+	}
+	actor.merakDamage += damage
+	e.npcs[objectID] = actor
+}
+
 // Merak's gambit can be re-entered by pursuit and by the cast's own release.
 // The current action's recovery window starts when its cast releases.
 func (e Snapshot) IsMerakCasting(at time.Time) bool {
@@ -30,20 +70,20 @@ func (e Snapshot) MerakReadyAt(abilityName string) time.Time {
 	return e.merakMeleeReadyAt
 }
 
-// Merak's Manual abilities pay after the windup, once per accepted hit step.
-func (e *Session) PayMerakCooldown(plan AttackPlan, at time.Time) bool {
+// Build 103 0x9e037d subtracts elapsed cast time when the hit pays the cooldown.
+func (e *Session) PayMerakCooldown(plan AttackPlan, startedAt time.Time) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	actor, isFound := e.npcs[plan.SourceObjectID]
 	if !isFound || actor.IsDefeated || actor.HitPoint <= 0 || !actor.IsActionStarted || actor.ActionGeneration != plan.ActionGeneration ||
-		cryosBossRank(actor.Plan.NounName) == 0 || at.Before(actor.MerakReadyAt(plan.Profile.AbilityName)) {
+		cryosBossRank(actor.Plan.NounName) == 0 || startedAt.IsZero() || startedAt.Before(actor.MerakReadyAt(plan.Profile.AbilityName)) {
 		return false
 	}
 	switch plan.Profile.AbilityName {
 	case "ChainLightningBolt":
-		actor.merakBoltReadyAt = at.Add(plan.Profile.Cooldown)
+		actor.merakBoltReadyAt = startedAt.Add(plan.Profile.Cooldown)
 	case "CryosBossMelee":
-		actor.merakMeleeReadyAt = at.Add(plan.Profile.Cooldown)
+		actor.merakMeleeReadyAt = startedAt.Add(plan.Profile.Cooldown)
 	default:
 		return false
 	}

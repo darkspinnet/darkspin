@@ -19,17 +19,28 @@ func (e *gameplayPeerSession) mirroredCompanionAttributes(program Programs, noun
 		return attributes
 	}
 	owner := e.binding.Creatures[e.deployedCreatureIndex]
-	// The roster folds in this passive, but the native mirror reads the
-	// owner's base contribution before AddAttributeModifier effects.
+	// Build 103's mirrored owner lookup skips the final modifier pass at
+	// 0x9e2a75. Derived contributions from modified core attributes remain.
+	attributes := e.crystalInventory.Attributes()
+	owner.Strength -= attributes[0]
+	owner.Dexterity -= attributes[1]
+	owner.Mind -= attributes[2]
+	owner.CriticalRating -= attributes[10]
+	owner.EnergyDefense -= attributes[9]
+	owner.PartAttribute[48] -= attributes[48]
 	if owner.PassiveAbility == util.HashID("QuantumPositioning") {
 		owner.PhysicalDefense /= 2
 	}
+	owner.PhysicalDefense -= attributes[7]
 	ownerHealth := owner.MaximumHitPoint
 	if ownerHealth <= 0 {
 		ownerHealth = owner.HitPoint
 	}
 	if ownerHealth <= 0 {
 		ownerHealth = e.characterHitPointMaximum(e.deployedCreatureIndex)
+	}
+	if e.scenarioHitPointMaximums[e.deployedCreatureIndex] <= 0 {
+		ownerHealth -= attributes[4]
 	}
 	return zonecompanion.ProjectMirroredAttributes(owner, ownerHealth, profile.ClassAttributeBases, program.CompanionMirrorTuning)
 }

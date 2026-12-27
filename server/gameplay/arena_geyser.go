@@ -150,7 +150,7 @@ func (e arenaCryosGeyser) eruptLocked(runtime campaignAbilityCommandRuntime, ran
 	for _, target := range targets.LiveSnapshots() {
 		objectID := target.Plan.ObjectID
 		if _, isTrap := targets.damageableTrap(objectID); isTrap ||
-			target.Plan.Position.Sub(e.marker.Position).Length() >= 0.1+target.Plan.ActorFootprintRadius() {
+			target.Plan.Position.Sub(e.marker.Position).Length() >= 0.1+target.Plan.SpatialRadius() {
 			continue
 		}
 		// An earlier victim's death can retire their owned body during this query.

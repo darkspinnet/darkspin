@@ -32,6 +32,22 @@ func (e Snapshot) IsNashiraSplitActive(at time.Time) bool {
 	return e.nashiraSplit.token != 0 && at.Before(e.nashiraSplit.endsAt) && !e.IsDefeated
 }
 
+func (e Snapshot) IsNashiraSplitReady() bool {
+	return e.isNashiraSplitReady
+}
+
+// MarkNashiraSplitReady latches the threshold crossing until ability selection.
+func (e *Session) MarkNashiraSplitReady(objectID uint32) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	actor, isFound := e.npcs[objectID]
+	if !isFound || actor.IsDefeated {
+		return
+	}
+	actor.isNashiraSplitReady = true
+	e.npcs[objectID] = actor
+}
+
 func (e Snapshot) NashiraSplitAnimation(at time.Time) (string, time.Duration, bool) {
 	if !e.IsNashiraSplitActive(at) {
 		return "", 0, false
@@ -56,20 +72,22 @@ func (e Snapshot) NashiraSplitSlide(at time.Time) (game.Vec3, bool) {
 		e.Plan.Position != e.nashiraSplit.destination
 }
 
-// BeginNashiraSplit retires the previous cast and reserves the windup in actor
-// state. The token comes from the zone's reserved first clone object ID.
-func (e *Session) BeginNashiraSplit(objectID uint32, token uint32, at time.Time) bool {
+// BeginNashiraSplit takes over an action-selection generation to reserve the
+// windup. The token comes from the zone's reserved first clone object ID.
+func (e *Session) BeginNashiraSplit(objectID uint32, token uint32, actionGeneration uint64, at time.Time) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	actor, isFound := e.npcs[objectID]
 	if !isFound || actor.IsDefeated || actor.HitPoint <= 0 || !actor.IsPublished ||
 		!IsNashiraNoun(actor.Plan.NounName) || actor.Plan.OwnerObjectID != 0 || token == 0 ||
-		actor.IsNashiraSplitActive(at) {
+		!actor.IsActionStarted || actor.ActionGeneration != actionGeneration ||
+		!actor.isNashiraSplitReady || actor.IsNashiraSplitActive(at) {
 		return false
 	}
 	actor.ActionGeneration++
 	actor.IsActionStarted = false
 	actor.ActionOwner = ActionOwner{}
+	actor.isNashiraSplitReady = false
 	actor.nashiraSplit = nashiraSplitState{token: token, animationAt: at, endsAt: at.Add(NashiraSplitWindup + NashiraSplitRelease)}
 	e.npcs[objectID] = actor
 	return true

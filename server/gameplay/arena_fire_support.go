@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
+	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
@@ -14,7 +15,7 @@ import (
 // The targeted-area run supplies the authored spawn, pulse and removal times.
 // Its Arena target adapter commits each pulse against current opposing heroes.
 // The registry mutex is held on entry and released before returning.
-func (e targetedAOESchedule) produceArenaFireSupportLocked(
+func (e *targetedAOESchedule) produceArenaFireSupportLocked(
 	peerSession gameplayPeerSession, deadline time.Duration,
 ) ([][]byte, error) {
 	outputPackets, pulses, err := e.run.Advance(context.Background(), deadline)
@@ -23,7 +24,9 @@ func (e targetedAOESchedule) produceArenaFireSupportLocked(
 		return nil, fmt.Errorf("arenaFireAdvance: %w", err)
 	}
 	finishedTargets := make([]*arenaAbilityTargets, 0, len(pulses))
-	for _, pulse := range pulses {
+	for len(pulses) != 0 {
+		pulse := pulses[0]
+		pulses = pulses[1:]
 		timestamp := e.packet.SourceTime + uint64(deadline/time.Millisecond)
 		targets := e.runtime.registry.abilityTargetsLocked(
 			e.runtime, peerSession, e.definition, timestamp,
@@ -38,7 +41,21 @@ func (e targetedAOESchedule) produceArenaFireSupportLocked(
 			e.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("arenaFirePlan: %w", planErr)
 		}
-		allTargets := append([]uint32(nil), fireSupportTargetIDs(plan.Target)...)
+		allTargets := fireSupportTargetIDs(plan.Target)
+		if pulse.IsFirstTargetOnly {
+			e.isOpeningHitPending = len(plan.Target) == 0
+		} else if e.isOpeningHitPending && len(plan.Target) != 0 {
+			plan.Damage, planErr = zoneability.ProjectDamage(e.creature, plan.Definition,
+				e.definition.MinimumDamage, e.definition.MaximumDamage)
+			if planErr != nil {
+				e.runtime.registry.mutex.Unlock()
+				return nil, fmt.Errorf("arenaFireOpening: %w", planErr)
+			}
+			e.isOpeningHitPending = false
+			pulses = append([]sim.AreaPulseIntent{pulse}, pulses...)
+			pulse.IsFirstTargetOnly = true
+			allTargets = nil
+		}
 		if pulse.IsFirstTargetOnly && len(plan.Target) > 1 {
 			plan.Target = plan.Target[:1]
 		}
@@ -82,8 +99,7 @@ func (e targetedAOESchedule) produceArenaFireSupportLocked(
 	}
 	if deadline == e.finalDeadline {
 		current := e.runtime.registry.sessions[e.sessionKey]
-		current.sphereAttack = nil
-		current.sphereObjectID = 0
+		delete(current.sphereAttacks, e.effectObjectID)
 		e.run.ClearCancel()
 		e.runtime.registry.sessions[e.sessionKey] = current
 	}
@@ -111,7 +127,7 @@ func (e *arenaAbilityTargets) applyFireSupportReductionLocked(sourceCreature gam
 	}
 	key, target, isFound := e.member(objectID)
 	now := e.runtime.now()
-	if !isFound || target.isHeroDebuffImmune(objectID) || target.isOverdriveActiveAt(now) {
+	if !isFound || target.isHeroDebuffImmune(objectID) {
 		return nil
 	}
 	duration, err := projectRecipientModifierDuration(e.definition.StatusDuration, healingReductionDescriptors,
@@ -119,10 +135,10 @@ func (e *arenaAbilityTargets) applyFireSupportReductionLocked(sourceCreature gam
 	if err != nil {
 		return fmt.Errorf("arenaFireReductionDuration: %w", err)
 	}
-	statusKey := arenaHitStatusKey{modifierID: util.HashID("FireTempestHealDebuff"),
-		sourceObjectID: e.source.deployedObjectID}
+	statusKey := arenaHitStatusKey{modifierID: util.HashID("FireTempestHealDebuff")}
 	previous := target.arenaHitStatuses[statusKey]
 	if previous != nil && previous.matches(target) && previous.kind == arenaBasicHealingReduction &&
+		previous.sourceObjectID == e.source.deployedObjectID &&
 		previous.duration == duration && now.Before(previous.expiresAt) {
 		err := previous.updateBasic(&target, timestamp, 1)
 		if err != nil {
@@ -138,7 +154,6 @@ func (e *arenaAbilityTargets) applyFireSupportReductionLocked(sourceCreature gam
 	if err != nil {
 		return fmt.Errorf("arenaFireStatus: %w", err)
 	}
-	status.isCasterUnique = true
 	if target.arenaHitStatuses == nil {
 		target.arenaHitStatuses = make(map[arenaHitStatusKey]*arenaHitStatus)
 	}

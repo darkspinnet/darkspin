@@ -118,8 +118,7 @@ func OrcusGroundSlamProfile(nounName string) (ActionProfile, bool) {
 		NonCombatMovementSpeed: fallback.NonCombatMovementSpeed,
 		MinimumDamage:          15, MaximumDamage: 20,
 		DescriptorMask: 72, DamageType: 2, DamageSource: 0,
-		ImpactEffectName: "life_common_melee_hit_pc.ServerEventDef",
-		Radius:           10, Angle: 360, IsDamageProfileKnown: true,
+		Radius: 10, Angle: 360, IsDamageProfileKnown: true,
 	}, true
 }
 
@@ -131,7 +130,7 @@ func OrcusDiseaseConeProfile(nounName string) (ActionProfile, bool) {
 	return ActionProfile{
 		Family: ActionCone, AbilityName: "VerdanthBossDiseaseCone",
 		AnimationName: "boss_lf_spawneater_attack2",
-		HitDelay:      2 * time.Second, ReleaseDelay: 4470 * time.Millisecond,
+		HitDelay:      2 * time.Second, ReleaseDelay: 4 * time.Second,
 		Cooldown: 15 * time.Second, Range: 5,
 		MovementSpeed:          fallback.MovementSpeed,
 		NonCombatMovementSpeed: fallback.NonCombatMovementSpeed,
@@ -197,7 +196,7 @@ func (s *Session) OwnedActiveCandidates(
 		candidate := s.npcs[objectID]
 		if candidate.Plan.OwnerObjectID != ownerObjectID || candidate.IsDefeated ||
 			!candidate.IsPublished || candidate.HitPoint <= 0 ||
-			zonegeometry.Distance(owner.Plan.Position, candidate.Plan.Position) > maximumRange {
+			!zonegeometry.ContainsSphereStrict(candidate.Plan.Position, owner.Plan.Position, maximumRange+candidate.Plan.SpatialRadius()) {
 			continue
 		}
 		candidates = append(candidates, candidate)

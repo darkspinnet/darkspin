@@ -34,6 +34,7 @@ const arenaInfectionDisease sim.AbilityStatusKind = "infection_disease"
 // Both deactivate on recipient death, not when their caster switches.
 // All operations below run with the gameplay registry locked.
 type arenaHitStatus struct {
+	companionWorld      *arenaAbilityWorld
 	runtime             campaignAbilityCommandRuntime
 	targetKey           string
 	gameID              uint32
@@ -121,7 +122,7 @@ func (e gameplayPeerSession) isArenaHitSilenceActive(at time.Time) bool {
 func (e gameplayPeerSession) arenaSilenceAmount(at time.Time) float32 {
 	amount := e.projectPassiveCreature(e.deployedCreatureIndex, at).PartAttribute[14]
 	amount += float32(e.fixtureSilenceCount())
-	if e.isHeroControlActive(heroControlSilence, at) {
+	if e.isHeroControlActive(heroControlSilence, at) || e.isOperativeCaged(at) {
 		amount++
 	}
 	for _, status := range e.arenaHitStatuses {
@@ -184,6 +185,7 @@ func (e gameplayPeerSession) applyArenaPhysicalVulnerability(damage float32, at 
 	if curse != nil && curse.matches(e) && curse.kind == arenaVoodooCurse && at.Before(curse.expiresAt) {
 		curseIncrease = curse.physicalIncrease
 	}
+	curseIncrease += arenaBeastDamageIncrease(e.arenaHitStatuses, at) + arenaMarkIncrease(e.arenaHitStatuses)
 	status := e.arenaHitStatuses[arenaHitStatusKey{modifierID: util.HashID("ShadowRavagerPhysicalVulnerabilityModifier")}]
 	if status == nil || !status.matches(e) || status.kind != sim.AbilityStatusKindPhysicalVulnerability || !at.Before(status.expiresAt) {
 		return damage * (1 + curseIncrease)
@@ -283,7 +285,7 @@ func (e campaignAbilityCommandRuntime) applyArenaTargetStatusLocked(sessionKey s
 		if !isTargetFound {
 			continue
 		}
-		if member.isHeroDebuffImmune(objectID) || member.isOverdriveActiveAt(now) {
+		if member.isHeroDebuffImmune(objectID) {
 			if isCrowdControlStatus(definition.StatusKind) &&
 				(definition.StatusKind != sim.AbilityStatusKindBanish || !member.isArenaBanished(now)) {
 				e.registry.queueControlImmunityLocked(&member, sourceObjectID, objectID)
@@ -305,7 +307,10 @@ func (e campaignAbilityCommandRuntime) applyArenaTargetStatusLocked(sessionKey s
 			}
 			// Slots 0, 1, 2 retain 1, 1/2 and 1/4 of the authored duration.
 			// Apply before the attribute projection's final millisecond floor.
-			targetDuration >>= controlSlot
+			// Chunk 352 owns lift, slam and get-up timing after admission.
+			if definition.Name != "GravityStorm" {
+				targetDuration >>= controlSlot
+			}
 		}
 		if (definition.StatusKind == arenaChargeRoot ||
 			definition.StatusKind == sim.AbilityStatusKindSlow && isNativeDuration) &&
@@ -372,7 +377,7 @@ func (e campaignAbilityCommandRuntime) applyArenaTargetStatusLocked(sessionKey s
 			TargetID: objectID, ModifierGUID: status.modifierID, InstanceID: instanceID,
 			DurationMilliseconds: uint32(targetDuration.Milliseconds()), Rank: status.rank, StackCount: 1,
 			StartMilliseconds: timestamp, NPCAffixAssetID: 0,
-			IsBound: status.kind == sim.AbilityStatusKindStun})
+			IsBound: status.kind == sim.AbilityStatusKindStun || status.kind == sim.AbilityStatusKindSleep || status.kind == sim.AbilityStatusKindFear})
 		if err != nil {
 			return nil, status.discard("arenaStatusCreate", err)
 		}
@@ -414,6 +419,9 @@ func (e campaignAbilityCommandRuntime) applyArenaTargetStatusLocked(sessionKey s
 		}
 		status.queue(&member, packets)
 		e.registry.sessions[key] = member
+		if status.kind == sim.AbilityStatusKindStun || status.kind == sim.AbilityStatusKindBanish {
+			e.registry.interruptArenaGravityLocked(member)
+		}
 		if e.logger != nil {
 			e.logger.Printf("Arena accepted-hit status game=%d source=%d target=%d modifier=%d instance=%d kind=%s duration=%s",
 				status.gameID, sourceObjectID, objectID, status.modifierID, instanceID, status.kind, targetDuration)
@@ -431,6 +439,10 @@ func (e *arenaHitStatus) discard(step string, cause error) error {
 }
 
 func (e *arenaHitStatus) queue(member *gameplayPeerSession, packets [][]byte) {
+	if e.companionWorld != nil {
+		e.runtime.registry.queueArenaForcePulsePacketsLocked(e.gameID, packets)
+		return
+	}
 	member.queuePackets(packets)
 	for key, candidate := range e.runtime.registry.sessions {
 		if key == e.targetKey || candidate.binding.Mode != game.ModeArena || candidate.binding.GameID != e.gameID || candidate.isRejoinPending {
@@ -447,7 +459,7 @@ func (e *arenaHitStatus) refresh(member *gameplayPeerSession) ([][]byte, error) 
 		e.kind == sim.AbilityStatusKindTaunt || e.kind == arenaVoodooCurse || e.kind == arenaPoisonNova ||
 		e.kind == arenaHeroFear ||
 		(e.kind == sim.AbilityStatusKindCurse && e.modifierID == util.HashID("AfflictionCurse")) ||
-		e.kind == arenaSporogenesisHot || e.kind == arenaInfectionDisease {
+		e.kind == arenaSporogenesisHot || e.kind == arenaInfectionDisease || e.kind == arenaRavagerPoison {
 		return nil, nil
 	}
 	if e.kind == arenaBasicHaste {
@@ -508,13 +520,25 @@ func (e *arenaHitStatus) retire(member *gameplayPeerSession) {
 	if e.isRetired {
 		return
 	}
-	isSameActor := e.matches(*member)
+	isSameActor := false
+	if world := e.companionWorld; world != nil {
+		isSameActor = e.isCurrentCompanionLocked(e.runtime.registry.arenaMatches[e.gameID])
+		statuses := world.companionStatuses[e.objectID]
+		if statuses[e.key()] == e {
+			delete(statuses, e.key())
+			if len(statuses) == 0 {
+				delete(world.companionStatuses, e.objectID)
+			}
+		}
+	} else {
+		isSameActor = e.matches(*member)
+	}
 	e.isRetired = true
 	if e.cancel != nil {
 		e.cancel()
 		e.cancel = nil
 	}
-	if member.arenaHitStatuses[e.key()] == e {
+	if e.companionWorld == nil && member.arenaHitStatuses[e.key()] == e {
 		delete(member.arenaHitStatuses, e.key())
 	}
 	err := e.runtime.modifierPool.Release(e.instanceID)
@@ -534,6 +558,10 @@ func (e *arenaHitStatus) retire(member *gameplayPeerSession) {
 		return
 	}
 	packets := [][]byte{packet}
+	if e.companionWorld != nil {
+		e.runtime.registry.queueArenaForcePulsePacketsLocked(e.gameID, packets)
+		return
+	}
 	attributePackets, attributeErr := e.refresh(member)
 	if attributeErr != nil {
 		if e.runtime.logger != nil {
@@ -555,6 +583,11 @@ func (e arenaHitStatusExpiry) expire() {
 	status.runtime.registry.mutex.Lock()
 	defer status.runtime.registry.mutex.Unlock()
 	if status.isRetired || status.revision != e.revision {
+		return
+	}
+	if status.companionWorld != nil {
+		status.cancel = nil
+		status.retire(nil)
 		return
 	}
 	member, isFound := status.runtime.registry.sessions[status.targetKey]

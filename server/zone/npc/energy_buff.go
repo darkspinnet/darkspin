@@ -55,29 +55,21 @@ func (e *Session) PayRayKillerCooldown(plan AttackPlan, startedAt time.Time) boo
 	return true
 }
 
-func ZelemSpecialThreeEnergyBuffProfile(
-	nounName string,
-) (EnergyBuffProfile, bool) {
-	cooldown := time.Duration(0)
-	damageIncrease := float32(0)
-	movementSpeed := float32(0)
-	nonCombatMovementSpeed := float32(0)
-	switch strings.ToLower(nounName) {
+func ZelemSpecialThreeEnergyBuffProfile(plan SpawnPlan) (EnergyBuffProfile, bool) {
+	var movementSpeed, nonCombatMovementSpeed float32
+	switch strings.ToLower(plan.NounName) {
 	case "zelemspecialthree.noun", "zelemspecialthree_captain.noun":
-		cooldown = 6 * time.Second
-		damageIncrease = 1
 		movementSpeed, nonCombatMovementSpeed = 5.5, 4
 	case "zelemspecialthree_2.noun", "zelemspecialthree_captain_2.noun":
-		cooldown = 5 * time.Second
-		damageIncrease = 1.5
 		movementSpeed, nonCombatMovementSpeed = 8, 4.5
 	case "zelemspecialthree_3.noun", "zelemspecialthree_captain_3.noun":
-		cooldown = 4 * time.Second
-		damageIncrease = 2
 		movementSpeed, nonCombatMovementSpeed = 10.5, 5
 	default:
 		return EnergyBuffProfile{}, false
 	}
+	rank := EffectiveNPCRank(plan)
+	cooldown := time.Duration(7-rank) * time.Second
+	damageIncrease := [...]float32{1, 1.5, 2}[rank-1]
 	return EnergyBuffProfile{
 		Cast: ActionProfile{
 			Family:        ActionProjectile,
@@ -117,7 +109,7 @@ func (s *Session) FirstEnergyDamageAlly(
 			!candidate.IsPublished || candidate.Plan.IsFixture || candidate.HitPoint <= 0 ||
 			nounType != 0 && nounType != game.NounTypeCreature ||
 			at.Before(candidate.status.energyBuffExpiresAt) ||
-			zonegeometry.Distance(source.Plan.Position, candidate.Plan.Position) > maximumRange ||
+			!zonegeometry.ContainsSphereStrict(source.Plan.Position, candidate.Plan.Position, maximumRange+candidate.Plan.SpatialRadius()) ||
 			!hasEnergyDamageAbility(candidate.Plan) {
 			continue
 		}
@@ -146,7 +138,7 @@ func hasEnergyDamageAbility(plan SpawnPlan) bool {
 			// These build-103 abilities have live cast routes with IsEnergyDamage
 			// even when the actor's main profile is a blink, haste, or pull.
 			switch *gambit.Ability {
-			case "ZelemBasicRanged", "ZelemHasterAttack", "ZelemSpecialTwo_Push":
+			case "ZelemBasicRanged", "ZelemHasterAttack", "ZelemSpecialTwo_Push", "GhostlyBolt", "Smash", "NomadShielderGrenade":
 				return true
 			}
 		}

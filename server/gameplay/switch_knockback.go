@@ -16,7 +16,7 @@ import (
 // DeployModifier's authored knockbackRadius is 3.
 const heroSwapKnockbackRadius = float32(3)
 const heroSwapKnockbackDistance = float32(4)
-const heroSwapKnockbackSpeed = float32(20)
+const heroSwapKnockbackSpeed = float32(12)
 const surefootedNPCAffixModifierName = "Surefooted_NPCAffixModifier"
 
 type gameplaySwitchLandingStep struct {
@@ -67,12 +67,12 @@ func (e gameplaySwitchKnockbackResetStep) produce() ([][]byte, error) {
 	if !isTargetFound || target.PositionRevision != e.positionRevision {
 		return nil, nil
 	}
-	packet, err := npcraknet.ResetAnimation(e.landing.Plan.TargetObjectID, e.landing.Timestamp)
+	packets, err := npcraknet.KnockbackLanding(e.landing.Plan.TargetObjectID, e.landing.Destination, e.landing.Timestamp, false)
 	if err != nil {
 		return nil, fmt.Errorf("swapKnockbackResetMarshal: %w", err)
 	}
 	peerSession.zone.PublishNPCForcedMovement(e.landing, peerSession.binding.UserID, e.generation)
-	return [][]byte{packet}, nil
+	return packets, nil
 }
 
 func (r gameplaySwitchRuntime) heroSwapArrivalKnockback(
@@ -86,6 +86,14 @@ func (r gameplaySwitchRuntime) heroSwapArrivalKnockback(
 	r.registry.mutex.Lock()
 	defer r.registry.mutex.Unlock()
 	peerSession, isFound := r.registry.sessions[sessionKey]
+	if isFound && peerSession.binding.Mode == game.ModeArena && peerSession.generation == generation &&
+		peerSession.deployedObjectID == targetObjectID && peerSession.isArenaCombatActive && peerSession.deployedHitPoint() > 0 {
+		err := r.arenaDeployPushLocked(peerSession, timestamp)
+		if err != nil {
+			return nil, fmt.Errorf("arenaDeploy: %w", err)
+		}
+		return nil, nil
+	}
 	isCurrent := isFound && peerSession.generation == generation &&
 		peerSession.deployedObjectID == targetObjectID &&
 		peerSession.zone != nil && peerSession.zone.NPCs() != nil &&
@@ -104,7 +112,10 @@ func (r gameplaySwitchRuntime) heroSwapArrivalKnockback(
 		if !isHeroSwapKnockbackTarget(target, hero.Position) {
 			continue
 		}
-		if target.IsMutationKnockbackImmune() || target.Plan.IsBoss || target.HasAffixModifier(surefootedNPCAffixModifierName) {
+		if target.Plan.NPCProfile.NPCType == 2 {
+			continue
+		}
+		if target.IsMutationKnockbackImmune() || target.HasAffixModifier(surefootedNPCAffixModifierName) {
 			r.registry.queueControlImmunityLocked(&peerSession, targetObjectID, target.Plan.ObjectID)
 			continue
 		}
@@ -115,25 +126,13 @@ func (r gameplaySwitchRuntime) heroSwapArrivalKnockback(
 			}
 			continue
 		}
-		var destination game.Vec3
-		isDestinationFound := false
-		knockbackDistances := [...]float32{heroSwapKnockbackDistance, 3, 2, 1}
-		for _, knockbackDistance := range knockbackDistances {
-			desired := knockbackDestination(hero.Position, target.Plan.Position, knockbackDistance)
-			var err error
-			destination, isDestinationFound, err =
-				zoneaction.NPCDirectMovementDestination(
-					peerSession.zone.Navigation(), target.Plan.Position, desired,
-					max(target.NavigationRadius(), float32(0.25)), target.Navigation,
-				)
-			if err != nil {
-				return packets, fmt.Errorf(
-					"swapKnockbackDestination[%d]: %w", target.Plan.ObjectID, err,
-				)
-			}
-			if isDestinationFound {
-				break
-			}
+		desired := knockbackDestination(hero.Position, target.Plan.Position, heroSwapKnockbackDistance)
+		destination, isDestinationFound, err := zoneaction.NPCKnockbackDestination(
+			peerSession.zone.Navigation(), target.Plan.Position, desired,
+			max(target.NavigationRadius(), float32(0.25)), target.Navigation,
+		)
+		if err != nil {
+			return packets, fmt.Errorf("swapKnockbackDestination[%d]: %w", target.Plan.ObjectID, err)
 		}
 		if !isDestinationFound {
 			continue
@@ -168,9 +167,12 @@ func (r gameplaySwitchRuntime) heroSwapArrivalKnockback(
 				"swapKnockbackMarshal[%d]: %w", target.Plan.ObjectID, err,
 			)
 		}
-		err = peerSession.zone.NPCs().SetPosition(
-			target.Plan.ObjectID, destination,
-		)
+		movementDuration := basicKnockbackTravel(plan, destination)
+		jump, isNativeJump := plan.Profile.NativeForcedJump()
+		if !isNativeJump {
+			return packets, errors.New("missing deploy knockback profile")
+		}
+		err = peerSession.zone.NPCs().BeginForcedJump(plan, destination, r.now(), movementDuration, jump.Outro)
 		if err != nil {
 			return packets, fmt.Errorf(
 				"swapKnockbackMove[%d]: %w", target.Plan.ObjectID, err,
@@ -183,11 +185,6 @@ func (r gameplaySwitchRuntime) heroSwapArrivalKnockback(
 			peerSession.binding.UserID, generation,
 		)
 		packets = append(packets, movementPackets...)
-		movementDuration := basicKnockbackTravel(plan, destination)
-		jump, isNativeJump := plan.Profile.NativeForcedJump()
-		if isNativeJump {
-			peerSession.zone.NPCs().HoldForcedJump(target.Plan.ObjectID, r.now().Add(movementDuration+jump.Outro))
-		}
 		moved, isMovedFound := peerSession.zone.NPCs().LiveNPC(target.Plan.ObjectID)
 		if !isMovedFound {
 			continue
@@ -227,6 +224,32 @@ func (r gameplaySwitchRuntime) heroSwapArrivalKnockback(
 		}
 	}
 	return packets, nil
+}
+
+func (r gameplaySwitchRuntime) arenaDeployPushLocked(source gameplayPeerSession, timestamp uint64) error {
+	targets := arenaAbilityTargets{
+		source: source, timestamp: timestamp,
+		runtime: campaignAbilityCommandRuntime{registry: r.registry, program: r.program, modifierPool: r.modifierPool,
+			effectPool: r.effectPool, now: r.now, logger: r.logger},
+	}
+	center := game.Vec3(source.playerPosition)
+	var targetIDs []uint32
+	for _, member := range r.registry.sessions {
+		if member.binding.GameID != source.binding.GameID || member.binding.Mode != game.ModeArena ||
+			member.binding.Team == source.binding.Team || member.isHeroIntangible(r.now()) || member.isHeroArrivalProtected(r.now()) {
+			continue
+		}
+		target, isFound := targets.NPC(member.deployedObjectID)
+		if isFound && target.Plan.Position.Sub(center).Length() <= heroSwapKnockbackRadius+target.Plan.NPCProfile.FootprintRadius {
+			targetIDs = append(targetIDs, member.deployedObjectID)
+		}
+	}
+	packets, err := targets.applyArenaPushesLocked(source.deployedObjectID, center, targetIDs, "Deploy_Knockback")
+	r.registry.queueFieldMedicRealmPacketsLocked(nil, source.binding.GameID, packets)
+	if err != nil {
+		return fmt.Errorf("deployPush: %w", err)
+	}
+	return nil
 }
 
 func isHeroSwapKnockbackTarget(

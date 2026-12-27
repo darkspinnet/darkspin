@@ -1,7 +1,6 @@
 package gameplay
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -9,7 +8,6 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
-	"github.com/darkspinnet/darkspin/server/sporenet"
 	"github.com/darkspinnet/darkspin/server/util"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
@@ -108,13 +106,12 @@ func (e *campaignNomadSpecialThreeTurtleRun) pulse(
 	}
 	packetOut := make([][]byte, 0)
 	poisonPlans := make([]zonenpc.AttackPlan, 0)
-	statDelta := sporenet.PlayerStatDelta{}
 	pulseTimestamp := e.timestamp + uint64(
 		(nomadSpecialThreeTurtleStartDelay+
 			time.Duration(tickIndex)*time.Second)/time.Millisecond,
 	)
 	for _, target := range campaignLobAreaTargets(
-		peerSession.zone.LiveNPCTargets(), e.center, e.profile.Radius,
+		peerSession.zone, peerSession.zone.LiveNPCTargets(), e.center, e.profile.Radius,
 	) {
 		plan, err := zonenpc.PlanAreaAttackWithProfile(
 			source, target.ObjectID, target.Position, e.profile,
@@ -122,27 +119,8 @@ func (e *campaignNomadSpecialThreeTurtleRun) pulse(
 		if err != nil {
 			continue
 		}
-		result, err := zonenpc.CommitAttack(
-			peerSession.zone.NPCRandom(), plan,
-			source.EffectiveCriticalRating(), e.runtime.npc.program.Critical,
-		)
-		if err != nil {
-			e.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("turtleCommit: %w", err)
-		}
-		hitPackets, targetStatDelta, isApplied, err :=
-			e.runtime.npc.applyEnemyAreaAttackDamage(
-				&peerSession, e.generation, plan, result, pulseTimestamp,
-			)
-		if err != nil {
-			e.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("turtleDamage: %w", err)
-		}
-		packetOut = append(packetOut, hitPackets...)
-		statDelta.PVEDamageTaken += targetStatDelta.PVEDamageTaken
-		if isApplied {
-			poisonPlans = append(poisonPlans, plan)
-		}
+		// Build 103 chunk 647 requests TurtlePoison without a separate hit roll.
+		poisonPlans = append(poisonPlans, plan)
 		impactPacket, err := npcraknet.AttackImpact(plan)
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
@@ -150,8 +128,6 @@ func (e *campaignNomadSpecialThreeTurtleRun) pulse(
 		}
 		packetOut = append(packetOut, impactPacket)
 	}
-	binding := peerSession.binding
-	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
 	for _, plan := range poisonPlans {
 		poisonPackets, err := e.runtime.npc.applyCampaignNPCPoison(
@@ -161,10 +137,6 @@ func (e *campaignNomadSpecialThreeTurtleRun) pulse(
 			return nil, fmt.Errorf("turtlePoison: %w", err)
 		}
 		packetOut = append(packetOut, poisonPackets...)
-	}
-	err := e.runtime.npc.stats.Record(context.Background(), binding, statDelta)
-	if err != nil {
-		return nil, fmt.Errorf("turtleStats: %w", err)
 	}
 	return packetOut, nil
 }

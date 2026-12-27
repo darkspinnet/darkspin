@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
+	"github.com/darkspinnet/darkspin/server/navigation"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/sporenet"
@@ -15,6 +16,7 @@ import (
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
 	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	geometryraknet "github.com/darkspinnet/darkspin/server/zone/geometry/raknet103"
+	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
@@ -37,11 +39,13 @@ type heroBurstSchedule struct {
 	targetObjectID             uint32
 	targetPosition             raknet.Vector3
 	sourcePosition             game.Vec3
+	arcFacing                  raknet.Vector3
 	firstProjectileObjectID    uint32
 	previousProjectileObjectID uint32
 	creatureIndex              uint32
 	previousManaPoint          float32
 	passiveKillStack           uint32
+	soulSource                 borrowedSoulGrant
 	creature                   game.GameplayCreature
 	definition                 sim.AbilityDefinition
 	authoredTravelDistance     float32
@@ -60,6 +64,7 @@ type heroBurstSchedule struct {
 	shotTravelDistances        map[int]float32
 	shotGeometries             map[int]zonenpc.ProjectileGeometry
 	homingFlights              map[int]*sim.ProjectileFlight
+	ghostContacts              []ghostFormProjectileContacts
 	startedAt                  time.Time
 }
 
@@ -197,8 +202,9 @@ func (e heroBurstStep) produceLaunch() ([][]byte, error) {
 		targetObjectID = 0
 		targetPosition = schedule.planTargetPosition(peerSession, e.index)
 		if schedule.definition.Name == "MissileTempestActive" {
+			targetPosition = missileGroundPosition(schedule.runtime.registry.abilityNavigationLocked(peerSession), targetPosition)
 			actorPosition = targetPosition
-			actorPosition.X -= missileTempestDescentHeight * missileTempestDescentSlope
+			targetPosition.X += missileTempestDescentHeight * missileTempestDescentSlope
 			actorPosition.Z += missileTempestDescentHeight
 		}
 	}
@@ -237,20 +243,37 @@ func (e heroBurstStep) produceLaunch() ([][]byte, error) {
 			}
 		}
 	}
+	isWebbed := schedule.definition.Name == "PlasmaRandom_WebbedLightning"
+	if schedule.definition.Name == fireRavagerSupportName && targetObjectID == 0 {
+		targetPosition.Z = actorPosition.Z
+	}
+	if isWebbed {
+		if targetObjectID == 0 {
+			targetPosition.Z = actorPosition.Z
+		} else {
+			targetPosition.Z += (geometry.TargetMinimum.Z + geometry.TargetMaximum.Z) * 0.5
+		}
+	}
 	facing := zoneability.ProjectileDirection(actorPosition, targetPosition)
 	launchPosition := campaignProjectileLaunchPosition(
 		game.Vec3(actorPosition), game.Vec3(targetPosition),
-		peerSession.deployedCampaignFootprintRadius(),
+		peerSession.deployedCampaignActorFootprintRadius(),
 	)
-	if schedule.definition.Name == "SoulRavagerActive" || (schedule.definition.Name == "SoulRavagerSupport" && targetObjectID == 0) {
-		// The cursor supplies direction, not the projectile's lifetime. The
-		// authored projectile template tracks untargeted shots for distance25.
+	if schedule.channel != nil {
+		launchPosition = game.Vec3(actorPosition)
+	}
+	isSwept := isWebbed || schedule.definition.Name == fireRavagerSupportName
+	if isSwept {
+		targetObjectID = 0
+	}
+	if isSwept || schedule.definition.Name == "SoulRavagerActive" || (schedule.definition.Name == "SoulRavagerSupport" && targetObjectID == 0) {
+		// The cursor supplies direction. Flight continues to the authored range.
 		targetPosition = raknet.Vector3(game.Vec3(launchPosition).Add(
 			game.Vec3(facing).Scale(schedule.definition.Distance),
 		))
 	}
 	schedule.shotSourcePositions[e.index] = game.Vec3(actorPosition)
-	if schedule.definition.Name == "SoulRavagerActive" {
+	if isSwept || schedule.definition.Name == "SoulRavagerActive" {
 		schedule.shotSourcePositions[e.index] = launchPosition
 	}
 	schedule.shotTargetPositions[e.index] = targetPosition
@@ -314,14 +337,11 @@ func (e heroBurstStep) produceImpact() ([][]byte, error) {
 		schedule.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	if schedule.definition.IsHoming {
-		return e.produceHomingImpactLocked(peerSession)
+	if schedule.definition.IsHoming || schedule.definition.Name == fireRavagerSupportName {
+		return e.produceSweptImpactLocked(peerSession)
 	}
 	if schedule.definition.Name == "PlasmaRandom_WebbedLightning" {
-		// Build 103 applies Shock on contact. Each bolt gets its destination at launch.
-		distance := min(schedule.shotTravelDistances[e.index], schedule.definition.Distance)
-		flight := time.Duration(float64(distance) / float64(schedule.definition.Speed) * float64(time.Second))
-		e.deadline = schedule.definition.HitDelays[e.index] + max(abilityraknet.ProjectileCollisionTick, flight)
+		return e.sweepWebbedLocked(peerSession)
 	}
 	remaining := schedule.run.RemainingFlightDelay(e.index, schedule.runtime.now(), e.deadline)
 	if remaining > abilityraknet.ProjectileCollisionTick {
@@ -390,7 +410,7 @@ func (e heroBurstStep) produceImpact() ([][]byte, error) {
 	shotGeometry.ProjectileVolume = schedule.runtime.program.ProjectileDefinition(schedule.definition.ProjectileNoun, 0).CreatureVolumeFor(false)
 	launchPosition := campaignProjectileLaunchPosition(
 		shotSourcePosition, game.Vec3(shotTargetPosition),
-		peerSession.deployedCampaignFootprintRadius(),
+		peerSession.deployedCampaignActorFootprintRadius(),
 	)
 	collision, err := zonenpc.ResolveProjectileCollision(
 		launchPosition, game.Vec3(shotTargetPosition), liveNPC.Plan.Position,
@@ -399,6 +419,15 @@ func (e heroBurstStep) produceImpact() ([][]byte, error) {
 	if err != nil {
 		schedule.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("heroBurstCollision[%d]: %w", e.index, err)
+	}
+	contact, isBlocked, err := e.burstWorldContact(peerSession, collision.Position)
+	if err != nil {
+		schedule.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("burstWorld: %w", err)
+	}
+	if isBlocked {
+		collision.IsDirectHit = false
+		collision.Position = contact
 	}
 	if !collision.IsDirectHit {
 		packets, resolveErr := schedule.run.ResolveCollision(
@@ -532,7 +561,7 @@ func (e heroBurstSchedule) selectRetargetShot(
 		candidates := make([]zonenpc.Snapshot, 0)
 		for _, npc := range enemies.LiveSnapshots() {
 			if npc.Faction != zonenpc.FactionNonPlayerAligned || npc.Plan.IsFixture ||
-				npc.Plan.Position.Sub(e.sourcePosition).Length() > targetRadius {
+				npc.Plan.Position.Sub(e.sourcePosition).Length() >= targetRadius+npc.Plan.SpatialRadius() {
 				continue
 			}
 			isUsed := false
@@ -559,11 +588,20 @@ func (e heroBurstSchedule) selectRetargetShot(
 	}
 	angle := random.Float64() * 2 * math.Pi
 	distance := 3 + random.Float64()*15
-	return 0, raknet.Vector3{
+	position := game.Vec3{
 		X: e.sourcePosition.X + float32(math.Cos(angle)*distance),
 		Y: e.sourcePosition.Y + float32(math.Sin(angle)*distance),
 		Z: e.sourcePosition.Z,
-	}, nil
+	}
+	ground, isFound, err := zonenavigation.ProjectPosition(
+		e.runtime.registry.abilityNavigationLocked(peerSession), position, 0)
+	if err != nil {
+		return 0, raknet.Vector3{}, fmt.Errorf("retargetGround: %w", err)
+	}
+	if isFound {
+		position = ground
+	}
+	return 0, raknet.Vector3(position), nil
 }
 
 func (e heroBurstStep) produceRetargetImpact(member gameplayPeerSession) ([][]byte, error) {
@@ -582,6 +620,18 @@ func (e heroBurstStep) produceRetargetImpact(member gameplayPeerSession) ([][]by
 		}
 	}
 
+	contact, isBlocked, err := e.burstWorldContact(member, position)
+	if err != nil {
+		schedule.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("retargetWorld: %w", err)
+	}
+	var ghostSpeedPackets [][]byte
+	if isBlocked {
+		position = contact
+		passthroughPacket = nil
+	} else if arena, isArena := enemies.(*arenaAbilityTargets); isArena && len(passthroughPacket) != 0 {
+		ghostSpeedPackets = arena.ghostSpeedPacketsLocked(targetObjectID)
+	}
 	// The tracking callback queries the blast even at an endpoint with no
 	// creature contact. The aimed creature only helps determine the origin.
 	packets, err := e.finishBurstAreaImpactLocked(member, enemies, position, sim.Position{Z: -1}, timestamp)
@@ -590,6 +640,7 @@ func (e heroBurstStep) produceRetargetImpact(member gameplayPeerSession) ([][]by
 	}
 	if len(passthroughPacket) != 0 {
 		packets = append(packets, passthroughPacket)
+		packets = append(packets, ghostSpeedPackets...)
 	}
 	return packets, nil
 }
@@ -609,7 +660,7 @@ func (e heroBurstStep) retargetBurstContact(member gameplayPeerSession, enemies 
 	shotGeometry.ProjectileVolume = schedule.runtime.program.ProjectileDefinition(
 		schedule.definition.ProjectileNoun, 0).CreatureVolumeFor(false)
 	launchPosition := campaignProjectileLaunchPosition(
-		schedule.shotSourcePositions[e.index], game.Vec3(endpoint), member.deployedCampaignFootprintRadius(),
+		schedule.shotSourcePositions[e.index], game.Vec3(endpoint), member.deployedCampaignActorFootprintRadius(),
 	)
 	collision, err := zonenpc.ResolveProjectileCollision(
 		launchPosition, game.Vec3(endpoint), target.Plan.Position, schedule.shotTravelDistances[e.index], shotGeometry,
@@ -625,6 +676,26 @@ func (e heroBurstStep) retargetBurstContact(member gameplayPeerSession, enemies 
 		return endpoint, packet, nil
 	}
 	return collision.Position, nil, nil
+}
+
+// Build 103 chunk 287 samples terrain after scatter. Keep the cursor height
+// over gaps where the navigation mesh has no surface under the rocket.
+func missileGroundPosition(mesh *navigation.Mesh, point raknet.Vector3) raknet.Vector3 {
+	if mesh == nil {
+		return point
+	}
+	layer, isFound := mesh.SelectDropLayer()
+	if !isFound {
+		return point
+	}
+	surface, err := mesh.Project(navigation.Vec3(point), navigation.ProjectionOptions{
+		PlanLayer: layer, IsPlanar: true, MaxDistance: 0.05,
+	})
+	if err != nil {
+		return point
+	}
+	point.Z = surface.Position.Z
+	return point
 }
 
 func (e heroBurstSchedule) planTargetPosition(
@@ -676,18 +747,17 @@ func (e heroBurstSchedule) planArcTarget(
 	shotCount := len(e.definition.HitDelays)
 	centerAngle := 2 * math.Pi * float64(index) / float64(shotCount)
 	halfArc := math.Pi / float64(shotCount)
+	if e.definition.Name == "PlasmaRandom_WebbedLightning" {
+		// Build 103 chunk 840 offsets the first arc by half a sector.
+		centerAngle = math.Mod(centerAngle+halfArc+math.Atan2(float64(e.arcFacing.Y), float64(e.arcFacing.X))+2*math.Pi, 2*math.Pi)
+		halfArc *= 0.9
+	}
 	selectedObjectID := uint32(0)
 	selected := game.Vec3{}
 	selectedDistance := e.definition.Distance
 	isSelected := false
-	var targets []zonenpc.Snapshot
-	if peerSession.binding.Mode == game.ModeArena {
-		enemies := e.runtime.registry.abilityTargetsLocked(e.runtime, peerSession, e.definition, e.packet.SourceTime)
-		targets = enemies.LiveSnapshots()
-	} else {
-		targets = peerSession.zone.NPCs().LiveSnapshots()
-	}
-	for _, npc := range targets {
+	enemies := e.runtime.registry.abilityTargetsLocked(e.runtime, peerSession, e.definition, e.packet.SourceTime)
+	for _, npc := range enemies.LiveSnapshots() {
 		if npc.Faction != zonenpc.FactionNonPlayerAligned || npc.Plan.IsFixture {
 			continue
 		}
@@ -783,14 +853,23 @@ func (e heroBurstStep) produceRadialImpact(
 	schedule := e.schedule
 	impactPosition := schedule.shotTargetPositions[e.index]
 	targetObjectID := schedule.shotTargetObjectIDs[e.index]
-	if schedule.definition.BurstTargeting == sim.ProjectileBurstTargetingRadial {
-		impactPosition = schedule.planTargetPosition(peerSession, e.index)
+	contact, isBlocked, sweepErr := e.burstWorldContact(peerSession, sim.Position(impactPosition))
+	if sweepErr != nil {
+		schedule.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("radialWorld: %w", sweepErr)
+	}
+	if isBlocked {
+		impactPosition = raknet.Vector3(contact)
+		targetObjectID = 0
 	}
 	if schedule.definition.BurstTargeting == sim.ProjectileBurstTargetingRadial {
 		targetObjectID = 0
 		minimumTravelDistance := schedule.definition.Distance +
 			schedule.definition.Radius
 		shotSourcePosition := schedule.shotSourcePositions[e.index]
+		if isBlocked {
+			minimumTravelDistance = game.Vec3(impactPosition).Sub(shotSourcePosition).Length()
+		}
 		for _, npc := range peerSession.zone.NPCs().LiveSnapshots() {
 			if npc.Faction != zonenpc.FactionNonPlayerAligned ||
 				npc.Plan.IsFixture || !npc.IsPublished || npc.IsDefeated ||
@@ -927,7 +1006,6 @@ func (e heroBurstSchedule) produceRelease() ([][]byte, error) {
 	}
 	e.runtime.registry.mutex.Unlock()
 	if e.definition.Name == "LightningTempest_Active" ||
-		e.definition.Name == "PlasmaRandom_WebbedLightning" ||
 		e.definition.Name == "SoulRavagerSupport" {
 		resetPackets, resetErr := e.run.ResetActorAnimation(context.Background())
 		if resetErr != nil {
@@ -989,7 +1067,7 @@ func (e heroBurstSchedule) fail(scheduleErr error) {
 			}
 			peerSession.abilityReleaseSession().Rollback(e.releaseReservation)
 			if e.passiveKillStack != 0 && (e.payment == nil || !e.payment.isPaid) {
-				peerSession.restorePassiveKill(e.creatureIndex, e.passiveKillStack)
+				peerSession.restorePassiveKill(e.creatureIndex, e.passiveKillStack, e.soulSource)
 				soulPackets, soulErr := peerSession.syncSoulRavagerPresentation(e.runtime.registry)
 				if soulErr == nil {
 					publishErr := peerSession.publishPackets(soulPackets)
@@ -1037,6 +1115,7 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileBurst(
 	}
 	if targetObjectID == 0 &&
 		definition.Name != "LightningTempest_Active" &&
+		definition.Name != fireRavagerSupportName &&
 		definition.BurstTargeting != sim.ProjectileBurstTargetingRadial &&
 		definition.BurstTargeting != sim.ProjectileBurstTargetingCursorArea {
 		targetObjectID = zoneability.CursorTarget(
@@ -1080,7 +1159,25 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileBurst(
 			projected.HitDelays[index] = projected.ReleaseDelay
 		}
 	}
-	if projected.IsAreaDurationScaled {
+	if projected.Name == "MissileTempestActive" {
+		// Chunk 287 uses a zero-based while loop and waits before every shot.
+		projected.ShotCount, err = game.ResolveTargetedAreaTickCount(projected.ShotCount, creature.AreaDurationIncrease)
+		if err != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("barrageCount: %w", err)
+		}
+		interval, channelErr := game.ResolveChannelDuration(definition.FiringRate, creature.TimingProfile)
+		if channelErr != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("barrageTiming: %w", channelErr)
+		}
+		projected.FiringRate = max(50*time.Millisecond, interval)
+		projected.HitDelays = make([]time.Duration, projected.ShotCount)
+		for index := range projected.HitDelays {
+			projected.HitDelays[index] = time.Duration(index+1) * projected.FiringRate
+		}
+		projected.ReleaseDelay = time.Duration(projected.ShotCount) * projected.FiringRate
+	} else if projected.IsAreaDurationScaled {
 		projected.ShotCount, err = game.ResolveAreaDurationCount(
 			projected.ShotCount, creature.AreaDurationIncrease,
 		)
@@ -1120,13 +1217,6 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileBurst(
 	if len(projected.HitDelays) == 0 {
 		r.registry.mutex.Unlock()
 		return request.rejectScenarioAbility("projectile burst definition unavailable")
-	}
-	if projected.Name == "MissileTempestActive" {
-		// Its Lua waits one firing interval before each shot, including the first.
-		for index := range projected.HitDelays {
-			projected.HitDelays[index] = time.Duration(index+1) * definition.FiringRate
-		}
-		projected.ReleaseDelay = max(projected.ReleaseDelay, projected.HitDelays[len(projected.HitDelays)-1])
 	}
 	damage, err := zoneability.ProjectDamage(
 		creature, projected, projected.MinimumDamage, projected.MaximumDamage,
@@ -1213,8 +1303,12 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileBurst(
 	}
 	previousProjectileObjectID := peerSession.nextProjectileObjectID
 	objectCount := uint32(len(definition.HitDelays))
+	var ascentDelay time.Duration
+	var ascentOrigins []sim.Position
 	if definition.Name == "MissileTempestActive" {
-		objectCount++
+		objectCount = 3*objectCount + 1
+		ascentDelay = time.Duration(float64(time.Second) * rocketAscentDistance / float64(definition.Speed))
+		ascentOrigins = rocketAscentOrigins(peerSession.playerPosition, command.Common.Orientation, len(definition.HitDelays))
 	}
 	firstProjectileObjectID, err := r.registry.reserveAbilityObjectIDsLocked(&peerSession,
 		objectCount, 1000,
@@ -1270,16 +1364,8 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileBurst(
 		targetHitPoint = targetNPC.HitPoint
 		runTargetObjectID = targetObjectID
 	}
-	actorFootprint := peerSession.deployedCampaignFootprintRadius()
-	actorHeight := actorFootprint
-	actorPhysics, isActorPhysicsFound := r.program.NounPhysicsByID[creature.Noun]
-	if isActorPhysicsFound {
-		actorHeight = max(
-			actorHeight,
-			(actorPhysics.BoundMinimum.Z+actorPhysics.BoundMaximum.Z)*0.5,
-		)
-	}
-	actorPosition.Z += max(float32(0), actorHeight)
+	actorFootprint := peerSession.deployedCampaignActorFootprintRadius()
+	actorPosition.Z += r.heroProjectileHeight(creature.Noun, actorFootprint)
 	launchPosition := campaignProjectileLaunchPosition(
 		actorPosition, game.Vec3(targetPosition), actorFootprint,
 	)
@@ -1287,13 +1373,15 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileBurst(
 	if definition.Name == "LightningTempest_Active" {
 		travelDistance = max(float32(0.01), 10-actorFootprint)
 	} else if definition.Name == "MissileTempestActive" {
-		travelDistance = max(float32(0.01), missileTempestDescentHeight-actorFootprint)
+		actorFootprint = 0
+		travelDistance = missileTempestDescentHeight * float32(math.Sqrt(1+float64(missileTempestDescentSlope*missileTempestDescentSlope)))
 	}
 	if definition.BurstTargeting == sim.ProjectileBurstTargetingRadial ||
 		definition.BurstTargeting == sim.ProjectileBurstTargetingArc {
 		travelDistance = definition.Distance
 	}
-	if definition.Name == "SoulRavagerSupport" && targetObjectID == 0 {
+	if definition.Name == "SoulRavagerSupport" && targetObjectID == 0 ||
+		definition.Name == fireRavagerSupportName {
 		travelDistance = definition.Distance
 	}
 	if isRangeScaledHeroBurst(definition.Name) {
@@ -1304,12 +1392,18 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileBurst(
 		time.Duration(float64(travelDistance)/float64(definition.Speed)*float64(time.Second)),
 	)
 	lastLaunch := definition.HitDelays[len(definition.HitDelays)-1]
-	finishDelay := max(definition.ReleaseDelay, lastLaunch+travelDelay)
+	finishDelay := max(definition.ReleaseDelay, lastLaunch+ascentDelay+travelDelay)
 	plan.Definition = definition
 	facing := zoneability.ProjectileDirection(raknet.Vector3(actorPosition), targetPosition)
 	if definition.BurstTargeting == sim.ProjectileBurstTargetingRadial ||
 		definition.BurstTargeting == sim.ProjectileBurstTargetingArc {
 		facing = raknet.Vector3{X: 1}
+	}
+	if definition.Name == "PlasmaRandom_WebbedLightning" {
+		forward, facingErr := geometryraknet.Forward(command.Common.Orientation)
+		if facingErr == nil {
+			facing = forward
+		}
 	}
 	simulationDefinition := definition
 	if definition.Name == "LightningTempest_Active" {
@@ -1317,6 +1411,8 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileBurst(
 	}
 	run, immediatePackets, err := abilityraknet.NewBurstRun(abilityraknet.BurstInput{
 		Ability: simulationDefinition, ActorObjectID: command.Common.ObjectID,
+		FirstAscentObjectID: firstProjectileObjectID + uint32(len(projectileObjectID)) + 1,
+		AscentDelay:         ascentDelay, AscentDistance: rocketAscentDistance, AscentOrigins: ascentOrigins,
 		TargetObjectID: runTargetObjectID, ProjectileObjectIDs: projectileObjectID,
 		ActorPosition:    sim.Position(peerSession.playerPosition),
 		ProjectileHeight: max(float32(0), actorPosition.Z-peerSession.playerPosition.Z),
@@ -1324,8 +1420,8 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileBurst(
 		FootprintRadius: actorFootprint,
 		Damage:          definition.MaximumDamage, TargetHitPoint: targetHitPoint,
 		ActorTeam: abilityActorTeam(peerSession), SourceTime: packet.SourceTime, StartedAt: abilityStartTime,
-		IsImpactFacingOmitted:  definition.Name == "LightningTempest_Active",
 		IsHomingTargetDeferred: definition.Name == "SoulRavagerSupport",
+		IsSwept:                definition.Name == fireRavagerSupportName || definition.Name == "PlasmaRandom_WebbedLightning",
 		IsCooldownSuppressed:   payment != nil,
 	})
 	if err != nil {
@@ -1419,6 +1515,7 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileBurst(
 	peerSession.heroBurstAttacks[firstProjectileObjectID] = run
 	generation := peerSession.generation
 	creatureIndex := peerSession.deployedCreatureIndex
+	soulSource := peerSession.soulGrant(r.now())
 	if !peerSession.consumePassiveKill(creatureIndex, passiveKillStack) {
 		delete(peerSession.heroBurstAttacks, firstProjectileObjectID)
 		peerSession.restoreCampaignProjectileID(previousProjectileObjectID)
@@ -1433,7 +1530,7 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileBurst(
 	}
 	soulPackets, soulErr := peerSession.syncSoulRavagerPresentation(r.registry)
 	if soulErr != nil {
-		peerSession.restorePassiveKill(creatureIndex, passiveKillStack)
+		peerSession.restorePassiveKill(creatureIndex, passiveKillStack, soulSource)
 		delete(peerSession.heroBurstAttacks, firstProjectileObjectID)
 		peerSession.restoreCampaignProjectileID(previousProjectileObjectID)
 		peerSession.abilityCooldownSession().Rollback(cooldownReservation)
@@ -1467,16 +1564,18 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileBurst(
 		channel:       channel,
 		startedAt:     abilityStartTime,
 		homingFlights: make(map[int]*sim.ProjectileFlight),
+		ghostContacts: make([]ghostFormProjectileContacts, len(definition.HitDelays)),
 		runtime:       r, packet: packet, sessionKey: sessionKey,
 		generation: generation, sourceObjectID: command.Common.ObjectID,
 		targetObjectID:             targetObjectID,
 		targetPosition:             targetPosition,
 		sourcePosition:             actorPosition,
+		arcFacing:                  facing,
 		firstProjectileObjectID:    firstProjectileObjectID,
 		previousProjectileObjectID: previousProjectileObjectID,
 		creatureIndex:              creatureIndex, previousManaPoint: previousManaPoint,
-		passiveKillStack: passiveKillStack,
-		creature:         creature, definition: definition, admissionRange: admissionRange,
+		passiveKillStack: passiveKillStack, soulSource: soulSource,
+		creature: creature, definition: definition, admissionRange: admissionRange,
 		authoredTravelDistance: authoredTravelDistance,
 		plan:                   plan,
 		binding:                binding, run: run, cooldownReservation: cooldownReservation,
@@ -1496,14 +1595,22 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileBurst(
 		})
 	}
 	for index, launchDelay := range definition.HitDelays {
-		impactDelay := launchDelay + travelDelay
-		if definition.IsHoming || definition.Name == "PlasmaRandom_WebbedLightning" {
+		producers = append(producers, schedule.producer(index, launchDelay, true))
+	}
+	for index, launchDelay := range definition.HitDelays {
+		if ascentDelay > 0 {
+			step := heroBurstStep{schedule: schedule, index: index, deadline: launchDelay + ascentDelay}
+			producers = append(producers, raknet.ScheduledPacketProducer{Delay: step.deadline, Produce: step.produceDescent})
+		}
+		impactDelay := launchDelay + ascentDelay + travelDelay
+		if definition.IsHoming || definition.Name == "PlasmaRandom_WebbedLightning" ||
+			definition.Name == fireRavagerSupportName {
 			impactDelay = launchDelay + abilityraknet.ProjectileCollisionTick
 		}
-		producers = append(producers,
-			schedule.producer(index, launchDelay, true),
-			schedule.producer(index, impactDelay, false),
-		)
+		// One sweep owns all twelve simultaneous projectiles and their shared hit limit.
+		if index == 0 || definition.Name != "PlasmaRandom_WebbedLightning" {
+			producers = append(producers, schedule.producer(index, impactDelay, false))
+		}
 	}
 	producers = append(producers, raknet.ScheduledPacketProducer{
 		Delay: definition.ReleaseDelay, Produce: schedule.produceRelease,
@@ -1553,6 +1660,13 @@ func projectRetargetBurstCadence(
 		projected, err := game.ResolveChannelDuration(interval, creature.TimingProfile)
 		if err != nil {
 			return nil, fmt.Errorf("retargetInterval[%d]: %w", index, err)
+		}
+		// Chunk 675 scales the interval before the channel-aware wait at 0xa07b34.
+		if projected > 50*time.Millisecond {
+			projected, err = game.ResolveChannelDuration(projected, creature.TimingProfile)
+			if err != nil {
+				return nil, fmt.Errorf("retargetWait[%d]: %w", index, err)
+			}
 		}
 		deadline += max(50*time.Millisecond, projected)
 		delays[index] = deadline

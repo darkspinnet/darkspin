@@ -70,9 +70,13 @@ func (e *arenaAbilityTargets) hitCombatPetLocked(run *arenaCombatPetRun, actor z
 		if err != nil {
 			return zonenpc.DamageResult{}, fmt.Errorf("arenaPetHit: %w", err)
 		}
+		if req.Metadata.DescriptorMask&1 != 0 {
+			run.queueArenaHoundThornsLocked(actor.Position, req.SourceObjectID, e.timestamp)
+		}
 	}
 	packets := [][]byte{healthPacket}
 	if hitPoint <= 0 {
+		run.world.retireCompanionStatusesLocked(run.objectID)
 		if _, isKnown := zonecompanion.DeathProfileForNoun(actor.Noun); isKnown {
 			deathPackets, deathErr := run.beginDeathLocked(deadActor, e.timestamp)
 			if deathErr == nil {
@@ -89,6 +93,13 @@ func (e *arenaAbilityTargets) hitCombatPetLocked(run *arenaCombatPetRun, actor z
 			run.retireLocked()
 			packets = append(packets, run.deletePacket)
 		}
+		owner := e.runtime.registry.sessions[run.sessionKey]
+		refreshes := e.runtime.registry.refreshArenaArborealMightLocked(run.gameID, owner.binding.Team,
+			actor.Position, e.runtime.now(), e.timestamp)
+		packets = append(packets, refreshes...)
+	}
+	if hitPoint > 0 && damage > 0 && !e.isEnvironment && !req.IsPeriodic && req.Metadata.DescriptorMask&4 == 0 {
+		e.applyCompanionPoisonLocked(run.world, req.SourceObjectID, run.objectID)
 	}
 	e.hits[run.objectID] = arenaAbilityHit{sourceObjectID: req.SourceObjectID, packets: packets, flags: flags}
 	return zonenpc.DamageResult{
@@ -98,11 +109,20 @@ func (e *arenaAbilityTargets) hitCombatPetLocked(run *arenaCombatPetRun, actor z
 }
 
 func (e *arenaAbilityTargets) companionHitDamage(actor zonecompanion.Actor, req zonenpc.HitRequest) (float32, uint16, error) {
+	match := e.runtime.registry.arenaMatches[e.source.binding.GameID]
+	if match != nil && match.abilityWorld != nil {
+		statuses := match.abilityWorld.companionStatuses[actor.ObjectID]
+		switch req.Metadata.DamageSource {
+		case uint32(physicalDamageSource):
+			req.Damage *= 1 + arenaBeastDamageIncrease(statuses, e.runtime.now()) + arenaMarkIncrease(statuses)
+		case uint32(energyDamageSource):
+			req.Damage *= 1 + arenaMarkIncrease(statuses)
+		}
+	}
 	damage := max(float32(0), min(req.Damage, actor.HitPoint))
 	if !actor.MirroredAttributes.IsMirrored {
 		return damage, 0, nil
 	}
-	match := e.runtime.registry.arenaMatches[e.source.binding.GameID]
 	if match == nil {
 		return damage, 0, nil
 	}

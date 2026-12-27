@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 )
 
-// Obstacle is an upright collision box in game coordinates. The
+// Obstacle is a collision box in game coordinates. The
 // selected layout owns these boxes; the cached terrain mesh remains immutable.
 type Obstacle struct {
 	MarkerID                  uint32
@@ -15,6 +15,8 @@ type Obstacle struct {
 	Minimum                   Vec3
 	Maximum                   Vec3
 	Yaw                       float32
+	Rotation                  Vec3
+	projectileAxes            *[3]Vec3
 	IsInitiallyDisabled       bool
 	IsStaticProjectileBlocker bool
 	IsNavigationOnly          bool
@@ -32,7 +34,7 @@ func (e *Mesh) WithObstacles(obstacles []Obstacle) (*Mesh, error) {
 	}
 	for index, obstacle := range obstacles {
 		if !isFinite(obstacle.Position) || !isFinite(obstacle.Minimum) ||
-			!isFinite(obstacle.Maximum) || !isFiniteScalar(obstacle.Yaw) ||
+			!isFinite(obstacle.Maximum) || !isFiniteScalar(obstacle.Yaw) || !isFinite(obstacle.Rotation) ||
 			obstacle.Minimum.X >= obstacle.Maximum.X ||
 			obstacle.Minimum.Y >= obstacle.Maximum.Y ||
 			obstacle.Minimum.Z >= obstacle.Maximum.Z {
@@ -48,6 +50,9 @@ func (e *Mesh) WithObstacles(obstacles []Obstacle) (*Mesh, error) {
 		obstacle := &result.obstacles[index]
 		angle := float64(obstacle.Yaw) * math.Pi / 180
 		obstacle.yawCosine, obstacle.yawSine = float32(math.Cos(angle)), float32(math.Sin(angle))
+		if obstacle.Rotation.X != 0 || obstacle.Rotation.Y != 0 {
+			obstacle.projectileAxes = projectileBoxAxes(obstacle.Rotation)
+		}
 		obstacle.isDisabled = new(atomic.Bool)
 		obstacle.isDisabled.Store(obstacle.IsInitiallyDisabled)
 	}

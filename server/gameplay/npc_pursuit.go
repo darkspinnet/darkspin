@@ -21,9 +21,33 @@ const campaignPursuitRedirectDistance = 0.75
 type campaignNPCArrival func(uint64) ([][]byte, error)
 
 type campaignNPCPursuitRuntime struct {
-	registry *gameplaySessionRegistry
-	logger   *log.Logger
-	now      func() time.Time
+	registry     *gameplaySessionRegistry
+	logger       *log.Logger
+	now          func() time.Time
+	landing      *nomadLanding
+	supportSpell *zonenpc.SupportSpell
+	sightRange   float32
+}
+
+func (e campaignNPCPursuitRuntime) approachSpell(
+	packet raknet.Packet, sessionKey string, generation, timestamp uint64,
+	plan zonenpc.AttackPlan, onArrival campaignNPCArrival,
+) ([][]byte, error) {
+	packets, err := npcraknet.Pursuit(zonenpc.FirstActionPlan{
+		ObjectID: plan.SourceObjectID, TargetObjectID: plan.TargetObjectID,
+		SourcePosition: plan.SourcePosition, TargetPosition: plan.TargetPosition,
+		Profile: plan.Profile, IsPursuitNeeded: true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("spellMove: %w", err)
+	}
+	err = e.scheduleActionCorrection(packet, sessionKey, generation, plan.ActionGeneration,
+		plan.SourceObjectID, plan.TargetObjectID, timestamp, plan.TargetPosition, timestamp,
+		plan.Profile, onArrival, e.now(), false, false, nil)
+	if err != nil {
+		return nil, fmt.Errorf("spellSchedule: %w", err)
+	}
+	return packets, nil
 }
 
 func (r campaignNPCPursuitRuntime) advanceTargetPoseLocked(
@@ -241,8 +265,12 @@ func (r campaignNPCPursuitRuntime) scheduleActionCorrection(
 		isCorridorActive:         isCorridorActive,
 		route:                    route,
 	}
+	delay := campaignPursuitFallbackTick
+	if r.landing != nil {
+		delay = min(delay, max(time.Duration(0), r.landing.deadline.Sub(r.now())))
+	}
 	producer := raknet.ScheduledPacketProducer{
-		Delay: campaignPursuitFallbackTick, Produce: step.produce,
+		Delay: delay, Produce: step.produce,
 	}
 	producers := r.registry.producerGuard.scheduledProducers(
 		sessionKey, []raknet.ScheduledPacketProducer{producer},
@@ -271,6 +299,9 @@ func (r campaignNPCPursuitRuntime) produceStep(
 	}
 	r.registry.mutex.Lock()
 	advancedAt := r.now()
+	if r.landing != nil && advancedAt.After(r.landing.deadline) {
+		advancedAt = r.landing.deadline
+	}
 	elapsed := max(time.Duration(0), advancedAt.Sub(movementAt))
 	peerSession, isFound := r.registry.sessions[sessionKey]
 	isCurrent := isFound && peerSession.generation == generation &&
@@ -307,6 +338,12 @@ func (r campaignNPCPursuitRuntime) produceStep(
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
+	isLandingExpired := r.landing != nil && !advancedAt.Before(r.landing.deadline)
+	if r.landing != nil && (enemy.TargetObjectID != r.landing.charge.plan.TargetObjectID ||
+		isLandingExpired && npcSession.FearRemaining(objectID, advancedAt) > 0) {
+		r.registry.mutex.Unlock()
+		return r.landing.charge.haltNomadLanding(timestamp+uint64(elapsed/time.Millisecond), enemy.Plan.Position, enemy.Facing)
+	}
 	isSpacetimeBlink := profile.AbilityName == "NomadSpacetimeAgent_Blink"
 	if isSpacetimeBlink {
 		blink := peerSession.agentBlinkStates[objectID]
@@ -337,8 +374,15 @@ func (r campaignNPCPursuitRuntime) produceStep(
 		}
 		return nil, nil
 	}
-	nounProfile, isProfileFound := zonenpc.ActionProfileForPlan(enemy.Plan)
-	isSecondaryFamily := isCampaignNPCSecondaryPursuit(profile.AbilityName) || profile.AbilityName == "Repair"
+	movementPlan := enemy.Plan
+	isFearSpeedActive := enemy.IsFearSpeedActive(advancedAt)
+	if isFearSpeedActive {
+		// Build 103 template_modifier_fear adds to attribute 48 before GoToPoint.
+		movementPlan.MovementSpeedBuff += authoredFearSpeedBonus
+	}
+	nounProfile, isProfileFound := zonenpc.ActionProfileForPlan(movementPlan)
+	isSecondaryFamily := isCampaignNPCSecondaryPursuit(profile.AbilityName) || profile.AbilityName == "Repair" ||
+		r.sightRange > 0 && profile.AbilityName == "SawBladeShot"
 	isMerakMelee := profile.AbilityName == "CryosBossMelee"
 	isOrcusCone := nounProfile.AbilityName == "VerdanthBossMelee" && profile.Family == zonenpc.ActionCone &&
 		(profile.AbilityName == "VerdanthBoss_GroundSlam" || profile.AbilityName == "VerdanthBossDiseaseCone")
@@ -356,26 +400,35 @@ func (r campaignNPCPursuitRuntime) produceStep(
 	}
 	// Ordinary pursuit must observe aura entry/exit while a path is already
 	// running. Secondary actions retain their scripted charge/leap speed.
-	isAttributeDrivenRetreat := profile.AbilityName == "SupportFlee" || profile.AbilityName == "SupportFleeFacing" || profile.AbilityName == "OmicronApproach" || profile.AbilityName == "Burrow"
+	isAttributeDrivenRetreat := profile.AbilityName == "SupportFlee" || profile.AbilityName == "SupportFleeFacing" ||
+		profile.AbilityName == "OmicronApproach" || profile.AbilityName == "Burrow"
+	isAttributeDrivenMovement := isAttributeDrivenRetreat ||
+		profile.AbilityName == "Smash" || profile.AbilityName == "GhostlyBolt" || profile.AbilityName == "GhostlyBoltFlee" ||
+		(profile.AbilityName == "Flee" && (nounProfile.AbilityName == "CryosBasicLightningRanged" ||
+			isFearSpeedActive || enemy.IsFearSpeedPublished()))
 	// The drainer switches from a channel to ordinary melee when its target
 	// runs out of mana. It retains class/aura speed rather than a scripted leap speed.
 	isDrainerMelee := profile.AbilityName == "DrainerMelee"
-	if (!isSecondaryFamily && profile.Family != zonenpc.ActionCharge) || isAttributeDrivenRetreat || isDrainerMelee {
+	if (!isSecondaryFamily && profile.Family != zonenpc.ActionCharge) || isAttributeDrivenMovement || isDrainerMelee {
 		profile.MovementSpeed = nounProfile.MovementSpeed
 		profile.NonCombatMovementSpeed = nounProfile.NonCombatMovementSpeed
 	}
+	stopDistance := profile.Range
 	resolvedTargetObjectID := enemy.TargetObjectID
 	targetPosition := game.Vec3{}
 	isTargetFound := false
 	if isSpacetimeBlink {
 		targetPosition = publishedGoal
 		isTargetFound = true
-	} else if targetObjectID != 0 && profile.AbilityName != "ZelemBossPush" && !isMerakMelee && !isMerakBolt && !isPickyGambit {
+	} else if targetObjectID != 0 && (r.supportSpell == nil || r.supportSpell.IsAlly) &&
+		profile.AbilityName != "ZelemBossPush" && !isMerakMelee && !isMerakBolt && !isPickyGambit {
 		targetNPC, isNPCFound := npcSession.NPC(targetObjectID)
 		isTargetFound = isNPCFound && !targetNPC.IsDefeated &&
 			targetNPC.IsPublished && targetNPC.HitPoint > 0
 		if profile.AbilityName == "Repair" {
 			isTargetFound = isNPCFound && targetNPC.IsDefeated && targetNPC.IsPublished
+		} else if profile.Family == zonenpc.ActionResurrect {
+			isTargetFound = isNPCFound && isRezzerCorpseEligible(peerSession, enemy, targetNPC)
 		}
 		if isTargetFound {
 			resolvedTargetObjectID = targetObjectID
@@ -403,16 +456,32 @@ func (r campaignNPCPursuitRuntime) produceStep(
 		}
 		if isTargetFound {
 			targetPosition = target.Position
+			stopDistance = npcPositionStopDistance(peerSession.zone, enemy, target, profile)
+			if r.sightRange > 0 && targetPosition.Sub(enemy.Plan.Position).Length() < r.sightRange &&
+				isNPCPositionSightClear(peerSession.zone, enemy, targetPosition) {
+				stopDistance = r.sightRange
+			}
 		}
 	}
+	if spell := r.supportSpell; isTargetFound && spell != nil {
+		padding := profile.Range - spell.Profile.Range
+		isTargetFound = targetPosition.Sub(enemy.Plan.Position).Length() <= spell.ConditionRadius+padding &&
+			!peerSession.hasNPCSupportModifier(targetObjectID, spell.Profile.ModifierName)
+	}
 	if !isTargetFound {
+		if r.landing != nil {
+			r.registry.sessions[sessionKey] = peerSession
+			r.registry.mutex.Unlock()
+			return r.landing.charge.haltNomadLanding(timestamp+uint64(elapsed/time.Millisecond), enemy.Plan.Position, enemy.Facing)
+		}
 		restorePackets, restoreErr := chargeCancelSpeed(objectID, enemy, profile)
 		npcSession.ReleaseActionGeneration(objectID, owner, actionGeneration)
 		r.registry.mutex.Unlock()
 		if restoreErr != nil {
 			return nil, fmt.Errorf("enemyPursuitCancelSpeed: %w", restoreErr)
 		}
-		if profile.AbilityName == "NomadSpecialOneCharge" || isPickyGambit {
+		if profile.AbilityName == "NomadSpecialOneCharge" || isPickyGambit ||
+			r.supportSpell != nil || profile.Family == zonenpc.ActionResurrect {
 			stopPackets, stopErr := npcraknet.StopAtPose(
 				objectID, enemy.Plan.Position, enemy.Facing,
 			)
@@ -438,16 +507,13 @@ func (r campaignNPCPursuitRuntime) produceStep(
 	if isCorridorActive && profile.AbilityName == "ScaldronBasicNestle_Melee" && profile.NonCombatMovementSpeed > 0 {
 		speed = min(speed, profile.NonCombatMovementSpeed)
 	}
-	movementSpeed := graspingDeadMovementSpeed(peerSession, enemy.Plan.Position, speed)
-	slowMovementScale := npcSession.SlowMovementScale(
-		objectID, r.now(),
-	)
-	movementSpeed *= slowMovementScale
+	slowMovementScale := r.registry.movementScaleLocked(peerSession, enemy, advancedAt)
+	movementSpeed := speed * slowMovementScale
 	// ModifierCreated only presents the debuff. Native locomotion reads
 	// attribute 48, so mirror the authoritative slow and restore it on expiry.
 	// Preserve the noun's base combat speed and its permanent movement bonus.
-	if profile.Family != zonenpc.ActionCharge {
-		slowPacket, slowErr := marshalNPCSlowMovement(npcSession, enemy.Plan, slowMovementScale)
+	if profile.Family != zonenpc.ActionCharge || isFearSpeedActive || enemy.IsFearSpeedPublished() {
+		slowPacket, slowErr := marshalNPCSlowMovement(npcSession, enemy.Plan, slowMovementScale, isFearSpeedActive)
 		if slowErr != nil {
 			npcSession.ReleaseActionGeneration(objectID, owner, actionGeneration)
 			r.registry.mutex.Unlock()
@@ -480,6 +546,11 @@ func (r campaignNPCPursuitRuntime) produceStep(
 		npcSession.SleepRemaining(objectID, advancedAt) > 0 ||
 		npcSession.RootRemaining(objectID, advancedAt) > 0
 	if isMovementDisabled {
+		if isLandingExpired {
+			r.registry.sessions[sessionKey] = peerSession
+			r.registry.mutex.Unlock()
+			return r.landing.charge.haltNomadLanding(timestamp+uint64(elapsed/time.Millisecond), enemy.Plan.Position, enemy.Facing)
+		}
 		// Modifiers do not cancel the client's already-issued locomotion goal.
 		// Stop once at the retained server pose, then keep polling so early
 		// dispels and overlapping holds use the current authoritative status.
@@ -511,7 +582,7 @@ func (r campaignNPCPursuitRuntime) produceStep(
 		return pausePackets, nil
 	}
 	step, err := npcSession.AdvancePursuit(
-		peerSession.zone.Navigation(), objectID, targetPosition, profile.Range,
+		peerSession.zone.Navigation(), objectID, targetPosition, stopDistance,
 		movementSpeed, enemy.Plan.ActorFootprintRadius(),
 		elapsed, route,
 	)
@@ -520,6 +591,11 @@ func (r campaignNPCPursuitRuntime) produceStep(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("enemyPursuitAdvance: %w", err)
 	}
+	if r.landing != nil && (step.IsBlocked || isLandingExpired && !step.IsInRange) {
+		r.registry.sessions[sessionKey] = peerSession
+		r.registry.mutex.Unlock()
+		return r.landing.charge.haltNomadLanding(timestamp+uint64(elapsed/time.Millisecond), step.Position, enemy.Facing)
+	}
 	if step.IsBlocked {
 		if isSpacetimeBlink {
 			r.registry.mutex.Unlock()
@@ -527,6 +603,26 @@ func (r campaignNPCPursuitRuntime) produceStep(
 		}
 		restorePackets, restoreErr := chargeCancelSpeed(objectID, enemy, profile)
 		isRetry := !isSecondaryFamily && profile.Family != zonenpc.ActionCharge
+		if isRetry && targetObjectID == 0 && !isAttributeDrivenRetreat && profile.AbilityName != "Flee" &&
+			!enemy.Plan.IsFixture && !enemy.Plan.NPCProfile.IsPlayerPet && !isSummonMovementReserved(enemy) &&
+			!enemy.IsScenarioControlled() && onArrival != nil && peerSession.zone.NPCRandom() != nil {
+			choice, isSelected := npcSession.SelectTargetTooFar(objectID, owner, actionGeneration, advancedAt)
+			if isSelected && choice.Behavior == "nBehavior_Follow" {
+				run, isStarted := npcSession.BeginTargetTooFar(zonenpc.TargetTooFarRequest{
+					ObjectID: objectID, TargetObjectID: resolvedTargetObjectID, Owner: owner,
+					ActionGeneration: actionGeneration, Choice: choice, Now: advancedAt,
+				})
+				if isStarted {
+					follow := &campaignFollowStrafeRun{
+						runtime: r, packet: packet.Autonomous(), sessionKey: sessionKey, generation: generation,
+						npcSession: npcSession, run: run, profile: profile, onArrival: onArrival,
+						timestamp: timestamp + uint64(elapsed/time.Millisecond), movementAt: advancedAt,
+					}
+					r.registry.sessions[sessionKey] = peerSession
+					return follow.startSidestepLocked(peerSession, enemy)
+				}
+			}
+		}
 		isReleased := false
 		if isRetry {
 			isReleased = npcSession.ReleaseBlockedPursuit(objectID, owner, actionGeneration, advancedAt.Add(500*time.Millisecond))
@@ -592,7 +688,21 @@ func (r campaignNPCPursuitRuntime) produceStep(
 		(!isSecondaryFamily || profile.AbilityName == "RezMelee" || isDrainerMelee) &&
 		(profile.Family != zonenpc.ActionCharge || isBoomerDetour) && profile.AbilityName != "StealthAttack" &&
 		profile.AbilityName != "Flee"
-	isWaypointChanged := zonegeometry.DistanceSquared(publishedGoal, step.Waypoint) > 0.0001
+	partialGoal := step.Waypoint
+	isWaypointChanged := zonegeometry.DistanceSquared(publishedGoal, partialGoal) > 0.0001
+	if isCorridorPursuit && profile.Family != zonenpc.ActionCharge && !isSecondaryFamily &&
+		!isAttributeDrivenRetreat && !isSpacetimeBlink && movementSpeed > 0 {
+		// Build 103 9E9770 looks ahead 0.75 seconds. Keep the next corner
+		// as a hard limit so the client cannot cut through a wall.
+		delta := step.Waypoint.Sub(step.Position)
+		distance := delta.Length()
+		lookahead := movementSpeed * 0.75
+		if distance > lookahead {
+			partialGoal = step.Position.Add(delta.Scale(lookahead / distance))
+			isWaypointChanged = zonegeometry.DistanceSquared(publishedGoal, partialGoal) > 1
+		}
+		isWaypointChanged = isWaypointChanged || timestamp >= lastPublicationTimestamp+1000
+	}
 	if isCorridorPursuit && !step.IsInRange &&
 		(!isCorridorActive || isMovementPaused || isWaypointChanged) {
 		if !isCorridorActive || isMovementPaused {
@@ -610,7 +720,7 @@ func (r campaignNPCPursuitRuntime) produceStep(
 				}
 				stepPackets = append(stepPackets, startPackets...)
 			}
-			waypointPackets, waypointErr := npcraknet.PursuitWaypoint(objectID, step.Waypoint)
+			waypointPackets, waypointErr := npcraknet.PursuitWaypoint(objectID, partialGoal)
 			if waypointErr != nil {
 				npcSession.ReleaseActionGeneration(objectID, owner, actionGeneration)
 				return nil, fmt.Errorf("enemyWaypointStart: %w", waypointErr)
@@ -618,14 +728,14 @@ func (r campaignNPCPursuitRuntime) produceStep(
 			stepPackets = append(stepPackets, waypointPackets...)
 			isCorridorActive = true
 		} else {
-			waypointPacket, waypointErr := npcraknet.MovementGoalUpdate(objectID, step.Waypoint)
+			waypointPacket, waypointErr := npcraknet.MovementGoalUpdate(objectID, partialGoal)
 			if waypointErr != nil {
 				npcSession.ReleaseActionGeneration(objectID, owner, actionGeneration)
 				return nil, fmt.Errorf("enemyWaypointUpdate: %w", waypointErr)
 			}
 			stepPackets = append(stepPackets, waypointPacket)
 		}
-		publishedGoal = step.Waypoint
+		publishedGoal = partialGoal
 		lastPublicationTimestamp = timestamp
 	}
 	if !isCorridorPursuit && isMovementPaused && !step.IsInRange {

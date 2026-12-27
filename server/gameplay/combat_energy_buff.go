@@ -206,9 +206,7 @@ func (r campaignNPCActionRuntime) produceZelemSpecialThreeEnergyBuff(
 	packet raknet.Packet, sessionKey string, generation uint64,
 	source zonenpc.Snapshot, timestamp uint64,
 ) ([][]byte, bool, error) {
-	profile, isProfileFound := zonenpc.ZelemSpecialThreeEnergyBuffProfile(
-		source.Plan.NounName,
-	)
+	profile, isProfileFound := zonenpc.ZelemSpecialThreeEnergyBuffProfile(source.Plan)
 	if !isProfileFound {
 		return nil, false, nil
 	}

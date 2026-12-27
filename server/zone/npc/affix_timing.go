@@ -78,10 +78,10 @@ func (e Snapshot) PackflyBoostEffectName() string {
 	return PackflyBoostEffectName(e.Plan.PackflyHelperCount)
 }
 
-// CrowdControlDuration applies CaptainModifier's recipient duration decrease.
+// CrowdControlDuration applies CaptainModifier or StandardBossSetup.
 // Callers use the result for both authoritative expiry and modifier packets.
 func CrowdControlDuration(plan SpawnPlan, duration time.Duration) time.Duration {
-	if !plan.IsCaptain || duration <= 0 {
+	if !plan.HasReducedControlDuration() || duration <= 0 {
 		return duration
 	}
 	return duration / 2
@@ -94,14 +94,18 @@ func ApplyAffixTiming(profile ActionProfile, plan SpawnPlan) ActionProfile {
 		profile.PassiveEnergyDefense = NomadSpecialThreePassiveDefense(plan)
 	}
 	profile = RankedActionProfile(profile, plan)
-	attackSpeed := EffectiveAttackSpeedBonus(plan)
-	cooldownReduction := EffectiveCooldownReductionBonus(plan)
+	return ScaleActionTiming(profile, EffectiveAttackSpeedBonus(plan), EffectiveCooldownReductionBonus(plan))
+}
+
+// ScaleActionTiming applies attack speed to basics and cooldown reduction to other actions.
+func ScaleActionTiming(profile ActionProfile, attackSpeed, cooldownReduction float32) ActionProfile {
 	if attackSpeed == 0 && cooldownReduction == 0 {
 		return profile
 	}
 	if profile.DescriptorMask&2 != 0 {
 		attackSpeed = max(attackSpeed, -0.9)
 		scale := float64(1 + attackSpeed)
+		profile.AnimationScale = float32(scale)
 		profile.HitDelay = time.Duration(float64(profile.HitDelay) / scale)
 		profile.ReleaseDelay = time.Duration(float64(profile.ReleaseDelay) / scale)
 		profile.Cooldown = time.Duration(float64(profile.Cooldown) / scale)
@@ -139,8 +143,8 @@ func (s *Session) sameSpeciesAllyCountLocked(
 		if objectID == sourceObjectID || candidate.IsDefeated ||
 			!candidate.IsPublished || candidate.Faction != source.Faction ||
 			nounSpecies(candidate.Plan.NounName) != sourceSpecies ||
-			zonegeometry.Distance(source.Plan.Position, candidate.Plan.Position) >
-				maximumRange {
+			!zonegeometry.ContainsSphereStrict(source.Plan.Position, candidate.Plan.Position,
+				maximumRange+candidate.Plan.SpatialRadius()) {
 			continue
 		}
 		helperCount++

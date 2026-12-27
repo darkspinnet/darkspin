@@ -17,6 +17,7 @@ type tutorialCapsulePlan struct {
 	objectID uint32
 	nounName string
 	position game.Vec3
+	rotation game.Vec3
 	kind     sim.OrbDropKind
 }
 
@@ -33,7 +34,9 @@ func planTutorialCapsules(director game.CampaignDirector, firstObjectID uint32) 
 			default:
 				continue
 			}
-			plans = append(plans, tutorialCapsulePlan{nounName: marker.NounName, position: marker.Position, kind: kind})
+			plans = append(plans, tutorialCapsulePlan{
+				nounName: marker.NounName, position: marker.Position, rotation: marker.Rotation, kind: kind,
+			})
 		}
 	}
 	if firstObjectID == 0 || uint64(firstObjectID)+uint64(len(plans)) > uint64(zoneobject.ProjectileIDStart) {
@@ -82,7 +85,7 @@ func marshalTutorialCapsule(plan tutorialCapsulePlan) ([][]byte, error) {
 	messages := []raknet.ApplicationMessage{
 		raknet.EnemyObjectCreateMessage{
 			ObjectID: plan.objectID, Noun: util.HashID(plan.nounName),
-			Position: position, Scale: 1, IsCollidable: true,
+			Position: position, Rotation: raknet.Vector3(plan.rotation), Scale: 1, IsCollidable: true,
 		},
 		raknet.ObjectUpdateMessage{
 			ObjectID: plan.objectID, PositionX: position.X,

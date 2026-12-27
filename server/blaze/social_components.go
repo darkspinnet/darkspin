@@ -25,6 +25,7 @@ var nextSystemMessageID atomic.Uint64
 const roomViewDisplayShownSessionKey = "rooms.viewDisplayShown"
 
 const (
+	playgroupNotInGroup          uint16 = 0x0001
 	playgroupJoinNotAuthorized   uint16 = 0x0002
 	playgroupJoinFull            uint16 = 0x0003
 	playgroupJoinInvalidEntity   uint16 = 0x0004
@@ -32,6 +33,7 @@ const (
 	playgroupJoinClosed          uint16 = 0x0006
 	playgroupJoinAlreadyInGroup  uint16 = 0x0009
 	associationMemberNotInList   uint16 = 0x0006
+	associationCannotIncludeSelf uint16 = 0x0003
 	roomsErrorNotFound           uint16 = 0x000b
 	roomsErrorFull               uint16 = 0x000c
 	roomsErrorUnknownCategory    uint16 = 0x0019
@@ -163,7 +165,7 @@ func associationUpdateHandler(userManager socialUserManager, isAddition bool) Ha
 			return &Response{ErrorCode: 0x0001}, nil
 		}
 		if isAddition && associationContainsUser(members, user.Account.ID) {
-			return &Response{ErrorCode: 0x0001}, nil
+			return &Response{ErrorCode: associationCannotIncludeSelf}, nil
 		}
 		if isAddition && associationContainsMember(user.AssociationSnapshot(listType), members) {
 			return &Response{ErrorCode: 0x0005}, nil
@@ -400,6 +402,8 @@ func messagingSendHandler(messenger *chat.Service, partyService *party.Service) 
 			return &Response{ErrorCode: messagingErrorTargetType}, nil
 		}
 		commandName, isCommand := messagingCommandName(body)
+		// Fang marks Dark Spin commands explicitly. Native chat may start with / or !.
+		isCommand = isCommand && strings.HasPrefix(body, "\x1f")
 		if isCommand {
 			err = messenger.AuthorizeCommand(ctx, user.AccountID(), commandName)
 			if err != nil {
@@ -411,9 +415,9 @@ func messagingSendHandler(messenger *chat.Service, partyService *party.Service) 
 					request.Session.server.logger.Printf("Blaze chat command denied user=%d command=%s: %v",
 						user.AccountID(), commandName, err)
 				}
-				replyErr := queueMessagingSystemResponse(request, user, denialBody)
+				deniedMessageID, replyErr := queueMessagingSystemResponse(request, user, denialBody)
 				if replyErr != nil {
-					return nil, fmt.Errorf("commandDeniedReply: %w", replyErr)
+					return nil, fmt.Errorf("commandDeniedReply[%d]: %w", deniedMessageID, replyErr)
 				}
 				return &Response{ErrorCode: messagingErrorUnknown}, nil
 			}
@@ -997,15 +1001,11 @@ func messagingSendHandler(messenger *chat.Service, partyService *party.Service) 
 			if commandName == "/exit" {
 				responseBody = "Closing the game..."
 			}
-			err = queueMessagingSystemResponse(request, user, responseBody)
+			messageID, err := queueMessagingSystemResponse(request, user, responseBody)
 			if err != nil {
 				return nil, fmt.Errorf("commandReply: %w", err)
 			}
-			messageGroup, messageIDs := messagingAttributeIDs(request.Fields)
-			return &Response{Fields: []tdf.Field{
-				tdf.FieldNamed("MGID", tdf.IntegerValue(messageGroup)),
-				tdf.FieldNamed("MIDS", tdf.ListValue(tdf.Integer, messageIDs...)),
-			}}, nil
+			return messagingSendReceipt(messageID), nil
 		}
 		message, err := messenger.Send(ctx, chat.SendCommand{
 			Sender: chat.Participant{ID: user.Account.ID, Name: user.DisplayName},
@@ -1042,11 +1042,7 @@ func messagingSendHandler(messenger *chat.Service, partyService *party.Service) 
 			}
 		}
 
-		messageGroup, messageIDs := messagingAttributeIDs(request.Fields)
-		return &Response{Fields: []tdf.Field{
-			tdf.FieldNamed("MGID", tdf.IntegerValue(messageGroup)),
-			tdf.FieldNamed("MIDS", tdf.ListValue(tdf.Integer, messageIDs...)),
-		}}, nil
+		return messagingSendReceipt(message.ID), nil
 	}
 }
 
@@ -1089,11 +1085,7 @@ func forwardPartyInvite(
 	if err != nil {
 		return nil, fmt.Errorf("partyInviteNotify: %w", err)
 	}
-	messageGroup, messageIDs := messagingAttributeIDs(request.Fields)
-	return &Response{Fields: []tdf.Field{
-		tdf.FieldNamed("MGID", tdf.IntegerValue(messageGroup)),
-		tdf.FieldNamed("MIDS", tdf.ListValue(tdf.Integer, messageIDs...)),
-	}}, nil
+	return messagingSendReceipt(messageID), nil
 }
 
 const effectPreviewSyntax = "Syntax: /effect <exact-authored-effect-name> [world]"
@@ -1103,7 +1095,7 @@ const itemSummonSyntax = "Syntax: /summon <rigid> <primary> <secondary> <suffix>
 const levelSyntax = "Syntax: /level <1-100>"
 
 const warpAreaCatalog = "Warp areas: " +
-	"1=Game_Tutorial_cryos_1, 2=CreatureEditor_EL, 3=Creature_Vid_Capture, " +
+	"1=Darkspore_Tutorial_cryos_1, 2=CreatureEditor_EL, 3=Creature_Vid_Capture, " +
 	"4=cryos_1_SM, 5=cryos_2_PVP, 6=front_end_ship, 7=infinity_1_PVP, " +
 	"8=infinity_4_SM, 9=Juggernaut_Mode_Testing, 10=nocturna_2_PVP, " +
 	"11=nocturna_3_SM, 12=scaldron_1_PVP, 13=scaldron_4_SM, 14=Spectra_1, " +
@@ -1311,11 +1303,12 @@ func parseNegativeCommandFloat(argument string) (float32, bool) {
 	return float32(-number), true
 }
 
-func queueMessagingSystemResponse(request *Request, user *sporenet.User, body string) error {
+func queueMessagingSystemResponse(request *Request, user *sporenet.User, body string) (uint64, error) {
 	payload := messagingPayloadWithBody(request.Fields, body)
+	messageID := nextSystemMessageID.Add(1)
 	notification := []tdf.Field{
 		tdf.FieldNamed("FLAG", tdf.IntegerValue(0)),
-		tdf.FieldNamed("MGID", tdf.IntegerValue(nextSystemMessageID.Add(1))),
+		tdf.FieldNamed("MGID", tdf.IntegerValue(messageID)),
 		tdf.FieldNamed("NAME", tdf.StringValue("Darkspin")),
 		tdf.FieldNamed("PYLD", tdf.StructValue(payload...)),
 		tdf.FieldNamed("SRCE", tdf.Value{Type: tdf.ObjectID, ObjectID: [3]uint64{
@@ -1325,10 +1318,10 @@ func queueMessagingSystemResponse(request *Request, user *sporenet.User, body st
 	}
 	err := request.QueueUserNotification(user.Account.ID, MessagingComponentID, 0x01, notification)
 	if err != nil {
-		return fmt.Errorf("systemQueue: %w", err)
+		return messageID, fmt.Errorf("systemQueue: %w", err)
 	}
 	recordScenarioCommandReply(request, user, body)
-	return nil
+	return messageID, nil
 }
 
 // NotifySystemChat sends one unsolicited Darkspin chat line to every active
@@ -1412,19 +1405,12 @@ func messagingPayloadWithBody(fields []tdf.Field, body string) []tdf.Field {
 	return payload
 }
 
-func messagingAttributeIDs(fields []tdf.Field) (uint64, []tdf.Value) {
-	attributes, isFound := tdf.Find(fields, "ATTR")
-	messageIDs := make([]tdf.Value, 0)
-	var messageGroup uint64
-	if isFound && attributes.Type == tdf.Map {
-		for index, entry := range attributes.Entries {
-			if index == 0 {
-				messageGroup = entry.Key.Integer
-			}
-			messageIDs = append(messageIDs, tdf.IntegerValue(entry.Key.Integer))
-		}
-	}
-	return messageGroup, messageIDs
+func messagingSendReceipt(messageID uint64) *Response {
+	id := tdf.IntegerValue(messageID)
+	return &Response{Fields: []tdf.Field{
+		tdf.FieldNamed("MGID", id),
+		tdf.FieldNamed("MIDS", tdf.ListValue(tdf.Integer, id)),
+	}}
 }
 
 func messagingBody(fields []tdf.Field) (string, bool) {
@@ -1710,11 +1696,20 @@ func playgroupCreateHandler(
 			Attributes: playgroupAttributeStrings(attributes),
 			GameID:     matchGameID,
 		})
-		if errors.Is(err, party.ErrFull) || errors.Is(err, party.ErrClosed) || errors.Is(err, party.ErrCampaignRejoin) {
-			return &Response{ErrorCode: 0x0006}, nil
+		if errors.Is(err, party.ErrFull) {
+			return &Response{ErrorCode: playgroupJoinFull}, nil
+		}
+		if errors.Is(err, party.ErrClosed) || errors.Is(err, party.ErrCampaignRejoin) {
+			return &Response{ErrorCode: playgroupJoinClosed}, nil
 		}
 		if err != nil {
 			return nil, fmt.Errorf("playgroupCreate: %w", err)
+		}
+		if result.BeforeLeave.ID != 0 {
+			err = queuePlaygroupDeparture(request, networkRegistry, result.BeforeLeave, result.AfterLeave, user.Account.ID, playgroupLeft)
+			if err != nil {
+				return nil, fmt.Errorf("matchDeparture: %w", err)
+			}
 		}
 		partySnapshot := result.Snapshot
 		attributes = stringMapValue(partySnapshot.Attributes)
@@ -1727,12 +1722,19 @@ func playgroupCreateHandler(
 				networkRegistry.recordHost(partySnapshot.ID, user.Account.ID, playgroup, publishedNetwork)
 			} else {
 				networkRegistry.recordMember(partySnapshot.ID, user.Account.ID, playgroup.Fields, publishedNetwork)
-				err = queuePlaygroupGameMember(request, partySnapshot, user.Account.ID, networkRegistry)
+				err = queuePlaygroupGameMember(request, partySnapshot, user.Account.ID, networkRegistry, false)
 				if err != nil {
 					return nil, fmt.Errorf("playgroupGameMember: %w", err)
 				}
 			}
 		}
+		if !result.IsAdded {
+			err = queuePlaygroupGameMember(request, partySnapshot, user.Account.ID, networkRegistry, true)
+			if err != nil {
+				return nil, fmt.Errorf("createReconnect: %w", err)
+			}
+		}
+		request.Session.disconnectedPartyIDsByMember = nil
 		rosterFields := playgroupJoinFields(
 			partySnapshot, user.Account.ID, networkRegistry, attributes,
 		)
@@ -1758,7 +1760,9 @@ func playgroupCreateHandler(
 	}
 }
 
-func queuePlaygroupGameMember(request *Request, group party.Snapshot, userID int64, networkRegistry *playgroupNetworkRegistry) error {
+func queuePlaygroupGameMember(
+	request *Request, group party.Snapshot, userID int64, networkRegistry *playgroupNetworkRegistry, isReconnect bool,
+) error {
 	var member party.Member
 	for _, candidate := range group.Members {
 		if candidate.ID == userID {
@@ -1778,12 +1782,18 @@ func queuePlaygroupGameMember(request *Request, group party.Snapshot, userID int
 		if existing.ID == member.ID {
 			continue
 		}
-		err := request.QueueUserNotification(existing.ID, PlaygroupsComponentID, 0x34, []tdf.Field{
-			tdf.FieldNamed("MEMB", memberPayload),
-			tdf.FieldNamed("PGID", tdf.IntegerValue(uint64(group.ID))),
-		})
-		if err != nil {
-			return fmt.Errorf("gameMemberNotify[%d]: %w", existing.JoinOrdinal, err)
+		for _, target := range request.Session.server.sessionsForUser(existing.ID) {
+			if isReconnect && target.disconnectedPartyIDsByMember[userID] != group.ID {
+				continue
+			}
+			err := request.QueueSessionNotification(target, PlaygroupsComponentID, 0x34, []tdf.Field{
+				tdf.FieldNamed("MEMB", memberPayload),
+				tdf.FieldNamed("PGID", tdf.IntegerValue(uint64(group.ID))),
+			})
+			if err != nil {
+				return fmt.Errorf("gameMemberNotify[%d]: %w", existing.JoinOrdinal, err)
+			}
+			delete(target.disconnectedPartyIDsByMember, userID)
 		}
 	}
 	return nil
@@ -1936,6 +1946,7 @@ func playgroupJoinHandler(
 				networkRegistry.mu.Unlock()
 			}
 		}
+		request.Session.disconnectedPartyIDsByMember = nil
 		for _, existing := range before.Members {
 			if existing.ID != member.ID {
 				continue
@@ -1943,7 +1954,10 @@ func playgroupJoinHandler(
 			// Build 103 E04810 routes Join through the same E04480 pending
 			// object constructor as Create. Server membership may be unchanged,
 			// but this caller still needs its initial roster after the reply.
-			// Existing peers need no event: a full roster appends duplicates.
+			err = queuePlaygroupGameMember(request, partySnapshot, member.ID, networkRegistry, true)
+			if err != nil {
+				return nil, fmt.Errorf("joinReconnect: %w", err)
+			}
 			err = request.QueueNotification(PlaygroupsComponentID, 0x33,
 				playgroupJoinFields(partySnapshot, member.ID, networkRegistry))
 			if err != nil {
@@ -2024,7 +2038,7 @@ func playgroupLeaveHandler(
 		partyID := uint32(fieldInteger(request.Fields, "PGID"))
 		before, isBeforeFound := partyService.Lookup(partyID)
 		if !isBeforeFound {
-			return &Response{ErrorCode: 0x0006}, nil
+			return &Response{ErrorCode: playgroupJoinNotFound}, nil
 		}
 		isGameHandoff := user.CurrentGameID() != 0 &&
 			user.CurrentPlaygroupID() == partyID
@@ -2062,8 +2076,11 @@ func completePlaygroupLeave(
 ) (*Response, error) {
 	partyID := before.ID
 	partySnapshot, err := partyService.Leave(ctx, party.MemberRequest{PartyID: partyID, ActorID: userID})
-	if errors.Is(err, party.ErrPartyMissing) || errors.Is(err, party.ErrMemberMissing) {
-		return &Response{ErrorCode: 0x0006}, nil
+	if errors.Is(err, party.ErrPartyMissing) {
+		return &Response{ErrorCode: playgroupJoinNotFound}, nil
+	}
+	if errors.Is(err, party.ErrMemberMissing) {
+		return &Response{ErrorCode: playgroupNotInGroup}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("playgroupLeave: %w", err)
@@ -2085,9 +2102,12 @@ func queuePlaygroupDeparture(request *Request, networkRegistry *playgroupNetwork
 		)
 	}
 	for _, member := range before.Members {
-		err := request.QueueUserNotification(member.ID, PlaygroupsComponentID, 0x35, departure.removedFields)
-		if err != nil {
-			return fmt.Errorf("leaveMember[%d]: %w", member.JoinOrdinal, err)
+		for _, target := range request.Session.server.sessionsForUser(member.ID) {
+			err := request.QueueSessionNotification(target, PlaygroupsComponentID, 0x35, departure.removedFields)
+			if err != nil {
+				return fmt.Errorf("leaveMember[%d]: %w", member.JoinOrdinal, err)
+			}
+			delete(target.disconnectedPartyIDsByMember, userID)
 		}
 	}
 	if len(departure.leaderFields) != 0 {
@@ -2134,11 +2154,14 @@ func playgroupDestroyHandler(
 		partyID := uint32(fieldInteger(request.Fields, "PGID"))
 		before, isBeforeFound := partyService.Lookup(partyID)
 		if !isBeforeFound {
-			return &Response{ErrorCode: 0x0006}, nil
+			return &Response{ErrorCode: playgroupJoinNotFound}, nil
 		}
 		_, err := partyService.Destroy(ctx, party.MemberRequest{PartyID: partyID, ActorID: user.Account.ID})
-		if errors.Is(err, party.ErrPartyMissing) || errors.Is(err, party.ErrNotAuthorized) {
-			return &Response{ErrorCode: 0x0006}, nil
+		if errors.Is(err, party.ErrPartyMissing) {
+			return &Response{ErrorCode: playgroupJoinNotFound}, nil
+		}
+		if errors.Is(err, party.ErrNotAuthorized) {
+			return &Response{ErrorCode: playgroupJoinNotAuthorized}, nil
 		}
 		if err != nil {
 			return nil, fmt.Errorf("playgroupDestroy: %w", err)
@@ -2167,7 +2190,7 @@ func playgroupLookupHandler(partyService *party.Service, networkRegistry *playgr
 		partyID := uint32(fieldInteger(request.Fields, "PGID"))
 		partySnapshot, isFound := partyService.Lookup(partyID)
 		if !isFound {
-			return &Response{ErrorCode: 0x0006}, nil
+			return &Response{ErrorCode: playgroupJoinNotFound}, nil
 		}
 		return &Response{Fields: []tdf.Field{
 			tdf.FieldNamed("INFO", playgroupInfoValueWithNetwork(

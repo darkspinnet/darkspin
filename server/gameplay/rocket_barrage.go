@@ -1,17 +1,52 @@
 package gameplay
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
+	geometryraknet "github.com/darkspinnet/darkspin/server/zone/geometry/raknet103"
 )
 
 const rocketBarrageRelaxAnimation = "missiletempest_active_relax"
+const rocketAscentDistance = 16
+
+// Build 103 chunk 287 alternates the local X offset before rotating the muzzle.
+func rocketAscentOrigins(position raknet.Vector3, orientation raknet.Quaternion, count int) []sim.Position {
+	origins := make([]sim.Position, count)
+	offset := game.Vec3{X: 0.8, Y: -0.8, Z: 2}
+	for index := range origins {
+		rotated, err := geometryraknet.RotateVector(orientation, offset)
+		if err != nil {
+			// A missing cast orientation leaves the local offsets unrotated.
+			rotated = offset
+		}
+		origins[index] = sim.Position(game.Vec3(position).Add(rotated))
+		offset.X = -offset.X
+	}
+	return origins
+}
+
+func (e heroBurstStep) produceDescent() ([][]byte, error) {
+	schedule := e.schedule
+	schedule.runtime.registry.mutex.Lock()
+	defer schedule.runtime.registry.mutex.Unlock()
+	member, isFound := schedule.runtime.registry.sessions[schedule.sessionKey]
+	if !schedule.isCurrent(member, isFound) || schedule.run.Now() >= e.deadline {
+		return nil, nil
+	}
+	packets, err := schedule.run.Advance(context.Background(), e.deadline)
+	if err != nil {
+		return nil, fmt.Errorf("rocketDescent: %w", err)
+	}
+	return packets, nil
+}
 
 // The registry lock owns channel state. Projectile lifetime remains with the
 // burst run, so interrupting the channel does not remove rockets in flight.

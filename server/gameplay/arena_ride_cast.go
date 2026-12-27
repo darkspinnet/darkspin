@@ -10,7 +10,6 @@ import (
 	"github.com/darkspinnet/darkspin/server/sim"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
-	actionraknet "github.com/darkspinnet/darkspin/server/zone/action/raknet103"
 	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
 )
 
@@ -19,22 +18,7 @@ func (e *arenaRideRun) breakRootLocked() {
 	if !isCurrent {
 		return
 	}
-	for _, status := range source.arenaHitStatuses {
-		if status.kind == arenaChargeRoot && status.matches(source) {
-			status.retire(&source)
-		}
-	}
-	if source.isHeroControlActive(heroControlRoot, e.runtime.now()) {
-		source.clearHeroControlKind(heroControlRoot)
-		source.enemyRootTargetObjectID = 0
-		source.enemyRootExpiresAt = time.Time{}
-		packets, err := source.refreshEnemyImmobilizedAttributes(e.runtime.now())
-		if err == nil {
-			e.runtime.registry.queueArenaForcePulsePacketsLocked(e.gameID, packets)
-		} else if e.runtime.logger != nil {
-			e.runtime.logger.Printf("Arena Ride the Lightning root break presentation failed owner=%d: %v", e.objectID, err)
-		}
-	}
+	e.runtime.breakCastRootLocked(&source)
 	e.runtime.registry.sessions[e.sessionKey] = source
 }
 
@@ -72,11 +56,11 @@ func (e campaignAbilityCommandRuntime) handleArenaRide(
 		return nil, fmt.Errorf("arenaRidePosition: %w", err)
 	}
 	creature := e.registry.projectPassiveCreature(source, source.deployedCreatureIndex, startedAt)
-	strikeRange := source.deployedCampaignActorFootprintRadius() + zonenavigation.ProjectionDistance
+	separation := source.deployedCampaignActorFootprintRadius()
 	targets := e.registry.abilityTargetsLocked(e, source, definition, packet.SourceTime).(*arenaAbilityTargets)
 	target, isTargetFound := targets.NPC(command.Ability.TargetID)
 	if isTargetFound {
-		strikeRange += target.Plan.ActorFootprintRadius()
+		separation += target.Plan.ActorFootprintRadius()
 	}
 	requested := command.Ability.CursorPosition
 	if !isReportedZonePosition(requested) {
@@ -92,12 +76,12 @@ func (e campaignAbilityCommandRuntime) handleArenaRide(
 	var landing game.Vec3
 	var isLandingFound bool
 	if isTargetFound {
-		landing, isLandingFound, err = zonenavigation.MeleeTeleportDestination(match.navigation,
+		landing, isLandingFound, err = zonenavigation.RideLanding(match.navigation,
 			game.Vec3(source.playerPosition), target.Plan.Position,
-			source.deployedCampaignNavigationRadius(), strikeRange)
+			source.deployedCampaignNavigationRadius(), separation)
 	} else {
-		landing, isLandingFound, err = zonenavigation.ProjectPosition(match.navigation,
-			game.Vec3(requested), source.deployedCampaignNavigationRadius())
+		landing, isLandingFound, err = zonenavigation.ReachableBlinkDestination(match.navigation,
+			game.Vec3(source.playerPosition), game.Vec3(requested), source.deployedCampaignNavigationRadius())
 	}
 	if err != nil {
 		e.registry.mutex.Unlock()
@@ -108,6 +92,9 @@ func (e campaignAbilityCommandRuntime) handleArenaRide(
 		return e.rejectArenaCharacter(command, "Ride the Lightning landing unavailable")
 	}
 	destination := raknet.Vector3(landing)
+	if !isTargetFound {
+		definition.ReleaseDelay = definition.HitDelay
+	}
 	cooldown, err := zoneability.ProjectCooldown(creature, definition)
 	if err != nil {
 		e.registry.mutex.Unlock()
@@ -125,9 +112,9 @@ func (e campaignAbilityCommandRuntime) handleArenaRide(
 		return e.rejectArenaCharacter(command, "Ride the Lightning power unavailable")
 	}
 	plan := zoneability.BasicPlan{}
-	if isTargetFound && target.Plan.Position.Sub(landing).Length() <= strikeRange {
+	if isTargetFound {
 		plan, err = zoneability.PlanProjected(targets, command.Common.ObjectID,
-			command.Ability.TargetID, landing, creature, definition, strikeRange)
+			command.Ability.TargetID, target.Plan.Position, creature, definition, definition.Range)
 		if err != nil {
 			e.registry.mutex.Unlock()
 			return nil, fmt.Errorf("arenaRidePlan: %w", err)
@@ -150,14 +137,6 @@ func (e campaignAbilityCommandRuntime) handleArenaRide(
 	if err != nil {
 		e.registry.mutex.Unlock()
 		return nil, fmt.Errorf("arenaRideRelease: %w", err)
-	}
-	teleportPackets, err := actionraknet.Teleport(actionraknet.TeleportRequest{
-		ObjectID: command.Common.ObjectID, Position: landing,
-		Orientation: game.Quaternion(command.Common.Orientation),
-	})
-	if err != nil {
-		e.registry.mutex.Unlock()
-		return nil, fmt.Errorf("arenaRideTeleportPackets: %w", err)
 	}
 	arrivalAnimation, err := abilityraknet.Animation(command.Common.ObjectID,
 		definition.OutAnimationName, packet.SourceTime+uint64(definition.HitDelay/time.Millisecond))
@@ -208,8 +187,8 @@ func (e campaignAbilityCommandRuntime) handleArenaRide(
 	run := &arenaRideRun{runtime: e, packet: packet, world: world,
 		sessionKey: sessionKey, gameID: source.binding.GameID, generation: source.generation,
 		objectID: command.Common.ObjectID, abilityID: abilityID,
-		destination: destination, strikeRange: strikeRange, creature: creature, definition: definition,
-		plan: plan, arrivalPackets: append(teleportPackets, arrivalAnimation),
+		destination: destination, orientation: normalizedHeroOrientation(command.Common.Orientation),
+		creature: creature, definition: definition, plan: plan, arrivalAnimation: arrivalAnimation,
 		releasePacket: releasePacket, startedAt: startedAt}
 	if world.rides == nil {
 		world.rides = make(map[uint32]*arenaRideRun)

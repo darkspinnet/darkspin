@@ -71,6 +71,11 @@ func isHiddenPreAggroIdle(idle string) bool {
 	return strings.EqualFold(idle, "nBehavior_Invisible") || strings.EqualFold(idle, "nBehavior_Stealthed")
 }
 
+func (e SpawnPlan) isInvisibleBeforeAggro() bool {
+	return e.IsIntroductionHidden && e.Introduction != SpawnIntroductionFloorWarp &&
+		strings.EqualFold(e.selectedPreAggroIdle(), "nBehavior_Invisible")
+}
+
 // IsStealthedBeforeAggro projects the temporary behavior's supernatural
 // stealth. The entrance's visibility commitment retires the same projection.
 func (e SpawnPlan) IsStealthedBeforeAggro() bool {

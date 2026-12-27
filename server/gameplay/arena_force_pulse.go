@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
-	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
@@ -112,7 +111,7 @@ func (e *arenaAbilityTargets) applyForcePulseLocked(sourceObjectID uint32, resul
 		return nil, run.discard("pulseExpiry", err)
 	}
 	if isJump {
-		err = victim.placeTeleportedPlayer(now, raknet.Vector3(destination))
+		err = victim.placeArenaJump(now, plan.TargetPosition, destination, run.landingAt.Sub(now))
 		if err != nil {
 			return nil, run.discard("pulsePlacement", err)
 		}
@@ -126,6 +125,7 @@ func (e *arenaAbilityTargets) applyForcePulseLocked(sourceObjectID uint32, resul
 		}
 		run.motionRevision = victim.playerMotionRevision()
 		e.runtime.registry.sessions[targetKey] = victim
+		e.runtime.registry.interruptArenaGravityLocked(victim)
 	}
 	if world.forcePulses == nil {
 		world.forcePulses = make(map[arenaForcePulseKey]*arenaForcePulseRun)
@@ -177,6 +177,7 @@ func (e *arenaForcePulseRun) land() {
 		member.heroKnockbackLanding.readyAt != e.landingAt {
 		return
 	}
+	member.advanceJump(e.landingAt)
 	member.heroKnockbackLanding = heroKnockbackLanding{}
 	e.registry.sessions[e.targetKey] = member
 	packet, err := npcraknet.ResetAnimation(e.key.targetObjectID, e.landingTime)

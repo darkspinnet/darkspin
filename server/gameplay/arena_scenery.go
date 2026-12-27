@@ -25,7 +25,7 @@ func attachArenaScenery(program zonecontent.Programs, mesh *navigation.Mesh, mar
 		obstacle := footprint.PlacedSceneryObstacle(marker.MarkerID, marker.Position, marker.Rotation, marker.Scale)
 		obstacles = append(obstacles, navigation.Obstacle{
 			MarkerID: obstacle.MarkerID, Position: navigation.Vec3(obstacle.Position),
-			Minimum: navigation.Vec3(obstacle.Minimum), Maximum: navigation.Vec3(obstacle.Maximum), Yaw: obstacle.Yaw,
+			Minimum: navigation.Vec3(obstacle.Minimum), Maximum: navigation.Vec3(obstacle.Maximum), Yaw: obstacle.Yaw, Rotation: navigation.Vec3(obstacle.Rotation),
 			IsStaticProjectileBlocker: true,
 		})
 	}

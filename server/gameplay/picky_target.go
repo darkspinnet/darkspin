@@ -24,7 +24,8 @@ func (e campaignNPCActionRuntime) selectPickyTargetLocked(member *gameplayPeerSe
 			continue
 		}
 		distanceSquared := target.Position.Sub(source.Plan.Position).LengthSquared()
-		if distanceSquared > radius*radius {
+		reach := radius + member.zone.NPCTargetSpatialRadius(target)
+		if distanceSquared >= reach*reach {
 			continue
 		}
 		if nearest.ObjectID == 0 || distanceSquared < nearestDistanceSquared ||

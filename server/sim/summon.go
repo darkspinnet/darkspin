@@ -193,7 +193,7 @@ func (e *SummonPassiveBehavior) ReduceRank(rank uint32) []Role {
 }
 
 // Tick is chunk 270's shared refill accumulator. Death does not reset it or
-// clear the full-population latch; every empty slot joins the same refill.
+// clear the full-population latch. PC 219 exits after the first empty slot.
 func (e *SummonPassiveBehavior) Tick(delta time.Duration) error {
 	if e == nil || e.simulator == nil || e.isStopped || delta < 0 {
 		return errors.New("summon passive tick unavailable")
@@ -225,6 +225,7 @@ func (e *SummonPassiveBehavior) Tick(delta time.Duration) error {
 		if err != nil {
 			return fmt.Errorf("refillSpawn: %w", err)
 		}
+		break
 	}
 	e.elapsed = 0
 	return nil

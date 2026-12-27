@@ -11,9 +11,11 @@ import (
 	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
 )
 
+const campaignDNAPlacementClearance = float32(2.5)
+
 func (e *gameplayPeerSession) fixtureDNADropDestination(source sim.Position, destination sim.Position, clearance float32) sim.Position {
 	player := navigation.Vec3(e.playerPosition)
-	if float32Hypot(destination.X-player.X, destination.Y-player.Y) > campaignDNAPickupRadius {
+	if float32Hypot(destination.X-player.X, destination.Y-player.Y) > campaignDNAPlacementClearance {
 		return destination
 	}
 	mesh := e.zone.Navigation()
@@ -35,7 +37,7 @@ func (e *gameplayPeerSession) fixtureDNADropDestination(source sim.Position, des
 	// Try the far side of the breakable and then both sides of it. Keep the
 	// original reachable landing when scenery blocks every alternate.
 	toward := campaignDropDestination(source, e.playerPosition)
-	radius := max(clearance+1, campaignDNAPickupRadius+1)
+	radius := max(clearance+1, campaignDNAPlacementClearance+1)
 	dx := (toward.X - source.X) * radius / 2
 	dy := (toward.Y - source.Y) * radius / 2
 	for _, offset := range [3]navigation.Vec3{{X: -dx, Y: -dy}, {X: -dy, Y: dx}, {X: dy, Y: -dx}} {
@@ -45,7 +47,7 @@ func (e *gameplayPeerSession) fixtureDNADropDestination(source sim.Position, des
 			continue
 		}
 		land := projection.Position
-		if float32Hypot(land.X-player.X, land.Y-player.Y) <= campaignDNAPickupRadius ||
+		if float32Hypot(land.X-player.X, land.Y-player.Y) <= campaignDNAPlacementClearance ||
 			float32Hypot(land.X-source.X, land.Y-source.Y) < clearance {
 			continue
 		}
@@ -57,7 +59,7 @@ func (e *gameplayPeerSession) fixtureDNADropDestination(source sim.Position, des
 // Sample around the source for every drop. A fixed point toward the player
 // can land under the hero, and reusing it piles up equipment and catalysts.
 func (e *gameplayPeerSession) separatedCampaignDropDestination(
-	source sim.Position, destination sim.Position, clearance float32,
+	source sim.Position, destination sim.Position, footprint, clearance float32,
 ) sim.Position {
 	if e == nil || e.zone == nil || e.zone.Pickups() == nil || e.zone.DropRandom() == nil {
 		return destination
@@ -65,7 +67,7 @@ func (e *gameplayPeerSession) separatedCampaignDropDestination(
 	pickups := e.zone.Pickups().Snapshots()
 	// Reuse the build-103 DropStuffForObject ring sampler rather than giving
 	// every item and catalyst the same player-directed compatibility point.
-	placement, err := zoneloot.NewPlacement(source, clearance, e.zone.DropRandom())
+	placement, err := zoneloot.NewPlacement(source, footprint, e.zone.DropRandom())
 	if err != nil {
 		// Placement is cosmetic; retain the validated landing and its reward.
 		return destination

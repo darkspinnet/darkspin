@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
@@ -20,10 +19,6 @@ const (
 	campaignMerakAddSpawnDistance = float32(5)
 )
 
-type campaignMerakPassiveState struct {
-	accruedDamage float32
-}
-
 func (s *gameplayPeerSession) planCampaignMerakAdds(
 	result zonenpc.DamageResult,
 ) ([]zonenpc.SpawnPlan, [][]byte, error) {
@@ -38,9 +33,7 @@ func (s *gameplayPeerSession) planCampaignMerakAdds(
 	if !isFound || merak.IsDefeated || merak.Plan.OwnerObjectID != 0 {
 		return nil, nil, nil
 	}
-	switch strings.ToLower(merak.Plan.NounName) {
-	case "cryosboss.noun", "cryosboss_2.noun", "cryosboss_3.noun":
-	default:
+	if !zonenpc.IsMerakNoun(merak.Plan.NounName) {
 		return nil, nil, nil
 	}
 	rank := merak.Plan.NPCProfile.NPCRank
@@ -55,43 +48,26 @@ func (s *gameplayPeerSession) planCampaignMerakAdds(
 		math.IsInf(float64(damageThreshold), 0) {
 		return nil, nil, nil
 	}
-	if s.campaignMerakPassiveStates == nil {
-		s.campaignMerakPassiveStates = make(map[uint32]campaignMerakPassiveState)
-	}
-	state := s.campaignMerakPassiveStates[result.ObjectID]
-	state.accruedDamage += result.Damage
-	if math.IsNaN(float64(state.accruedDamage)) ||
-		math.IsInf(float64(state.accruedDamage), 0) {
+	earnedCount := s.zone.NPCs().AccrueMerakDamage(result.ObjectID, result.Damage, damageThreshold, campaignMerakMaximumAddCount)
+	if earnedCount == 0 {
 		return nil, nil, nil
 	}
-	// Chunk 607 retains the full accumulator at equality.
-	if state.accruedDamage <= damageThreshold {
-		s.campaignMerakPassiveStates[result.ObjectID] = state
-		return nil, nil, nil
-	}
-	earnedBudget := state.accruedDamage / damageThreshold
-	if math.IsInf(float64(earnedBudget), 0) {
-		return nil, nil, nil
-	}
-	earnedCount := float32(math.Floor(float64(earnedBudget)))
-	// Spend the entire earned budget before applying the existing owner cap.
-	state.accruedDamage -= earnedCount * damageThreshold
-	if math.IsNaN(float64(state.accruedDamage)) ||
-		math.IsInf(float64(state.accruedDamage), 0) {
-		return nil, nil, nil
-	}
-	availableCount := campaignMerakMaximumAddCount -
-		s.zone.NPCs().OwnedActiveCount(result.ObjectID)
-	requestedCount := max(0, availableCount)
-	if earnedCount < float32(requestedCount) {
-		requestedCount = int(earnedCount)
-	}
+	availableCount := campaignMerakMaximumAddCount - s.zone.NPCs().OwnedActiveCount(result.ObjectID)
+	requestedCount := min(earnedCount, availableCount)
 	if requestedCount <= 0 {
-		s.campaignMerakPassiveStates[result.ObjectID] = state
 		return nil, nil, nil
 	}
 
-	director := s.zone.DirectorDefinition()
+	plans, packets, err := s.spawnMerakAdds(merak, requestedCount)
+	if err != nil {
+		s.zone.NPCs().RestoreMerakDamage(result.ObjectID, float32(requestedCount)*damageThreshold)
+		return nil, nil, fmt.Errorf("merakSpawn: %w", err)
+	}
+	return plans, packets, nil
+}
+
+func (e *gameplayPeerSession) spawnMerakAdds(merak zonenpc.Snapshot, requestedCount int) ([]zonenpc.SpawnPlan, [][]byte, error) {
+	director := e.zone.DirectorDefinition()
 	npcProfile, profileErr := zonedifficulty.ProjectOwnedSummon(director, campaignMerakAddNounName)
 	if profileErr != nil {
 		return nil, nil, fmt.Errorf("merakAddClass: %w", profileErr)
@@ -104,23 +80,23 @@ func (s *gameplayPeerSession) planCampaignMerakAdds(
 	}
 	targetObjectID := merak.TargetObjectID
 	if targetObjectID == 0 {
-		targetObjectID = s.deployedObjectID
+		targetObjectID = e.deployedObjectID
 	}
 	if targetObjectID == 0 {
 		return nil, nil, errors.New("Merak add target unavailable")
 	}
-	random := s.zone.NPCRandom()
+	random := e.zone.NPCRandom()
 	if random == nil {
 		return nil, nil, errors.New("Merak add placement random unavailable")
 	}
 	plans := make([]zonenpc.SpawnPlan, 0, requestedCount)
 	for addIndex := 0; addIndex < requestedCount; addIndex++ {
-		objectID, err := s.reserveCampaignObjectID()
+		objectID, err := e.reserveCampaignObjectID()
 		if err != nil {
 			return nil, nil, fmt.Errorf("merakAddReserve[%d]: %w", addIndex, err)
 		}
 		plan := zonenpc.SpawnPlan{
-			ObjectID: objectID, OwnerObjectID: result.ObjectID,
+			ObjectID: objectID, OwnerObjectID: merak.Plan.ObjectID,
 			NounName: campaignMerakAddNounName, Position: merak.Plan.Position,
 			LocusID: merak.Plan.LocusID, MarkerSetName: merak.Plan.MarkerSetName,
 			IsEncounterAuxiliary: true, NPCProfile: npcProfile,
@@ -131,8 +107,8 @@ func (s *gameplayPeerSession) planCampaignMerakAdds(
 			X: float32(math.Cos(angle)) * campaignMerakAddSpawnDistance,
 			Y: float32(math.Sin(angle)) * campaignMerakAddSpawnDistance,
 		})
-		position, isPlaced, err := zoneaction.NPCDirectMovementDestination(
-			s.zone.Navigation(), plan.Position, desired, plan.ActorFootprintRadius(),
+		position, isPlaced, err := zoneaction.NPCSpawnDestination(
+			e.zone.Navigation(), plan.Position, desired, plan.ActorFootprintRadius(),
 		)
 		if err != nil {
 			return nil, nil, fmt.Errorf("merakAddPlacement[%d]: %w", addIndex, err)
@@ -142,24 +118,23 @@ func (s *gameplayPeerSession) planCampaignMerakAdds(
 		}
 		plans = append(plans, plan)
 	}
-	plans, err := s.zone.NPCs().Admit(plans, targetObjectID)
+	plans, err := e.zone.NPCs().Admit(plans, targetObjectID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("merakAdd: %w", err)
 	}
 	packets, err := npcraknet.TargetedSpawns(plans, targetObjectID)
 	if err != nil {
-		rollbackErr := s.zone.NPCs().RollbackAdd(plans)
+		rollbackErr := e.zone.NPCs().RollbackAdd(plans)
 		return nil, nil, fmt.Errorf("merakAddMarshal: %w", errors.Join(err, rollbackErr))
 	}
-	err = s.zone.PublishNPCSpawn(zoneprojection.NPCSpawn{
+	err = e.zone.PublishNPCSpawn(zoneprojection.NPCSpawn{
 		Plans: plans, TargetObjectID: targetObjectID,
-	}, s.binding.UserID, s.generation)
+	}, e.binding.UserID, e.generation)
 	if err != nil {
-		rollbackErr := s.zone.NPCs().RollbackAdd(plans)
+		rollbackErr := e.zone.NPCs().RollbackAdd(plans)
 		return nil, nil, fmt.Errorf(
 			"merakAddPublish: %w", errors.Join(err, rollbackErr),
 		)
 	}
-	s.campaignMerakPassiveStates[result.ObjectID] = state
 	return plans, packets, nil
 }

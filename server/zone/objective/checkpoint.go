@@ -202,6 +202,9 @@ func validateRuntimeIdentity(snapshot sim.LuaObjectiveSnapshot) error {
 	case ObeliskID:
 		chunkID = 5
 		sha256 = "e168a19cf64bddaff0b483b7d1b2546011d14cc4a72b5528331105c4b2133047"
+	case destructiblesID:
+		chunkID = 377
+		sha256 = "543949cb5562798bbe07fa0c03fae425867bb22c39fadfb3ca1db537049121c7"
 	case defeatAllMonstersID:
 		chunkID = 384
 		sha256 = "fda2e11e8da8f72c7415c061ee35b98d62a2d8ebbc71d0ce2ebaaf583a96f70a"
@@ -277,7 +280,7 @@ func WithoutPlayer(snapshot sim.LuaObjectiveSnapshot, playerIndex uint8) (sim.Lu
 		return sim.LuaObjectiveSnapshot{}, fmt.Errorf("objective player index: %d", playerIndex)
 	}
 	switch snapshot.ObjectiveID {
-	case finishLevelQuicklyID, defeatAllMonstersID, ObeliskID, healthObeliskID, LootCrystalsID:
+	case finishLevelQuicklyID, defeatAllMonstersID, destructiblesID, ObeliskID, healthObeliskID, LootCrystalsID:
 		return snapshot.Clone(), nil
 	case sameTypeID:
 		reset, err := resetSameTypePlayer(snapshot, playerIndex)

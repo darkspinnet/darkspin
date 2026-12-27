@@ -17,6 +17,8 @@ type AreaBasicStartRequest struct {
 	SourceTime        uint64
 	AnimationName     string
 	MuzzleEffectName  string
+	MuzzlePosition    *raknet.Vector3
+	MuzzleFacing      raknet.Vector3
 	HitDelay          time.Duration
 	ReleaseDelay      time.Duration
 	Cooldown          time.Duration
@@ -78,7 +80,11 @@ func StartAreaBasic(req AreaBasicStartRequest) (AreaBasicStart, error) {
 			SourceStartMilliseconds: int64(startTime),
 		})
 	}
-	if req.MuzzleEffectName != "" {
+	if req.MuzzleEffectName != "" && req.MuzzlePosition != nil {
+		presentationMessage = append(presentationMessage, raknet.PositionedEffectMessage{
+			Asset: util.HashID(req.MuzzleEffectName), Position: *req.MuzzlePosition, Facing: req.MuzzleFacing,
+		})
+	} else if req.MuzzleEffectName != "" {
 		presentationMessage = append(presentationMessage, raknet.ObjectEffectMessage{
 			Asset: util.HashID(req.MuzzleEffectName), ObjectID: req.SourceID,
 			AttackerID: req.SourceID,

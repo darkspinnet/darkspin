@@ -50,6 +50,7 @@ type overdriveAttributes struct {
 	criticalRating    float32
 	attackSpeed       float32
 	cooldownReduction float32
+	swapDisabled      float32
 	isSet             bool
 }
 
@@ -62,6 +63,7 @@ func (e *gameplaySessionRegistry) overdriveAttributesLocked(member gameplayPeerS
 		objectID: member.deployedObjectID, energyDefense: creature.EnergyDefense,
 		criticalRating: creature.CriticalRating, attackSpeed: min(creature.TimingProfile.AttackSpeed, game.MaximumAttackSpeed),
 		cooldownReduction: min(creature.TimingProfile.CooldownReduction, game.MaximumCooldownReduction), isSet: true,
+		swapDisabled: member.campaignSwapDisabled(at),
 	}
 }
 
@@ -252,10 +254,13 @@ func (e *gameplaySessionRegistry) overdriveFrameLocked(member gameplayPeerSessio
 		return packets, overdriveAttributes{}, nil
 	}
 	attributes := e.overdriveAttributesLocked(member, at)
+	updates := map[uint8]float32{9: attributes.energyDefense, 10: attributes.criticalRating,
+		23: attributes.attackSpeed, 24: attributes.cooldownReduction}
+	if member.binding.Mode == game.ModeChain || member.binding.Mode == game.ModeArena {
+		updates[58] = attributes.swapDisabled
+	}
 	attributePacket, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
-		ObjectID: attributes.objectID,
-		Value: map[uint8]float32{9: attributes.energyDefense, 10: attributes.criticalRating,
-			23: attributes.attackSpeed, 24: attributes.cooldownReduction},
+		ObjectID: attributes.objectID, Value: updates,
 	})
 	if err != nil {
 		return nil, overdriveAttributes{}, fmt.Errorf("overdriveAttributes: %w", err)

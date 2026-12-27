@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneeffect "github.com/darkspinnet/darkspin/server/zone/effect"
@@ -79,12 +80,13 @@ func (e gameplayPendingRuntime) pollNativeSilenceAuraLocked(member *gameplayPeer
 	if err != nil {
 		return packets, fmt.Errorf("auraSilencePose: %w", err)
 	}
+	radius := 2 + member.zone.NPCTargetSpatialRadius(target)
 	var source zonenpc.Snapshot
 	for _, candidate := range member.zone.NPCs().SelectedSnapshots(zonenpc.SelectNativeSilence) {
 		if !candidate.IsPublished || candidate.IsDefeated || candidate.HitPoint <= 0 ||
 			candidate.Faction == zonenpc.FactionPlayerAligned || candidate.Plan.IsIntroductionHidden ||
 			zonenpc.NativePassiveAura(candidate.Plan) != "CitadelSpecialTwo_SilenceAura" ||
-			candidate.Plan.Position.Sub(target.Position).Length() > 2 {
+			candidate.Plan.Position.Sub(target.Position).Length() >= radius {
 			continue
 		}
 		if source.Plan.ObjectID == 0 || (current != nil && current.record.SourceObjectID == candidate.Plan.ObjectID) {
@@ -189,8 +191,12 @@ func nativeSilenceRecipientAlive(member gameplayPeerSession, objectID uint32) bo
 }
 
 func nativeSilenceAttribute(member gameplayPeerSession, now time.Time) ([]byte, error) {
+	updates := map[uint8]float32{14: member.arenaSilenceAmount(now)}
+	if member.binding.Mode == game.ModeChain {
+		updates[58] = member.campaignSwapDisabled(now)
+	}
 	packet, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
-		ObjectID: member.deployedObjectID, Value: map[uint8]float32{14: member.arenaSilenceAmount(now)}})
+		ObjectID: member.deployedObjectID, Value: updates})
 	if err != nil {
 		return nil, fmt.Errorf("silenceMarshal: %w", err)
 	}
@@ -204,7 +210,7 @@ func (e *gameplayPeerSession) interruptNativeSilenceChannelsLocked(now time.Time
 	if !isChannel {
 		return nil, nil
 	}
-	e.retireChannelsLocked(timestamp)
+	e.interruptChannelsLocked(timestamp)
 	e.heroDrain = nil
 	e.heroChannelArea = nil
 	e.interruptRocketBarrage(now)

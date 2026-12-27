@@ -15,6 +15,7 @@ const LootCrystalsID = uint32(0x53449566)
 const finishLevelQuicklyID = uint32(0xff9733ee)
 const damageOftenID = uint32(0xac4273f3)
 const defeatAllMonstersID = uint32(0xa28485cc)
+const destructiblesID = uint32(0xc5980573)
 const hugeDamageID = uint32(0x0478facb)
 const CompatibilityInitialStatus = uint8(1)
 const build103ObjectiveLimit = 5

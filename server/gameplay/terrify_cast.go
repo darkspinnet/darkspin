@@ -22,6 +22,55 @@ type terrifyCast struct {
 	isPaid  bool
 }
 
+type terrifyTargetExpiry struct {
+	heroProjectileStatusSchedule
+	objectID uint32
+	duration time.Duration
+}
+
+// Build 103 chunk 418 applies fear separately to each recipient. Only shorter
+// effects need their own cleanup before the shared cast finishes.
+func (e heroProjectileStatusSchedule) scheduleShortFear(objectID uint32, duration time.Duration) error {
+	if duration >= e.definition.StatusDuration {
+		return nil
+	}
+	expiry := terrifyTargetExpiry{heroProjectileStatusSchedule: e, objectID: objectID, duration: duration}
+	err := scheduleNPCProducer(e.runtime.registry, e.packet, duration, expiry.produce)
+	if err != nil {
+		return fmt.Errorf("fearSchedule: %w", err)
+	}
+	return nil
+}
+
+func (e terrifyTargetExpiry) produce() ([][]byte, error) {
+	e.runtime.registry.mutex.Lock()
+	member, isFound := e.runtime.registry.sessions[e.sessionKey]
+	if !e.isCurrent(member, isFound) {
+		e.runtime.registry.mutex.Unlock()
+		return nil, nil
+	}
+	deleted, err := e.run.RemoveFearTarget(e.objectID)
+	e.runtime.registry.mutex.Unlock()
+	if err != nil {
+		return nil, fmt.Errorf("fearRemove: %w", err)
+	}
+	if deleted.instanceID == 0 {
+		return nil, nil
+	}
+	packet, err := raknet.MarshalApplication(raknet.ModifierDeletedMessage{
+		TargetID: e.objectID, InstanceID: deleted.instanceID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("fearDelete: %w", err)
+	}
+	restart, err := e.runtime.npc.restartAfterTerrify(e.packet, e.sessionKey, e.generation,
+		e.objectID, e.packet.SourceTime+uint64((e.impactDeadline+e.duration)/time.Millisecond))
+	if err != nil {
+		return [][]byte{packet}, fmt.Errorf("fearRestart: %w", err)
+	}
+	return append([][]byte{packet}, restart...), nil
+}
+
 func isTerrifyTarget(targets zoneability.TargetReader, target zonenpc.Snapshot, at time.Time) bool {
 	if !zoneability.IsHostileTarget(target) || target.IsIntangibleAt(at) {
 		return false
@@ -49,6 +98,14 @@ func (r campaignAbilityCommandRuntime) handleTerrify(req campaignCharacterAbilit
 	if err != nil {
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("curseTiming: %w", err)
+	}
+	if member.binding.Mode == game.ModeChain {
+		definition.StatusDuration, err = projectRecipientModifierDuration(definition.StatusDuration, 1<<5,
+			game.GameplayCreature{}, creature.PartAttribute[equipmentDebuffDurationIncrease])
+		if err != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("curseDuration: %w", err)
+		}
 	}
 	if definition.SecondaryModifierID != 0 && definition.Radius > 0 {
 		definition.Radius, err = zoneability.ProjectAreaRadius(creature, definition.Radius)

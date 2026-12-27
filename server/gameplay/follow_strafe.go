@@ -55,7 +55,7 @@ func (r campaignNPCPursuitRuntime) startTargetTooFar(packet raknet.Packet, sessi
 	source, isSourceFound := npcSession.NPC(objectID)
 	owner := zonenpc.ActionOwner{UserID: member.binding.UserID, PeerGeneration: generation}
 	if !isSourceFound || !source.IsActionStarted || source.ActionOwner != owner || source.TargetObjectID == 0 ||
-		source.Plan.IsFixture || source.Plan.OwnerObjectID != 0 || source.Plan.NPCProfile.IsPlayerPet ||
+		source.Plan.IsFixture || isSummonMovementReserved(source) || source.Plan.NPCProfile.IsPlayerPet ||
 		source.IsScenarioControlled() || !source.IsScenarioAIEnabled() {
 		r.registry.mutex.Unlock()
 		return false, nil
@@ -133,6 +133,42 @@ func (r campaignNPCPursuitRuntime) startTargetTooFar(packet raknet.Packet, sessi
 	return true, nil
 }
 
+// Ordinary pursuit already performed chunk 85's MoveTowardObject. Only
+// an approach that ended out of range needs the lateral move and pause.
+func (e *campaignFollowStrafeRun) startSidestepLocked(member gameplayPeerSession, source zonenpc.Snapshot) ([][]byte, error) {
+	side := campaignNPCBehaviorRun{isFollowMirrored: member.zone.NPCRandom().Float64() < 0.5}
+	destination, isProjected, err := side.followSideDestination(&member, source)
+	if err != nil {
+		return e.failLocked(member, "followSidestep", err)
+	}
+	if !isProjected {
+		return e.pauseSidestepLocked(member, e.movementAt)
+	}
+	e.destination = destination
+	e.isMoving = true
+	e.goalUntil = e.movementAt.Add(4 * time.Second)
+	e.runtime.registry.mutex.Unlock()
+	err = e.schedule()
+	if err != nil {
+		e.runtime.registry.mutex.Lock()
+		return e.failLocked(member, "followSideSchedule", err)
+	}
+	return nil, nil
+}
+
+func (e *campaignFollowStrafeRun) pauseSidestepLocked(member gameplayPeerSession, now time.Time) ([][]byte, error) {
+	packets, isCurrent, err := e.finishLocked()
+	if isCurrent {
+		pause := 500*time.Millisecond + time.Duration(member.zone.NPCRandom().Float64()*float64(time.Second))
+		e.npcSession.ReleaseBlockedPursuit(e.run.ObjectID, e.run.Owner, e.run.ActionGeneration, now.Add(pause))
+	}
+	e.runtime.registry.mutex.Unlock()
+	if err != nil {
+		return nil, fmt.Errorf("followSideStop: %w", err)
+	}
+	return packets, nil
+}
+
 func (e *campaignFollowStrafeRun) schedule() error {
 	cancel, err := scheduleNPCProducers(e.runtime.registry, e.packet, []raknet.ScheduledPacketProducer{{
 		Delay: campaignFollowStrafeTick, Produce: e.produce,
@@ -185,6 +221,9 @@ func (e *campaignFollowStrafeRun) produce() ([][]byte, error) {
 		return e.finishAndResumeLocked()
 	}
 	if e.isMoving && !now.Before(e.goalUntil) {
+		if e.run.Behavior == "nBehavior_Follow" {
+			return e.pauseSidestepLocked(member, now)
+		}
 		// Build 103 A08D40 stores Lua argument 4 as a seconds countdown;
 		// A08610 subtracts simulator delta seconds until it expires. Chunk
 		// 803 supplies 4, so this sampled goal cannot remain held forever.
@@ -204,8 +243,7 @@ func (e *campaignFollowStrafeRun) produce() ([][]byte, error) {
 		e.goalUntil = now.Add(4 * time.Second)
 	}
 	speed := source.Plan.NPCProfile.BaseCombatSpeed * max(float32(0), 1+zonenpc.EffectiveMovementSpeedBuff(source.Plan))
-	speed = graspingDeadMovementSpeed(member, source.Plan.Position, speed)
-	speed *= e.npcSession.SlowMovementScale(source.Plan.ObjectID, now)
+	speed *= e.runtime.registry.movementScaleLocked(member, source, now)
 	if speed <= 0 {
 		return e.finishAndResumeLocked()
 	}
@@ -223,11 +261,14 @@ func (e *campaignFollowStrafeRun) produce() ([][]byte, error) {
 	if err != nil {
 		return e.failLocked(member, "followAdvance", err)
 	}
-	if step.IsBlocked {
-		return e.finishToPursuitLocked()
-	}
 	if zonegeometry.Distance(step.Position, target.Position) < max(float32(0.5), e.profile.Range) {
 		return e.finishAndResumeLocked()
+	}
+	if e.run.Behavior == "nBehavior_Follow" && (step.IsBlocked || step.IsInRange) {
+		return e.pauseSidestepLocked(member, now)
+	}
+	if step.IsBlocked {
+		return e.finishToPursuitLocked()
 	}
 	isFacingCommitted := e.npcSession.CommitFacing(zonenpc.AttackPlan{
 		SourceObjectID: source.Plan.ObjectID, TargetObjectID: target.ObjectID,

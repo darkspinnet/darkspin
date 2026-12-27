@@ -24,6 +24,7 @@ type campaignNPCOozeGrowthSchedule struct {
 	sourceObjectID   uint32
 	targetObjectID   uint32
 	timestamp        uint64
+	startedAt        time.Time
 	profile          zonenpc.ActionProfile
 }
 
@@ -94,21 +95,14 @@ func (e campaignNPCOozeGrowthSchedule) hit() ([][]byte, error) {
 	packets := [][]byte{modifierPacket}
 	bodyScaleBonus := 0.1 * float32(result.StackCount)
 	targetPlan := result.Target.Plan
-	bodyScalePacket, bodyScaleErr := raknet.MarshalApplication(
-		raknet.AttributeDataUpdateMessage{
-			ObjectID: e.targetObjectID,
-			Value: map[uint8]float32{
-				uint8(game.AttributeBodyScale): targetPlan.BodyScaleAttribute(bodyScaleBonus),
-			},
-		},
-	)
+	bodyScalePackets, bodyScaleErr := npcraknet.BodyScale(targetPlan, targetPlan.BodyScaleAttribute(bodyScaleBonus))
 	if bodyScaleErr != nil {
 		e.runtime.logger.Printf(
 			"RakNet campaign ooze body scale omitted target=%d: %v",
 			e.targetObjectID, bodyScaleErr,
 		)
 	} else {
-		packets = append(packets, bodyScalePacket)
+		packets = append(packets, bodyScalePackets...)
 	}
 	if result.HealedAmount > 0 {
 		objectiveErr := peerSession.zone.RecordNPCHeal(
@@ -198,7 +192,7 @@ func (r campaignNPCActionRuntime) produceVerdanthBasicOozeGrowth(
 		generation: generation, sourceObjectID: actor.Plan.ObjectID,
 		actionGeneration: actor.ActionGeneration,
 		targetObjectID:   actor.Plan.ObjectID, timestamp: timestamp,
-		profile: profile,
+		startedAt: now, profile: profile,
 	}
 	retreat, isRetreat, err := schedule.planRetreat(peerSession.zone, actor, now)
 	r.registry.mutex.RUnlock()

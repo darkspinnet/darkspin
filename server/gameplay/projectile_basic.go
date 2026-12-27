@@ -15,6 +15,12 @@ import (
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
+func (e campaignAbilityCommandRuntime) heroProjectileHeight(noun uint32, fallback float32) float32 {
+	// Hero ObjectCreate uses scale one independently of graphics scale.
+	physics := e.program.NounPhysicsByID[noun]
+	return e.program.NavigationFootprintsByNoun[noun].ProjectileCenterHeight(1, max(fallback, physics.BoundMaximum.Z*0.5))
+}
+
 func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 	request campaignCharacterAbilityRequest,
 	peerSession gameplayPeerSession, creature game.GameplayCreature,
@@ -80,6 +86,7 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 	if projectileDefinition.Name == "SoulRavagerBasic" {
 		projectileEffectName = peerSession.soulRavagerBasicProjectileEffect()
 	}
+	var payment *targetedAreaPayment
 	remainingManaPoint := peerSession.deployedManaPoint()
 	if isActiveRequest {
 		manaCost, manaErr := game.ResolveAbilityManaCost(
@@ -94,6 +101,11 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 		if remainingManaPoint < manaCost {
 			r.registry.mutex.Unlock()
 			return request.reject("power unavailable")
+		}
+		if isAttackPaymentDeferred(projectileDefinition.Name, peerSession.binding.Mode) {
+			projectileDefinition.GlobalCooldown.IsManual = true
+			payment = newTargetedAreaPayment(projectileDefinition, activeAbilityID, cooldownKey,
+				manaCost, abilityStartTime, packet.SourceTime)
 		}
 		remainingManaPoint -= manaCost
 	}
@@ -123,17 +135,8 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 		return request.reject("cursor position unavailable")
 	}
 	actorPosition := peerSession.playerPosition
-	actorFootprint := peerSession.deployedCampaignFootprintRadius()
-	actorHeight := actorFootprint
-	actorPhysics, isActorPhysicsFound :=
-		r.program.NounPhysicsByID[creature.Noun]
-	if isActorPhysicsFound {
-		actorHeight = max(
-			actorHeight,
-			(actorPhysics.BoundMinimum.Z+actorPhysics.BoundMaximum.Z)*0.5,
-		)
-	}
-	actorPosition.Z += max(float32(0), actorHeight)
+	actorFootprint := peerSession.deployedCampaignActorFootprintRadius()
+	actorPosition.Z += r.heroProjectileHeight(creature.Noun, actorFootprint)
 	if !isEnemyFound {
 		targetPosition.Z = actorPosition.Z
 	}
@@ -298,7 +301,7 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 				TargetHitPoint:     targetHitPoint, ActorTeam: abilityActorTeam(peerSession), SourceTime: packet.SourceTime,
 				ActionSyncStamp:        command.Common.Unknown[0],
 				IsActivationSuppressed: projectileIndex > 0,
-				IsCooldownSuppressed:   projectileIndex > 0,
+				IsCooldownSuppressed:   projectileIndex > 0 || payment != nil,
 				IsReleaseSuppressed:    projectileIndex > 0,
 				ProjectileEffectName:   projectileEffectName,
 			},
@@ -319,6 +322,7 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 		projectileRuns = append(projectileRuns, projectileRun)
 		immediatePackets = append(immediatePackets, launchPackets...)
 		projectileSchedules = append(projectileSchedules, campaignProjectileSchedule{
+			payment: payment, creatureIndex: peerSession.deployedCreatureIndex,
 			runtime: r, packet: packet, sessionKey: sessionKey,
 			generation: peerSession.generation, sourceObjectID: command.Common.ObjectID,
 			targetObjectID: targetObjectID, projectileObjectID: projectileObjectID,
@@ -333,7 +337,8 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 			wave:             wave,
 			flight:           flight, startedAt: abilityStartTime,
 			retirement: &campaignProjectileRetirement{
-				originalZone: peerSession.zone, arenaGameID: arenaAbilityGameID(peerSession), generation: peerSession.generation, objectID: projectileObjectID, run: projectileRun,
+				isFlakSampled: flight != nil && wave == nil && peerSession.binding.Mode == game.ModeArena,
+				originalZone:  peerSession.zone, arenaGameID: arenaAbilityGameID(peerSession), generation: peerSession.generation, objectID: projectileObjectID, run: projectileRun,
 			},
 		})
 	}
@@ -364,6 +369,10 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 		}
 		movementPackets = append(movementPackets, stopPacket)
 	}
+	cooldownEnd := packet.SourceTime
+	if payment == nil {
+		cooldownEnd += uint64(projectileDefinition.Cooldown / time.Millisecond)
+	}
 	ackPacket, marshalErr := abilityraknet.Acknowledge(
 		abilityraknet.AcknowledgeRequest{
 			SyncStamp:    command.Common.Unknown[0],
@@ -372,9 +381,8 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 			SourceStartMilliseconds: packet.SourceTime,
 			SourceCommitMilliseconds: packet.SourceTime +
 				uint64(projectileDefinition.ReleaseDelay/time.Millisecond),
-			SourceEndMilliseconds: packet.SourceTime +
-				uint64(projectileDefinition.Cooldown/time.Millisecond),
-			NextAnimationIndex: selection.NextAnimationIndex,
+			SourceEndMilliseconds: cooldownEnd,
+			NextAnimationIndex:    selection.NextAnimationIndex,
 		},
 	)
 	if marshalErr != nil {
@@ -392,37 +400,43 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("campaignProjectileReleaseResponse: %w", marshalErr)
 	}
-	cooldownPacket, marshalErr := abilityraknet.Cooldown(
-		abilityraknet.CooldownRequest{
-			ObjectID: command.Common.ObjectID, AbilityID: plan.AbilityID,
-			Duration: projectileDefinition.Cooldown, StartTime: packet.SourceTime,
-		},
-	)
-	if marshalErr != nil {
-		stopProjectileRuns(projectileRuns)
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("campaignProjectileCooldown: %w", marshalErr)
-	}
-	var manaPacket []byte
-	if isActiveRequest {
-		manaPacket, marshalErr = abilityraknet.Mana(
-			command.Common.ObjectID, remainingManaPoint,
+	previousManaPoint := peerSession.deployedManaPoint()
+	var cooldownPacket, manaPacket []byte
+	var cooldownReservation zoneability.CooldownReservation
+	if payment == nil {
+		var isCooldownReserved bool
+		cooldownPacket, marshalErr = abilityraknet.Cooldown(
+			abilityraknet.CooldownRequest{
+				ObjectID: command.Common.ObjectID, AbilityID: plan.AbilityID,
+				Duration: projectileDefinition.Cooldown, StartTime: packet.SourceTime,
+			},
 		)
 		if marshalErr != nil {
 			stopProjectileRuns(projectileRuns)
 			r.registry.mutex.Unlock()
-			return nil, fmt.Errorf("campaignElectronMana: %w", marshalErr)
+			return nil, fmt.Errorf("campaignProjectileCooldown: %w", marshalErr)
 		}
-	}
-	previousManaPoint := peerSession.deployedManaPoint()
-	cooldownReservation, isCooldownReserved :=
-		peerSession.abilityCooldownSession().Reserve(
-			cooldownKey, abilityStartTime, projectileDefinition.Cooldown,
-		)
-	if !isCooldownReserved {
-		stopProjectileRuns(projectileRuns)
-		r.registry.mutex.Unlock()
-		return request.reject("cooldown unavailable")
+
+		if isActiveRequest {
+			manaPacket, marshalErr = abilityraknet.Mana(
+				command.Common.ObjectID, remainingManaPoint,
+			)
+			if marshalErr != nil {
+				stopProjectileRuns(projectileRuns)
+				r.registry.mutex.Unlock()
+				return nil, fmt.Errorf("campaignElectronMana: %w", marshalErr)
+			}
+		}
+
+		cooldownReservation, isCooldownReserved =
+			peerSession.abilityCooldownSession().Reserve(
+				cooldownKey, abilityStartTime, projectileDefinition.Cooldown,
+			)
+		if !isCooldownReserved {
+			stopProjectileRuns(projectileRuns)
+			r.registry.mutex.Unlock()
+			return request.reject("cooldown unavailable")
+		}
 	}
 	releaseReservation, isReleaseReserved :=
 		peerSession.abilityReleaseSession().Reserve(
@@ -448,7 +462,7 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 		facing, targetPosition, targetObjectID,
 		abilityStartTime.Add(projectileDefinition.ReleaseDelay),
 	)
-	if isActiveRequest {
+	if isActiveRequest && payment == nil {
 		err = peerSession.setDeployedManaPoints(remainingManaPoint)
 	}
 	if err != nil {
@@ -504,7 +518,9 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 	}
 	releaseStep := campaignProjectileReleaseStep{
 		releaseReservation: releaseReservation,
-		registry:           r.registry, sessionKey: sessionKey,
+		isAnimationOneShot: selection.AnimationName == "lightspeedtempest_basic_b" ||
+			selection.AnimationName == "lightspeedtempest_basic_c",
+		registry: r.registry, sessionKey: sessionKey,
 		generation: generation, sourceObjectID: command.Common.ObjectID,
 		timestamp: packet.SourceTime +
 			uint64(projectileDefinition.ReleaseDelay/time.Millisecond),
@@ -550,7 +566,8 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 	sortScheduledPacketProducersByDelay(producers)
 	producers = r.registry.producerGuard.scheduledProducers(sessionKey, producers)
 	scheduleFailure := campaignProjectileScheduleFailure{
-		runtime: r, sessionKey: sessionKey, generation: generation,
+		isPaymentDeferred: payment != nil,
+		runtime:           r, sessionKey: sessionKey, generation: generation,
 		projectileObjectIDs:        projectileObjectIDs,
 		previousProjectileObjectID: previousProjectileObjectID,
 		creatureIndex:              peerSession.deployedCreatureIndex,
@@ -618,7 +635,10 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 			facing.X, facing.Y, facing.Z,
 		)
 	}
-	startPackets := [][]byte{cooldownPacket}
+	var startPackets [][]byte
+	if payment == nil {
+		startPackets = append(startPackets, cooldownPacket)
+	}
 	if len(manaPacket) != 0 {
 		startPackets = append(startPackets, manaPacket)
 	}

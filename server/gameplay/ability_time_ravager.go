@@ -89,6 +89,11 @@ func (e campaignDamageRuntime) applyTimeRavagerSlow(
 		e.registry.mutex.Unlock()
 		return nil, nil
 	}
+	target, isTargetFound := peerSession.zone.NPCs().NPC(result.Damage.ObjectID)
+	if !isTargetFound || target.BlocksControlModifier("slow", e.npc.now()) {
+		e.registry.mutex.Unlock()
+		return nil, nil
+	}
 	if peerSession.heroTimeRavagerSlows == nil {
 		peerSession.heroTimeRavagerSlows = make(map[uint32]*heroTimeRavagerSlowRun)
 	}

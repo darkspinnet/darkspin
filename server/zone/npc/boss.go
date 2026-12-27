@@ -25,14 +25,30 @@ type EliteBonus struct {
 	BodyScale float32
 }
 
-// Build 103's five authored passives invoke StandardBossSetup, which
-// requests BossStealthDetect (chunk 640) on that actor only.
-func hasStandardBossSetup(plan SpawnPlan) bool {
-	graph := plan.NPCProfile.AIGraph
+func (e SpawnPlan) bossPassiveName() string {
+	graph := e.NPCProfile.AIGraph
 	if graph == nil || !graph.IsResolved || graph.PassiveAbility == nil {
-		return false
+		return ""
 	}
-	switch strings.TrimSuffix(strings.ToLower(*graph.PassiveAbility), ".ability") {
+	return strings.TrimSuffix(strings.ToLower(*graph.PassiveAbility), ".ability")
+}
+
+// Build 103's Scaldron passives grant displacement and banish immunity
+// without StandardBossSetup's duration reduction or stealth detection.
+func (e SpawnPlan) HasBossControlImmunity() bool {
+	switch e.bossPassiveName() {
+	case "scaldronboss_aipassive", "scaldronboss_aipassivestage2":
+		return true
+	}
+	return hasStandardBossSetup(e)
+}
+
+func (e SpawnPlan) HasReducedControlDuration() bool {
+	return e.IsCaptain || hasStandardBossSetup(e)
+}
+
+func hasStandardBossSetup(plan SpawnPlan) bool {
+	switch plan.bossPassiveName() {
 	case "citadelbosspassive", "cryosbosspassive", "shadowbosspassive", "verdanthbosspassive", "zelembosspassive":
 		return true
 	}
@@ -40,7 +56,8 @@ func hasStandardBossSetup(plan SpawnPlan) bool {
 }
 
 func (e Snapshot) CanDetectStealth() bool {
-	return e.IsPublished && !e.IsDefeated && !e.IsBirthPending && e.HitPoint > 0 &&
+	// Build 103 ends BossStealthDetect on first aggro, even if the threat list later clears.
+	return !e.IsInitialAggroSet && e.IsPublished && !e.IsDefeated && !e.IsBirthPending && e.HitPoint > 0 &&
 		hasStandardBossSetup(e.Plan)
 }
 

@@ -44,6 +44,7 @@ type status struct {
 	carapaceDamageMaximum        float32
 	banishExpiresAt              time.Time
 	banishModifiers              map[uint32]time.Time
+	afflictionExpiresAt          time.Time
 	curseExpiresAt               time.Time
 	curseDamage                  CurseDamageProfile
 	damageTakenIncrease          float32
@@ -53,7 +54,6 @@ type status struct {
 	damageReduction              float32
 	damageReductionEnd           time.Time
 	verdanthShieldExpiresAt      time.Time
-	isDamageFleePending          bool
 	energyTakenIncrease          float32
 	energyVulnerabilityOwner     uint32
 	energyVulnerabilityEnd       time.Time
@@ -70,6 +70,7 @@ type status struct {
 	energyBuffExpiresAt          time.Time
 	energyDamageIncrease         float32
 	fearExpiresAt                time.Time
+	fearSpeedExpiresAt           time.Time
 	forcedJumpExpiresAt          time.Time
 	binaryDisplacementExpiresAt  time.Time
 	binaryDisplacementInstanceID uint32
@@ -94,6 +95,7 @@ type status struct {
 	isHauntInitialized           bool
 	rootExpiresAt                time.Time
 	rootModifiers                map[uint32]time.Time
+	terrifyFreezes               map[uint32]time.Time
 	bioEntangleExpiresAt         time.Time
 	bioEntangleInstanceID        uint32
 	supportHealerRootExpiresAt   time.Time
@@ -108,11 +110,12 @@ type status struct {
 	slowMovementScale            float32
 	slowAttackScale              float32
 	slowModifiers                map[uint32]slowModifier
-	slowNextOrder                uint64
-	slowOrder                    uint64
 	publishedSlowMovementScale   float32
+	isFearSpeedPublished         bool
+	stunGeneration               uint64
 	stunExpiresAt                time.Time
 	stunModifiers                map[uint32]time.Time
+	gravityStorms                map[uint32]time.Time
 	timeStopModifiers            map[uint32]time.Time
 	tauntExpiresAt               time.Time
 	tauntTargetObjectID          uint32
@@ -159,6 +162,7 @@ func (s *Session) HasDebuff(objectID uint32, at time.Time) bool {
 		}
 	}
 	return at.Before(status.banishEnd()) ||
+		at.Before(status.afflictionExpiresAt) ||
 		at.Before(status.curseExpiresAt) ||
 		status.damageTakenIncrease > 0 ||
 		at.Before(status.physicalVulnerabilityEnd) || at.Before(status.beastVulnerability.ExpiresAt) ||
@@ -170,6 +174,7 @@ func (s *Session) HasDebuff(objectID uint32, at time.Time) bool {
 		at.Before(status.sleepEnd()) ||
 		at.Before(status.slowEnd()) ||
 		at.Before(controlEnd(status.stunExpiresAt, status.stunModifiers)) ||
+		at.Before(controlEnd(time.Time{}, status.gravityStorms)) ||
 		at.Before(status.tauntExpiresAt)
 }
 
@@ -198,6 +203,7 @@ func (s *Session) PurgeDebuffs(objectID uint32) bool {
 		}
 	}
 	isPurged := !status.banishExpiresAt.IsZero() || len(status.banishModifiers) != 0 ||
+		!status.afflictionExpiresAt.IsZero() ||
 		!status.curseExpiresAt.IsZero() ||
 		status.damageTakenIncrease > 0 ||
 		!status.physicalVulnerabilityEnd.IsZero() || !status.beastVulnerability.ExpiresAt.IsZero() ||
@@ -208,13 +214,14 @@ func (s *Session) PurgeDebuffs(objectID uint32) bool {
 		!status.silenceExpiresAt.IsZero() || len(status.silenceModifiers) != 0 || len(status.auraSilences) != 0 ||
 		!status.sleepExpiresAt.IsZero() || len(status.sleepModifiers) != 0 || len(status.auraSleeps) != 0 ||
 		!status.slowExpiresAt.IsZero() || len(status.slowModifiers) != 0 ||
-		!status.stunExpiresAt.IsZero() || len(status.stunModifiers) != 0 ||
+		!status.stunExpiresAt.IsZero() || len(status.stunModifiers) != 0 || len(status.gravityStorms) != 0 ||
 		!status.tauntExpiresAt.IsZero() || isBasicPurged
 	if !isPurged {
 		return false
 	}
 	status.banishExpiresAt = time.Time{}
 	status.banishModifiers = nil
+	status.afflictionExpiresAt = time.Time{}
 	status.curseExpiresAt = time.Time{}
 	status.curseDamage = CurseDamageProfile{}
 	status.damageTakenIncrease = 0
@@ -229,8 +236,10 @@ func (s *Session) PurgeDebuffs(objectID uint32) bool {
 	status.healingReduction = 0
 	status.healingReductionEnd = time.Time{}
 	status.fearExpiresAt = time.Time{}
+	status.fearSpeedExpiresAt = time.Time{}
 	status.rootExpiresAt = time.Time{}
 	status.rootModifiers = nil
+	status.terrifyFreezes = nil
 	status.bioEntangleExpiresAt = time.Time{}
 	status.bioEntangleInstanceID = 0
 	status.supportHealerRootExpiresAt = time.Time{}
@@ -247,6 +256,7 @@ func (s *Session) PurgeDebuffs(objectID uint32) bool {
 	status.slowModifiers = nil
 	status.stunExpiresAt = time.Time{}
 	status.stunModifiers = nil
+	status.gravityStorms = nil
 	status.timeStopModifiers = nil
 	status.tauntExpiresAt = time.Time{}
 	status.tauntTargetObjectID = 0
@@ -428,9 +438,10 @@ func (s *Session) ApplySlow(
 	if !isFound || npc.IsDefeated {
 		return fmt.Errorf("npcSlowMissing: %d", objectID)
 	}
+	if npc.BlocksControlModifier("slow", time.Now()) {
+		return nil
+	}
 	if npc.status.slowExpiresAt.Before(expiresAt) {
-		npc.status.slowNextOrder++
-		npc.status.slowOrder = npc.status.slowNextOrder
 		npc.status.slowExpiresAt = expiresAt
 		npc.status.slowMovementScale = movementScale
 		npc.status.slowAttackScale = attackScale
@@ -472,10 +483,7 @@ func (s *Session) slowScales(
 	if !isFound || npc.IsDefeated {
 		return SlowScales{Movement: 1, Attack: 1}
 	}
-	scales := npc.status.slowProfile(at)
-	scales.Movement *= areaShiftMovementScale(npc, at)
-	scales.Movement = max(float32(0.05), scales.Movement)
-	return scales
+	return npc.SlowScalesAt(at, 0)
 }
 
 func (s *Session) SlowProfile(objectID uint32, at time.Time) (float32, float32) {
@@ -489,7 +497,7 @@ func (s *Session) SlowMovementScale(objectID uint32, at time.Time) float32 {
 
 // CommitSlowMovementPublication records the factor reflected to native
 // locomotion. Zero is the initial, unmodified spawn presentation.
-func (e *Session) CommitSlowMovementPublication(objectID uint32, scale float32) bool {
+func (e *Session) CommitSlowMovementPublication(objectID uint32, scale float32, isFearSpeedActive bool) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	npc, isFound := e.npcs[objectID]
@@ -500,10 +508,11 @@ func (e *Session) CommitSlowMovementPublication(objectID uint32, scale float32) 
 	if previousScale == 0 {
 		previousScale = 1
 	}
-	if previousScale == scale {
+	if previousScale == scale && npc.status.isFearSpeedPublished == isFearSpeedActive {
 		return false
 	}
 	npc.status.publishedSlowMovementScale = scale
+	npc.status.isFearSpeedPublished = isFearSpeedActive
 	e.npcs[objectID] = npc
 	return true
 }
@@ -673,7 +682,7 @@ func (s *Session) IntangibleRemaining(
 // IsIntangibleAt distinguishes collision pass-through from damage immunity.
 // Build 103's projectile creature filter at 0xA2F7F0 reads Intangible (29).
 func (e Snapshot) IsIntangibleAt(at time.Time) bool {
-	return !at.IsZero() && at.Before(e.intangibleExpiry())
+	return e.Plan.isInvisibleBeforeAggro() || !at.IsZero() && at.Before(e.intangibleExpiry())
 }
 
 func (e Snapshot) intangibleExpiry() time.Time {
@@ -972,7 +981,7 @@ func (s *Session) ApplyRoot(objectID uint32, expiresAt time.Time) error {
 	if !isFound || npc.IsDefeated {
 		return fmt.Errorf("npcRootMissing: %d", objectID)
 	}
-	if isStatusBlockedByShield(npc) {
+	if npc.BlocksControlModifier("root", time.Now()) {
 		return nil
 	}
 	if npc.status.rootExpiresAt.Before(expiresAt) {
@@ -1039,7 +1048,7 @@ func (s *Session) AdmitBanish(objectID uint32, at, expiresAt time.Time) (bool, e
 	if !isFound || npc.IsDefeated {
 		return false, fmt.Errorf("npcBanishMissing: %d", objectID)
 	}
-	if npc.IsMutationBanishImmune() || npc.ControlImmunity(at).Banish > 0 || isStatusBlockedByShield(npc) || at.Before(npc.status.banishEnd()) ||
+	if npc.BlocksControlModifier("banish", at) || at.Before(npc.status.banishEnd()) ||
 		at.Before(npc.status.intangibleExpiresAt) {
 		return false, nil
 	}
@@ -1059,7 +1068,7 @@ func (s *Session) ApplyBanish(objectID uint32, expiresAt time.Time) error {
 	if !isFound || npc.IsDefeated {
 		return fmt.Errorf("npcBanishMissing: %d", objectID)
 	}
-	if npc.IsMutationBanishImmune() || npc.ControlImmunity(time.Now()).Banish > 0 || isStatusBlockedByShield(npc) {
+	if npc.BlocksControlModifier("banish", time.Now()) {
 		return nil
 	}
 	endDirectionalShield(&npc)
@@ -1155,6 +1164,38 @@ func (s *Session) ClearStun(objectID uint32, expiresAt time.Time) {
 }
 
 func (s *Session) ApplyFear(objectID uint32, expiresAt time.Time) error {
+	err := s.applyFear(objectID, expiresAt, false, false)
+	if err != nil {
+		return fmt.Errorf("fearApply: %w", err)
+	}
+	return nil
+}
+
+func (s *Session) ApplyDeathsEmbraceFear(objectID uint32, expiresAt time.Time) error {
+	err := s.applyFear(objectID, expiresAt, true, false)
+	if err != nil {
+		return fmt.Errorf("deathsEmbraceFear: %w", err)
+	}
+	return nil
+}
+
+func (e *Session) ApplyFixtureFear(objectID uint32, expiresAt time.Time) error {
+	err := e.applyFear(objectID, expiresAt, false, true)
+	if err != nil {
+		return fmt.Errorf("fixtureFear: %w", err)
+	}
+	return nil
+}
+
+func (e Snapshot) IsFearSpeedActive(at time.Time) bool {
+	return at.Before(e.status.fearSpeedExpiresAt) && at.Before(e.status.fearExpiresAt) && !isStatusBlockedByShield(e)
+}
+
+func (e Snapshot) IsFearSpeedPublished() bool {
+	return e.status.isFearSpeedPublished
+}
+
+func (s *Session) applyFear(objectID uint32, expiresAt time.Time, isDeathsEmbrace, isFixture bool) error {
 	if s == nil || objectID == 0 || expiresAt.IsZero() {
 		return errors.New("invalid npc fear")
 	}
@@ -1164,13 +1205,16 @@ func (s *Session) ApplyFear(objectID uint32, expiresAt time.Time) error {
 	if !isFound || npc.IsDefeated {
 		return fmt.Errorf("npcFearMissing: %d", objectID)
 	}
-	if isStatusBlockedByShield(npc) || npc.ControlImmunity(time.Now()).Fear > 0 {
+	if isStatusBlockedByShield(npc) || !isDeathsEmbrace && npc.ControlImmunity(time.Now()).Fear > 0 {
 		return nil
+	}
+	if isFixture && npc.status.fearSpeedExpiresAt.Before(expiresAt) {
+		npc.status.fearSpeedExpiresAt = expiresAt
 	}
 	if npc.status.fearExpiresAt.Before(expiresAt) {
 		npc.status.fearExpiresAt = expiresAt
-		s.npcs[objectID] = npc
 	}
+	s.npcs[objectID] = npc
 	return nil
 }
 
@@ -1181,10 +1225,15 @@ func (s *Session) ClearFear(objectID uint32, expiresAt time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	npc, isFound := s.npcs[objectID]
-	if !isFound || npc.status.fearExpiresAt != expiresAt {
+	if !isFound {
 		return
 	}
-	npc.status.fearExpiresAt = time.Time{}
+	if npc.status.fearSpeedExpiresAt == expiresAt {
+		npc.status.fearSpeedExpiresAt = time.Time{}
+	}
+	if npc.status.fearExpiresAt == expiresAt {
+		npc.status.fearExpiresAt = time.Time{}
+	}
 	s.npcs[objectID] = npc
 }
 
@@ -1202,8 +1251,36 @@ func (s *Session) FearRemaining(objectID uint32, at time.Time) time.Duration {
 	return npc.status.fearExpiresAt.Sub(at)
 }
 
-func (s *Session) ApplyCurse(objectID uint32, expiresAt time.Time) error {
-	return s.ApplyCurseProfile(objectID, expiresAt, CurseDamageProfile{})
+// IsAfflicted checks only AfflictionCurse, as required by build 103 chunk 765.
+func (e *Session) IsAfflicted(objectID uint32, at time.Time) bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	npc, isFound := e.npcs[objectID]
+	return isFound && !npc.IsDefeated && at.Before(npc.status.afflictionExpiresAt)
+}
+
+func (e *Session) TryApplyAffliction(objectID uint32, at, expiresAt time.Time) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	npc, isFound := e.npcs[objectID]
+	if !isFound || npc.IsDefeated || isStatusBlockedByShield(npc) ||
+		!at.Before(expiresAt) || at.Before(npc.status.afflictionExpiresAt) {
+		return false
+	}
+	npc.status.afflictionExpiresAt = expiresAt
+	e.npcs[objectID] = npc
+	return true
+}
+
+func (e *Session) ClearAffliction(objectID uint32, expiresAt time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	npc, isFound := e.npcs[objectID]
+	if !isFound || npc.status.afflictionExpiresAt != expiresAt {
+		return
+	}
+	npc.status.afflictionExpiresAt = time.Time{}
+	e.npcs[objectID] = npc
 }
 
 func (s *Session) ApplyCurseProfile(
@@ -1268,7 +1345,9 @@ func (s *Session) HasCurseOrFear(objectID uint32, at time.Time) bool {
 	if !isFound || npc.IsDefeated {
 		return false
 	}
-	return at.Before(npc.status.curseExpiresAt) || at.Before(npc.status.fearExpiresAt)
+	return at.Before(npc.status.curseExpiresAt) || at.Before(npc.status.afflictionExpiresAt) ||
+		at.Before(controlEnd(time.Time{}, npc.status.terrifyFreezes)) ||
+		at.Before(npc.status.fearExpiresAt)
 }
 
 func isStatusBlockedByShield(npc Snapshot) bool {
@@ -1281,7 +1360,7 @@ func isStatusBlockedByShield(npc Snapshot) bool {
 	if !npc.IsShieldActive {
 		return false
 	}
-	_, isDirectional := NomadShielderDirectionalShieldProfile(npc.Plan.NounName)
+	_, isDirectional := NomadShielderDirectionalShieldProfile(npc.Plan)
 	return !isDirectional
 }
 
@@ -1289,7 +1368,7 @@ func endDirectionalShield(npc *Snapshot) {
 	if npc == nil || !npc.IsShieldActive {
 		return
 	}
-	_, isDirectional := NomadShielderDirectionalShieldProfile(npc.Plan.NounName)
+	_, isDirectional := NomadShielderDirectionalShieldProfile(npc.Plan)
 	if isDirectional {
 		npc.IsShieldActive = false
 	}

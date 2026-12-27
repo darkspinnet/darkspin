@@ -246,7 +246,7 @@ type CrystalFullPublication struct {
 // present, the already-applied stationary relaunch. NotifyPlayer stores the
 // complement player mask in reflected ServerEvent field 16.
 func MarshalCrystalFull(
-	result sim.CrystalCollectionResult, pickupObjectID uint32, pickupPosition sim.Position,
+	result sim.CrystalCollectionResult, pickupObjectID uint32, pickupPosition sim.Position, sourceTime uint64,
 ) (CrystalFullPublication, error) {
 	if pickupObjectID == 0 || len(result.Actions) == 0 || len(result.Actions) > 2 {
 		return CrystalFullPublication{}, errors.New("invalid crystal full result")
@@ -262,6 +262,7 @@ func MarshalCrystalFull(
 		if err != nil {
 			return CrystalFullPublication{}, fmt.Errorf("relaunchMessage: %w", err)
 		}
+		message.StartTimeMilliseconds = sourceTime
 		publication.RelaunchPacket, err = raknet.MarshalApplication(message)
 		if err != nil {
 			return CrystalFullPublication{}, fmt.Errorf("relaunchMarshal: %w", err)

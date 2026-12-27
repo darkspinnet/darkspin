@@ -8,7 +8,6 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
-	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/sporenet"
 	"github.com/darkspinnet/darkspin/server/util"
 	zonedifficulty "github.com/darkspinnet/darkspin/server/zone/difficulty"
@@ -137,6 +136,22 @@ func (e campaignNPCGravityOrbSchedule) spawn() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return e.fail("enemyGravityOrbAdd", err)
 	}
+	spawnedAt := e.runtime.now()
+	for _, plan := range plans {
+		// Build 103 modifier 830 makes the orb intangible until its activation.
+		err = peerSession.zone.NPCs().ApplyIntangible(plan.ObjectID, spawnedAt.Add(e.run.profile.ActivationDelay))
+		if err != nil {
+			rollbackErr := peerSession.zone.NPCs().RollbackAdd(plans)
+			e.runtime.registry.mutex.Unlock()
+			return e.fail("enemyGravityOrbProtection", errors.Join(err, rollbackErr))
+		}
+		err = peerSession.zone.NPCs().SetNavigationCollision(plan.ObjectID, false)
+		if err != nil {
+			rollbackErr := peerSession.zone.NPCs().RollbackAdd(plans)
+			e.runtime.registry.mutex.Unlock()
+			return e.fail("enemyGravityOrbPhysics", errors.Join(err, rollbackErr))
+		}
+	}
 	packets, err := e.summonPackets(plans, targetObjectID)
 	if err != nil {
 		rollbackErr := peerSession.zone.NPCs().RollbackAdd(plans)
@@ -158,7 +173,7 @@ func (e campaignNPCGravityOrbSchedule) spawn() ([][]byte, error) {
 		})
 	}
 	e.run.isSpawned = true
-	e.run.expiresAt = e.runtime.now().Add(e.run.profile.Lifetime)
+	e.run.expiresAt = spawnedAt.Add(e.run.profile.Lifetime)
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
 	return packets, nil
@@ -231,11 +246,25 @@ func (e campaignNPCGravityOrbSchedule) effect(assetName string, isActivating boo
 		}
 		packets = append(packets, removePacket, packet)
 		if isActivating {
+			isCollidable := orb.plan.NPCProfile.IsTargetable
+			collisionPacket, err := raknet.MarshalApplication(raknet.ObjectCollisionUpdateMessage{
+				ObjectID: orb.objectID, IsCollisionEnabled: isCollidable,
+			})
+			if err != nil {
+				e.runtime.registry.mutex.Unlock()
+				return e.fail("enemyGravityOrbCollisionPacket", err)
+			}
+			err = npcSession.SetNavigationCollision(orb.objectID, isCollidable)
+			if err != nil {
+				e.runtime.registry.mutex.Unlock()
+				return e.fail("enemyGravityOrbCollision", err)
+			}
 			fieldPackets, err := marshalGravityFieldPresentation(orb.objectID, field)
 			if err != nil {
 				e.runtime.registry.mutex.Unlock()
 				return e.fail("enemyGravityOrbActivate", err)
 			}
+			packets = append(packets, collisionPacket)
 			packets = append(packets, fieldPackets...)
 			npcSession.SetGravityField(orb.objectID, field)
 		}
@@ -268,40 +297,13 @@ func (e campaignNPCGravityOrbSchedule) pullProjectiles() ([][]byte, error) {
 		if !isOrbLive {
 			continue
 		}
-		for projectileObjectID, run := range peerSession.campaignNPCProjectiles {
-			snapshot := run.Snapshot(now)
-			if !snapshot.IsActive || zonegeometry.Distance(
-				orb.position,
-				game.Vec3{
-					X: snapshot.Position.X, Y: snapshot.Position.Y,
-					Z: snapshot.Position.Z,
-				},
-			) > e.run.profile.Radius {
-				continue
-			}
-			// Build 103's gravity field tick skips movers on the field's team.
-			// NPC projectile movers inherit the faction of their caster.
-			faction := npc.Faction(snapshot.SourceObjectID)
-			if faction == zonenpc.FactionUnknown || faction == actor.Faction {
-				continue
-			}
-			gravityPackets, err := run.ApplyGravity(
-				now,
-				sim.Position{
-					X: orb.position.X, Y: orb.position.Y, Z: orb.position.Z,
-				},
-				e.run.profile.ProjectilePullDistance,
-				e.run.profile.CooldownModifyPeriod,
-			)
-			if err != nil {
-				e.runtime.registry.mutex.Unlock()
-				return e.fail(
-					fmt.Sprintf("enemyGravityOrbProjectile[%d]", projectileObjectID),
-					err,
-				)
-			}
-			packets = append(packets, gravityPackets...)
+		added, err := e.runtime.pullProjectilesLocked(peerSession.zone, actor, orb.position,
+			e.run.profile.Radius, e.run.profile.ProjectilePullDistance, now)
+		if err != nil {
+			e.runtime.registry.mutex.Unlock()
+			return e.fail("orbGravity", err)
 		}
+		packets = append(packets, added...)
 	}
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
@@ -389,7 +391,7 @@ func (e campaignNPCGravityOrbSchedule) explodeLocked(
 	profile := zonenpc.GravityOrbExplosionProfile(e.run.profile)
 	timestamp := e.run.spawnTimestamp + uint64(e.run.profile.Lifetime/time.Millisecond)
 	for _, target := range member.zone.LiveNPCTargets() {
-		if target.HitPoint <= 0 || zonegeometry.Distance(source.Plan.Position, target.Position) > profile.Radius {
+		if target.HitPoint <= 0 || !zonegeometry.ContainsSphereStrict(source.Plan.Position, target.Position, profile.Radius+member.zone.NPCTargetSpatialRadius(target)) {
 			continue
 		}
 		plan, err := zonenpc.PlanAreaAttackWithProfile(source, target.ObjectID, target.Position, profile)
@@ -558,10 +560,9 @@ func (r campaignNPCActionRuntime) producePolarisGravityOrbAt(
 		{Delay: spawnDelay + profile.Lifetime, Produce: schedule.expire},
 		{Delay: schedule.nextDelay, Produce: schedule.next},
 	}
-	firstPullDelay := spawnDelay + profile.ActivationDelay +
-		profile.CooldownModifyPeriod
+	firstPullDelay := spawnDelay + profile.ActivationDelay + projectileGravityInterval
 	orbEndDelay := spawnDelay + profile.Lifetime
-	for delay := firstPullDelay; delay < orbEndDelay; delay += profile.CooldownModifyPeriod {
+	for delay := firstPullDelay; delay < orbEndDelay; delay += projectileGravityInterval {
 		step := campaignNPCGravityOrbPullStep{schedule: schedule}
 		producers = append(producers, raknet.ScheduledPacketProducer{
 			Delay: delay, Produce: step.produce,

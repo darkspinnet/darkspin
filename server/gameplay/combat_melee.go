@@ -247,6 +247,12 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 	profile, isProfileFound := campaignNPCActionProfile(
 		enemy.Plan, target.Position, target.ActorFootprintRadius,
 	)
+	// Chunks 365 and 406 reject Lockdown before pursuit or stealth removal.
+	if isEnemyFound && isProfileFound && profile.AbilityName == "NocturnaSpecialHauntLockdown" &&
+		(!isTargetFound || !r.canCageTargetLocked(peerSession, objectID, target.ObjectID)) {
+		r.registry.mutex.RUnlock()
+		return request.waitForMeleePhase(peerSession.zone.NPCs(), enemy, r.now().Add(time.Second))
+	}
 	if isTargetFound && (profile.AbilityName == "ZelemBasicHybridProjectile" || profile.AbilityName == "ZelemBasicHybridMelee") {
 		phaseAt := r.now()
 		if profile.AbilityName == "ZelemBasicHybridProjectile" && isCannonatorMeleeFallback(enemy, target, phaseAt) {
@@ -270,9 +276,8 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 		}
 	}
 	if isTargetFound && profile.AbilityName == "CitadelSpecialTwo_Melee" && !enemy.IsCitadelMeleeReady(r.now()) {
-		peerSession.zone.NPCs().ReleaseBlockedPursuit(objectID, enemy.ActionOwner, enemy.ActionGeneration, enemy.CitadelPhaseRetryAt())
 		r.registry.mutex.RUnlock()
-		return nil, nil
+		return request.waitForMeleePhase(peerSession.zone.NPCs(), enemy, enemy.CitadelPhaseRetryAt())
 	}
 	if profile.AbilityName == "StealthAttack" && !enemy.IsStealthReady(r.now()) {
 		profile, isProfileFound = zonenpc.ActionProfileForPlan(enemy.Plan)
@@ -300,9 +305,8 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 					retryAt = pullReadyAt
 				}
 			}
-			peerSession.zone.NPCs().ReleaseBlockedPursuit(objectID, enemy.ActionOwner, enemy.ActionGeneration, retryAt)
 			r.registry.mutex.RUnlock()
-			return nil, nil
+			return request.waitForMeleePhase(peerSession.zone.NPCs(), enemy, retryAt)
 		}
 		profile = zonenpc.ApplyAffixTiming(grapplingSwipeProfile, enemy.Plan)
 		isProfileFound = true
@@ -312,6 +316,7 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 		if at.Before(enemy.RuptionMeleeReadyAt()) {
 			retryAt := enemy.RuptionMeleeReadyAt()
 			magma, isMagmaFound := zonenpc.NomadRuptionHurlMagmaProfile(enemy.Plan.NounName)
+			magma, isMagmaFound = campaignAffixActionProfile(enemy.Plan, magma, isMagmaFound)
 			if isMagmaFound && !isSilenced && len(campaignMagmaTargets(peerSession.zone, enemy.Plan.Position, magma.Range)) > 0 {
 				var magmaDelay time.Duration
 				if magmaTimestamp := peerSession.campaignNPCRuptionNextMagmas[objectID]; magmaTimestamp > timestamp {
@@ -321,9 +326,8 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 					retryAt = magmaReadyAt
 				}
 			}
-			peerSession.zone.NPCs().ReleaseBlockedPursuit(objectID, enemy.ActionOwner, enemy.ActionGeneration, retryAt)
 			r.registry.mutex.RUnlock()
-			return nil, nil
+			return request.waitForMeleePhase(peerSession.zone.NPCs(), enemy, retryAt)
 		}
 	}
 	homerMelee, isHomerFamily := zonenpc.NocturnaSpecialHomerMeleeProfile(enemy.Plan.NounName)
@@ -343,6 +347,11 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 	}
 	chargeupState := peerSession.campaignNPCChargeups[objectID]
 	r.registry.mutex.RUnlock()
+	// Build 103 ZelemBasicChargeup.Phase checks the drone's own buff first.
+	if isEnemyFound && isProfileFound && profile.AbilityName == "ZelemChargeupStandardAttack" &&
+		!isSilenced && !chargeupState.isCharged && timestamp >= chargeupState.nextBuildTimestamp {
+		return r.produceZelemChargeupBuild(packet, sessionKey, generation, objectID, timestamp)
+	}
 	if isEnemyFound && isTargetFound && isProfileFound && profile.AbilityName == omicronCageAbility {
 		retreatPackets, isRetreating, retreatErr := r.produceOmicronRetreat(packet, sessionKey, generation, objectID, timestamp)
 		if retreatErr != nil {
@@ -393,16 +402,6 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 			packet, sessionKey, generation, objectID, timestamp,
 		)
 	}
-	wanderPackets, isWanderHandled, wanderErr :=
-		r.produceScaldronBasicNestleWander(
-			packet, sessionKey, generation, objectID, timestamp,
-		)
-	if wanderErr != nil {
-		return nil, fmt.Errorf("enemyMeleeNestleWander: %w", wanderErr)
-	}
-	if isWanderHandled {
-		return wanderPackets, nil
-	}
 	growthPackets, isGrowthHandled, err := r.produceVerdanthBasicOozeGrowth(
 		packet, sessionKey, generation, enemy, timestamp,
 	)
@@ -412,16 +411,8 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 	if isGrowthHandled {
 		return growthPackets, nil
 	}
-	if profile.AbilityName == "ZelemChargeupStandardAttack" && !isSilenced {
-		if chargeupState.isCharged {
-			profile = zonenpc.ZelemChargeupDischargeProfile()
-			profile = zonenpc.ApplyAffixTiming(profile, enemy.Plan)
-		} else if chargeupState.isStandardAttackPerformed &&
-			timestamp >= chargeupState.nextBuildTimestamp {
-			return r.produceZelemChargeupBuild(
-				packet, sessionKey, generation, objectID, timestamp,
-			)
-		}
+	if profile.AbilityName == "ZelemChargeupStandardAttack" && !isSilenced && chargeupState.isCharged {
+		profile = zonenpc.ApplyAffixTiming(zonenpc.ZelemChargeupDischargeProfile(), enemy.Plan)
 	}
 	healPackets, isHealHandled, err := r.produceVerdanthSpecialTwoHeal(
 		packet, sessionKey, generation, enemy, timestamp,
@@ -570,9 +561,21 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 			Delay: profile.ReleaseDelay, Produce: schedule.releaseVoltroidDischarge,
 		})
 	}
-	producers = append(producers, raknet.ScheduledPacketProducer{
-		Delay: timeline.NextDelay, Produce: schedule.next,
-	})
+	next := raknet.ScheduledPacketProducer{Delay: timeline.NextDelay, Produce: schedule.next}
+	if profile.AbilityName == "ScaldronBasicNestle_Melee" && enemy.IsScenarioAIEnabled() {
+		wander, isWanderFound := zonenpc.ScaldronBasicNestleWanderProfile(enemy.Plan.NounName)
+		if isWanderFound && timeline.NextDelay > profile.ReleaseDelay {
+			step := campaignScaldronNestleWanderStep{
+				runtime: r, packet: packet, sessionKey: sessionKey, generation: generation,
+				objectID: objectID, targetObjectID: attackPlan.TargetObjectID, actionGeneration: attackPlan.ActionGeneration,
+				timestamp: timestamp + uint64(profile.ReleaseDelay/time.Millisecond),
+				startedAt: castAt.Add(profile.ReleaseDelay), advancedAt: castAt.Add(profile.ReleaseDelay),
+				readyAt: castAt.Add(timeline.NextDelay), profile: wander,
+			}
+			next = raknet.ScheduledPacketProducer{Delay: profile.ReleaseDelay, Produce: step.produce}
+		}
+	}
+	producers = append(producers, next)
 	_, scheduleErr := scheduleNPCProducers(r.registry, packet, producers)
 	if scheduleErr != nil {
 		if isChargeupDischarge {
@@ -590,22 +593,6 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 	}
 	if isMendingEntangle {
 		peerSession.zone.NPCs().PayMendingCooldown(objectID, attackPlan.ActionGeneration, profile, castAt)
-	}
-	if profile.AbilityName == "ZelemChargeupStandardAttack" {
-		// Pursuit alone must not unlock another charge: commit the basic
-		// attack only once its hit and release have been scheduled.
-		r.registry.mutex.Lock()
-		latest, isLatestFound := r.registry.sessions[sessionKey]
-		if isLatestFound && latest.generation == generation {
-			if latest.campaignNPCChargeups == nil {
-				latest.campaignNPCChargeups = make(map[uint32]campaignNPCChargeupState)
-			}
-			latestState := latest.campaignNPCChargeups[objectID]
-			latestState.isStandardAttackPerformed = true
-			latest.campaignNPCChargeups[objectID] = latestState
-			r.registry.sessions[sessionKey] = latest
-		}
-		r.registry.mutex.Unlock()
 	}
 	return startPackets, nil
 }

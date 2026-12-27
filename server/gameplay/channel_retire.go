@@ -110,11 +110,22 @@ func (e *heroDrainRun) retireLocked() error {
 	if e.areaDrain != nil {
 		return e.retireWebTransfusionLocked()
 	}
+	var packets [][]byte
 	if e.areEffectsAttached {
-		packets, err := abilityraknet.ChannelDrainEffectRemovals(e.sourceObjectID, e.sourceEffectSlot, e.targetObjectID, e.targetEffectSlot)
+		var err error
+		packets, err = abilityraknet.ChannelDrainEffectRemovals(e.sourceObjectID, e.sourceEffectSlot, e.targetObjectID, e.targetEffectSlot)
 		if err != nil {
 			return fmt.Errorf("drainRetireEncode: %w", err)
 		}
+	}
+	if e.protectionID != 0 {
+		packet, err := raknet.MarshalApplication(raknet.ModifierDeletedMessage{TargetID: e.sourceObjectID, InstanceID: e.protectionID})
+		if err != nil {
+			return fmt.Errorf("drainProtectionDelete: %w", err)
+		}
+		packets = append(packets, packet)
+	}
+	if len(packets) > 0 {
 		e.queueRemovalsLocked(packets)
 	}
 	e.isStopped = true
@@ -127,6 +138,13 @@ func (e *heroDrainRun) retireLocked() error {
 	}
 	e.effectPool.Release(e.sourceObjectID, e.sourceEffectSlot)
 	e.effectPool.Release(e.targetObjectID, e.targetEffectSlot)
+	if e.protectionID != 0 {
+		err := e.protectionPool.Release(e.protectionID)
+		e.protectionID = 0
+		if err != nil {
+			return fmt.Errorf("drainProtectionRelease: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -184,6 +202,26 @@ func (e *heroChannelAreaRun) retireLocked() error {
 }
 
 func (e *gameplayPeerSession) retireChannelsLocked(sourceTimes ...uint64) {
+	if e.heroGravitySlam != nil {
+		err := e.heroGravitySlam.retireLocked()
+		if err != nil {
+			log.Printf("RakNet gravity slam retirement failed: %v", err)
+		}
+		e.heroGravitySlam = nil
+	}
+	e.retireActiveChannelsLocked(sourceTimes...)
+}
+
+func (e *gameplayPeerSession) interruptChannelsLocked(sourceTimes ...uint64) {
+	// Build 103 modifier 352 only checks interruption before the target starts slamming.
+	if e.heroChannelArea != nil && e.heroChannelArea.isSlamStarted {
+		e.heroGravitySlam = e.heroChannelArea
+		e.heroChannelArea = nil
+	}
+	e.retireActiveChannelsLocked(sourceTimes...)
+}
+
+func (e *gameplayPeerSession) retireActiveChannelsLocked(sourceTimes ...uint64) {
 	e.interruptRocketBarrage(time.Now())
 	registry := (*gameplaySessionRegistry)(nil)
 	if e.heroDrain != nil {

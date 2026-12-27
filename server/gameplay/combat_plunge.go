@@ -15,15 +15,16 @@ import (
 )
 
 func campaignPlungeTargets(
-	targets []zone.NPCTarget, center game.Vec3, radius float32,
+	world *zone.Zone, center game.Vec3, radius float32,
 ) []zone.NPCTarget {
 	if radius <= 0 {
 		return nil
 	}
+	targets := world.LiveNPCTargets()
 	selected := make([]zone.NPCTarget, 0, len(targets))
 	for _, target := range targets {
 		if target.ObjectID == 0 || target.HitPoint <= 0 ||
-			!zonegeometry.ContainsSphereStrict(target.Position, center, radius) {
+			!zonegeometry.ContainsSphereStrict(target.Position, center, radius+world.NPCTargetSpatialRadius(target)) {
 			continue
 		}
 		selected = append(selected, target)
@@ -59,7 +60,7 @@ func (e campaignNPCAttackSchedule) hitVerdanthBasicPlunge() ([][]byte, error) {
 		return e.fail("enemyPlungeImpact", err)
 	}
 	targets := campaignPlungeTargets(
-		peerSession.zone.LiveNPCTargets(), e.plan.TargetPosition,
+		peerSession.zone, e.plan.TargetPosition,
 		e.plan.Profile.Radius,
 	)
 	packets := [][]byte{impactPacket}

@@ -43,11 +43,13 @@ type Actor struct {
 	BodyScale                 float32
 	IsTargetable              bool
 	IsCombatant               bool
+	IsAbilityCooldown         bool
 	IsAttackDisabled          bool
 	IsSageCompanion           bool
 	IsAbilityControlled       bool
 	IsStationary              bool
 	IsFollowManaged           bool
+	Orbit                     Orbit
 	SpawnMovementEndsAt       time.Time
 	IsIntangible              bool
 	AbilityAnimation          string
@@ -89,6 +91,7 @@ type Actor struct {
 	followDeadline            time.Time
 	followHoldUntil           time.Time
 	forcedJumpUntil           time.Time
+	forcedTravel              *game.ForcedTravel
 	forcedJumpRevision        uint64
 	cinematicUntil            time.Time
 	cinematicRevision         uint64
@@ -144,6 +147,7 @@ type Attack struct {
 }
 
 type Pursuit struct {
+	IsCharge            bool
 	Waypoint            game.Vec3
 	IsWaypointKnown     bool
 	ObjectID            uint32
@@ -322,6 +326,26 @@ func (e *Session) Snapshot(objectID uint32) (Actor, bool) {
 }
 
 func (e *Session) SetPosition(objectID uint32, position game.Vec3) error {
+	err := e.setPosition(objectID, position, time.Time{}, time.Time{})
+	if err != nil {
+		return fmt.Errorf("companionPosition: %w", err)
+	}
+	return nil
+}
+
+// Reemerge preserves the living pet and its buffs through the spawn animation.
+func (e *Session) Reemerge(objectID uint32, position game.Vec3, at, until time.Time) error {
+	if at.IsZero() || !until.After(at) {
+		return errors.New("invalid emergence duration")
+	}
+	err := e.setPosition(objectID, position, at, until)
+	if err != nil {
+		return fmt.Errorf("emergePosition: %w", err)
+	}
+	return nil
+}
+
+func (e *Session) setPosition(objectID uint32, position game.Vec3, at, until time.Time) error {
 	if e == nil {
 		return errors.New("nil companion session")
 	}
@@ -333,6 +357,13 @@ func (e *Session) SetPosition(objectID uint32, position game.Vec3) error {
 	actor, isFound := e.actors[objectID]
 	if !isFound || actor.HitPoint <= 0 {
 		return errors.New("companion actor unavailable")
+	}
+	if !until.IsZero() {
+		if actor.IsAbilityControlled || actor.TargetObjectID != 0 || actor.isForcedJumpActive(at) ||
+			actor.IsCinematicImmobilized(at) || at.Before(actor.SpawnMovementEndsAt) {
+			return errors.New("companion busy")
+		}
+		actor.SpawnMovementEndsAt = until
 	}
 	actor.Position = position
 	actor.hordeGateContactMarkerID = 0
@@ -403,17 +434,27 @@ func (e *Session) Snapshots() []Actor {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	at := time.Now()
 	actor := make([]Actor, 0, len(e.actors))
 	for _, current := range e.actors {
-		current = e.refreshMovementModifiersLocked(current, time.Now())
+		current = e.refreshMovementModifiersLocked(current, at)
 		e.actors[current.ObjectID] = current
-		current.Position = current.PositionAt(time.Now())
+		current.Position = current.PositionAt(at)
+		current = current.projectSpawnProtection(at)
 		actor = append(actor, current)
 	}
 	sort.Slice(actor, func(left int, right int) bool {
 		return actor[left].ObjectID < actor[right].ObjectID
 	})
 	return actor
+}
+
+func (e Actor) projectSpawnProtection(at time.Time) Actor {
+	if at.Before(e.SpawnMovementEndsAt) {
+		e.IsIntangible = true
+		e.IsTargetable = false
+	}
+	return e
 }
 
 func (e *Session) SetHitPoint(
@@ -540,7 +581,8 @@ func (e *Session) followActors(
 			actor.HitPoint <= 0 || actor.IsAbilityControlled || actor.IsStationary {
 			continue
 		}
-		if at.Before(actor.followHoldUntil) || actor.IsCinematicImmobilized(at) || actor.isForcedJumpActive(at) {
+		if at.Before(actor.SpawnMovementEndsAt) || at.Before(actor.followHoldUntil) ||
+			actor.IsCinematicImmobilized(at) || actor.isForcedJumpActive(at) {
 			continue
 		}
 		actor = e.refreshMovementModifiersLocked(actor, at)
@@ -691,7 +733,7 @@ func (e *Session) ReserveAttacks(
 		e.actors[objectID] = actor
 		actor.Position = actor.followPosition(at)
 		if !actor.IsCombatant || actor.IsAttackDisabled || actor.HitPoint <= 0 || actor.IsAbilityControlled ||
-			actor.isSilenced(at) || actor.isForcedJumpActive(at) ||
+			actor.isSilenced(at) || actor.isForcedJumpActive(at) || at.Before(actor.SpawnMovementEndsAt) ||
 			actor.TargetObjectID != 0 || actor.PursuitObjectID != 0 ||
 			at.Before(actor.CooldownEnd) {
 			continue
@@ -731,7 +773,7 @@ func (e *Session) ReserveAttacks(
 		}
 		actor.TargetObjectID = selected.Plan.ObjectID
 		attackSpeed := e.effectiveAttackSpeedLocked(actor, at)
-		actorCooldown := resolveCooldown(cooldown, attackSpeed)
+		actorCooldown := actor.attackCooldown(cooldown, attackSpeed)
 		actor.CooldownEnd = at.Add(actorCooldown)
 		e.actors[objectID] = actor
 		attack = append(attack, Attack{
@@ -781,7 +823,7 @@ func (e *Session) ReserveActorAttackWithHaste(
 	defer e.mu.Unlock()
 	actor, isFound := e.actors[objectID]
 	if !isFound || !actor.IsCombatant || actor.IsAttackDisabled || actor.HitPoint <= 0 || actor.IsAbilityControlled ||
-		actor.isSilenced(at) || actor.isForcedJumpActive(at) ||
+		actor.isSilenced(at) || actor.isForcedJumpActive(at) || at.Before(actor.SpawnMovementEndsAt) ||
 		actor.TargetObjectID != 0 || actor.PursuitObjectID != 0 ||
 		at.Before(actor.CooldownEnd) {
 		return Attack{}, false, nil
@@ -821,7 +863,7 @@ func (e *Session) ReserveActorAttackWithHaste(
 	}
 	actor.TargetObjectID = selected.Plan.ObjectID
 	attackSpeed := e.effectiveAttackSpeedLocked(actor, at) + attackSpeedBonus
-	actorCooldown := resolveCooldown(cooldown, attackSpeed)
+	actorCooldown := actor.attackCooldown(cooldown, attackSpeed)
 	actor.CooldownEnd = at.Add(actorCooldown)
 	e.actors[objectID] = actor
 	return Attack{
@@ -919,7 +961,7 @@ func (e *Session) ReserveActorPursuit(
 	objectID uint32, targets []zonenpc.Snapshot, attackRange float32,
 	aggroRadius float32, movementSpeed float32, capturedTimes ...time.Time,
 ) (Pursuit, bool, error) {
-	plan, isFound, err := e.reserveActorPursuit(objectID, targets, attackRange, aggroRadius, movementSpeed, false, capturedTimes...)
+	plan, isFound, err := e.reserveActorPursuit(objectID, targets, attackRange, aggroRadius, movementSpeed, false, nil, capturedTimes...)
 	if err != nil {
 		return Pursuit{}, false, fmt.Errorf("actorPursuit: %w", err)
 	}
@@ -930,21 +972,30 @@ func (e *Session) ReserveActorForcedPursuit(
 	objectID uint32, targets []zonenpc.Snapshot, attackRange float32,
 	aggroRadius float32, movementSpeed float32, capturedTimes ...time.Time,
 ) (Pursuit, bool, error) {
-	plan, isFound, err := e.reserveActorPursuit(objectID, targets, attackRange, aggroRadius, movementSpeed, true, capturedTimes...)
+	plan, isFound, err := e.reserveActorPursuit(objectID, targets, attackRange, aggroRadius, movementSpeed, true, nil, capturedTimes...)
 	if err != nil {
 		return Pursuit{}, false, fmt.Errorf("forcedPursuit: %w", err)
 	}
 	return plan, isFound, nil
 }
 
+// ReserveChargeTo moves an ally to a fixed flank even when the cast has no enemy target.
+func (e *Session) ReserveChargeTo(objectID uint32, destination game.Vec3, speed float32, at time.Time) (Pursuit, bool, error) {
+	plan, isFound, err := e.reserveActorPursuit(objectID, nil, 0, 125, speed, true, &destination, at)
+	if err != nil {
+		return Pursuit{}, false, fmt.Errorf("chargeTo: %w", err)
+	}
+	return plan, isFound, nil
+}
+
 func (e *Session) reserveActorPursuit(
 	objectID uint32, targets []zonenpc.Snapshot, attackRange float32,
-	aggroRadius float32, movementSpeed float32, isForced bool, capturedTimes ...time.Time,
+	aggroRadius float32, movementSpeed float32, isForced bool, chargePoint *game.Vec3, capturedTimes ...time.Time,
 ) (Pursuit, bool, error) {
 	if e == nil {
 		return Pursuit{}, false, errors.New("nil companion session")
 	}
-	if objectID == 0 || !isFinitePositive(attackRange) ||
+	if objectID == 0 || (chargePoint == nil && !isFinitePositive(attackRange)) ||
 		!isFinitePositive(aggroRadius) || !isFinitePositive(movementSpeed) {
 		return Pursuit{}, false, errors.New("companion actor pursuit policy invalid")
 	}
@@ -959,22 +1010,35 @@ func (e *Session) reserveActorPursuit(
 	if len(capturedTimes) > 0 {
 		at = capturedTimes[0]
 	}
-	if actor.IsCinematicImmobilized(at) || actor.isForcedJumpActive(at) {
+	if at.Before(actor.SpawnMovementEndsAt) || actor.IsCinematicImmobilized(at) || actor.isForcedJumpActive(at) {
 		return Pursuit{}, false, nil
 	}
 	actor = e.refreshMovementModifiersLocked(actor, at)
 	actor.Position = actor.followPosition(at)
-	selection := e.selectPursuit(actor, targets, attackRange, aggroRadius, isForced)
-	if selection.target.Plan.ObjectID == 0 {
+	var selection pursuitSelection
+	var targetID uint32
+	var targetPosition game.Vec3
+	if chargePoint != nil {
+		// The owner anchors the reservation. Only the waypoint goes on the wire.
+		targetID, targetPosition = actor.OwnerObjectID, *chargePoint
+		selection.destination = targetPosition
+		selection.distance = targetPosition.Sub(actor.Position).Length()
+		if !isFinitePositive(selection.distance) || selection.distance > aggroRadius {
+			return Pursuit{}, false, nil
+		}
+	} else {
+		selection = e.selectPursuit(actor, targets, attackRange, aggroRadius, isForced)
+		targetID, targetPosition = selection.target.Plan.ObjectID, selection.target.Plan.Position
+	}
+	if targetID == 0 {
 		return Pursuit{}, false, nil
 	}
-	selected := selection.target
 	selectedStopDistance := selection.stopDistance
 	source := actor.Position
 	points, destination := selection.paths, selection.destination
 	actorMovementSpeed := actor.CombatSpeed(movementSpeed) * movementScale(actor)
 	if isForced {
-		actorMovementSpeed = movementSpeed * max(float32(.05), 1+actor.MovementSpeedBuff)
+		actorMovementSpeed = movementSpeed
 	}
 	travelDistance := selection.distance - selection.stopDistance
 	if len(points) != 0 {
@@ -992,7 +1056,7 @@ func (e *Session) reserveActorPursuit(
 		actor.clearFollow()
 		actor.FollowRevision = e.nextFollowRevision()
 	}
-	actor.PursuitObjectID = selected.Plan.ObjectID
+	actor.PursuitObjectID = targetID
 	actor.isForcedPursuit = isForced
 	actor.PursuitPosition = destination
 	actor.PursuitRevision = e.nextPursuitRevision()
@@ -1002,14 +1066,26 @@ func (e *Session) reserveActorPursuit(
 	actor.pursuitDeadline = at.Add(travelDuration)
 	e.actors[objectID] = actor
 	plan := Pursuit{
-		ObjectID: objectID, TargetObjectID: selected.Plan.ObjectID,
-		Position: source, TargetPosition: selected.Plan.Position,
+		IsCharge: isForced,
+		ObjectID: objectID, TargetObjectID: targetID,
+		Position: source, TargetPosition: targetPosition,
 		DesiredStopDistance: selectedStopDistance,
 		TravelDuration:      travelDuration,
 		Revision:            actor.PursuitRevision,
 	}
 	plan.Waypoint, plan.IsWaypointKnown = gateWaypointForPaths(points, e.navigationMesh)
+	if chargePoint != nil {
+		plan.Waypoint, plan.IsWaypointKnown = destination, true
+	}
 	return plan, true, nil
+}
+
+func (e Actor) attackCooldown(cooldown time.Duration, attackSpeed float32) time.Duration {
+	// Build 103 0x9dfd34 scales only IsBasic attacks with attack speed.
+	if e.IsAbilityCooldown {
+		return time.Duration(float64(cooldown) * float64(max(float32(0), 1-e.CooldownReduction)))
+	}
+	return resolveCooldown(cooldown, attackSpeed)
 }
 
 func resolveCooldown(cooldown time.Duration, attackSpeed float32) time.Duration {

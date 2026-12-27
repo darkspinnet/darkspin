@@ -12,12 +12,13 @@ func (e Actor) isForcedJumpActive(at time.Time) bool {
 }
 
 func (e *Actor) clearForcedJump() {
+	e.forcedTravel = nil
 	e.forcedJumpUntil = time.Time{}
 	e.forcedJumpRevision = 0
 }
 
-func (e *Session) BeginForcedJump(objectID uint32, position game.Vec3, until time.Time) (uint64, error) {
-	if e == nil || objectID == 0 || !isFinitePosition(position) || until.IsZero() {
+func (e *Session) BeginForcedJump(objectID uint32, travel game.ForcedTravel, outro time.Duration) (uint64, error) {
+	if e == nil || objectID == 0 || !isFinitePosition(travel.Destination) || !isFinitePosition(travel.Origin) || travel.Duration < 0 {
 		return 0, errors.New("companion jump invalid")
 	}
 	e.mu.Lock()
@@ -26,14 +27,15 @@ func (e *Session) BeginForcedJump(objectID uint32, position game.Vec3, until tim
 	if !isFound || actor.HitPoint <= 0 {
 		return 0, errors.New("companion jumper unavailable")
 	}
-	actor.Position = position
+	actor.Position = travel.Destination
+	actor.forcedTravel = &travel
 	actor.clearPursuit()
 	actor.clearFollow()
 	actor.TargetObjectID = 0
 	actor.AttackReleaseEnd = time.Time{}
 	actor.FollowRevision = e.nextFollowRevision()
 	actor.forcedJumpRevision = actor.FollowRevision
-	actor.forcedJumpUntil = until
+	actor.forcedJumpUntil = travel.StartedAt.Add(travel.Duration + outro)
 	e.actors[objectID] = actor
 	return actor.forcedJumpRevision, nil
 }

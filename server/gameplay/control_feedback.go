@@ -5,8 +5,18 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/sim"
+	zonehero "github.com/darkspinnet/darkspin/server/zone/hero"
+	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
+
+func (e *gameplayPeerSession) planHeroHardControl(sourceID, targetID uint32, at time.Time, duration time.Duration) (zonenpc.PlayerControlAdmission, bool) {
+	firstHeroID := zonehero.ObjectID(e.binding.Slot, 0)
+	if e.binding.IsServerBot || sourceID < firstHeroID || sourceID-firstHeroID >= uint32(len(e.binding.Creatures)) {
+		return zonenpc.PlayerControlAdmission{Duration: duration}, true
+	}
+	return e.zone.NPCs().PlanPlayerControl(targetID, zonenpc.HardControlCategory, at, duration)
+}
 
 type controlImmunityTarget struct {
 	gameID      uint32

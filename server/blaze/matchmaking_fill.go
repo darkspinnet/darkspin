@@ -246,6 +246,9 @@ func queueMatchmakingFormation(
 	request *Request, gameManager *game.Manager, userDirectory activeUserDirectory,
 	sessions []pvp.MatchmakingSession, criteria pvp.MatchmakingCriteria, isBotFill bool,
 ) error {
+	if criteria.GameType == pvp.CampaignGameType && len(sessions) != 0 {
+		criteria.SelectedDifficulty = sessions[0].Criteria.SelectedDifficulty
+	}
 	var instance *game.Instance
 	var formErr error
 	if isBotFill {

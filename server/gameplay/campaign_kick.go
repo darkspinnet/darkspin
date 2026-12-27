@@ -9,7 +9,7 @@ import (
 )
 
 func (e campaignResultRuntime) isKickPeer(packet raknet.Packet, peer gameplayPeerSession) bool {
-	if !peer.stage.IsDungeon() || peer.isRejoinPending || peer.binding.Mode != game.ModeChain ||
+	if peer.isRejoinPending || peer.binding.Mode != game.ModeChain ||
 		peer.binding.IsServerBot || packet.TransportGeneration == 0 || packet.TransportGeneration != peer.transportGeneration {
 		return false
 	}

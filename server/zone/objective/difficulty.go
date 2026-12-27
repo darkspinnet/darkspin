@@ -21,6 +21,7 @@ func NewDifficultySession(
 	objects []game.CampaignScriptObject, playerIndex uint8,
 	difficulty, minorStageCount uint32, healthMultiplier float64,
 	mode game.Mode, runSeed uint64, saved []sim.ObjectiveSnapshot,
+	poolIDs []uint32, destructibleCount int,
 ) (*Session, error) {
 	if difficulty == 0 {
 		return nil, errors.New("objective difficulty: zero")
@@ -37,6 +38,7 @@ func NewDifficultySession(
 	for index := range zoneInputs {
 		zoneInputs[index].MajorDifficulty = majorDifficulty
 		zoneInputs[index].HealthMultiplier = healthMultiplier
+		zoneInputs[index].DestructibleCount = destructibleCount
 	}
 	if mode == game.ModeTutorial || len(saved) > build103ObjectiveLimit {
 		session, err := NewSession(ctx, zoneInputs, objects, playerIndex, mode)
@@ -45,17 +47,26 @@ func NewDifficultySession(
 		}
 		return session, nil
 	}
-	ids := build103CompatibilityObjectiveIDs
-	draws := ids[:]
+	draws := make([]uint32, 0, len(build103CompatibilityObjectiveIDs))
 	if len(saved) > 0 {
 		draws = draws[:len(saved)]
 		for index, objective := range saved {
 			draws[index] = objective.ObjectiveID
 		}
 	} else {
+		if len(poolIDs) == 0 {
+			poolIDs = build103CompatibilityObjectiveIDs[:]
+		}
+		for _, id := range poolIDs {
+			if id == LootCrystalsID || (id == destructiblesID && destructibleCount == 0) {
+				continue
+			}
+			draws = append(draws, id)
+		}
 		// Keep the quest crystal slot and isolate the party draw from loot RNG.
 		random := rand.New(rand.NewPCG(runSeed, uint64(difficulty)))
-		random.Shuffle(len(draws)-1, func(i, j int) { draws[i], draws[j] = draws[j], draws[i] })
+		random.Shuffle(len(draws), func(i, j int) { draws[i], draws[j] = draws[j], draws[i] })
+		draws = append(draws, LootCrystalsID)
 	}
 	selection, err := selectObjectives(zoneInputs, objects, draws)
 	if err != nil {

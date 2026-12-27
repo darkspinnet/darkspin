@@ -10,11 +10,30 @@ import (
 	"github.com/darkspinnet/darkspin/server/util"
 	actionraknet "github.com/darkspinnet/darkspin/server/zone/action/raknet103"
 	zoneeffect "github.com/darkspinnet/darkspin/server/zone/effect"
+	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	zoneobject "github.com/darkspinnet/darkspin/server/zone/object"
 )
 
 const permanentModifierStartMilliseconds = 1
+
+// Build 103 9E3351 reflects marker scale plus the BodyScale attribute.
+func BodyScale(plan zonenpc.SpawnPlan, bonus float32) ([][]byte, error) {
+	scale := plan.RuntimeObjectScale() + bonus
+	attribute, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
+		ObjectID: plan.ObjectID, Value: map[uint8]float32{uint8(game.AttributeBodyScale): bonus},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("bodyAttribute: %w", err)
+	}
+	update, err := raknet.MarshalApplication(raknet.ObjectUpdateContractMessage{
+		ObjectID: plan.ObjectID, Object: raknet.ObjectReflection{Scale: &scale},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("bodyScale: %w", err)
+	}
+	return [][]byte{attribute, update}, nil
+}
 
 func Spawn(plan zonenpc.SpawnPlan) ([][]byte, error) {
 	return spawn(plan, false)
@@ -91,6 +110,14 @@ func SpawnSnapshot(snapshot zonenpc.Snapshot, now time.Time, sourceTime uint64) 
 		}
 		packets = append(packets, packet)
 	}
+	buff := snapshot.TimedPassive(now)
+	if buff.Remaining > 0 {
+		packet, buffErr := TimedPassive(buff, sourceTime)
+		if buffErr != nil {
+			return nil, fmt.Errorf("snapshotPassive: %w", buffErr)
+		}
+		packets = append(packets, packet)
+	}
 	if snapshot.IsStalkerResurrectionEffectActive(now) {
 		packet, statusErr := StalkerResurrectionStatus(zonenpc.StalkerResurrectionEffect{
 			ObjectID: snapshot.Plan.ObjectID, IsActive: true,
@@ -113,13 +140,13 @@ func SpawnSnapshot(snapshot zonenpc.Snapshot, now time.Time, sourceTime uint64) 
 		}
 		packets = append(packets, packet)
 	}
-	if zonenpc.IsArcturusTurret(snapshot.Plan) && snapshot.IsNavigationCollisionEnabled &&
+	if (zonenpc.IsArcturusTurret(snapshot.Plan) || zonenpc.IsSummonedGravityOrb(snapshot.Plan)) && snapshot.IsNavigationCollisionEnabled &&
 		!snapshot.IsDefeated && snapshot.HitPoint > 0 {
 		packet, collisionErr := raknet.MarshalApplication(raknet.ObjectCollisionUpdateMessage{
 			ObjectID: snapshot.Plan.ObjectID, IsCollisionEnabled: true,
 		})
 		if collisionErr != nil {
-			return nil, fmt.Errorf("snapshotTurretPhysics: %w", collisionErr)
+			return nil, fmt.Errorf("snapshotDeferredPhysics: %w", collisionErr)
 		}
 		packets = append(packets, packet)
 	}
@@ -140,18 +167,36 @@ func SpawnSnapshot(snapshot zonenpc.Snapshot, now time.Time, sourceTime uint64) 
 			packets = append(packets, movementPackets...)
 		}
 	}
-	bodyScale := snapshot.BodyScaleAt(time.Now())
+	bodyScale := snapshot.BodyScaleAt(now)
 	if bodyScale != snapshot.Plan.BodyScaleAttribute(0) {
-		packet, scaleErr := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
-			ObjectID: snapshot.Plan.ObjectID,
-			Value:    map[uint8]float32{uint8(game.AttributeBodyScale): bodyScale},
-		})
+		scalePackets, scaleErr := BodyScale(snapshot.Plan, bodyScale)
 		if scaleErr != nil {
 			return nil, fmt.Errorf("snapshotScale: %w", scaleErr)
 		}
-		packets = append(packets, packet)
+		packets = append(packets, scalePackets...)
 	}
 	return packets, nil
+}
+
+// TimedPassive uses the same child handle during live play and rejoin.
+func TimedPassive(buff zonenpc.TimedPassive, timestamp uint64) ([]byte, error) {
+	instanceID := zoneeffect.TimedPassiveInstanceID(buff.ObjectID)
+	if buff.IsRemoval {
+		packet, err := effectraknet.ModifierDelete(buff.ObjectID, instanceID)
+		if err != nil {
+			return nil, fmt.Errorf("passiveDelete: %w", err)
+		}
+		return packet, nil
+	}
+	packet, err := effectraknet.ModifierCreate(effectraknet.ModifierCreateRequest{
+		SourceObjectID: buff.ObjectID, TargetObjectID: buff.ObjectID, InstanceID: instanceID,
+		ModifierID: util.HashID(buff.Name), Rank: buff.Rank, Timestamp: timestamp,
+		Duration: max(time.Millisecond, buff.Remaining),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("passiveCreate: %w", err)
+	}
+	return packet, nil
 }
 
 func StalkerResurrectionStatus(effect zonenpc.StalkerResurrectionEffect) ([]byte, error) {
@@ -210,6 +255,9 @@ func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant, isLiving bool, reflec
 		// airborne turrets restore it explicitly from their live snapshot.
 		isCollidable = false
 	}
+	if zonenpc.IsSummonedGravityOrb(plan) {
+		isCollidable = false
+	}
 	if plan.IsFixture && plan.IsPlacementKnown {
 		isVisible = plan.IsPlacementVisible && !plan.IsIntroductionHidden
 		isCollidable = plan.IsPlacementCollidable
@@ -240,7 +288,12 @@ func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant, isLiving bool, reflec
 	// twice (for example, TutorialSpecialOne became 2.3 * 2.3).
 	initialScale := plan.InitialObjectScale()
 	clientPosition := plan.Position
+	var markerID uint32
+	if plan.IsFixture && plan.IsPlacementKnown {
+		markerID = plan.LocusID
+	}
 	var createMessage raknet.ApplicationMessage = raknet.EnemyObjectCreateMessage{
+		SourceMarkerID:    markerID,
 		IsInitiallyHidden: !isVisible,
 		ObjectID:          plan.ObjectID, Noun: util.HashID(plan.NounName),
 		Position: raknet.Vector3{
@@ -273,6 +326,9 @@ func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant, isLiving bool, reflec
 		team := uint8(0)
 		isPlayerControlled := false
 		reflection.Position = &position
+		if markerID != 0 {
+			reflection.SourceMarkerID = &markerID
+		}
 		if plan.OwnerObjectID != 0 {
 			// Animation baselines replace the ordinary create message. Retain
 			// the same owner field so restored owned actors keep their binding.
@@ -325,7 +381,7 @@ func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant, isLiving bool, reflec
 		})
 	}
 	// Use the same post-create scale update as live elite promotion and /scale.
-	runtimeScale := plan.RuntimeObjectScale()
+	runtimeScale := plan.RuntimeObjectScale() + plan.BodyScaleAttribute(0)
 	if runtimeScale != initialScale {
 		messages = append(messages, raknet.ObjectUpdateContractMessage{
 			ObjectID: plan.ObjectID, Object: raknet.ObjectReflection{Scale: &runtimeScale},

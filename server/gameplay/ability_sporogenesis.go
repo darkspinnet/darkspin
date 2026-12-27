@@ -107,7 +107,7 @@ func (e heroHealingTicksSchedule) sporogenesisTargetsLocked(owner gameplayPeerSe
 	center := game.Vec3(owner.playerPosition)
 	for sessionKey, member := range e.runtime.registry.sessions {
 		if !isActivePartyRecipient(member, owner) || member.deployedHitPoint() <= 0 ||
-			game.Vec3(member.playerPosition).Sub(center).Length() > e.definition.Radius {
+			game.Vec3(member.playerPosition).Sub(center).Length() >= e.definition.Radius+member.deployedSpatialRadius() {
 			continue
 		}
 		runs = append(runs, e.newSporogenesisHot(fieldMedicHealingTarget{
@@ -118,7 +118,8 @@ func (e heroHealingTicksSchedule) sporogenesisTargetsLocked(owner gameplayPeerSe
 	}
 	for _, actor := range owner.zone.Companion().Snapshots() {
 		if !actor.IsTargetable || actor.HitPoint <= 0 || actor.IsIntangible ||
-			actor.PositionAt(e.runtime.now()).Sub(center).Length() > e.definition.Radius {
+			actor.PositionAt(e.runtime.now()).Sub(center).Length() >= e.definition.Radius+owner.zone.NPCTargetSpatialRadius(
+				zone.NPCTarget{ObjectID: actor.ObjectID, FootprintRadius: actor.FootprintRadius}) {
 			continue
 		}
 		for sessionKey, member := range e.runtime.registry.sessions {
@@ -137,7 +138,7 @@ func (e heroHealingTicksSchedule) sporogenesisTargetsLocked(owner gameplayPeerSe
 	}
 	for _, actor := range owner.zone.NPCs().LiveSnapshots() {
 		if actor.Faction != zonenpc.FactionPlayerAligned || !actor.IsPublished || actor.IsDefeated ||
-			actor.HitPoint <= 0 || actor.Plan.Position.Sub(center).Length() > e.definition.Radius {
+			actor.HitPoint <= 0 || actor.Plan.Position.Sub(center).Length() >= e.definition.Radius+actor.Plan.SpatialRadius() {
 			continue
 		}
 		runs = append(runs, e.newSporogenesisHot(fieldMedicHealingTarget{
@@ -152,6 +153,10 @@ func (e heroHealingTicksSchedule) newSporogenesisHot(target fieldMedicHealingTar
 		sourceGeneration: e.generation, binding: e.binding, creature: e.creature, definition: e.definition, target: target, isNPC: isNPC}
 }
 
+func sporogenesisDuration(definition sim.AbilityDefinition) time.Duration {
+	return 100*time.Millisecond + time.Duration(definition.NumberOfTicks-1)*definition.TickDuration
+}
+
 func (e *sporogenesisHot) apply() error {
 	e.runtime.registry.mutex.Lock()
 	defer e.runtime.registry.mutex.Unlock()
@@ -164,7 +169,7 @@ func (e *sporogenesisHot) apply() error {
 	}
 	e.instanceID = instanceID
 	e.startedAt = e.runtime.now()
-	duration := time.Second + time.Duration(e.definition.NumberOfTicks-1)*e.definition.TickDuration
+	duration := sporogenesisDuration(e.definition)
 	createPacket, err := raknet.MarshalApplication(raknet.ModifierCreatedMessage{
 		TargetID: e.target.objectID, ModifierGUID: e.definition.RootModifierID, InstanceID: instanceID,
 		NPCAffixAssetID: 0, StackCount: 1, StartMilliseconds: e.sourceTime,
@@ -357,7 +362,7 @@ func (e *sporogenesisHot) isRecipientHandoverLocked() bool {
 	if e.isNPC || e.originZone.Context().Err() != nil {
 		return false
 	}
-	lifetime := time.Second + time.Duration(e.definition.NumberOfTicks-1)*e.definition.TickDuration
+	lifetime := sporogenesisDuration(e.definition)
 	if !e.runtime.now().Before(e.startedAt.Add(lifetime)) {
 		return false
 	}
@@ -384,7 +389,7 @@ func (e *sporogenesisHot) healLocked() ([][]byte, error) {
 	if e.originZone.Context().Err() != nil {
 		return nil, errors.New("zone closed")
 	}
-	lifetime := time.Second + time.Duration(e.definition.NumberOfTicks-1)*e.definition.TickDuration
+	lifetime := sporogenesisDuration(e.definition)
 	if !e.runtime.now().Before(e.startedAt.Add(lifetime)) {
 		return nil, errors.New("modifier expired")
 	}

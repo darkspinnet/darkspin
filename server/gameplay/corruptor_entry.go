@@ -9,7 +9,7 @@ import (
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
-type corruptorDirectSetup struct {
+type corruptorPortalSetup struct {
 	plans              []campaignCorruptorSpawnPlan
 	actionPlans        []zonenpc.SpawnPlan
 	packets            [][]byte
@@ -84,7 +84,7 @@ func (e *corruptorCinematicRun) prepareDirectEntryPackets() ([][]byte, error) {
 	return [][]byte{packet}, nil
 }
 
-func (e *corruptorCinematicRun) directStateLocked() campaignCorruptorState {
+func (e *corruptorCinematicRun) stageTwoStateLocked() campaignCorruptorState {
 	for _, member := range e.runtime.registry.sessions {
 		if member.zone == e.zone {
 			state, isFound := member.campaignCorruptorStates[e.objectID]
@@ -104,25 +104,25 @@ func (e *corruptorCinematicRun) directStateLocked() campaignCorruptorState {
 	return e.state
 }
 
-// The camera ends at6.7s; the passive independently sets up portals at10s and
-// switches phase after another ranked9/7/5s, using its authored0.5s poll.
-// Called with registry.mutex held. A deferred return releases that lock.
-func (e *corruptorCinematicRun) deferDirectPassiveLocked(sessionKey string, member gameplayPeerSession, boss zonenpc.Snapshot) bool {
+// Build 103 chunk 81 starts portal setup at 10s, independently of the 6.7s camera.
+// The first phase follows another 9/7/5s and a half-second poll.
+// A deferred return releases registry.mutex.
+func (e *corruptorCinematicRun) deferStageTwoPassiveLocked(sessionKey string, member gameplayPeerSession, boss zonenpc.Snapshot) bool {
 	now := e.runtime.now()
 	setupAt := e.entryAt.Add(campaignCorruptorActivationDelay)
 	phaseAt := setupAt.Add(corruptorPhasePeriod(corruptorRank(boss.Plan.NounName)) + 500*time.Millisecond)
-	if e.isDirectSetupComplete && !now.Before(phaseAt) {
+	if e.isPortalSetupComplete && !now.Before(phaseAt) {
 		return false
 	}
 	e.state = member.campaignCorruptorStates[e.objectID]
-	shouldStartIdle := !e.isDirectIdleStarted
-	shouldPrepare := !now.Before(setupAt) && !e.directSetup.isPrepared
+	shouldStartIdle := !e.isStageTwoIdleStarted
+	shouldPrepare := !now.Before(setupAt) && !e.portalSetup.isPrepared
 	var prepareErr error
 	if shouldPrepare {
 		prepareErr = e.runtime.clearCorruptorDisplayLocked(e.zone, boss.Plan.ObjectID)
 		if prepareErr == nil {
 			member = e.runtime.registry.sessions[sessionKey]
-			prepareErr = e.prepareDirectPortalsLocked(sessionKey, &member, boss)
+			prepareErr = e.prepareStageTwoPortalsLocked(sessionKey, &member, boss)
 		}
 	}
 	e.isResuming = true
@@ -133,16 +133,16 @@ func (e *corruptorCinematicRun) deferDirectPassiveLocked(sessionKey string, memb
 		e.runtime.registry.mutex.Lock()
 		e.queueLocked(packets)
 		actor, isActorFound := e.zone.NPCs().NPC(e.objectID)
-		e.isDirectIdleStarted = err == nil && isActorFound && actor.IsActionStarted &&
+		e.isStageTwoIdleStarted = err == nil && isActorFound && actor.IsActionStarted &&
 			actor.ActionOwner == (zonenpc.ActionOwner{UserID: member.binding.UserID, PeerGeneration: member.generation})
 		e.runtime.registry.mutex.Unlock()
 		if err != nil && e.runtime.logger != nil {
-			e.runtime.logger.Printf("Direct Corruptor initial pose failed: %v", err)
+			e.runtime.logger.Printf("Stage two Corruptor initial pose failed: %v", err)
 		}
 	}
 	setupErr := prepareErr
-	if setupErr == nil && e.directSetup.isPrepared && !e.isDirectSetupComplete {
-		setupErr = e.admitDirectPortals(sessionKey, member)
+	if setupErr == nil && e.portalSetup.isPrepared && !e.isPortalSetupComplete {
+		setupErr = e.admitStageTwoPortals(sessionKey, member)
 	}
 	e.runtime.registry.mutex.Lock()
 	e.isResuming = false
@@ -151,10 +151,10 @@ func (e *corruptorCinematicRun) deferDirectPassiveLocked(sessionKey string, memb
 		return true
 	}
 	nextAt := setupAt
-	if e.isDirectSetupComplete {
+	if e.isPortalSetupComplete {
 		nextAt = phaseAt
 	}
-	if !e.isDirectIdleStarted {
+	if !e.isStageTwoIdleStarted {
 		retryAt := e.runtime.now().Add(time.Second)
 		if retryAt.Before(nextAt) {
 			nextAt = retryAt
@@ -163,18 +163,18 @@ func (e *corruptorCinematicRun) deferDirectPassiveLocked(sessionKey string, memb
 	if setupErr != nil {
 		nextAt = e.runtime.now().Add(time.Second)
 		if e.runtime.logger != nil {
-			e.runtime.logger.Printf("Direct Corruptor passive setup pending: %v", setupErr)
+			e.runtime.logger.Printf("Stage two Corruptor passive setup pending: %v", setupErr)
 		}
 	}
 	e.runtime.registry.mutex.Unlock()
 	err := e.zone.Timeline().Schedule(e.key(), max(time.Duration(0), nextAt.Sub(e.runtime.now())), e.finish, e.runtime.timer.Schedule)
 	if err != nil && e.runtime.logger != nil {
-		e.runtime.logger.Printf("Direct Corruptor passive deadline failed: %v", err)
+		e.runtime.logger.Printf("Stage two Corruptor passive deadline failed: %v", err)
 	}
 	return true
 }
 
-func (e *corruptorCinematicRun) prepareDirectPortalsLocked(sessionKey string, member *gameplayPeerSession, boss zonenpc.Snapshot) error {
+func (e *corruptorCinematicRun) prepareStageTwoPortalsLocked(sessionKey string, member *gameplayPeerSession, boss zonenpc.Snapshot) error {
 	state := e.state
 	state.portalPositions = e.zone.DirectorDefinition().SelectedBossPortalPositions()
 	state.arePortalPositionsKnown = true
@@ -183,57 +183,57 @@ func (e *corruptorCinematicRun) prepareDirectPortalsLocked(sessionKey string, me
 		var err error
 		plans, state, err = e.runtime.planCorruptorPhasePopulation(member, boss, state, zonenpc.CorruptorPhaseUnknown)
 		if err != nil {
-			return fmt.Errorf("directPortalPlan: %w", err)
+			return fmt.Errorf("stageTwoPortalPlan: %w", err)
 		}
 	}
 	plans, err := admitCorruptorPopulation(member, plans, corruptorPopulationTarget(*member, boss))
 	if err != nil {
-		return fmt.Errorf("directPortalAdd: %w", err)
+		return fmt.Errorf("stageTwoPortalAdd: %w", err)
 	}
 	packets, actions, err := marshalCorruptorSpawns(plans, corruptorPopulationTarget(*member, boss))
 	if err != nil {
-		return fmt.Errorf("directPortalMarshal: %w", err)
+		return fmt.Errorf("stageTwoPortalMarshal: %w", err)
 	}
 	taunt, err := corruptorTauntPacket(e.objectID, 4)
 	if err != nil {
-		return fmt.Errorf("directTaunt: %w", err)
+		return fmt.Errorf("stageTwoTaunt: %w", err)
 	}
-	e.directSetup = corruptorDirectSetup{plans: plans, actionPlans: actions, packets: append(packets, taunt), isPrepared: true}
+	e.portalSetup = corruptorPortalSetup{plans: plans, actionPlans: actions, packets: append(packets, taunt), isPrepared: true}
 	e.state = state
 	member.campaignCorruptorStates[e.objectID] = state
 	e.runtime.registry.sessions[sessionKey] = *member
 	return nil
 }
 
-func (e *corruptorCinematicRun) admitDirectPortals(sessionKey string, member gameplayPeerSession) error {
-	if !e.directSetup.isBirthScheduled {
-		if len(e.directSetup.plans) != 0 {
+func (e *corruptorCinematicRun) admitStageTwoPortals(sessionKey string, member gameplayPeerSession) error {
+	if !e.portalSetup.isBirthScheduled {
+		if len(e.portalSetup.plans) != 0 {
 			err := e.runtime.publishCorruptorBirth(member.schedulePacket.Autonomous(), sessionKey, member.generation,
-				e.directSetup.plans, e.directSetup.actionPlans, e.directSetup.packets, e.sourceTimestamp(e.entryAt.Add(campaignCorruptorActivationDelay)))
+				e.portalSetup.plans, e.portalSetup.actionPlans, e.portalSetup.packets, e.sourceTimestamp(e.entryAt.Add(campaignCorruptorActivationDelay)))
 			if err != nil {
-				return fmt.Errorf("directPortalBirth: %w", err)
+				return fmt.Errorf("stageTwoPortalBirth: %w", err)
 			}
 		} else {
 			e.runtime.registry.mutex.Lock()
-			e.queueLocked(e.directSetup.packets)
+			e.queueLocked(e.portalSetup.packets)
 			e.runtime.registry.mutex.Unlock()
 		}
 		e.runtime.registry.mutex.Lock()
-		e.directSetup.isBirthScheduled = true
+		e.portalSetup.isBirthScheduled = true
 		e.runtime.registry.mutex.Unlock()
 	}
-	if !e.directSetup.areTimersScheduled && len(e.directSetup.plans) != 0 {
+	if !e.portalSetup.areTimersScheduled && len(e.portalSetup.plans) != 0 {
 		err := e.runtime.scheduleCorruptorPortals(member.schedulePacket.Autonomous(), sessionKey,
-			member.generation, e.objectID, e.directSetup.plans, e.sourceTimestamp(e.runtime.now()))
+			member.generation, e.objectID, e.portalSetup.plans, e.sourceTimestamp(e.runtime.now()))
 		if err != nil {
-			return fmt.Errorf("directPortalTimers: %w", err)
+			return fmt.Errorf("stageTwoPortalTimers: %w", err)
 		}
 		e.runtime.registry.mutex.Lock()
-		e.directSetup.areTimersScheduled = true
+		e.portalSetup.areTimersScheduled = true
 		e.runtime.registry.mutex.Unlock()
 	}
 	e.runtime.registry.mutex.Lock()
-	e.isDirectSetupComplete = true
+	e.isPortalSetupComplete = true
 	e.runtime.registry.mutex.Unlock()
 	return nil
 }

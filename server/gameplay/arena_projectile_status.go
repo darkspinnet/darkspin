@@ -17,34 +17,33 @@ import (
 )
 
 type arenaProjectileStatusRun struct {
-	runtime             campaignAbilityCommandRuntime
-	packet              raknet.Packet
-	sessionKey          string
-	generation          uint64
-	gameID              uint32
-	sourceObjectID      uint32
-	targetObjectID      uint32
-	projectileObjectID  uint32
-	startedAt           time.Time
-	definition          sim.AbilityDefinition
-	creature            game.GameplayCreature
-	damage              game.DamageRange
-	projectile          *abilityraknet.ProjectileRun
-	wrapper             *heroProjectileStatusRun
-	releasePacket       []byte
-	sourcePosition      game.Vec3
-	targetPosition      game.Vec3
-	geometry            zonenpc.ProjectileGeometry
-	facing              raknet.Vector3
-	travelDistance      float32
-	actorFootprint      float32
-	impactDeadline      time.Duration
-	lastScanPosition    game.Vec3
-	isScanPositionSet   bool
-	creatureIndex       uint32
-	previousMana        float32
-	cooldownReservation zoneability.CooldownReservation
-	releaseReservation  zoneaction.ReleaseReservation
+	runtime            campaignAbilityCommandRuntime
+	packet             raknet.Packet
+	sessionKey         string
+	generation         uint64
+	gameID             uint32
+	sourceObjectID     uint32
+	targetObjectID     uint32
+	projectileObjectID uint32
+	startedAt          time.Time
+	definition         sim.AbilityDefinition
+	creature           game.GameplayCreature
+	damage             game.DamageRange
+	projectile         *abilityraknet.ProjectileRun
+	wrapper            *heroProjectileStatusRun
+	releasePacket      []byte
+	sourcePosition     game.Vec3
+	targetPosition     game.Vec3
+	geometry           zonenpc.ProjectileGeometry
+	facing             raknet.Vector3
+	travelDistance     float32
+	actorFootprint     float32
+	impactDeadline     time.Duration
+	lastScanPosition   game.Vec3
+	isScanPositionSet  bool
+	creatureIndex      uint32
+	payment            *targetedAreaPayment
+	releaseReservation zoneaction.ReleaseReservation
 }
 
 func (e *arenaProjectileStatusRun) isCurrentLocked() (gameplayPeerSession, bool) {
@@ -89,7 +88,9 @@ func (r campaignAbilityCommandRuntime) handleArenaProjectileStatus(
 	}
 	if definition.Name == "AfflictionBolt" && !isTargetless {
 		_, victim, isVictimFound := targets.member(targetObjectID)
-		if !isVictimFound || victim.isArenaStealthed() || victim.isArenaHitCurseActive(r.now()) {
+		status := victim.arenaHitStatuses[arenaHitStatusKey{modifierID: definition.RootModifierID}]
+		isAfflicted := status != nil && status.matches(victim) && r.now().Before(status.expiresAt)
+		if !isVictimFound || victim.isArenaStealthed() || isAfflicted {
 			r.registry.mutex.Unlock()
 			return req.reject("projectile status target unavailable")
 		}
@@ -105,7 +106,7 @@ func (r campaignAbilityCommandRuntime) handleArenaProjectileStatus(
 		return nil, fmt.Errorf("arenaStatusSpeed: %w", err)
 	}
 	if projected.Name == "AfflictionBolt" {
-		projected.Distance = projected.Speed * float32(afflictionBoltFlightDuration(definition).Seconds())
+		projected.Distance *= 1 + creature.RangeIncrease
 	}
 	damage, err := zoneability.ProjectDamage(creature, projected,
 		projected.MinimumDamagePerTick, projected.MaximumDamagePerTick)
@@ -124,6 +125,13 @@ func (r campaignAbilityCommandRuntime) handleArenaProjectileStatus(
 		r.registry.mutex.Unlock()
 		return req.reject("power unavailable")
 	}
+	key := zoneability.HeroAbilityCooldown(abilityID)
+	if !member.abilityCooldownSession().IsReady(key, startedAt) {
+		r.registry.mutex.Unlock()
+		return req.reject("projectile cooldown unavailable")
+	}
+	projected.GlobalCooldown.IsManual = true
+	payment := newTargetedAreaPayment(projected, abilityID, key, manaCost, startedAt, req.packet.SourceTime)
 	actorHeight, err := r.afflictionBoltCenter(creature.Noun, 1)
 	if err != nil {
 		r.registry.mutex.Unlock()
@@ -194,8 +202,8 @@ func (r campaignAbilityCommandRuntime) handleArenaProjectileStatus(
 		ActorFacing: sim.Position(facing), ImpactPosition: sim.Position(targetPosition),
 		LaunchPose:      launchPose,
 		FootprintRadius: actorFootprint, CollisionDelay: collisionDelay,
-		IsDirectHit: true, IsCollisionExternallyDriven: true,
-		Damage: damage.Maximum, TargetHitPoint: target.HitPoint, ActorTeam: 1,
+		IsDirectHit: true, IsCollisionExternallyDriven: true, IsCooldownSuppressed: true,
+		Damage: damage.Maximum, TargetHitPoint: target.HitPoint, ActorTeam: abilityActorTeam(member),
 		SourceTime: req.packet.SourceTime})
 	if err != nil {
 		member.restoreCampaignProjectileID(previousProjectileID)
@@ -207,7 +215,7 @@ func (r campaignAbilityCommandRuntime) handleArenaProjectileStatus(
 		ObjectID: abilityID, AbilityIndex: req.command.Ability.Index,
 		SourceStartMilliseconds:  req.packet.SourceTime,
 		SourceCommitMilliseconds: req.packet.SourceTime + uint64(projected.ReleaseDelay/time.Millisecond),
-		SourceEndMilliseconds:    req.packet.SourceTime + uint64(projected.Cooldown/time.Millisecond)})
+		SourceEndMilliseconds:    req.packet.SourceTime})
 	if err != nil {
 		projectile.Stop()
 		r.registry.mutex.Unlock()
@@ -220,42 +228,14 @@ func (r campaignAbilityCommandRuntime) handleArenaProjectileStatus(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("arenaStatusRelease: %w", err)
 	}
-	cooldown, err := abilityraknet.Cooldown(abilityraknet.CooldownRequest{
-		ObjectID: req.command.Common.ObjectID, AbilityID: abilityID,
-		Duration: projected.Cooldown, StartTime: req.packet.SourceTime})
-	if err != nil {
-		projectile.Stop()
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("arenaStatusCooldown: %w", err)
-	}
-	previousMana := member.deployedManaPoint()
-	remainingMana := previousMana - manaCost
-	mana, err := abilityraknet.Mana(req.command.Common.ObjectID, remainingMana)
-	if err != nil {
-		projectile.Stop()
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("arenaStatusManaPacket: %w", err)
-	}
-	cooldownReservation, isCooldownReserved := member.abilityCooldownSession().Reserve(
-		zoneability.HeroAbilityCooldown(abilityID), startedAt, projected.Cooldown)
-	if !isCooldownReserved {
-		projectile.Stop()
-		r.registry.mutex.Unlock()
-		return req.reject("projectile cooldown unavailable")
-	}
 	releaseReservation, isReleaseReserved := member.abilityReleaseSession().Reserve(startedAt, projected.ReleaseDelay)
 	if !isReleaseReserved {
-		member.abilityCooldownSession().Rollback(cooldownReservation)
 		projectile.Stop()
 		r.registry.mutex.Unlock()
 		return req.reject("projectile release unavailable")
 	}
 	err = member.stopPlayerMovement(startedAt)
-	if err == nil {
-		err = member.setDeployedManaPoints(remainingMana)
-	}
 	if err != nil {
-		member.abilityCooldownSession().Rollback(cooldownReservation)
 		member.abilityReleaseSession().Rollback(releaseReservation)
 		projectile.Stop()
 		r.registry.mutex.Unlock()
@@ -270,8 +250,7 @@ func (r campaignAbilityCommandRuntime) handleArenaProjectileStatus(
 		targetPosition: targetPosition, geometry: geometry, facing: facing,
 		travelDistance: travelDistance, actorFootprint: actorFootprint,
 		impactDeadline: projected.HitDelay + travelDelay,
-		creatureIndex:  member.deployedCreatureIndex, previousMana: previousMana,
-		cooldownReservation: cooldownReservation, releaseReservation: releaseReservation}
+		creatureIndex:  member.deployedCreatureIndex, payment: payment, releaseReservation: releaseReservation}
 	wrapper := &heroProjectileStatusRun{activationID: r.damage.activationID,
 		projectile: projectile, arena: run, definition: projected,
 		creature: creature, sourceObjectID: run.sourceObjectID}
@@ -316,7 +295,7 @@ func (r campaignAbilityCommandRuntime) handleArenaProjectileStatus(
 	wrapper.mutex.Lock()
 	wrapper.cancel = cancel
 	wrapper.mutex.Unlock()
-	packets := append([][]byte{ack, mana, cooldown}, initialPackets...)
+	packets := append([][]byte{ack}, initialPackets...)
 	return packets, nil
 }
 
@@ -325,11 +304,6 @@ func (e *arenaProjectileStatusRun) fail(cause error) {
 	member, isCurrent := e.isCurrentLocked()
 	if isCurrent {
 		delete(member.heroProjectileRuns, e.projectileObjectID)
-		manaErr := member.setCampaignCharacterManaPoints(e.creatureIndex, e.previousMana)
-		if manaErr != nil && e.runtime.logger != nil {
-			e.runtime.logger.Printf("Arena projectile status mana rollback failed source=%d: %v", e.sourceObjectID, manaErr)
-		}
-		member.abilityCooldownSession().Rollback(e.cooldownReservation)
 		member.abilityReleaseSession().Rollback(e.releaseReservation)
 		e.runtime.registry.sessions[e.sessionKey] = member
 	}
@@ -341,20 +315,30 @@ func (e *arenaProjectileStatusRun) fail(cause error) {
 }
 
 func (e *arenaProjectileStatusRun) advance() ([][]byte, error) {
-	e.runtime.registry.mutex.RLock()
-	_, isCurrent := e.isCurrentLocked()
-	e.runtime.registry.mutex.RUnlock()
-	if !isCurrent {
+	e.runtime.registry.mutex.Lock()
+	defer e.runtime.registry.mutex.Unlock()
+	member, isCurrent := e.isCurrentLocked()
+	if !isCurrent || e.payment.isPaid {
 		return nil, nil
 	}
+	if member.isCampaignWindupInterrupted(e.sourceObjectID, e.creatureIndex, e.runtime.now()) ||
+		!member.abilityReleaseSession().IsCurrent(e.releaseReservation) {
+		delete(member.heroProjectileRuns, e.projectileObjectID)
+		e.runtime.registry.sessions[e.sessionKey] = member
+		e.projectile.Finish()
+		return [][]byte{e.releasePacket}, nil
+	}
+	paymentPackets, err := e.payment.payAtImpact(e.runtime, &member, e.sourceObjectID, e.creatureIndex)
+	if err != nil {
+		return nil, fmt.Errorf("afflictionPayment: %w", err)
+	}
+	e.runtime.registry.sessions[e.sessionKey] = member
 	packets, err := e.projectile.Advance(context.Background(), e.definition.HitDelay)
 	if err != nil {
 		return nil, fmt.Errorf("arenaStatusAdvance: %w", err)
 	}
-	e.runtime.registry.mutex.Lock()
 	e.queueLocked(packets)
-	e.runtime.registry.mutex.Unlock()
-	return nil, nil
+	return paymentPackets, nil
 }
 
 func (e *arenaProjectileStatusRun) release() ([][]byte, error) {

@@ -90,8 +90,8 @@ func PlanTossWithAdmission(
 	if invalidNumber(req.AdmissionAllowance) || req.AdmissionAllowance < 0 {
 		return TossPlan{}, errors.New("invalid toss admission allowance")
 	}
-	admissionRange := game.AbilityAdmissionRange(
-		definition.Range, creature.RangeIncrease, definition.DescriptorMask,
+	admissionRange := creature.AbilityAdmissionRange(
+		definition.Range, definition.DescriptorMask,
 		definition.IsDescriptorFound,
 	)
 	// Template 630 keeps GetTargetPosition when no valid target object exists.
@@ -184,19 +184,35 @@ func ResolveTossImpact(
 	if err != nil {
 		return AreaPlan{}, false, fmt.Errorf("tossLanding: %w", err)
 	}
-	isStrongImpact :=
-		plan.Definition.Toss.Behavior == sim.TossAbilityBehaviorVoodoo &&
-			enemies.HasCurseOrFear(plan.TargetObjectID, at)
-	if !isStrongImpact && (len(landing.Target) == 0 || plan.Definition.Toss.Behavior != sim.TossAbilityBehaviorTrapper) {
+	if plan.Definition.Toss.Behavior == sim.TossAbilityBehaviorVoodoo {
+		isStrongImpact := enemies.HasCurseOrFear(plan.TargetObjectID, at)
+		var strongDamage game.DamageRange
+		for _, target := range landing.Target {
+			objectID := target.Plan.ObjectID
+			if !enemies.HasCurseOrFear(objectID, at) {
+				continue
+			}
+			if landing.TargetDamage == nil {
+				strongDamage, err = projectTossDamage(creature, plan.Definition, len(landing.Target), true)
+				if err != nil {
+					return AreaPlan{}, false, fmt.Errorf("tossCurseDamage: %w", err)
+				}
+				landing.TargetDamage = make(map[uint32]game.DamageRange)
+			}
+			landing.TargetDamage[objectID] = strongDamage
+		}
+		return landing, isStrongImpact, nil
+	}
+	if len(landing.Target) == 0 || plan.Definition.Toss.Behavior != sim.TossAbilityBehaviorTrapper {
 		return landing, false, nil
 	}
 	landing.Damage, err = projectTossDamage(
-		creature, plan.Definition, len(landing.Target), isStrongImpact,
+		creature, plan.Definition, len(landing.Target), false,
 	)
 	if err != nil {
 		return AreaPlan{}, false, fmt.Errorf("tossImpactDamage: %w", err)
 	}
-	return landing, isStrongImpact, nil
+	return landing, false, nil
 }
 
 // RefreshTossLaunch samples the destination after windup without changing the
@@ -280,8 +296,7 @@ func resolveTossLanding(
 	for _, enemy := range enemies.LiveSnapshots() {
 		if enemy.Faction != zonenpc.FactionNonPlayerAligned ||
 			enemy.IsDefeated || enemy.HitPoint <= 0 ||
-			Distance(center, enemy.Plan.Position) >
-				plan.Definition.Toss.Radius+enemy.Plan.NPCProfile.FootprintRadius {
+			Distance(center, enemy.Plan.Position) >= plan.Definition.Toss.Radius+enemy.Plan.SpatialRadius() {
 			continue
 		}
 		target = append(target, enemy)

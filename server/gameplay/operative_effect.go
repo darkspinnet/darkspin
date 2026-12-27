@@ -16,7 +16,8 @@ type agentChannelEffect struct {
 func (e operativeCageSchedule) attachSupportEffects() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	defer e.runtime.registry.mutex.Unlock()
-	if len(e.state.effects) > 0 {
+	_, isCurrent := e.currentLocked()
+	if !isCurrent || e.state.isComplete || len(e.state.effects) > 0 {
 		return nil, nil
 	}
 	profile := e.state.plan.Profile

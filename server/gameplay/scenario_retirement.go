@@ -116,13 +116,12 @@ func (e *gameplaySessionRegistry) retireScenarioHeroLocked(ctx context.Context, 
 		e.retireArenaCombatPetsForOwnerLocked(member.binding.GameID, req.ObjectID)
 	}
 	member.retireArenaHitStatuses()
-	if member.sphereAttack != nil {
+	for objectID, run := range member.sphereAttacks {
 		// Ordinary rejection preserves accepted effect-owned targeted areas.
 		// Retirement ends their owner, so cancel those producers explicitly too.
-		spherePackets, sphereErr := member.sphereAttack.CancelPackets(ctx)
-		member.sphereAttack.Stop()
-		member.sphereAttack = nil
-		member.sphereObjectID = 0
+		spherePackets, sphereErr := run.CancelPackets(ctx)
+		run.Stop()
+		delete(member.sphereAttacks, objectID)
 		member.queuePackets(spherePackets)
 		if sphereErr != nil && e.logger != nil {
 			e.logger.Printf("Scenario hero retirement area cleanup user=%d: %v", member.binding.UserID, sphereErr)

@@ -9,13 +9,21 @@ import (
 	"github.com/darkspinnet/darkspin/server/util"
 )
 
+func Cancel(command raknet.ActionCommandData) ([]byte, error) {
+	return reject(command, 0)
+}
+
 func Reject(command raknet.ActionCommandData) ([]byte, error) {
+	return reject(command, 0xffffffff)
+}
+
+func reject(command raknet.ActionCommandData, userData uint32) ([]byte, error) {
 	if command.Common.ObjectID == 0 {
 		return nil, errors.New("invalid campaign action rejection")
 	}
 	packet, err := raknet.MarshalApplication(raknet.ActionCommandResponseMessage{
 		SyncStamp: command.Common.Unknown[0], ResponseType: 2,
-		ObjectID: command.Common.ObjectID, UserData: 0xffffffff,
+		ObjectID: command.Common.ObjectID, UserData: userData,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("actionRejectMarshal: %w", err)

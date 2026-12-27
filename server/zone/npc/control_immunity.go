@@ -18,6 +18,11 @@ type ControlImmunity struct {
 	Banish  float32
 }
 
+// Build 103 rejects interruptible pulls and knockbacks below RaisedIntoTheAir.
+func (e Snapshot) IsHeldByGravityStorm(at time.Time) bool {
+	return at.Before(controlEnd(time.Time{}, e.status.gravityStorms))
+}
+
 // Build 103's knockback template rejects a root in every mode. Its
 // ImmuneToKnockback attribute check applies only in a chain game.
 func (e *Session) TemplateKnockbackBlock(objectID uint32, at time.Time, isChain bool) (isBlocked, isImmune bool) {
@@ -28,7 +33,7 @@ func (e *Session) TemplateKnockbackBlock(objectID uint32, at time.Time, isChain 
 		return true, false
 	}
 	status := actor.status
-	if at.Before(status.rootEnd()) || at.Before(status.bioEntangleExpiresAt) ||
+	if actor.IsHeldByGravityStorm(at) || at.Before(actor.cinematic.immobilizedUntil) || at.Before(status.rootEnd()) || at.Before(status.bioEntangleExpiresAt) ||
 		at.Before(status.supportHealerRootExpiresAt) || at.Before(status.banishEnd()) {
 		return true, false
 	}
@@ -39,12 +44,15 @@ func (e *Session) TemplateKnockbackBlock(objectID uint32, at time.Time, isChain 
 		at.Before(status.chargeProtectionEnd) || isStatusBlockedByShield(actor) {
 		return true, true
 	}
-	isImmune = hasStandardBossSetup(actor.Plan)
+	isImmune = actor.Plan.HasBossControlImmunity() || actor.HasAffixModifier("Surefooted_NPCAffixModifier")
 	return isImmune, isImmune
 }
 
 func (e Snapshot) ControlImmunity(at time.Time) ControlImmunity {
 	immunity := ControlImmunity{}
+	if e.Plan.HasBossControlImmunity() || e.IsMutationBanishImmune() {
+		immunity.Banish = 1
+	}
 	// UniqueIrreplaceable Unstoppable is one recipient modifier, including
 	// when several aura sources supply it; do not count supplying sources.
 	if e.HasAffixModifier(unstoppableModifierName) {
@@ -72,6 +80,12 @@ func (e Snapshot) BlocksTerrify(at time.Time) bool {
 	return isStatusBlockedByShield(e) || e.ControlImmunity(at).Fear > 0
 }
 
+// BlocksDeathsEmbrace checks the generic modifier gate. The build 103 child
+// never reads ImmuneToTerrified.
+func (e Snapshot) BlocksDeathsEmbrace() bool {
+	return isStatusBlockedByShield(e)
+}
+
 // BlocksControlModifier reports immunity independently of reapplication and
 // diminishing returns, which can also refuse a control request.
 func (e Snapshot) BlocksControlModifier(kind string, at time.Time) bool {
@@ -87,14 +101,17 @@ func (e Snapshot) BlocksControlModifier(kind string, at time.Time) bool {
 	case "sleep":
 		return immunity.Sleep > 0
 	case "banish":
-		return immunity.Banish > 0 || e.IsMutationBanishImmune()
+		return immunity.Banish > 0
+	case "root", "slow":
+		return e.HasAffixModifier("Surefooted_NPCAffixModifier")
 	default:
 		return false
 	}
 }
 
 func (e Snapshot) IsBinaryBossPullImmune(at time.Time, isChain bool) bool {
-	return isChain && (e.HasAffixModifier("Surefooted_NPCAffixModifier") || at.Before(e.status.verdanthShieldExpiresAt))
+	return isStatusBlockedByShield(e) || isChain &&
+		(e.HasAffixModifier("Surefooted_NPCAffixModifier") || at.Before(e.status.verdanthShieldExpiresAt))
 }
 
 // ApplyVerdanthShield owns modifier159's immunity lifetime separately from

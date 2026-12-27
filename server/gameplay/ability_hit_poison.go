@@ -83,8 +83,14 @@ func (e heroHitPoisonStep) produce() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("hitPoisonDamage: %w", err)
 	}
+	critical, err := e.runtime.periodicCritical(peerSession.zone.NPCRandom(), e.run.creature, e.run.binding.Difficulty, damage.Minimum)
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("hitPoisonCritical: %w", err)
+	}
 	damageResult, err := peerSession.zone.NPCs().Hit(zonenpc.HitRequest{
-		SourceObjectID: e.run.sourceObjectID, TargetObjectID: e.run.targetObjectID, Damage: damage.Minimum,
+		SourceObjectID: e.run.sourceObjectID, TargetObjectID: e.run.targetObjectID, Damage: critical.Damage,
+		IsCritical: critical.IsCritical, IsPeriodic: true,
 		SourcePosition: nil, Metadata: zoneability.NPCDamageMetadata(tickDefinition),
 	})
 	if err != nil {
@@ -109,7 +115,7 @@ func (e heroHitPoisonStep) produce() ([][]byte, error) {
 		e.packet, e.sessionKey, e.generation, e.run.sourceObjectID,
 		e.timestamp, e.run.binding,
 		[]zoneability.AreaResult{{
-			ActivationID: e.run.activationID, Snapshot: target, Damage: damageResult, Definition: tickDefinition,
+			ActivationID: e.run.activationID, Snapshot: target, Damage: damageResult, Definition: tickDefinition, IsCritical: critical.IsCritical,
 		}}, []campaignDamageTransition{transition}, nil, false,
 	)
 	if err != nil {
@@ -175,7 +181,7 @@ func (e campaignDamageRuntime) applyHeroHitPoison(
 		e.registry.mutex.Unlock()
 		return nil, nil
 	}
-	creature := peerSession.binding.Creatures[peerSession.deployedCreatureIndex]
+	creature := e.registry.projectPassiveCreature(peerSession, peerSession.deployedCreatureIndex, e.npc.now())
 	duration, err := projectRecipientModifierDuration(definition.StatusDuration, poisonNovaModifierDescriptors, game.GameplayCreature{},
 		creature.PartAttribute[equipmentDebuffDurationIncrease])
 	if err != nil {

@@ -11,7 +11,7 @@ import (
 	heroraknet "github.com/darkspinnet/darkspin/server/zone/hero/raknet103"
 )
 
-func marshalCampaignCharacterSwitch(
+func (e gameplayPeerSession) marshalCampaignCharacterSwitch(
 	playerIndex uint8, sourceObjectID uint32, targetObjectID uint32, creatureIndex uint32,
 	sourceCreature, targetCreature game.GameplayCreature,
 	sourceHitPoint, sourcePowerPoint, targetHitPoint, targetPowerPoint float32,
@@ -32,7 +32,7 @@ func marshalCampaignCharacterSwitch(
 				Asset: util.HashID(sourceBeam + ".ServerEventDef"), Position: position,
 			},
 			raknet.SetAnimationStateMessage{
-				ObjectID: sourceObjectID, State: util.HashID("character_teleport_out"),
+				ObjectID: sourceObjectID, State: util.HashID("character_beam_out"),
 				Timestamp: animationTimestamp, Scale: 1,
 			},
 		)
@@ -40,15 +40,27 @@ func marshalCampaignCharacterSwitch(
 	if isCampaignDeployment {
 		messages = append(messages, reflectedPlayerStop(sourceObjectID, position))
 	}
-	messages = append(messages, raknet.ObjectUpdateMessage{
-		ObjectID: sourceObjectID, PositionX: position.X, PositionY: position.Y, PositionZ: position.Z,
-		IsVisible: false,
-	})
+	if sourceObjectID != targetObjectID {
+		messages = append(messages, raknet.ObjectUpdateMessage{
+			ObjectID: sourceObjectID, PositionX: position.X, PositionY: position.Y, PositionZ: position.Z,
+			IsVisible: false,
+		})
+		maximum := e.characterResourceMaximums(e.deployedCreatureIndex)
+		messages = append(messages,
+			raknet.LabsPlayerCharacterResourceMessage{
+				PlayerSlot: playerIndex, CreatureIndex: e.deployedCreatureIndex,
+				Resource: raknet.LabsCharacterResource{
+					Health: sourceHitPoint, MaxHealth: maximum.hitPoint,
+					Mana: sourcePowerPoint, MaxMana: maximum.manaPoint,
+				},
+			},
+			raknet.CombatantDataDeltaMessage{
+				ObjectID: sourceObjectID, HitPoints: sourceHitPoint, IsHitPointChanged: true,
+				ManaPoints: sourcePowerPoint, IsManaPointChanged: true,
+			},
+		)
+	}
 	messages = append(messages,
-		raknet.CombatantDataDeltaMessage{
-			ObjectID: sourceObjectID, HitPoints: sourceHitPoint, IsHitPointChanged: true,
-			ManaPoints: sourcePowerPoint, IsManaPointChanged: true,
-		},
 		raknet.LabsPlayerControlledObjectMessage{Slot: playerIndex, ObjectID: targetObjectID},
 		raknet.PlayerCharacterDeployMessage{
 			PlayerIndex: playerIndex, CreatureIndex: creatureIndex, ObjectID: targetObjectID,
@@ -218,7 +230,7 @@ func marshalCampaignCharacterDeparture(
 			Asset: util.HashID(sourceBeam + ".ServerEventDef"), Position: position,
 		},
 		raknet.SetAnimationStateMessage{
-			ObjectID: sourceObjectID, State: util.HashID("character_teleport_out"),
+			ObjectID: sourceObjectID, State: util.HashID("character_beam_out"),
 			Timestamp: animationTimestamp, Scale: 1,
 		},
 	}

@@ -41,7 +41,7 @@ func isPlayerObjective(objectiveID uint32) bool {
 // zero by the build-103 group results UI.
 func IsGroupObjective(objectiveID uint32) bool {
 	switch objectiveID {
-	case finishLevelQuicklyID, defeatAllMonstersID, ObeliskID, healthObeliskID, LootCrystalsID:
+	case finishLevelQuicklyID, defeatAllMonstersID, destructiblesID, ObeliskID, healthObeliskID, LootCrystalsID:
 		return true
 	default:
 		return false

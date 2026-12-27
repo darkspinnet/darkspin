@@ -3,16 +3,14 @@ package gameplay
 import (
 	"errors"
 	"fmt"
-	"math"
 
 	"github.com/darkspinnet/darkspin/server/game"
+
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
 	zonecompanion "github.com/darkspinnet/darkspin/server/zone/companion"
 	companionraknet "github.com/darkspinnet/darkspin/server/zone/companion/raknet103"
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
-	geometryraknet "github.com/darkspinnet/darkspin/server/zone/geometry/raknet103"
-	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
 )
 
 func (r campaignNPCActionRuntime) triggerArenaPlasmaSentinelActive(
@@ -73,6 +71,14 @@ func (r campaignNPCActionRuntime) spawnArenaPlasmaSentinelPet(
 	if r.timer == nil {
 		return nil, errors.New("Arena Plasma timer unavailable")
 	}
+	if peerSession.deployedCreatureIndex >= uint32(len(peerSession.binding.Creatures)) {
+		return nil, errors.New("Arena Pain Hound owner unavailable")
+	}
+	creature := peerSession.binding.Creatures[peerSession.deployedCreatureIndex]
+	thorns, err := resolveHoundDamage(creature, game.AbilityDamage{Minimum: 6, Maximum: 6, Coefficient: 0.04})
+	if err != nil {
+		return nil, fmt.Errorf("arenaHoundThorns: %w", err)
+	}
 	world := run.arenaWorld
 	objectID, err := world.objectIDSession.Reserve(1)
 	if err != nil {
@@ -92,29 +98,10 @@ func (r campaignNPCActionRuntime) spawnArenaPlasmaSentinelPet(
 	if footprintErr != nil || footprint <= 0 {
 		footprint = plasmaSentinelFallbackFootprint
 	}
-	facing, err := geometryraknet.Forward(run.orientation)
+	position, err := r.plasmaSentinelSpawnPosition(*peerSession, run.orientation, footprint, match.navigation)
 	if err != nil {
 		r.releaseArenaPlasmaModifier(instanceID)
-		return nil, fmt.Errorf("arenaPlasmaFacing: %w", err)
-	}
-	angle := math.Atan2(float64(facing.Y), float64(facing.X)) - math.Pi/3
-	if petIndex%2 == 1 {
-		angle += 2 * math.Pi / 3
-	}
-	desired := game.Vec3(peerSession.playerPosition).Add(game.Vec3{
-		X: float32(math.Cos(angle)) * 5, Y: float32(math.Sin(angle)) * 5,
-	})
-	position := desired
-	if match.navigation != nil {
-		projected, isProjected, projectionErr := zonenavigation.DirectMovementDestination(
-			match.navigation, game.Vec3(peerSession.playerPosition), desired, footprint)
-		if projectionErr != nil {
-			r.releaseArenaPlasmaModifier(instanceID)
-			return nil, fmt.Errorf("arenaPlasmaProjection: %w", projectionErr)
-		}
-		if isProjected {
-			position = projected
-		}
+		return nil, fmt.Errorf("arenaPlasmaPosition: %w", err)
 	}
 	modifierPacket, err := effectraknet.ModifierCreate(effectraknet.ModifierCreateRequest{
 		SourceObjectID: run.ownerObjectID, TargetObjectID: run.ownerObjectID,
@@ -184,16 +171,12 @@ func (r campaignNPCActionRuntime) spawnArenaPlasmaSentinelPet(
 		r.releaseArenaPlasmaModifier(instanceID)
 		return nil, fmt.Errorf("arenaPlasmaPut: %w", err)
 	}
-	petDamage := float32(0)
-	if peerSession.deployedCreatureIndex < uint32(len(peerSession.binding.Creatures)) {
-		petDamage = peerSession.binding.Creatures[peerSession.deployedCreatureIndex].PetDamage
-	}
 	pet := &arenaCombatPetRun{
 		runtime: run.runtime, packet: run.packet, world: world,
 		sessionKey: run.sessionKey, gameID: run.arenaGameID,
 		generation: run.generation, ownerObjectID: run.ownerObjectID,
 		objectID: objectID, kind: arenaCombatPetPlasma, startedAt: run.startedAt,
-		attackAbility: r.program.PlasmaSentinelPetBasic, petDamage: petDamage,
+		attackAbility: r.program.PlasmaSentinelPetBasic, petDamage: creature.PetDamage,
 		deletePacket: deletePacket, modifierPacket: modifierDelete,
 		modifierInstanceID: instanceID, plasmaOwner: run, plasmaIndex: petIndex,
 		isPublished: true,
@@ -202,7 +185,7 @@ func (r campaignNPCActionRuntime) spawnArenaPlasmaSentinelPet(
 		world.combatPets = make(map[uint32]*arenaCombatPetRun)
 	}
 	world.combatPets[objectID] = pet
-	run.pets[petIndex] = plasmaSentinelPetRun{objectID: objectID, modifierInstanceID: instanceID}
+	run.pets[petIndex] = plasmaSentinelPetRun{objectID: objectID, modifierInstanceID: instanceID, fireThornsDamage: thorns.Minimum}
 	expiry := plasmaSentinelPetExpiryStep{run: run, objectID: objectID}
 	cancelExpiry, err := r.timer.Schedule(plasmaSentinelPetDuration, expiry.execute)
 	if err == nil && cancelExpiry == nil {

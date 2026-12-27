@@ -23,6 +23,24 @@ type campaignTunnelTransfer struct {
 	sourceTime       uint64
 }
 
+func (e gameplayPeerSession) campaignSwapDisabled(now time.Time) float32 {
+	if e.isOverdriveActiveAt(now) || e.isOperativeCaged(now) ||
+		e.campaignTunnelTransfer != nil && e.campaignTunnelTransfer.route.IsTunnel {
+		return 1
+	}
+	return 0
+}
+
+func (e gameplayPeerSession) tunnelSwapAttribute(now time.Time) ([]byte, error) {
+	packet, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
+		ObjectID: e.deployedObjectID, Value: map[uint8]float32{58: e.campaignSwapDisabled(now)},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("swapAttribute: %w", err)
+	}
+	return packet, nil
+}
+
 func (e *gameplayPeerSession) campaignTunnelEvent(name string) ([]byte, error) {
 	packet, err := raknet.MarshalApplication(raknet.ClientEventMessage{
 		ClientEventID: util.HashID(name),
@@ -64,5 +82,10 @@ func (e *gameplayPeerSession) beginCampaignTunnel(
 	e.campaignTunnelTransfer = &campaignTunnelTransfer{
 		route: route, readyAt: now.Add(2 * time.Second),
 	}
-	return append(packets, entryPacket), nil
+	swapPacket, err := e.tunnelSwapAttribute(now)
+	if err != nil {
+		e.campaignTunnelTransfer = nil
+		return nil, fmt.Errorf("entrySwap: %w", err)
+	}
+	return append(packets, swapPacket, entryPacket), nil
 }

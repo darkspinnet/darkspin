@@ -30,17 +30,29 @@ func (e gameplayPendingRuntime) friendlyAuraRecipientsLocked(observer gameplayPe
 		}
 		creature := source.projectPassiveCreature(source.deployedCreatureIndex, now)
 		rank := source.deployedPassiveModifierRank(now)
+		chargeFieldID := util.HashID("LightningTempest_Passive")
+		if creature.PassiveAbility == chargeFieldID || source.hasBorrowedPassive(chargeFieldID, now) {
+			radius := creature.PassiveAuraRadius
+			if creature.PassiveAbility != chargeFieldID {
+				radius = soulLinkChargeFieldRadius
+			}
+			aura := chargeFieldRecipient
+			if source.isOverdriveActiveAt(now) {
+				aura = overdriveChargeFieldRecipient
+			}
+			addFriendlyAuraContacts(source, aura, rank, radius, now, members, companions, recipients)
+		}
 		hasteRank, hasteRadius := timeRavagerAura(source, creature, now)
 		addFriendlyAuraContacts(source, timeRavagerHasteRecipient, hasteRank, hasteRadius, now, members, companions, recipients)
 		if creature.PassiveAbility == util.HashID("GravityTempestPassive") {
 			addFriendlyAuraContacts(source, gravityTempestSpeedRecipient, rank, creature.PassiveAuraRadius, now, members, companions, recipients)
-		} else if source.hasSoulLinkPassive(util.HashID("GravityTempestPassive"), now) {
-			addFriendlyAuraContacts(source, gravityTempestSpeedRecipient, 0, soulLinkGravityRadius, now, members, companions, recipients)
+		} else if source.hasBorrowedPassive(util.HashID("GravityTempestPassive"), now) {
+			addFriendlyAuraContacts(source, gravityTempestSpeedRecipient, source.borrowedAuraRank(now, 0), soulLinkGravityRadius, now, members, companions, recipients)
 		}
 		if creature.PassiveAbility == util.HashID("RampantGrowth") {
 			addFriendlyAuraContacts(source, rampantGrowthRecipient, rank, creature.PassiveAuraRadius, now, members, companions, recipients)
-		} else if source.hasSoulLinkPassive(util.HashID("RampantGrowth"), now) {
-			addFriendlyAuraContacts(source, rampantGrowthRecipient, 1, soulLinkRampantGrowthRadius, now, members, companions, recipients)
+		} else if source.hasBorrowedPassive(util.HashID("RampantGrowth"), now) {
+			addFriendlyAuraContacts(source, rampantGrowthRecipient, source.borrowedAuraRank(now, 1), soulLinkRampantGrowthRadius, now, members, companions, recipients)
 		}
 	}
 	speedPackets := make(map[uint32][]byte)
@@ -74,10 +86,24 @@ func timeRavagerAura(source gameplayPeerSession, creature game.GameplayCreature,
 	if creature.PassiveAbility == passiveID {
 		return source.deployedPassiveModifierRank(now), creature.PassiveAuraRadius
 	}
-	if source.hasSoulLinkPassive(passiveID, now) {
-		return 1, soulLinkTimeRavagerRadius
+	if source.hasBorrowedPassive(passiveID, now) {
+		return source.borrowedAuraRank(now, 1), source.borrowedHasteRadius(now)
 	}
 	return 0, 0
+}
+
+func (e gameplayPeerSession) borrowedAuraRank(now time.Time, base uint32) uint32 {
+	if e.isOverdriveActiveAt(now) {
+		return 3
+	}
+	return base
+}
+
+func (e gameplayPeerSession) borrowedHasteRadius(now time.Time) float32 {
+	if e.isOverdriveActiveAt(now) {
+		return 16
+	}
+	return soulLinkTimeRavagerRadius
 }
 
 // The triggering attack snapshots the companion's aura bonus. The child is
@@ -96,6 +122,18 @@ func (e *gameplaySessionRegistry) reserveCompanionAttackWithAuraLocked(owner gam
 	if err != nil {
 		return zonecompanion.Attack{}, false, fmt.Errorf("companionAuraAttack: %w", err)
 	}
+	if isReserved && isFound && owner.binding.Mode == game.ModeChain && actor.IsCombatant &&
+		!actor.IsIntangible && isPartyCompanionOwner(actor, owner) {
+		for _, source := range e.sessions {
+			bonus := source.crystalInventory.DamageAuraBonus()
+			if bonus <= 0 || !isActivePartyRecipient(source, owner) || source.deployedHitPoint() <= 0 {
+				continue
+			}
+			if actor.ActorFootprint.AuraDistance(game.Vec3(source.playerPosition), actor.Position, 1) <= 6 {
+				plan.DamageBuff += bonus
+			}
+		}
+	}
 	return plan, isReserved, nil
 }
 
@@ -109,7 +147,7 @@ func (e *gameplaySessionRegistry) timeRavagerCompanionAttackSpeedLocked(owner ga
 		}
 		creature := source.projectPassiveCreature(source.deployedCreatureIndex, now)
 		rank, radius := timeRavagerAura(source, creature, now)
-		if rank > 0 && radius > 0 && actor.Position.Sub(game.Vec3(source.playerPosition)).Length() <= radius {
+		if rank > 0 && radius > 0 && friendlyCompanionAuraDistance(owner.binding.Mode, actor, game.Vec3(source.playerPosition), now) <= radius {
 			return timeRavagerAttackSpeedBonus
 		}
 	}
@@ -140,14 +178,14 @@ func addFriendlyAuraContacts(source gameplayPeerSession, aura uint8, rank uint32
 		}
 		if member.deployedHitPoint() > 0 &&
 			(!isFriendlyTargetRequired || member.deployedObjectID != source.deployedObjectID && !member.isHeroIntangible(now)) &&
-			game.Vec3(member.playerPosition).Sub(sourcePosition).Length() <= radius {
+			member.heroAuraFootprint().AuraDistance(sourcePosition, game.Vec3(member.playerPosition), 1) <= radius {
 			recordFriendlyAuraRecipient(recipients, member.deployedObjectID, aura, status)
 		}
 		for _, actor := range companions {
 			if !isPartyCompanionOwner(actor, member) || actor.HitPoint <= 0 ||
 				aura == timeRavagerHasteRecipient && !isTimeRavagerCompanion(actor) ||
 				isFriendlyTargetRequired && (!actor.IsCombatant || actor.IsIntangible) ||
-				actor.PositionAt(now).Sub(sourcePosition).Length() > radius {
+				friendlyCompanionAuraDistance(member.binding.Mode, actor, sourcePosition, now) > radius {
 				continue
 			}
 			recordFriendlyAuraRecipient(recipients, actor.ObjectID, aura, status)
@@ -155,7 +193,20 @@ func addFriendlyAuraContacts(source gameplayPeerSession, aura uint8, rank uint32
 	}
 }
 
+func friendlyCompanionAuraDistance(mode game.Mode, actor zonecompanion.Actor, center game.Vec3, now time.Time) float32 {
+	position := actor.PositionAt(now)
+	if mode == game.ModeArena {
+		return position.Sub(center).Length()
+	}
+	return actor.ActorFootprint.AuraDistance(center, position, 1)
+}
+
 func recordFriendlyAuraRecipient(recipients map[passiveAuraRecipient]passiveAuraStatus, objectID uint32, aura uint8, status passiveAuraStatus) {
+	if aura == overdriveChargeFieldRecipient {
+		delete(recipients, passiveAuraRecipient{objectID: objectID, aura: chargeFieldRecipient})
+	} else if aura == chargeFieldRecipient && recipients[passiveAuraRecipient{objectID: objectID, aura: overdriveChargeFieldRecipient}].sourceObjectID != 0 {
+		return
+	}
 	key := passiveAuraRecipient{objectID: objectID, aura: aura}
 	previous := recipients[key]
 	if previous.sourceObjectID == 0 || status.rank > previous.rank ||

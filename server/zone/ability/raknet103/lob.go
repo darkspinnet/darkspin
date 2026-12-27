@@ -3,12 +3,12 @@ package raknet103
 import (
 	"errors"
 	"fmt"
-	"math"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
+	geometryraknet "github.com/darkspinnet/darkspin/server/zone/geometry/raknet103"
 )
 
 func TossLaunch(
@@ -27,7 +27,7 @@ func TossLaunchForTeam(
 		plan.Lob.Duration <= 0 || plan.Lob.StartTime < 0 {
 		return nil, errors.New("invalid toss launch")
 	}
-	direction := lobDirection(plan.LaunchPosition, plan.Destination)
+	rotation := geometryraknet.LobRotation(raknet.Vector3(plan.Lob.PlaneDirection))
 	startTimeMilliseconds := plan.Lob.StartTime.Milliseconds()
 	if startTimeMilliseconds < 0 ||
 		uint64(startTimeMilliseconds) > ^uint64(0)-sourceTime {
@@ -35,13 +35,11 @@ func TossLaunchForTeam(
 	}
 	messages := []raknet.ApplicationMessage{
 		raknet.ProjectileObjectCreateMessage{
-			ObjectID: projectileObjectID,
-			Noun:     util.HashID(plan.Definition.Toss.ProjectileNoun),
-			Position: positionVector(plan.LaunchPosition),
-			Rotation: direction,
-			Orientation: raknet.Quaternion{
-				W: 1,
-			},
+			ObjectID:       projectileObjectID,
+			Noun:           util.HashID(plan.Definition.Toss.ProjectileNoun),
+			Position:       positionVector(plan.LaunchPosition),
+			Rotation:       rotation,
+			Orientation:    geometryraknet.LobOrientation(rotation),
 			LinearVelocity: lobInitialVelocity(plan.Lob),
 			Scale:          1,
 			Team:           team,
@@ -88,6 +86,9 @@ func BounceGrenade(objectID uint32, start, end sim.Position, lob sim.CrystalLob,
 		raknet.LobLocomotionMessage{
 			ObjectID: objectID, StartTimeMilliseconds: timestamp,
 			Parameter: lobParameter(start, end, lob, lob.IsGroundCollisionOnly, lob.IsStopBounceOnCreature),
+		},
+		raknet.ObjectPresentationMessage{
+			Asset: util.HashID("bounce_effect.ServerEventDef"), ObjectID: objectID,
 		},
 	}, "grenadeBounce")
 	if err != nil {
@@ -176,8 +177,13 @@ func tossLandingPresentation(
 	effectID := util.HashID(impactEffectName)
 	position := positionVector(plan.Destination)
 	var effect raknet.ApplicationMessage = raknet.DropPresentationMessage{Asset: effectID, Position: position}
-	if impactEffectName == "shadow_lob_impact_spawn_creature" {
+	switch impactEffectName {
+	case "shadow_lob_impact_spawn_creature":
 		effect = raknet.ServerEventContractMessage{SimpleSwarmEffectID: &effectID, Position: &position}
+	case "ctd_minn_tc_x3_grenade_explosion_AOE.ServerEventDef":
+		effect = raknet.PositionedEffectMessage{
+			Asset: effectID, Position: position, Facing: positionVector(plan.Lob.PlaneDirection),
+		}
 	}
 	effectPacket, err := raknet.MarshalApplication(effect)
 	if err != nil {
@@ -211,6 +217,7 @@ func CloudLobLaunchForTeam(
 		plan.Lob[projectileIndex].StartTime < 0 {
 		return nil, errors.New("invalid cloud lob launch")
 	}
+	rotation := geometryraknet.LobRotation(raknet.Vector3(plan.Lob[projectileIndex].PlaneDirection))
 	startTimeMilliseconds := plan.Lob[projectileIndex].StartTime.Milliseconds()
 	if startTimeMilliseconds < 0 ||
 		uint64(startTimeMilliseconds) > ^uint64(0)-sourceTime {
@@ -223,11 +230,9 @@ func CloudLobLaunchForTeam(
 				Noun: util.HashID(
 					plan.Definition.CloudLob.ProjectileNoun,
 				),
-				Position: positionVector(plan.LaunchPosition[projectileIndex]),
-				Rotation: lobDirection(
-					plan.LaunchPosition[projectileIndex], plan.Destination,
-				),
-				Orientation: raknet.Quaternion{W: 1},
+				Position:    positionVector(plan.LaunchPosition[projectileIndex]),
+				Rotation:    rotation,
+				Orientation: geometryraknet.LobOrientation(rotation),
 				LinearVelocity: lobInitialVelocity(
 					plan.Lob[projectileIndex],
 				),
@@ -344,25 +349,6 @@ func CloudEntryEffects(
 
 func positionVector(position sim.Position) raknet.Vector3 {
 	return raknet.Vector3{X: position.X, Y: position.Y, Z: position.Z}
-}
-
-func lobDirection(start sim.Position, end sim.Position) raknet.Vector3 {
-	direction := raknet.Vector3{
-		X: end.X - start.X,
-		Y: end.Y - start.Y,
-		Z: end.Z - start.Z,
-	}
-	lengthSquared := direction.X*direction.X +
-		direction.Y*direction.Y + direction.Z*direction.Z
-	if lengthSquared == 0 {
-		return raknet.Vector3{X: 1}
-	}
-	length := float32(math.Sqrt(float64(lengthSquared)))
-	return raknet.Vector3{
-		X: direction.X / length,
-		Y: direction.Y / length,
-		Z: direction.Z / length,
-	}
 }
 
 func lobParameter(

@@ -172,6 +172,7 @@ type LevelDirector struct {
 	PrimaryType      uint32
 	SecondaryType    uint32
 	EntryPositions   [][3]float32
+	EntryRotations   [][3]float32
 	Pools            []LevelDirectorPool
 	ExternalPools    []LevelDirectorPool
 	MarkerSets       []LevelDirectorMarkerSet
@@ -229,7 +230,8 @@ func (s *Store) LevelDirector(ctx context.Context, levelName string) (LevelDirec
 	}
 
 	rows, err := s.database.QueryContext(ctx, `
-		SELECT marker.position_x, marker.position_y, marker.position_z
+		SELECT marker.position_x, marker.position_y, marker.position_z,
+		       marker.rotation_x, marker.rotation_y, marker.rotation_z
 		FROM level_marker_set
 		JOIN marker ON marker.level_marker_set_id=level_marker_set.id
 		WHERE level_marker_set.level_id=?
@@ -240,12 +242,14 @@ func (s *Store) LevelDirector(ctx context.Context, levelName string) (LevelDirec
 	}
 	for rows.Next() {
 		var position [3]float32
-		err = rows.Scan(&position[0], &position[1], &position[2])
+		var rotation [3]float32
+		err = rows.Scan(&position[0], &position[1], &position[2], &rotation[0], &rotation[1], &rotation[2])
 		if err != nil {
 			_ = rows.Close()
 			return LevelDirector{}, fmt.Errorf("directorEntryPositionScan: %w", err)
 		}
 		director.EntryPositions = append(director.EntryPositions, position)
+		director.EntryRotations = append(director.EntryRotations, rotation)
 	}
 	err = rows.Err()
 	closeErr := rows.Close()

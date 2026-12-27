@@ -49,9 +49,9 @@ type corruptorCinematicRun struct {
 	isCorpseRetired       bool
 	isPortalGateComplete  bool
 	isDirectEntry         bool
-	isDirectIdleStarted   bool
-	isDirectSetupComplete bool
-	directSetup           corruptorDirectSetup
+	isStageTwoIdleStarted bool
+	isPortalSetupComplete bool
+	portalSetup           corruptorPortalSetup
 	portalObjectIDs       []uint32
 	continuation          corruptorPhaseContinuation
 	continuationIdentity  gameplayProducerIdentity
@@ -280,7 +280,6 @@ func (e *corruptorCinematicRun) admitLocked() ([][]byte, error) {
 			return nil, fmt.Errorf("expiredSchedule: %w", err)
 		}
 		e.isAdmitted = true
-		e.scheduleStageTwoIntroTauntLocked()
 		packets := make([][]byte, 0, len(e.prefixPackets))
 		for _, packet := range e.prefixPackets {
 			if len(packet) > 0 && raknet.PacketID(packet[0]) != raknet.SetAnimationState {
@@ -378,7 +377,6 @@ func (e *corruptorCinematicRun) admitLocked() ([][]byte, error) {
 		return nil, fmt.Errorf("cinematicCamera: %w", err)
 	}
 	e.isAdmitted = true
-	e.scheduleStageTwoIntroTauntLocked()
 	// C9 is deliberately excluded from generic NPC fanout. Queue the entire
 	// scene, including delete/create, through one FIFO for every recipient.
 	scenePackets := append(clonePendingPackets(e.prefixPackets), camera)
@@ -646,10 +644,7 @@ func (e *corruptorCinematicRun) finish() {
 	if member.campaignCorruptorStates == nil {
 		member.campaignCorruptorStates = make(map[uint32]campaignCorruptorState)
 	}
-	state := e.state
-	if e.isDirectEntry {
-		state = e.directStateLocked()
-	}
+	state := e.stageTwoStateLocked()
 	if e.continuation.isPrepared {
 		state = e.latestContinuationStateLocked()
 		e.continuation.state = state
@@ -672,7 +667,7 @@ func (e *corruptorCinematicRun) finish() {
 	}
 	member.campaignCorruptorStates[e.objectID] = state
 	e.runtime.registry.sessions[sessionKey] = member
-	if e.isDirectEntry && e.deferDirectPassiveLocked(sessionKey, member, boss) {
+	if e.deferStageTwoPassiveLocked(sessionKey, member, boss) {
 		return
 	}
 	e.isResuming = true

@@ -55,7 +55,7 @@ func (e *gameplaySessionRegistry) hostileProjectileOwnersLocked(
 				continue
 			}
 			retirement := e.projectileRetirements[run]
-			if retirement == nil || !retirement.isAdmitted || !retirement.isPublished || retirement.isRetired || retirement.isRetirementPending {
+			if retirement == nil || !retirement.isAdmitted || !retirement.isPublished || retirement.isRetired || retirement.isRetirementPending || retirement.flakContact != nil {
 				continue
 			}
 			if !isFound || (retirement != nil && retirement.sessionKey == ownerSessionKey && retirement.generation == member.generation) {

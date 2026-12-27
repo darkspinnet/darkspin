@@ -6,6 +6,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
@@ -23,8 +24,12 @@ type shadowCloakRuntime struct {
 }
 
 func (e campaignAbilityCommandRuntime) prepareShadowCloakImmunity(
-	cloak *heroModifierRun, startedAt time.Time, timestamp uint64,
+	cloak *heroModifierRun, creature game.GameplayCreature, startedAt time.Time, timestamp uint64,
 ) (*heroModifierRun, []byte, error) {
+	duration, err := projectRecipientModifierDuration(shadowCloakImmunityDuration, 1<<4, creature, 0)
+	if err != nil {
+		return nil, nil, fmt.Errorf("immunityDuration: %w", err)
+	}
 	instanceID, err := e.modifierPool.Allocate()
 	if err != nil {
 		return nil, nil, fmt.Errorf("immunityAllocate: %w", err)
@@ -33,7 +38,7 @@ func (e campaignAbilityCommandRuntime) prepareShadowCloakImmunity(
 		abilityID: cloak.abilityID, modifierID: util.HashID("DamageImmunityModifier"),
 		creatureIndex: cloak.creatureIndex, instanceID: instanceID, objectID: cloak.objectID,
 		stackCount: 1, isDamageImmune: true,
-		duration: shadowCloakImmunityDuration, expiresAt: startedAt.Add(shadowCloakImmunityDuration),
+		duration: duration, expiresAt: startedAt.Add(duration),
 	}
 	packet, err := raknet.MarshalApplication(raknet.ModifierCreatedMessage{
 		TargetID: run.objectID, ModifierGUID: run.modifierID, InstanceID: run.instanceID,

@@ -139,8 +139,7 @@ func (e *campaignMerakStormRun) release() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	isInterrupted := !member.isCampaignNPCActionActiveAt(e.generation, e.source.Plan.ObjectID, e.runtime.now()) ||
-		member.zone.NPCs().SilenceRemaining(e.source.Plan.ObjectID, e.runtime.now()) > 0
+	isInterrupted := !member.isCampaignNPCActionActiveAt(e.generation, e.source.Plan.ObjectID, e.runtime.now())
 	if isInterrupted {
 		e.stop()
 		delete(member.campaignMerakStormRuns, e.source.Plan.ObjectID)
@@ -150,7 +149,7 @@ func (e *campaignMerakStormRun) release() ([][]byte, error) {
 			member.campaignMerakStormReadiness = make(map[uint32]uint64)
 		}
 		member.campaignMerakStormReadiness[e.source.Plan.ObjectID] = e.timestamp +
-			uint64((e.profile.ReleaseDelay+e.profile.Cooldown)/time.Millisecond)
+			uint64(e.profile.Cooldown/time.Millisecond)
 	}
 	e.runtime.registry.sessions[e.sessionKey] = member
 	e.runtime.registry.mutex.Unlock()

@@ -55,7 +55,12 @@ func (e gameplayPendingRuntime) updateGraviticProjectilesLocked(
 		runs = append(runs, attack)
 	}
 	if member.fireTempestActive != nil {
-		runs = append(runs, member.fireTempestActive.attack)
+		if member.fireTempestActive.arenaWorld != nil {
+			runs = append(runs, member.fireTempestActive.attack)
+		}
+		for _, flight := range member.fireTempestActive.fireballs {
+			runs = append(runs, flight)
+		}
 	}
 	projectiles := make(map[uint32]graviticProjectile)
 	lobs := make(map[uint32]*graviticLob, len(member.tossAttacks)+len(member.cloudLobAttacks))

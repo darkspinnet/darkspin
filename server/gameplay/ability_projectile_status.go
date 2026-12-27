@@ -251,7 +251,7 @@ func (e *heroProjectileStatusRun) Cleanup() heroProjectileStatusDelete {
 		case sim.AbilityStatusKindFear:
 			e.npc.ClearFear(e.targetID, e.expiresAt)
 		case sim.AbilityStatusKindCurse:
-			e.npc.ClearCurse(e.targetID, e.expiresAt)
+			e.npc.ClearAffliction(e.targetID, e.expiresAt)
 		case sim.AbilityStatusKindStun:
 			e.npc.ClearStunModifier(e.targetID, e.instanceID)
 		case sim.AbilityStatusKindRoot:
@@ -286,7 +286,7 @@ func (e *heroProjectileStatusRun) clearSplashStatus(
 	case sim.AbilityStatusKindFear:
 		e.npc.ClearFear(target.targetID, target.expiresAt)
 	case sim.AbilityStatusKindCurse:
-		e.npc.ClearCurse(target.targetID, target.expiresAt)
+		e.npc.ClearAffliction(target.targetID, target.expiresAt)
 	case sim.AbilityStatusKindStun:
 		e.npc.ClearStunModifier(target.targetID, target.instanceID)
 	}
@@ -300,30 +300,29 @@ type heroProjectileStatusDelete struct {
 }
 
 type heroProjectileStatusSchedule struct {
-	runtime             campaignAbilityCommandRuntime
-	packet              raknet.Packet
-	sessionKey          string
-	generation          uint64
-	sourceObjectID      uint32
-	targetObjectID      uint32
-	projectileObjectID  uint32
-	creatureIndex       uint32
-	previousManaPoint   float32
-	impactDeadline      time.Duration
-	sourcePosition      game.Vec3
-	targetPosition      raknet.Vector3
-	travelDistance      float32
-	actorFootprint      float32
-	geometry            zonenpc.ProjectileGeometry
-	facing              raknet.Vector3
-	creature            game.GameplayCreature
-	definition          sim.AbilityDefinition
-	damage              game.DamageRange
-	binding             game.GameplayBinding
-	run                 *heroProjectileStatusRun
-	cooldownReservation zoneability.CooldownReservation
-	releaseReservation  zoneaction.ReleaseReservation
-	releasePacket       []byte
+	payment            *targetedAreaPayment
+	runtime            campaignAbilityCommandRuntime
+	packet             raknet.Packet
+	sessionKey         string
+	generation         uint64
+	sourceObjectID     uint32
+	targetObjectID     uint32
+	projectileObjectID uint32
+	creatureIndex      uint32
+	impactDeadline     time.Duration
+	sourcePosition     game.Vec3
+	targetPosition     raknet.Vector3
+	travelDistance     float32
+	actorFootprint     float32
+	geometry           zonenpc.ProjectileGeometry
+	facing             raknet.Vector3
+	creature           game.GameplayCreature
+	definition         sim.AbilityDefinition
+	damage             game.DamageRange
+	binding            game.GameplayBinding
+	run                *heroProjectileStatusRun
+	releaseReservation zoneaction.ReleaseReservation
+	releasePacket      []byte
 }
 
 type heroProjectileStatusStep struct {
@@ -332,19 +331,31 @@ type heroProjectileStatusStep struct {
 }
 
 func (e heroProjectileStatusStep) advance() ([][]byte, error) {
-	e.schedule.runtime.registry.mutex.RLock()
-	peerSession, isFound :=
-		e.schedule.runtime.registry.sessions[e.schedule.sessionKey]
-	isCurrent := e.schedule.isCurrent(peerSession, isFound)
-	e.schedule.runtime.registry.mutex.RUnlock()
-	if !isCurrent {
+	registry := e.schedule.runtime.registry
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	peerSession, isFound := registry.sessions[e.schedule.sessionKey]
+	if !e.schedule.isCurrent(peerSession, isFound) {
 		return nil, nil
 	}
+	if peerSession.isCampaignWindupInterrupted(e.schedule.sourceObjectID, e.schedule.creatureIndex, e.schedule.runtime.now()) ||
+		!peerSession.abilityReleaseSession().IsCurrent(e.schedule.releaseReservation) {
+		delete(peerSession.heroProjectileRuns, e.schedule.projectileObjectID)
+		registry.sessions[e.schedule.sessionKey] = peerSession
+		e.schedule.run.projectile.Finish()
+		return [][]byte{e.schedule.releasePacket}, nil
+	}
+	paymentPackets, err := e.schedule.payment.payAtImpact(e.schedule.runtime, &peerSession,
+		e.schedule.sourceObjectID, e.schedule.creatureIndex)
+	if err != nil {
+		return nil, fmt.Errorf("projectileStatusPayment: %w", err)
+	}
+	registry.sessions[e.schedule.sessionKey] = peerSession
 	packets, err := e.schedule.run.projectile.Advance(context.Background(), e.deadline)
 	if err != nil {
 		return nil, fmt.Errorf("projectileStatusAdvance: %w", err)
 	}
-	return packets, nil
+	return append(paymentPackets, packets...), nil
 }
 
 func (e heroProjectileStatusStep) tick() ([][]byte, error) {
@@ -361,13 +372,17 @@ func (e heroProjectileStatusSchedule) isCurrent(
 // Called with the registry locked. The status owns the selected target for its lifetime.
 func (e heroProjectileStatusSchedule) applyTerrifyLocked(peerSession gameplayPeerSession, target zonenpc.Snapshot, packets [][]byte) ([][]byte, error) {
 	impactPosition := raknet.Vector3(target.Plan.Position)
-	if target.BlocksTerrify(e.runtime.now()) {
+	at := e.runtime.now()
+	control, isAllowed := peerSession.planHeroHardControl(e.sourceObjectID, e.targetObjectID, at, e.definition.StatusDuration)
+	if !isAllowed || target.BlocksTerrify(at) {
 		e.runtime.registry.queueControlImmunityLocked(&peerSession, e.sourceObjectID, e.targetObjectID)
 		e.runtime.registry.mutex.Unlock()
-		return packets, nil
+		return e.finishTerrifyFear(impactPosition, false, packets)
 	}
-	duration := zonenpc.CrowdControlDuration(target.Plan, e.definition.StatusDuration)
-	expiresAt := e.runtime.now().Add(duration)
+	// Build 103 chunk 418 marks both primary curses as DoTs. Only the
+	// non-DoT splash qualifies for attribute 93 at 0x9de36f.
+	duration := control.Duration
+	expiresAt := at.Add(duration)
 	instanceID, err := e.runtime.modifierPool.Allocate()
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
@@ -375,7 +390,7 @@ func (e heroProjectileStatusSchedule) applyTerrifyLocked(peerSession gameplayPee
 	}
 	isAdmitted := true
 	if e.definition.StatusKind == sim.AbilityStatusKindRoot {
-		isAdmitted, err = peerSession.zone.NPCs().AdmitRootModifier(e.targetObjectID, instanceID, e.runtime.now(), expiresAt)
+		isAdmitted, err = peerSession.zone.NPCs().AdmitTerrifyFreezeModifier(e.targetObjectID, instanceID, e.runtime.now(), expiresAt)
 	} else {
 		err = peerSession.zone.NPCs().ApplyFear(e.targetObjectID, expiresAt)
 	}
@@ -398,6 +413,12 @@ func (e heroProjectileStatusSchedule) applyTerrifyLocked(peerSession gameplayPee
 		e.runtime.registry.mutex.Unlock()
 		return packets, nil
 	}
+	peerSession.zone.NPCs().RecordPlayerControl(control)
+	err = e.scheduleShortFear(e.targetObjectID, duration)
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("terrifyExpiry: %w", err)
+	}
 	modifierPacket, err := raknet.MarshalApplication(raknet.ModifierCreatedMessage{
 		TargetID: e.targetObjectID, ModifierGUID: e.definition.RootModifierID,
 		InstanceID:           instanceID,
@@ -413,34 +434,29 @@ func (e heroProjectileStatusSchedule) applyTerrifyLocked(peerSession gameplayPee
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
 	packets = append(packets, modifierPacket)
+	return e.finishTerrifyFear(impactPosition, true, packets)
+}
+
+func (e heroProjectileStatusSchedule) finishTerrifyFear(
+	impactPosition raknet.Vector3, isPrimaryAffected bool, packets [][]byte,
+) ([][]byte, error) {
 	if e.definition.StatusKind != sim.AbilityStatusKindFear {
 		return packets, nil
 	}
-	splashPackets, splashTargetIDs, err := e.applyTerrifySplash(
-		impactPosition,
-		e.packet.SourceTime+uint64(e.impactDeadline/time.Millisecond),
-	)
+	timestamp := e.packet.SourceTime + uint64(e.impactDeadline/time.Millisecond)
+	splashPackets, splashTargetIDs, err := e.applyTerrifySplash(impactPosition, timestamp)
 	if err != nil {
 		return nil, fmt.Errorf("projectileStatusSplash: %w", err)
 	}
 	packets = append(packets, splashPackets...)
-	fleePackets, err := e.runtime.startTerrifyFlee(
-		e.packet, e.sessionKey, e.generation, e.targetObjectID,
-		e.sourceObjectID,
-		e.packet.SourceTime+uint64(e.impactDeadline/time.Millisecond),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("projectileStatusFlee: %w", err)
+	if isPrimaryAffected {
+		splashTargetIDs = append([]uint32{e.targetObjectID}, splashTargetIDs...)
 	}
-	packets = append(packets, fleePackets...)
 	for _, targetObjectID := range splashTargetIDs {
-		fleePackets, err = e.runtime.startTerrifyFlee(
-			e.packet, e.sessionKey, e.generation, targetObjectID,
-			e.sourceObjectID,
-			e.packet.SourceTime+uint64(e.impactDeadline/time.Millisecond),
-		)
+		fleePackets, err := e.runtime.startTerrifyFlee(e.packet, e.sessionKey, e.generation,
+			targetObjectID, e.sourceObjectID, timestamp)
 		if err != nil {
-			return nil, fmt.Errorf("projectileStatusSplashFlee: %w", err)
+			return nil, fmt.Errorf("terrifyFlee[%d]: %w", targetObjectID, err)
 		}
 		packets = append(packets, fleePackets...)
 	}
@@ -470,15 +486,16 @@ func (e heroProjectileStatusSchedule) applyTerrifySplash(
 		if candidate.Plan.ObjectID == e.targetObjectID || candidate.Plan.IsFixture ||
 			!candidate.IsPublished || candidate.HitPoint <= 0 || candidate.IsIntangibleAt(at) ||
 			candidate.Faction != zonenpc.FactionNonPlayerAligned ||
-			candidate.Plan.Position.Sub(game.Vec3(center)).Length() > e.definition.Radius {
+			candidate.Plan.Position.Sub(game.Vec3(center)).Length() >= e.definition.Radius+candidate.Plan.SpatialRadius() {
 			continue
 		}
-		if candidate.BlocksTerrify(at) {
+		control, isAllowed := peerSession.planHeroHardControl(e.sourceObjectID, candidate.Plan.ObjectID, at, e.definition.StatusDuration)
+		if !isAllowed || candidate.BlocksTerrify(at) {
 			e.runtime.registry.queueControlImmunityLocked(&peerSession, e.sourceObjectID, candidate.Plan.ObjectID)
 			continue
 		}
-		duration := zonenpc.CrowdControlDuration(candidate.Plan, e.definition.StatusDuration)
-		expiresAt := e.runtime.now().Add(duration)
+		duration := zonenpc.CrowdControlDuration(candidate.Plan, control.Duration)
+		expiresAt := at.Add(duration)
 		err := peerSession.zone.NPCs().ApplyFear(candidate.Plan.ObjectID, expiresAt)
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
@@ -494,6 +511,12 @@ func (e heroProjectileStatusSchedule) applyTerrifySplash(
 			peerSession.zone.NPCs().ClearFear(candidate.Plan.ObjectID, expiresAt)
 			_ = e.runtime.modifierPool.Release(instanceID)
 			continue
+		}
+		peerSession.zone.NPCs().RecordPlayerControl(control)
+		err = e.scheduleShortFear(candidate.Plan.ObjectID, duration)
+		if err != nil {
+			e.runtime.registry.mutex.Unlock()
+			return nil, nil, fmt.Errorf("terrifySplashExpiry: %w", err)
 		}
 		modifiers = append(modifiers, splashModifier{
 			targetID: candidate.Plan.ObjectID, instanceID: instanceID, duration: duration,
@@ -650,7 +673,7 @@ func (e heroProjectileStatusSchedule) clearStatus(
 	case sim.AbilityStatusKindFear:
 		npc.ClearFear(e.targetObjectID, expiresAt)
 	case sim.AbilityStatusKindCurse:
-		npc.ClearCurse(e.targetObjectID, expiresAt)
+		npc.ClearAffliction(e.targetObjectID, expiresAt)
 	case sim.AbilityStatusKindStun:
 		npc.ClearStunModifier(e.targetObjectID, instanceID)
 	case sim.AbilityStatusKindRoot:
@@ -664,10 +687,6 @@ func (e heroProjectileStatusSchedule) fail(scheduleErr error) {
 	isCurrent := e.isCurrent(peerSession, isFound)
 	if isCurrent {
 		delete(peerSession.heroProjectileRuns, e.projectileObjectID)
-		_ = peerSession.setCampaignCharacterManaPoints(
-			e.creatureIndex, e.previousManaPoint,
-		)
-		peerSession.abilityCooldownSession().Rollback(e.cooldownReservation)
 		peerSession.abilityReleaseSession().Rollback(e.releaseReservation)
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 	}
@@ -711,7 +730,7 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileStatus(
 	if !isTargetless && (!isTargetFound || target.IsDefeated || target.HitPoint <= 0 ||
 		target.Faction != zonenpc.FactionNonPlayerAligned ||
 		(definition.Name == "AfflictionBolt" &&
-			(peerSession.zone.NPCs().CurseRemaining(targetObjectID, r.now()) > 0 ||
+			(peerSession.zone.NPCs().IsAfflicted(targetObjectID, r.now()) ||
 				peerSession.zone.NPCs().IsStealthed(targetObjectID))) ||
 		!isInsideZoneTrigger(
 			peerSession.playerPosition, raknet.Vector3(target.Plan.Position),
@@ -724,6 +743,14 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileStatus(
 	if err != nil {
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("projectileStatusTiming: %w", err)
+	}
+	if projected.Name == "AfflictionBolt" {
+		projected.StatusDuration, err = projectRecipientModifierDuration(projected.StatusDuration, 1<<5,
+			game.GameplayCreature{}, creature.PartAttribute[equipmentDebuffDurationIncrease])
+		if err != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("afflictionDuration: %w", err)
+		}
 	}
 	damage, err := zoneability.ProjectDamage(
 		creature, projected, projected.MinimumDamagePerTick,
@@ -751,7 +778,7 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileStatus(
 		return nil, fmt.Errorf("projectileStatusSpeed: %w", err)
 	}
 	if projected.Name == "AfflictionBolt" {
-		projected.Distance = projected.Speed * float32(afflictionBoltFlightDuration(definition).Seconds())
+		projected.Distance *= 1 + creature.RangeIncrease
 	}
 	actorHeight, err := r.afflictionBoltCenter(creature.Noun, 1)
 	if err != nil {
@@ -765,7 +792,7 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileStatus(
 		return nil, fmt.Errorf("projectileStatusObjectID: %w", err)
 	}
 	actorPosition := peerSession.playerPosition
-	actorFootprint := peerSession.deployedCampaignFootprintRadius()
+	actorFootprint := peerSession.deployedCampaignActorFootprintRadius()
 	geometry := zonenpc.ProjectileGeometry{}
 	if !isTargetless {
 		var isGeometryFallback bool
@@ -823,9 +850,13 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileStatus(
 	if isTargetless {
 		launchTargetID = req.command.Common.ObjectID
 	}
+	// Affliction Bolt inherits the launch payment from projectile template 38.
+	projected.GlobalCooldown.IsManual = true
+	payment := newTargetedAreaPayment(projected, activeAbilityID, zoneability.HeroAbilityCooldown(activeAbilityID),
+		manaCost, abilityStartTime, req.packet.SourceTime)
 	projectileRun, immediatePackets, err := abilityraknet.NewProjectileRun(
 		abilityraknet.ProjectileInput{
-			Ability: projected, ActorObjectID: req.command.Common.ObjectID,
+			Ability: projected, ActorObjectID: req.command.Common.ObjectID, IsCooldownSuppressed: true,
 			TargetObjectID: launchTargetID, ProjectileObjectID: projectileObjectID,
 			ActorPosition: sim.Position(actorPosition), TargetPosition: sim.Position(targetPosition),
 			ActorFacing: sim.Position(facing), ImpactPosition: sim.Position(targetPosition),
@@ -847,7 +878,7 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileStatus(
 		ObjectID: activeAbilityID, AbilityIndex: req.command.Ability.Index,
 		SourceStartMilliseconds:  req.packet.SourceTime,
 		SourceCommitMilliseconds: req.packet.SourceTime + uint64(projected.ReleaseDelay/time.Millisecond),
-		SourceEndMilliseconds:    req.packet.SourceTime + uint64(projected.Cooldown/time.Millisecond),
+		SourceEndMilliseconds:    req.packet.SourceTime,
 	})
 	if err != nil {
 		projectileRun.Stop()
@@ -863,47 +894,17 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileStatus(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("projectileStatusReleasePacket: %w", err)
 	}
-	cooldownPacket, err := abilityraknet.Cooldown(abilityraknet.CooldownRequest{
-		ObjectID: req.command.Common.ObjectID, AbilityID: activeAbilityID,
-		Duration: projected.Cooldown, StartTime: req.packet.SourceTime,
-	})
-	if err != nil {
-		projectileRun.Stop()
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("projectileStatusCooldownPacket: %w", err)
-	}
-	remainingManaPoint := peerSession.deployedManaPoint() - manaCost
-	manaPacket, err := abilityraknet.Mana(req.command.Common.ObjectID, remainingManaPoint)
-	if err != nil {
-		projectileRun.Stop()
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("projectileStatusManaPacket: %w", err)
-	}
-	previousManaPoint := peerSession.deployedManaPoint()
-	cooldownReservation, isCooldownReserved := peerSession.abilityCooldownSession().Reserve(
-		zoneability.HeroAbilityCooldown(activeAbilityID), abilityStartTime,
-		projected.Cooldown,
-	)
-	if !isCooldownReserved {
-		projectileRun.Stop()
-		r.registry.mutex.Unlock()
-		return req.reject("projectile status cooldown unavailable")
-	}
+
 	releaseReservation, isReleaseReserved := peerSession.abilityReleaseSession().Reserve(
 		abilityStartTime, projected.ReleaseDelay,
 	)
 	if !isReleaseReserved {
-		peerSession.abilityCooldownSession().Rollback(cooldownReservation)
 		projectileRun.Stop()
 		r.registry.mutex.Unlock()
 		return req.reject("projectile status release unavailable")
 	}
 	err = peerSession.stopPlayerMovement(abilityStartTime)
-	if err == nil {
-		err = peerSession.setDeployedManaPoints(remainingManaPoint)
-	}
 	if err != nil {
-		peerSession.abilityCooldownSession().Rollback(cooldownReservation)
 		peerSession.abilityReleaseSession().Rollback(releaseReservation)
 		projectileRun.Stop()
 		r.registry.mutex.Unlock()
@@ -931,12 +932,12 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileStatus(
 		runtime: r, packet: req.packet, sessionKey: sessionKey,
 		generation: generation, sourceObjectID: req.command.Common.ObjectID,
 		targetObjectID: targetObjectID, projectileObjectID: projectileObjectID,
-		creatureIndex: creatureIndex, previousManaPoint: previousManaPoint,
+		creatureIndex: creatureIndex, payment: payment,
 		impactDeadline: impactDeadline, sourcePosition: game.Vec3(actorPosition),
 		targetPosition: targetPosition, travelDistance: travelDistance,
 		actorFootprint: actorFootprint, geometry: geometry, facing: facing,
 		creature: creature, definition: projected, damage: damage, binding: binding,
-		run: run, cooldownReservation: cooldownReservation,
+		run:                run,
 		releaseReservation: releaseReservation, releasePacket: releasePacket,
 	}
 	producers := []raknet.ScheduledPacketProducer{
@@ -987,6 +988,6 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileStatus(
 		targetPosition.X, targetPosition.Y, targetPosition.Z,
 		travelDistance, travelDelay.Milliseconds(), r.now().UnixNano(), abilityStartTime.UnixNano(),
 	)
-	packets := append([][]byte{ackPacket, manaPacket, cooldownPacket}, immediatePackets...)
+	packets := append([][]byte{ackPacket}, immediatePackets...)
 	return packets, nil
 }

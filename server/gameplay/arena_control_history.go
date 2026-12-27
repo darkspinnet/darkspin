@@ -42,6 +42,15 @@ func arenaControlCategory(definition sim.AbilityDefinition, duration time.Durati
 		return arenaRootControl, definition.StatusKind == arenaChargeRoot &&
 			definition.RootModifierID == util.HashID("BioEntangleModifier") &&
 			(duration == 8*time.Second || duration == 6*time.Second)
+	case "FireRavagerPassive":
+		return arenaHardControl, definition.StatusKind == sim.AbilityStatusKindStun &&
+			definition.RootModifierID == util.HashID("FireRavagerStunModifier")
+	case "FireTempestPassive":
+		return arenaHardControl, definition.StatusKind == sim.AbilityStatusKindStun &&
+			definition.RootModifierID == util.HashID("FireTempestStunModifier")
+	case "GravityStorm":
+		return arenaHardControl, definition.StatusKind == sim.AbilityStatusKindStun &&
+			definition.RootModifierID == util.HashID("GravityStormModifier")
 	case "PlasmaRandom": // 549 explicitly uses Unique, IsDebuff and IsStun.
 		return arenaHardControl, definition.StatusKind == sim.AbilityStatusKindStun &&
 			definition.RootModifierID == util.HashID("PlasmaRandomModifier") &&

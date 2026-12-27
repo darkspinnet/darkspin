@@ -251,12 +251,17 @@ func (s *DirectorSource) LoadCampaignDirector(
 	nounAIGraphsByInstance := make(map[uint32]*game.CampaignAIGraph)
 	nativeNavigationModesByInstance := make(map[uint32]game.NativeNavigationMode, len(nouns))
 	nounInteractablesByID := make(map[uint32]*game.CampaignInteractableDefinition, len(nouns))
+	nonCombatants := make(map[uint32]bool)
 	for _, noun := range nouns {
 		if noun.InstanceID > uint64(^uint32(0)) {
 			return game.CampaignDirector{}, fmt.Errorf("nounTypeID[%d]: out of range", noun.ResourceID)
 		}
 		nounID := uint32(noun.InstanceID)
 		nounType := game.NounType(noun.NounType)
+		// Build 103 0x9d91df gates the combatant component on noun byte 218.
+		if nounType == game.NounTypeCreature && !noun.IsCombatantComponentPresent {
+			nonCombatants[nounID] = true
+		}
 		nativeNavigationModesByInstance[nounID] = game.NativeNavigationNone
 		// Build 103 ctor9D1DF0 creates actor+664 only for noun byte219;
 		// 9E7620 creates its ground mover only when byte220 is also zero.
@@ -307,7 +312,14 @@ func (s *DirectorSource) LoadCampaignDirector(
 		authoredProfile.FootprintRadius = profile.FootprintRadius
 		profileByNoun[nounName] = authoredProfile
 	}
+	var objectiveIDs []uint32
+	for _, entry := range director.ObjectivePool.Entries {
+		if entry.Category == "objective" {
+			objectiveIDs = append(objectiveIDs, entry.Keys[0])
+		}
+	}
 	result := game.CampaignDirector{
+		ObjectiveIDs: objectiveIDs,
 		AttributeMirrorTuning: game.AttributeMirrorTuning{
 			GlobalBaseMaximums:          mirrorTuning.GlobalBaseMaximums,
 			GlobalMaximums:              mirrorTuning.GlobalMaximums,
@@ -344,6 +356,7 @@ func (s *DirectorSource) LoadCampaignDirector(
 		PrimaryType:       director.PrimaryType,
 		SecondaryType:     director.SecondaryType,
 		EntryPositions:    make([]game.Vec3, 0, len(director.EntryPositions)),
+		EntryRotations:    make([]game.Vec3, 0, len(director.EntryRotations)),
 		Pools:             make([]game.CampaignDirectorPool, 0, len(director.Pools)),
 		MarkerSets:        make([]game.CampaignDirectorMarkerSet, 0, len(director.MarkerSets)),
 		Scripts:           make([]game.CampaignScriptBinding, 0, len(director.Scripts)),
@@ -405,6 +418,7 @@ func (s *DirectorSource) LoadCampaignDirector(
 			ActorFootprint: result.ActorFootprintForAsset(nounName),
 			AIGraph:        campaignAIGraph(profile.AIDefinitionInstanceID, graphsByID),
 			NounType:       result.NounTypeForAsset(nounName),
+			IsNonCombatant: nonCombatants[util.HashID(strings.TrimSuffix(nounName, ".noun"))],
 			AggroType:      profile.AggroType,
 			ChallengeValue: profile.ChallengeValue, NPCRank: profile.NPCRank,
 			NPCType: profile.NPCType, CreatureType: profile.CreatureType,
@@ -432,6 +446,11 @@ func (s *DirectorSource) LoadCampaignDirector(
 	for _, position := range director.EntryPositions {
 		result.EntryPositions = append(result.EntryPositions, game.Vec3{
 			X: position[0], Y: position[1], Z: position[2],
+		})
+	}
+	for _, rotation := range director.EntryRotations {
+		result.EntryRotations = append(result.EntryRotations, game.Vec3{
+			X: rotation[0], Y: rotation[1], Z: rotation[2],
 		})
 	}
 	pools := make([]contentsqlite.LevelDirectorPool, 0, len(director.Pools)+len(director.ExternalPools))
@@ -489,6 +508,7 @@ func (s *DirectorSource) LoadCampaignDirector(
 					ActorFootprint: result.ActorFootprintForAsset(entry.NounName),
 					AIGraph:        campaignAIGraph(profile.AIDefinitionInstanceID, graphsByID),
 					NounType:       result.NounTypeForAsset(entry.NounName),
+					IsNonCombatant: nonCombatants[util.HashID(strings.TrimSuffix(nounKey, ".noun"))],
 					AggroType:      profile.AggroType,
 					ChallengeValue: profile.ChallengeValue, NPCRank: profile.NPCRank,
 					NPCType: profile.NPCType, CreatureType: profile.CreatureType,
@@ -584,6 +604,7 @@ func (s *DirectorSource) LoadCampaignDirector(
 				PreAggroIdleState:     idleAnimations[nounKey].PreAggroState,
 				PassiveIdleEntryState: idleAnimations[nounKey].PassiveEntryState,
 				NativeNavigationMode:  campaignNativeNavigationMode(marker.NounName, nativeNavigationModesByInstance),
+				IsNonCombatant:        nonCombatants[util.HashID(strings.TrimSuffix(nounKey, ".noun"))],
 				ActorFootprint:        result.ActorFootprintForAsset(marker.NounName),
 				AIGraph:               campaignAIGraph(profile.AIDefinitionInstanceID, graphsByID),
 				NounType:              mappedMarker.NounType,

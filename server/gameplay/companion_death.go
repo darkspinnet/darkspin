@@ -38,7 +38,23 @@ func (e campaignNPCActionRuntime) companionDefeat(
 ) ([][]byte, error) {
 	burnPackets := make([][]byte, 0)
 	for sessionKey, ownerSession := range e.registry.sessions {
-		if ownerSession.zone != peerSession.zone || ownerSession.beastPetObjectID != objectID || ownerSession.beastPetResurrection == nil {
+		if ownerSession.zone != peerSession.zone {
+			continue
+		}
+		if run := ownerSession.fireTempestActive; run != nil && run.petObjectID == objectID {
+			run.retireEnrageEffect()
+		}
+		if run := ownerSession.plasmaSentinelActive.petCast(objectID); run != nil {
+			index, isFound := run.petIndex(objectID)
+			if isFound {
+				removals, err := run.pets[index].stopFireThorns(run.runtime.effectPool)
+				if err != nil {
+					return nil, fmt.Errorf("houndDeath: %w", err)
+				}
+				burnPackets = append(burnPackets, removals...)
+			}
+		}
+		if ownerSession.beastPetObjectID != objectID || ownerSession.beastPetResurrection == nil {
 			continue
 		}
 		if ownerSession.binding.UserID == peerSession.binding.UserID && ownerSession.generation == peerSession.generation {

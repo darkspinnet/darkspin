@@ -114,7 +114,7 @@ func (e fireTempestStep) arenaSpawn() ([][]byte, error) {
 		FootprintRadius: footprint, HitPoint: hitPoint, MaximumHitPoint: hitPoint,
 		MirroredAttributes: mirror,
 		MovementSpeedBuff:  mirror.MovementSpeedBuff,
-		IsTargetable:       true, IsCombatant: true,
+		IsTargetable:       true, IsCombatant: true, IsAbilityCooldown: true,
 	})
 	if err != nil {
 		e.run.runtime.registry.mutex.Unlock()
@@ -132,6 +132,7 @@ func (e fireTempestStep) arenaSpawn() ([][]byte, error) {
 		e.run.arenaWorld.combatPets = make(map[uint32]*arenaCombatPetRun)
 	}
 	e.run.arenaWorld.combatPets[pet.objectID] = pet
+	e.run.isSpawned = true
 	e.run.runtime.registry.mutex.Unlock()
 	return createPackets, nil
 }
@@ -183,6 +184,7 @@ func (e fireTempestStep) arenaExpire() ([][]byte, error) {
 }
 
 func (e *gameplayPeerSession) stopArenaFireTempestRun(run *fireTempestActiveRun) ([][]byte, error) {
+	run.retireEnrageEffect()
 	if run.cancel != nil {
 		run.cancel()
 		run.cancel = nil
@@ -199,6 +201,7 @@ func (e *gameplayPeerSession) stopArenaFireTempestRun(run *fireTempestActiveRun)
 		run.replacementCancel()
 		run.replacementCancel = nil
 	}
+	run.stopFireballs()
 	if run.attack != nil {
 		run.attack.Stop()
 		run.attack = nil
@@ -286,7 +289,7 @@ func (e fireTempestStep) arenaEnragePulse() ([][]byte, error) {
 	}
 	creature := e.creature
 	creature.DamageProfile = fireTempestPetDamageProfile(creature)
-	creature.DamageProfile.DamageBuff += fireTempestEnrageDamageBuff
+	// Build 103 modifier 493 snapshots pulse damage before applying the pet's attack buff.
 	definition := e.enragePulseDefinition()
 	timestamp := e.timestamp + uint64(e.deadline/time.Millisecond)
 	targets := e.run.runtime.registry.abilityTargetsLocked(e.run.runtime, member, definition, timestamp).(*arenaAbilityTargets)
@@ -335,6 +338,7 @@ func (e fireTempestStep) arenaEnrageExpire() ([][]byte, error) {
 		return nil, nil
 	}
 	instanceID := e.run.enrageInstanceID
+	e.run.retireEnrageEffect()
 	e.run.enrageInstanceID = 0
 	e.run.enrageCancel = nil
 	e.run.enrageCast = nil
@@ -367,15 +371,15 @@ func (e fireTempestStep) arenaEnrageExpire() ([][]byte, error) {
 func (e fireTempestStep) arenaMonitor() ([][]byte, error) {
 	e.run.runtime.registry.mutex.Lock()
 	member, pet, isCurrent := e.arenaCurrentLocked()
-	if !isCurrent || pet == nil {
+	if !isCurrent {
 		e.run.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
 	e.run.monitorCancel = nil
-	actor, isFound := e.run.arenaWorld.companion.Snapshot(pet.objectID)
-	if !isFound || actor.HitPoint <= 0 {
+	actor, isAlive := e.run.livingPet(member)
+	if pet == nil || !isAlive {
 		e.run.runtime.registry.mutex.Unlock()
-		return nil, nil
+		return e.arenaExpire()
 	}
 	ownerPosition := game.Vec3(member.playerPosition)
 	if actor.Position.Sub(ownerPosition).Length() <= 50 {
@@ -409,6 +413,7 @@ func (e fireTempestStep) arenaMonitor() ([][]byte, error) {
 		return nil, fmt.Errorf("arenaFireReplacementPosition: %w", err)
 	}
 	enrageInstanceID := e.run.enrageInstanceID
+	e.run.retireEnrageEffect()
 	if e.run.enrageCancel != nil {
 		e.run.enrageCancel()
 		e.run.enrageCancel = nil
@@ -416,7 +421,7 @@ func (e fireTempestStep) arenaMonitor() ([][]byte, error) {
 	e.run.enrageCast = nil
 	e.run.enrageInstanceID = 0
 	e.run.isEnrageBuffApplied = false
-	e.run.stackCount = 1
+	e.run.isSpawned = false
 	e.run.petObjectID = newObjectID
 	pet.isPublished = false
 	pet.retireLocked()
@@ -434,9 +439,8 @@ func (e fireTempestStep) arenaMonitor() ([][]byte, error) {
 		packets = append(packets, modifierPacket)
 	}
 	packets = append(packets, pet.deletePacket)
-	effectPacket, err := raknet.MarshalApplication(raknet.ServerEventMessage{
-		Asset: util.HashID(e.definition.MuzzleEffectName), ObjectID: e.run.ownerObjectID,
-		Position: raknet.Vector3(ownerPosition)})
+	effectPacket, err := raknet.MarshalApplication(raknet.DropPresentationMessage{
+		Asset: util.HashID(e.definition.MuzzleEffectName), Position: raknet.Vector3(position)})
 	if err != nil {
 		return nil, fmt.Errorf("arenaFireReplacementEffect: %w", err)
 	}

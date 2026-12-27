@@ -120,6 +120,15 @@ func (e plasmaPetEntrance) publish(phase zonecompanion.EntrancePhase, message ra
 		return
 	}
 	e.queueLocked(member.zone, [][]byte{packet})
+	if phase == zonecompanion.EntranceVisible && e.run.arenaWorld != nil {
+		pet := e.run.arenaWorld.combatPets[e.objectID]
+		if pet != nil {
+			attachErr := pet.attachArenaFireThornsLocked(member)
+			if attachErr != nil {
+				e.logError(attachErr)
+			}
+		}
+	}
 }
 
 func (e plasmaPetEntrance) logError(err error) {

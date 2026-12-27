@@ -76,7 +76,9 @@ func (r campaignAbilityCommandRuntime) spawnArenaBeastPet(
 	}
 	messages := []raknet.ApplicationMessage{
 		raknet.AttributeDataUpdateMessage{ObjectID: objectID,
-			Value: companionraknet.AttributesWithMirror(map[uint8]float32{11: 0, 12: 0, 48: 0}, mirror)},
+			Value: companionraknet.AttributesWithMirror(map[uint8]float32{
+				11: 0, 12: 0, 48: 0, enemyImmobilizedAttribute: 1, beastPetSpawnIntangibleAttribute: 1,
+			}, mirror)},
 		raknet.CombatantDataDeltaMessage{ObjectID: objectID, HitPoints: hitPoint, IsHitPointChanged: true},
 		raknet.ServerEventMessage{Asset: util.HashID("beastSentinel_summon_burrowIn.ServerEventDef"),
 			ObjectID: objectID, Position: raknet.Vector3(position)},

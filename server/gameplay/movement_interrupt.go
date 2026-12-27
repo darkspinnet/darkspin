@@ -14,7 +14,7 @@ func (e campaignMovementInterruption) stopPackets(objectID uint32, timestamp uin
 		e.basicAttack.Stop()
 		cancelPacket, err := raknet.MarshalApplication(raknet.ActionCommandResponseMessage{
 			SyncStamp: e.basicSyncStamp, ResponseType: raknet.ActionResponseRejected,
-			ObjectID: objectID, UserData: 0xffffffff,
+			ObjectID: objectID, UserData: 0,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("moveAttackCancel: %w", err)

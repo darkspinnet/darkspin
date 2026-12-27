@@ -14,7 +14,7 @@ func (e *Session) ApplySupportHealerRoot(objectID, instanceID uint32, expiresAt 
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	target, isFound := e.npcs[objectID]
-	if !isFound || !target.IsPublished || target.IsDefeated || target.HitPoint <= 0 || isStatusBlockedByShield(target) {
+	if !isFound || !target.IsPublished || target.IsDefeated || target.HitPoint <= 0 || target.BlocksControlModifier("root", time.Now()) {
 		return false, nil
 	}
 	target.status.supportHealerRootInstanceID = instanceID

@@ -60,7 +60,7 @@ func (e *arenaCombatPetRun) scheduleMeleePoll(delay time.Duration) error {
 func (e *arenaCombatPetRun) startMelee() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	owner, actor, isCurrent := e.currentLocked()
-	if !isCurrent || !e.isPublished || e.activeAttack != nil || e.attackAbility.Kind != sim.AbilityKindMelee ||
+	if !isCurrent || e.isCharging || !e.isPublished || e.activeAttack != nil || e.attackAbility.Kind != sim.AbilityKindMelee ||
 		actor.AbilityAnimation == plasmaPetSpawnAnimation ||
 		(e.kind != arenaCombatPetBeast && e.kind != arenaCombatPetPlasma && e.kind != arenaCombatPetSage) {
 		e.runtime.registry.mutex.Unlock()
@@ -73,19 +73,19 @@ func (e *arenaCombatPetRun) startMelee() ([][]byte, error) {
 		match := e.runtime.registry.arenaMatches[e.gameID]
 		pet := &e.plasmaOwner.pets[e.plasmaIndex]
 		packets, _, recallErr := pet.recall(e.world.companion, match.navigation, match.random,
-			actor, plasmaPetOwnerPosition(owner, at), arenaPlasmaPetOwnerOrientation(owner, e.plasmaOwner.orientation),
-			at, timestamp)
+			actor, plasmaPetOwnerPosition(owner, at), owner.deployedCampaignActorFootprintRadius(),
+			arenaPlasmaPetOwnerOrientation(owner, e.plasmaOwner.orientation),
+			at)
 		if len(packets) != 0 {
 			e.runtime.registry.queueArenaForcePulsePacketsLocked(e.gameID, packets)
 		}
-		if recallErr != nil || at.Before(pet.recallReleaseAt) {
-			delay := max(arenaPetTargetPoll, pet.recallReleaseAt.Sub(at))
+		if recallErr != nil {
 			e.runtime.registry.mutex.Unlock()
-			err := e.scheduleMeleePoll(delay)
+			err := e.scheduleMeleePoll(arenaPetTargetPoll)
 			if err != nil {
 				return nil, fmt.Errorf("arenaPainHoundRecallRelease: %w", errors.Join(recallErr, err))
 			}
-			if recallErr != nil && e.runtime.logger != nil {
+			if e.runtime.logger != nil {
 				e.runtime.logger.Printf("Arena Pain Hound recall failed object=%d: %v", e.objectID, recallErr)
 			}
 			return nil, nil
@@ -120,9 +120,9 @@ func (e *arenaCombatPetRun) startMelee() ([][]byte, error) {
 	ability.MinimumDamage = damageRange.Minimum * (1 + e.damageBuff)
 	ability.MaximumDamage = damageRange.Maximum * (1 + e.damageBuff)
 	targets := e.runtime.registry.abilityTargetsLocked(e.runtime, owner, ability, timestamp).(*arenaAbilityTargets)
-	snapshots := targets.LiveSnapshots()
+	snapshots := targets.visibleSnapshots()
 	plan, isPlanFound, err := e.runtime.registry.reserveCompanionAttackWithAuraLocked(
-		owner, e.world.companion, e.objectID, snapshots, ability.Range, at, ability.HitDelay+ability.Cooldown)
+		owner, e.world.companion, e.objectID, snapshots, ability.Range, at, ability.Cooldown)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("arenaPetReserve: %w", err)
@@ -196,7 +196,7 @@ func (e *arenaCombatPetRun) startMelee() ([][]byte, error) {
 	e.runtime.registry.mutex.Unlock()
 	step := arenaPetMeleeStep{pet: e, plan: plan, ability: ability,
 		start: start, sourceTime: timestamp, revision: revision}
-	repeatDelay := max(ability.ReleaseDelay, ability.HitDelay+ability.Cooldown)
+	repeatDelay := max(ability.ReleaseDelay, ability.Cooldown)
 	producers := []raknet.ScheduledPacketProducer{
 		{Delay: ability.HitDelay, Produce: step.hit},
 		{Delay: ability.ReleaseDelay, Produce: step.release},
@@ -277,8 +277,8 @@ func (e arenaPetMeleeStep) hit() ([][]byte, error) {
 			isProfileFound = true
 		}
 		if isProfileFound || e.pet.runtime.program.Critical.DamageBonus == 0 {
-			critical, criticalErr := resolveZoneNonPlayerCritical(random, profile,
-				e.pet.runtime.program.Critical, damage)
+			critical, criticalErr := resolveCompanionCritical(random, profile,
+				e.pet.runtime.program.Critical, damage, owner.binding.Difficulty, false)
 			if criticalErr != nil {
 				e.pet.runtime.registry.mutex.Unlock()
 				return nil, fmt.Errorf("arenaPetCritical: %w", criticalErr)
@@ -313,6 +313,12 @@ func (e arenaPetMeleeStep) hit() ([][]byte, error) {
 		if hitErr != nil {
 			e.pet.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("arenaPetHit: %w", hitErr)
+		}
+		if e.pet.kind == arenaCombatPetBeast && result.Damage > 0 && !result.IsDefeated {
+			stackErr := targets.stackBeastVulnerabilityLocked(e.pet, result.ObjectID)
+			if stackErr != nil && e.pet.runtime.logger != nil {
+				e.pet.runtime.logger.Printf("Arena Savage Ally debuff failed target=%d: %v", result.ObjectID, stackErr)
+			}
 		}
 		results = append(results, zoneability.AreaResult{
 			Snapshot: target, Damage: result, IsCritical: isCritical, Definition: e.ability})

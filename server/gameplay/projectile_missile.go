@@ -30,7 +30,8 @@ func (e campaignProjectileSchedule) trackMissileTarget(
 	enemies := e.runtime.registry.abilityTargetsLocked(e.runtime, member, e.definition, e.packet.SourceTime)
 	for _, target := range enemies.LiveSnapshots() {
 		if !target.IsPublished || target.IsDefeated || target.HitPoint <= 0 ||
-			target.Plan.IsFixture || target.Faction != zonenpc.FactionNonPlayerAligned ||
+			target.Plan.IsFixture && target.Plan.ObjectID != snapshot.TargetObjectID ||
+			target.Faction != zonenpc.FactionNonPlayerAligned ||
 			target.IsSpawnStealthActive {
 			continue
 		}
@@ -146,8 +147,15 @@ func (e campaignProjectileStep) produceProjectileAreaImpact(
 	}
 	if arenaTargets, isArena := enemies.(*arenaAbilityTargets); isArena {
 		member = schedule.runtime.registry.sessions[schedule.sessionKey]
-		packets, resolveErr := schedule.run.ResolveCollision(context.Background(), e.deadline,
-			false, false, 0, schedule.plan.Damage.Maximum, false, position, sim.Position(schedule.facing))
+		var packets [][]byte
+		var resolveErr error
+		if schedule.retirement != nil && schedule.retirement.flakContact != nil {
+			packets, resolveErr = schedule.run.ResolveWorldCollision(context.Background(), e.deadline,
+				true, position, schedule.retirement.flakContact.Direction)
+		} else {
+			packets, resolveErr = schedule.run.ResolveCollision(context.Background(), e.deadline,
+				false, false, 0, schedule.plan.Damage.Maximum, false, position, sim.Position(schedule.facing))
+		}
 		e.finishFlightLocked(&member)
 		schedule.runtime.registry.mutex.Unlock()
 		arenaTargets.finish()
@@ -187,6 +195,19 @@ func (e campaignProjectileStep) produceProjectileAreaImpact(
 	return append(filterProjectileCombatPackets(packets), resultPackets...), nil
 }
 
+func (e heroBurstStep) burstWorldContact(member gameplayPeerSession, endpoint sim.Position) (sim.Position, bool, error) {
+	schedule := e.schedule
+	origin := campaignProjectileLaunchPosition(schedule.shotSourcePositions[e.index],
+		game.Vec3(schedule.shotTargetPositions[e.index]), member.deployedCampaignActorFootprintRadius())
+	projectile := schedule.runtime.program.ProjectileDefinition(schedule.definition.ProjectileNoun, 0)
+	mesh := schedule.runtime.registry.abilityNavigationLocked(member)
+	contact, isBlocked, err := projectileWorldContact(mesh, origin, endpoint, projectile.OtherVolume)
+	if err != nil {
+		return sim.Position{}, false, fmt.Errorf("burstSweep: %w", err)
+	}
+	return contact, isBlocked, nil
+}
+
 // The burst reserves each shell independently. Retire its presentation before
 // committing the area, so a repeated producer cannot apply the blast twice.
 func (e heroBurstStep) produceBurstAreaImpact(member gameplayPeerSession) ([][]byte, error) {
@@ -203,6 +224,16 @@ func (e heroBurstStep) produceBurstAreaImpact(member gameplayPeerSession) ([][]b
 		if err != nil {
 			schedule.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("phantomContact: %w", err)
+		}
+	}
+	if schedule.definition.Name == "MissileTempestActive" {
+		contact, isBlocked, err := e.burstWorldContact(member, position)
+		if err != nil {
+			schedule.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("missileWorld: %w", err)
+		}
+		if isBlocked {
+			position = contact
 		}
 	}
 	return e.finishBurstAreaImpactLocked(member, enemies, position, facing, timestamp)

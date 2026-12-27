@@ -117,6 +117,7 @@ func (e *arenaQuantumRun) slide() ([][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("arenaQuantumPay: %w", err)
 	}
+	e.runtime.breakCastRootLocked(&source)
 	e.blink.isImmune.Store(true)
 	e.runtime.registry.sessions[e.sessionKey] = source
 	return append(packets, packet), nil

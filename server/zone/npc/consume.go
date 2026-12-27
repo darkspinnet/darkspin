@@ -8,10 +8,9 @@ import (
 	"slices"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 )
-
-const maximumCorpseConsumerCount = 2
 
 type ConsumeCorpseResult struct {
 	Source        Snapshot
@@ -37,11 +36,8 @@ func (s *Session) ConsumableCorpseCandidates(
 	candidate := make([]Snapshot, 0)
 	for _, objectID := range s.objectIDs {
 		corpse := s.npcs[objectID]
-		if objectID == sourceObjectID || corpse.Faction != source.Faction ||
-			!corpse.IsDefeated || !corpse.IsPublished || corpse.Plan.IsFixture ||
-			corpse.status.isCorpseFading ||
-			corpse.status.corpseConsumerCount >= maximumCorpseConsumerCount ||
-			zonegeometry.Distance(source.Plan.Position, corpse.Plan.Position) > maximumRange {
+		if objectID == sourceObjectID || !isConsumableCorpse(corpse) ||
+			!zonegeometry.ContainsSphereStrict(source.Plan.Position, corpse.Plan.Position, maximumRange+corpse.Plan.SpatialRadius()) {
 			continue
 		}
 		candidate = append(candidate, corpse)
@@ -60,6 +56,11 @@ func (s *Session) ConsumableCorpseCandidates(
 	return candidate
 }
 
+func isConsumableCorpse(corpse Snapshot) bool {
+	return corpse.IsDefeated && corpse.IsPublished && !corpse.Plan.IsFixture &&
+		corpse.Plan.NPCProfile.NounType == game.NounTypeCreature && !corpse.status.isCorpseFading
+}
+
 func (s *Session) ClaimCorpse(sourceObjectID uint32, corpseObjectID uint32) error {
 	if s == nil || sourceObjectID == 0 || corpseObjectID == 0 ||
 		sourceObjectID == corpseObjectID {
@@ -72,10 +73,7 @@ func (s *Session) ClaimCorpse(sourceObjectID uint32, corpseObjectID uint32) erro
 	if !isSourceFound || source.IsDefeated || !source.IsPublished {
 		return fmt.Errorf("corpseClaimSource: %d", sourceObjectID)
 	}
-	if !isCorpseFound || !corpse.IsDefeated || !corpse.IsPublished ||
-		corpse.Plan.IsFixture || corpse.Faction != source.Faction ||
-		corpse.status.isCorpseFading ||
-		corpse.status.corpseConsumerCount >= maximumCorpseConsumerCount {
+	if !isCorpseFound || !isConsumableCorpse(corpse) {
 		return fmt.Errorf("corpseClaimTarget: %d", corpseObjectID)
 	}
 	corpse.status.corpseConsumerCount++
@@ -153,7 +151,7 @@ func (s *Session) ConsumeCorpse(
 	}
 	corpse.status.corpseConsumerCount--
 	if !isSourceFound || source.IsDefeated || !source.IsPublished ||
-		source.HitPoint <= 0 || corpse.Faction != source.Faction {
+		source.HitPoint <= 0 {
 		s.npcs[corpseObjectID] = corpse
 		return ConsumeCorpseResult{}, fmt.Errorf("corpseConsumeSource: %d", sourceObjectID)
 	}
@@ -169,10 +167,10 @@ func (s *Session) ConsumeCorpse(
 	source.HitPoint = min(maximumHitPoint, source.HitPoint+healing)
 	if !at.Before(source.status.munchExpiresAt) {
 		source.status.munchStack = 0
+		source.status.munchExpiresAt = at.Add(duration)
 	}
 	source.status.munchStack = min(maximumStack, source.status.munchStack+1)
 	source.status.munchDamageIncrease = damageBuff * float32(source.status.munchStack)
-	source.status.munchExpiresAt = at.Add(duration)
 	isFadeStarted := !corpse.status.isCorpseFading
 	corpse.status.isCorpseFading = true
 	corpse.IsPublished = false

@@ -100,11 +100,11 @@ func Mana(objectID uint32, manaPoint float32) ([]byte, error) {
 func Animation(
 	objectID uint32, animationName string, timestamp uint64,
 ) ([]byte, error) {
-	return marshalAnimation(objectID, animationName, timestamp, 0)
+	return marshalAnimation(objectID, animationName, timestamp, 0, 1)
 }
 
 func ActionAnimation(objectID uint32, definition sim.AbilityDefinition, timestamp uint64, syncStamp uint8) ([]byte, error) {
-	return marshalAnimation(objectID, definition.AnimationName, timestamp, sequenceAnimationStamp(definition, syncStamp))
+	return marshalAnimation(objectID, definition.AnimationName, timestamp, sequenceAnimationStamp(definition, syncStamp), definition.AnimationScale)
 }
 
 func sequenceAnimationStamp(definition sim.AbilityDefinition, syncStamp uint8) uint8 {
@@ -114,13 +114,16 @@ func sequenceAnimationStamp(definition sim.AbilityDefinition, syncStamp uint8) u
 	return 0
 }
 
-func marshalAnimation(objectID uint32, animationName string, timestamp uint64, syncStamp uint8) ([]byte, error) {
+func marshalAnimation(objectID uint32, animationName string, timestamp uint64, syncStamp uint8, scale float32) ([]byte, error) {
+	if scale <= 0 {
+		scale = 1
+	}
 	if objectID == 0 || animationName == "" {
 		return nil, errors.New("ability animation invalid")
 	}
 	packet, err := raknet.MarshalApplication(raknet.SetAnimationStateMessage{
 		ObjectID: objectID, State: util.HashID(animationName),
-		Timestamp: timestamp, Scale: 1, SyncStamp: syncStamp,
+		Timestamp: timestamp, Scale: scale, SyncStamp: syncStamp,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("animationMarshal: %w", err)

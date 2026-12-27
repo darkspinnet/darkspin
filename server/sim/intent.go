@@ -193,13 +193,14 @@ type LootDropIntent struct {
 func (LootDropIntent) intentDomain() Domain { return DomainAuthority }
 
 type EffectIntent struct {
-	Role       Role
-	ActorRole  Role
-	EffectName string
-	Facing     Position
-	Slot       uint8
-	IsStopped  bool
-	IsCritical bool
+	IsObjectOnly bool
+	Role         Role
+	ActorRole    Role
+	EffectName   string
+	Facing       Position
+	Slot         uint8
+	IsStopped    bool
+	IsCritical   bool
 }
 
 func (EffectIntent) intentDomain() Domain { return DomainPresentation }
@@ -416,6 +417,7 @@ func (ResourceChangeIntent) intentDomain() Domain { return DomainAuthority }
 // AreaPulseIntent asks the authoritative world owner to resolve the live
 // allies and enemies inside one authored area-of-effect tick.
 type AreaPulseIntent struct {
+	IsFinalHealing     bool
 	Role               Role
 	ActorRole          Role
 	Position           Position

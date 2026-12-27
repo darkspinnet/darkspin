@@ -33,39 +33,24 @@ func (e *gameplayPeerSession) observeCampaignTunnel(
 		}
 		transferRoutes = []game.CampaignTeleportRoute{e.campaignTunnelTransfer.route}
 	}
-	if e.isCampaignTunnelExitPending {
-		footprintRadius := e.deployedCampaignActorFootprintRadius()
-		if isCampaignTunnelContact(
-			previous, current, e.campaignTunnelExitSource,
-			e.campaignTunnelExitRadius, footprintRadius,
-		) {
-			if !isCampaignTunnelPointContact(
-				current, e.campaignTunnelExitSource,
-				e.campaignTunnelExitRadius, footprintRadius,
-			) {
-				e.clearCampaignTunnelExit()
-			}
-			return statePackets, game.CampaignTeleportRoute{}, false, nil
-		}
-		if isCampaignTunnelExitNear(
-			current, e.campaignTunnelExitSource, footprintRadius,
-		) {
-			return statePackets, game.CampaignTeleportRoute{}, false, nil
-		}
-		e.clearCampaignTunnelExit()
-		return statePackets, game.CampaignTeleportRoute{}, false, nil
+	exitRoute := e.campaignTunnelExitRoute
+	footprintRadius := e.deployedCampaignActorFootprintRadius()
+	if exitRoute != nil && !isCampaignTeleportRouteContact(current, current, *exitRoute, footprintRadius) {
+		e.campaignTunnelExitRoute = nil
 	}
 	for _, route := range transferRoutes {
+		if exitRoute != nil && route.MarkerID == exitRoute.MarkerID {
+			continue
+		}
 		teleport := zonesecurity.Teleport{
 			Source: route.Source, Destination: route.Destination,
 			IsBoss: route.IsBoss,
 		}
-		if route.IsSecurity && zonesecurity.HasThreat(
-			teleport, e.zone.SecurityThreats(),
-		) {
+		if route.IsSecurity && (e.campaignTeleporterTransitions[route.MarkerID] != nil ||
+			zonesecurity.HasThreat(teleport, e.zone.SecurityThreats())) {
 			continue
 		}
-		if !isTunnelReady && !isCampaignTeleportRouteContact(previous, current, route, e.deployedCampaignActorFootprintRadius()) {
+		if !isTunnelReady && !isCampaignTeleportRouteContact(previous, current, route, footprintRadius) {
 			continue
 		}
 		if route.IsTunnel && !isTunnelReady {
@@ -118,26 +103,20 @@ func (e *gameplayPeerSession) observeCampaignTunnel(
 			return nil, game.CampaignTeleportRoute{}, false,
 				fmt.Errorf("campaignTunnelDestinationState: %w", err)
 		}
-		exitSource, exitRadius, isExitFound := campaignTunnelExitTrigger(
-			routes, route, e.deployedCampaignActorFootprintRadius(),
-		)
-		if isExitFound {
-			e.campaignTunnelExitSource = exitSource
-			e.campaignTunnelExitRadius = exitRadius
-			e.isCampaignTunnelExitPending = true
-		}
+		e.campaignTunnelExitRoute = campaignTunnelExitRoute(routes, route, footprintRadius)
 		packets = append(packets, companionPackets...)
 		packets = append(packets, destinationStatePackets...)
 		e.campaignTunnelTransfer = nil
+		if isTunnelReady && route.IsTunnel {
+			swapPacket, swapErr := e.tunnelSwapAttribute(now)
+			if swapErr != nil {
+				return nil, game.CampaignTeleportRoute{}, false, fmt.Errorf("exitSwap: %w", swapErr)
+			}
+			packets = append(packets, swapPacket)
+		}
 		return append(statePackets, packets...), route, true, nil
 	}
 	return statePackets, game.CampaignTeleportRoute{}, false, nil
-}
-
-func (e *gameplayPeerSession) clearCampaignTunnelExit() {
-	e.isCampaignTunnelExitPending = false
-	e.campaignTunnelExitSource = game.Vec3{}
-	e.campaignTunnelExitRadius = 0
 }
 
 func (e *gameplayPeerSession) campaignTeleporterInitialState() ([][]byte, error) {
@@ -275,57 +254,17 @@ func isCampaignTeleportRouteContact(
 	return isCampaignTunnelContact(previous, current, route.Source, route.TriggerRadius, footprintRadius)
 }
 
-func campaignTunnelExitTrigger(
+func campaignTunnelExitRoute(
 	routes []game.CampaignTeleportRoute, departure game.CampaignTeleportRoute,
 	footprintRadius float32,
-) (game.Vec3, float32, bool) {
-	nearestDistanceSquared := float32(0)
-	nearestRoute := game.CampaignTeleportRoute{}
-	isNearestFound := false
+) *game.CampaignTeleportRoute {
+	// Suppress only a portal whose actual trigger already overlaps the arrival.
 	for _, route := range routes {
-		if route.MarkerID == departure.MarkerID {
-			continue
+		if route.MarkerID != departure.MarkerID && isCampaignTeleportRouteContact(
+			departure.Destination, departure.Destination, route, footprintRadius,
+		) {
+			return &route
 		}
-		deltaX := departure.Destination.X - route.Source.X
-		deltaY := departure.Destination.Y - route.Source.Y
-		deltaZ := departure.Destination.Z - route.Source.Z
-		distanceSquared := deltaX*deltaX + deltaY*deltaY + deltaZ*deltaZ
-		if isNearestFound && distanceSquared >= nearestDistanceSquared {
-			continue
-		}
-		nearestDistanceSquared = distanceSquared
-		nearestRoute = route
-		isNearestFound = true
 	}
-	if !isNearestFound || !isCampaignTunnelExitNear(
-		departure.Destination, nearestRoute.Source, footprintRadius,
-	) {
-		return game.Vec3{}, 0, false
-	}
-	return nearestRoute.Source, nearestRoute.TriggerRadius, true
-}
-
-func isCampaignTunnelExitNear(
-	position game.Vec3, source game.Vec3, footprintRadius float32,
-) bool {
-	activationRadius := zonesecurity.ActivationRadius + max(float32(0), footprintRadius)
-	deltaX := position.X - source.X
-	deltaY := position.Y - source.Y
-	deltaZ := position.Z - source.Z
-	return deltaX*deltaX+deltaY*deltaY+deltaZ*deltaZ <=
-		activationRadius*activationRadius
-}
-
-func isCampaignTunnelPointContact(
-	position game.Vec3, source game.Vec3,
-	triggerRadius float32, footprintRadius float32,
-) bool {
-	if triggerRadius <= 0 {
-		triggerRadius = zonesecurity.TriggerRadius
-	}
-	contactRadius := triggerRadius + max(float32(0), footprintRadius)
-	deltaX := position.X - source.X
-	deltaY := position.Y - source.Y
-	deltaZ := position.Z - source.Z
-	return deltaX*deltaX+deltaY*deltaY+deltaZ*deltaZ <= contactRadius*contactRadius
+	return nil
 }

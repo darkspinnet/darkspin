@@ -108,6 +108,7 @@ func (e *Session) RefreshMovement(objectID uint32, at time.Time) (Actor, bool) {
 	actor = e.refreshMovementModifiersLocked(actor, at)
 	e.actors[objectID] = actor
 	actor.Position = actor.PositionAt(at)
+	actor = actor.projectSpawnProtection(at)
 	return actor, true
 }
 

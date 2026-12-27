@@ -11,6 +11,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneeffect "github.com/darkspinnet/darkspin/server/zone/effect"
+	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
@@ -24,59 +25,10 @@ const (
 	missileTargetingMaximumStack         = uint32(5)
 )
 
-func (e *gameplayPeerSession) startMissileTargetingPresentation(
-	creatureIndex uint32, pool *attachedEffectPool,
-) ([]byte, error) {
-	if e == nil || creatureIndex >= uint32(len(e.binding.Creatures)) ||
-		creatureIndex >= uint32(len(e.isMissileTargetingPresented)) ||
-		e.isMissileTargetingPresented[creatureIndex] ||
-		e.binding.Creatures[creatureIndex].PassiveAbility !=
-			util.HashID("MissileTempestPassive") {
-		return nil, nil
-	}
-	slot, isAllocated := pool.Allocate(e.deployedObjectID)
-	if !isAllocated {
-		return nil, nil
-	}
-	packet, err := raknet.MarshalApplication(raknet.AttachedEffectMessage{
-		Slot: slot + 1, IsForceAttached: true,
-		Asset: util.HashID(missileTargetingEffectName), ObjectID: e.deployedObjectID,
-	})
-	if err != nil {
-		if !pool.Release(e.deployedObjectID, slot) {
-			return nil, fmt.Errorf("missileTargetingSlotRelease: %w", err)
-		}
-		return nil, fmt.Errorf("missileTargetingMarshal: %w", err)
-	}
-	e.missileTargetingEffectSlots[creatureIndex] = slot
-	e.isMissileTargetingPresented[creatureIndex] = true
-	return packet, nil
-}
-
-func (e *gameplayPeerSession) stopMissileTargetingPresentation(
-	creatureIndex uint32, pool *attachedEffectPool,
-) ([]byte, error) {
-	if e != nil {
-		e.retireTargetLockGlow()
-	}
-	if e == nil || creatureIndex >= uint32(len(e.isMissileTargetingPresented)) ||
-		!e.isMissileTargetingPresented[creatureIndex] {
-		return nil, nil
-	}
-	packet, err := raknet.MarshalApplication(raknet.AttachedEffectMessage{
-		Slot: e.missileTargetingEffectSlots[creatureIndex] + 1, IsRemovalRequested: true,
-		IsHardStop: true, ObjectID: e.deployedObjectID,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("missileTargetingStopMarshal: %w", err)
-	}
-	if !pool.Release(e.deployedObjectID, e.missileTargetingEffectSlots[creatureIndex]) {
-		// Object teardown may have released its slots already; still send the
-		// removal so the client drops any presentation it retained.
-	}
-	e.missileTargetingEffectSlots[creatureIndex] = 0
-	e.isMissileTargetingPresented[creatureIndex] = false
-	return packet, nil
+func (e *gameplayPeerSession) retireTargetLockPresentation() {
+	e.retireTargetLockGlow()
+	e.targetLockScanner.Retire()
+	e.targetLockScanner = nil
 }
 
 func (s gameplayPeerSession) applySameGenetypeDamage(
@@ -113,29 +65,34 @@ func campaignGenetypeDamageType(elementType string) (uint8, bool) {
 	}
 }
 
-func graspingDeadMovementSpeed(
-	peerSession gameplayPeerSession, npcPosition game.Vec3, movementSpeed float32,
-) float32 {
-	if movementSpeed <= 0 ||
-		peerSession.deployedCreatureIndex >= uint32(len(peerSession.binding.Creatures)) {
-		return movementSpeed
+func (e *gameplayPeerSession) heroAuraFootprint() *game.NavigationFootprint {
+	if e.zone == nil || e.binding.Mode == game.ModeArena || e.deployedCreatureIndex >= uint32(len(e.binding.Creatures)) {
+		return nil
 	}
-	creature := peerSession.binding.Creatures[peerSession.deployedCreatureIndex]
-	now := time.Now()
+	noun := e.binding.Creatures[e.deployedCreatureIndex].Noun
+	footprint, isFound := e.zone.DirectorDefinition().NounFootprintsByNoun[noun]
+	if !isFound {
+		return nil
+	}
+	return &footprint
+}
+
+func (e gameplayPeerSession) graspingDeadRank(target *zonenpc.SpawnPlan, at time.Time) uint32 {
+	if e.deployedCreatureIndex >= uint32(len(e.binding.Creatures)) || e.deployedHitPoint() <= 0 {
+		return 0
+	}
 	passiveID := util.HashID("GraspingDead")
-	if (creature.PassiveAbility != passiveID && !peerSession.hasSoulLinkPassive(passiveID, now)) ||
-		peerSession.deployedHitPoint() <= 0 {
-		return movementSpeed
+	if e.binding.Creatures[e.deployedCreatureIndex].PassiveAbility != passiveID && !e.hasBorrowedPassive(passiveID, at) {
+		return 0
 	}
-	radius, slow := float32(graspingDeadRadius), float32(graspingDeadSlow)
-	if peerSession.isOverdriveActiveAt(now) {
-		// Chunk448's rank-three aura radius and MovementSpeedBuff operand.
-		radius, slow = 12, 0.40
+	radius, rank := float32(graspingDeadRadius), uint32(1)
+	if e.isOverdriveActiveAt(at) {
+		radius, rank = 12, 3
 	}
-	if npcPosition.Sub(game.Vec3(peerSession.playerPosition)).Length() > radius {
-		return movementSpeed
+	if target.AuraDistance(game.Vec3(e.playerPosition)) > radius {
+		return 0
 	}
-	return movementSpeed * (1 - slow)
+	return rank
 }
 
 const (
@@ -162,8 +119,7 @@ func (e *gameplayPeerSession) startTCShieldRecharge(
 	if e == nil || now.IsZero() ||
 		creatureIndex >= uint32(len(e.binding.Creatures)) ||
 		creatureIndex >= uint32(len(e.tcShieldAmount)) ||
-		e.binding.Creatures[creatureIndex].PassiveAbility !=
-			util.HashID("TCShieldedSentinelPassive") {
+		!e.canUseTCShield(creatureIndex, now) {
 		return
 	}
 	e.tcShieldAmount[creatureIndex] = 0
@@ -247,8 +203,7 @@ func (e *gameplayPeerSession) absorbTCShield(
 		return result, nil
 	}
 	creatureIndex := e.deployedCreatureIndex
-	creature := e.binding.Creatures[creatureIndex]
-	if creature.PassiveAbility != util.HashID("TCShieldedSentinelPassive") {
+	if !e.canUseTCShield(creatureIndex, now) {
 		return result, nil
 	}
 	readyAt := e.tcShieldReadyAt[creatureIndex]
@@ -334,7 +289,7 @@ func (s gameplayPeerSession) applyPassiveDamageReduction(
 		isInAura := false
 		if s.zone != nil && s.zone.NPCs() != nil && sourceObjectID != 0 {
 			npc, isFound := s.zone.NPCs().NPC(sourceObjectID)
-			isInAura = isFound && npc.Plan.Position.Sub(game.Vec3(s.playerPosition)).Length() <= creature.PassiveAuraRadius
+			isInAura = isFound && npc.Plan.AuraDistance(game.Vec3(s.playerPosition)) <= creature.PassiveAuraRadius
 		}
 		if !isInAura {
 			creature.PhysicalDamageReduction = 0
@@ -352,11 +307,14 @@ func (s gameplayPeerSession) applyPassiveDamageReduction(
 	switch damageSource {
 	case physicalDamageSource:
 		reduction += creature.PhysicalDamageReduction
-		if s.hasSoulLinkPassive(util.HashID("ThornBarkModifier"), now) {
+		if s.hasBorrowedPassive(util.HashID("ThornBarkModifier"), now) {
 			reduction += 0.20
 		}
 	case energyDamageSource:
 		reduction += creature.EnergyDamageReduction
+		if s.isOverdriveActiveAt(now) && s.hasBorrowedPassive(util.HashID("ThornBarkModifier"), now) {
+			reduction += 0.20
+		}
 	}
 	return combat.ApplyDamageReduction(damage, reduction)
 }
@@ -373,26 +331,46 @@ func (r campaignNPCActionRuntime) applyCrushingDreadReduction(
 		return damage
 	}
 	now := time.Now()
-	reduction := peerSession.crushingDreadReduction(npc.Plan.Position, damageSource, now)
+	reduction := peerSession.crushingDreadAtDistance(npc.Plan.AuraDistance(game.Vec3(peerSession.playerPosition)), damageSource, now)
 	for _, candidate := range r.registry.sessions {
 		if candidate.zone != peerSession.zone ||
 			(candidate.binding.UserID == peerSession.binding.UserID &&
 				candidate.generation == peerSession.generation) {
 			continue
 		}
-		reduction = max(reduction, candidate.crushingDreadReduction(npc.Plan.Position, damageSource, now))
+		reduction = max(reduction, candidate.crushingDreadAtDistance(npc.Plan.AuraDistance(game.Vec3(candidate.playerPosition)), damageSource, now))
 	}
 	return combat.ApplyDamageReduction(damage, reduction)
 }
 
-func (e gameplayPeerSession) crushingDreadReduction(sourcePosition game.Vec3, damageSource uint8, now time.Time) float32 {
+func (e *gameplayPeerSession) arenaAuraPlan(program *Programs) zonenpc.SpawnPlan {
+	plan := zonenpc.SpawnPlan{Position: game.Vec3(e.playerPosition)}
+	if e.deployedCreatureIndex < uint32(len(e.binding.Creatures)) {
+		noun := e.binding.Creatures[e.deployedCreatureIndex].Noun
+		if footprint, isFound := program.NavigationFootprintsByNoun[noun]; isFound {
+			plan.NPCProfile.ActorFootprint = &footprint
+		}
+	}
+	return plan
+}
+
+func (e gameplayPeerSession) crushingDreadReduction(source zonenpc.SpawnPlan, damageSource uint8, now time.Time) float32 {
+	return e.crushingDreadAtDistance(source.AuraDistance(game.Vec3(e.playerPosition)), damageSource, now)
+}
+
+func (e gameplayPeerSession) crushingDreadAtDistance(distance float32, damageSource uint8, now time.Time) float32 {
 	if e.deployedHitPoint() <= 0 || e.deployedCreatureIndex >= uint32(len(e.binding.Creatures)) {
 		return 0
 	}
-	distance := sourcePosition.Sub(game.Vec3(e.playerPosition)).Length()
-	if e.hasSoulLinkPassive(util.HashID("CrushingDread"), now) && distance <= soulLinkCrushingDreadRadius &&
+
+	if e.hasBorrowedPassive(util.HashID("CrushingDread"), now) &&
 		(damageSource == physicalDamageSource || damageSource == energyDamageSource) {
-		return soulLinkCrushingDreadBonus
+		if e.isOverdriveActiveAt(now) && distance <= 16 {
+			return 0.30
+		}
+		if distance <= soulLinkCrushingDreadRadius {
+			return soulLinkCrushingDreadBonus
+		}
 	}
 	creature := e.projectPassiveCreature(e.deployedCreatureIndex, now)
 	if creature.PassiveAbility != util.HashID("CrushingDread") ||
@@ -445,8 +423,10 @@ func (s *gameplayPeerSession) applyPassiveDamageTaken(now time.Time) {
 		rank := uint32(1)
 		if s.binding.Creatures[index].PassiveAbility == passiveID {
 			rank = s.deployedPassiveModifierRank(now)
-		} else if !s.hasSoulLinkPassive(passiveID, now) {
+		} else if !s.hasBorrowedPassive(passiveID, now) {
 			return
+		} else if s.isOverdriveActiveAt(now) {
+			rank = 3
 		}
 		s.passiveReductionStack[index] = 0
 		s.passiveReductionRank[index] = rank
@@ -520,6 +500,9 @@ func (s gameplayPeerSession) projectPassiveCreature(
 	lightspeedAttackSpeed, lightspeedMovementSpeed := s.lightspeedPassiveBonuses(creatureIndex, now)
 	creature.TimingProfile.AttackSpeed += lightspeedAttackSpeed
 	creature.PassiveMovementIncrease += lightspeedMovementSpeed
+	if speed := s.ghostSpeed; speed != nil && speed.objectID == s.deployedObjectID && now.Before(speed.until) {
+		creature.PassiveMovementIncrease += speed.increase
+	}
 	if s.isOverdriveActiveAt(now) {
 		// Modifiers/0x1EF02FF9.lua (OverdriveModifier): additive attributes.
 		creature.TimingProfile.AttackSpeed += 0.20
@@ -545,7 +528,7 @@ func (s gameplayPeerSession) projectPassiveCreature(
 		creature.EnergyDefense += s.plasmaWreathState.energyDefenseIncrease
 		creature.TimingProfile.AttackSpeed += s.plasmaWreathState.attackSpeedIncrease
 	}
-	s.projectSoulLinkPassives(&creature, now)
+	s.projectBorrowedPassives(&creature, now)
 	stackCount := s.missileTargetingStacks(creatureIndex, now)
 	if stackCount == 0 {
 		return creature
@@ -576,11 +559,11 @@ func (e *gameplaySessionRegistry) projectPassiveCreature(
 	rampantGrowthID := util.HashID("RampantGrowth")
 	gravityID := util.HashID("GravityTempestPassive")
 	timeRavagerID := util.HashID("TimeRavagerPassiveModifier")
-	isRampantGrowthActive := creature.PassiveAbility == rampantGrowthID || peerSession.hasSoulLinkPassive(rampantGrowthID, now)
-	isGravityActive := creature.PassiveAbility == gravityID || peerSession.hasSoulLinkPassive(gravityID, now)
-	isTimeRavagerActive := creature.PassiveAbility == timeRavagerID || peerSession.hasSoulLinkPassive(timeRavagerID, now)
+	isRampantGrowthActive := creature.PassiveAbility == rampantGrowthID || peerSession.hasBorrowedPassive(rampantGrowthID, now)
+	isGravityActive := creature.PassiveAbility == gravityID || peerSession.hasBorrowedPassive(gravityID, now)
+	isTimeRavagerActive := creature.PassiveAbility == timeRavagerID || peerSession.hasBorrowedPassive(timeRavagerID, now)
 	chargeFieldID := util.HashID("LightningTempest_Passive")
-	if creature.PassiveAbility == chargeFieldID || peerSession.hasSoulLinkPassive(chargeFieldID, now) {
+	if creature.PassiveAbility == chargeFieldID || peerSession.hasBorrowedPassive(chargeFieldID, now) {
 		selfCriticalRatingIncrease = chargeFieldCriticalIncrease(
 			peerSession.binding.Creatures[creatureIndex].CriticalRating,
 			peerSession.isOverdriveActiveAt(now),
@@ -594,22 +577,34 @@ func (e *gameplaySessionRegistry) projectPassiveCreature(
 				uint32(len(candidate.binding.Creatures)) {
 			continue
 		}
-		distance := game.Vec3(candidate.playerPosition).Sub(game.Vec3(peerSession.playerPosition)).Length()
-		if !isRampantGrowthActive && distance <= soulLinkRampantGrowthRadius && candidate.hasSoulLinkPassive(rampantGrowthID, now) {
-			damageIncrease = max(damageIncrease, soulLinkRampantGrowthBonus)
-			healingIncrease = max(healingIncrease, soulLinkRampantGrowthBonus)
+		center, position := game.Vec3(candidate.playerPosition), game.Vec3(peerSession.playerPosition)
+		distance := peerSession.heroAuraFootprint().AuraDistance(center, position, 1)
+		if distance <= 6 && isActivePartyRecipient(candidate, peerSession) {
+			creature.DamageProfile.DamageBuff += candidate.crystalInventory.DamageAuraBonus()
 		}
-		if !isGravityActive && distance <= soulLinkGravityRadius && candidate.hasSoulLinkPassive(gravityID, now) {
-			projectileDamageIncrease = max(projectileDamageIncrease, soulLinkGravityDamageBonus)
-			projectileSpeedIncrease = max(projectileSpeedIncrease, soulLinkGravitySpeedBonus)
+		if !isRampantGrowthActive && distance <= soulLinkRampantGrowthRadius && candidate.hasBorrowedPassive(rampantGrowthID, now) {
+			bonus := soulLinkRampantGrowthBonus
+			if candidate.isOverdriveActiveAt(now) {
+				bonus = 0.50
+			}
+			damageIncrease = max(damageIncrease, bonus)
+			healingIncrease = max(healingIncrease, bonus)
 		}
-		if !isTimeRavagerActive && distance <= soulLinkTimeRavagerRadius && candidate.hasSoulLinkPassive(timeRavagerID, now) {
+		if !isGravityActive && distance <= soulLinkGravityRadius && candidate.hasBorrowedPassive(gravityID, now) {
+			damageBonus, speedBonus := soulLinkGravityDamageBonus, soulLinkGravitySpeedBonus
+			if candidate.isOverdriveActiveAt(now) {
+				damageBonus, speedBonus = 0.25, 1
+			}
+			projectileDamageIncrease = max(projectileDamageIncrease, damageBonus)
+			projectileSpeedIncrease = max(projectileSpeedIncrease, speedBonus)
+		}
+		if !isTimeRavagerActive && distance <= candidate.borrowedHasteRadius(now) && candidate.hasBorrowedPassive(timeRavagerID, now) {
 			attackSpeedIncrease = timeRavagerAttackSpeedBonus
 		}
-		if distance <= soulLinkChargeFieldRadius && candidate.hasSoulLinkPassive(chargeFieldID, now) {
+		if distance <= soulLinkChargeFieldRadius && candidate.hasBorrowedPassive(chargeFieldID, now) {
 			sourceRating := candidate.binding.Creatures[candidate.deployedCreatureIndex].CriticalRating
 			criticalRatingIncrease = max(criticalRatingIncrease,
-				chargeFieldCriticalIncrease(sourceRating, false)-selfCriticalRatingIncrease)
+				chargeFieldCriticalIncrease(sourceRating, candidate.isOverdriveActiveAt(now))-selfCriticalRatingIncrease)
 		}
 		aura := candidate.projectPassiveCreature(candidate.deployedCreatureIndex, now)
 		if aura.PassiveAuraRadius <= 0 || distance > aura.PassiveAuraRadius {
@@ -703,9 +698,31 @@ func (s gameplayPeerSession) passiveMovementIncrease() float32 {
 }
 
 func (s *gameplayPeerSession) applyPassiveKill() (uint32, bool) {
+	return s.applyPassiveDamage(true)
+}
+
+func (s *gameplayPeerSession) applyPassiveDamage(isKill bool) (uint32, bool) {
 	if s == nil || s.deployedCreatureIndex >= uint32(len(s.binding.Creatures)) ||
 		s.deployedCreatureIndex >= uint32(len(s.passiveKillStack)) {
 		return 0, false
+	}
+	now := time.Now()
+	grant := s.soulGrant(now)
+	if grant.objectID != 0 {
+		if grant != s.borrowedSoulSource {
+			s.borrowedSoulSource = grant
+			s.borrowedSoulCount = 0
+		}
+		count := s.borrowedSoulCount
+		if !isKill {
+			return count, false
+		}
+		gain := uint32(1)
+		if grant.isOverdrive {
+			gain = 2
+		}
+		s.borrowedSoulCount = min(soulRavagerSlotCount, count+gain)
+		return s.borrowedSoulCount, count != s.borrowedSoulCount
 	}
 	creature := &s.binding.Creatures[s.deployedCreatureIndex]
 	if creature.PassiveKillDamageIncrease <= 0 || creature.PassiveMaximumStack == 0 ||
@@ -716,11 +733,22 @@ func (s *gameplayPeerSession) applyPassiveKill() (uint32, bool) {
 	if stack >= creature.PassiveMaximumStack {
 		return stack, false
 	}
-	stackPerKill := creature.PassiveStackPerKill
-	if creature.PassiveAbility == util.HashID("SoulRavagerPassive") && s.isOverdriveActiveAt(time.Now()) {
-		stackPerKill = 2
+	gain := uint32(0)
+	rank := s.deployedPassiveModifierRank(now)
+	if creature.PassiveAbility == util.HashID("SoulRavagerPassive") && (rank == 2 || rank == 4) {
+		gain = 1
 	}
-	addedStack := min(stackPerKill, creature.PassiveMaximumStack-stack)
+	if isKill {
+		killGain := creature.PassiveStackPerKill
+		if creature.PassiveAbility == util.HashID("SoulRavagerPassive") && rank >= 3 {
+			killGain = 2
+		}
+		gain += killGain
+	}
+	if gain == 0 {
+		return stack, false
+	}
+	addedStack := min(gain, creature.PassiveMaximumStack-stack)
 	stack += addedStack
 	s.passiveKillStack[s.deployedCreatureIndex] = stack
 	creature.DamageProfile.DamageBuff +=
@@ -732,6 +760,10 @@ func (s *gameplayPeerSession) resetPassiveKill(creatureIndex uint32) {
 	if s == nil || creatureIndex >= uint32(len(s.binding.Creatures)) ||
 		creatureIndex >= uint32(len(s.passiveKillStack)) {
 		return
+	}
+	if creatureIndex == s.deployedCreatureIndex {
+		s.borrowedSoulSource = borrowedSoulGrant{}
+		s.borrowedSoulCount = 0
 	}
 	stack := s.passiveKillStack[creatureIndex]
 	if stack == 0 {
@@ -751,7 +783,7 @@ func (s gameplayPeerSession) projectSoulRavagerBurst(
 		s.deployedCreatureIndex >= uint32(len(s.passiveKillStack)) {
 		return creature, definition, 0
 	}
-	stack := s.passiveKillStack[s.deployedCreatureIndex]
+	stack := s.soulCount(time.Now())
 	if stack > creature.PassiveMaximumStack {
 		stack = creature.PassiveMaximumStack
 	}
@@ -804,6 +836,14 @@ func (s *gameplayPeerSession) consumePassiveKill(
 	if stack == 0 {
 		return true
 	}
+	if s != nil && creatureIndex == s.deployedCreatureIndex && s.borrowedSoulSource.objectID != 0 &&
+		s.borrowedSoulSource == s.soulGrant(time.Now()) {
+		if stack > s.borrowedSoulCount {
+			return false
+		}
+		s.borrowedSoulCount -= stack
+		return true
+	}
 	if s == nil || creatureIndex >= uint32(len(s.binding.Creatures)) ||
 		creatureIndex >= uint32(len(s.passiveKillStack)) ||
 		s.passiveKillStack[creatureIndex] < stack {
@@ -817,8 +857,14 @@ func (s *gameplayPeerSession) consumePassiveKill(
 }
 
 func (s *gameplayPeerSession) restorePassiveKill(
-	creatureIndex uint32, stack uint32,
+	creatureIndex uint32, stack uint32, grant borrowedSoulGrant,
 ) {
+	if grant.objectID != 0 {
+		if s != nil && grant == s.borrowedSoulSource && grant == s.soulGrant(time.Now()) {
+			s.borrowedSoulCount = min(soulRavagerSlotCount, s.borrowedSoulCount+stack)
+		}
+		return
+	}
 	if s == nil || stack == 0 ||
 		creatureIndex >= uint32(len(s.binding.Creatures)) ||
 		creatureIndex >= uint32(len(s.passiveKillStack)) {
@@ -858,16 +904,25 @@ func (r campaignDamageRuntime) applyVoodooCharmKill(
 		}
 		return packets, nil
 	}
+	packets, err := r.registry.applyHeroCharmLocked(&peerSession)
+	r.registry.sessions[sessionKey] = peerSession
+	r.registry.mutex.Unlock()
+	if err != nil {
+		return nil, fmt.Errorf("heroCharm: %w", err)
+	}
+	return packets, nil
+}
+
+func (e *gameplaySessionRegistry) applyHeroCharmLocked(peerSession *gameplayPeerSession) ([][]byte, error) {
+	sourceObjectID := peerSession.deployedObjectID
 	creatureIndex := peerSession.deployedCreatureIndex
-	charm := r.registry.voodooCharmReturn(peerSession)
+	charm := e.voodooCharmReturn(*peerSession)
 	if charm.manaRatio == 0 && charm.healthRatio == 0 {
-		r.registry.mutex.Unlock()
 		return nil, nil
 	}
 	character, isCharacterFound := peerSession.squad.Character(creatureIndex)
 	maximumHitPoint, maximumManaPoint := peerSession.characterResourceMaximum(creatureIndex)
 	if !isCharacterFound || !character.IsAvailable || character.HitPoints <= 0 {
-		r.registry.mutex.Unlock()
 		return nil, nil
 	}
 	manaAward := maximumManaPoint * charm.manaRatio
@@ -880,7 +935,6 @@ func (r campaignDamageRuntime) applyVoodooCharmKill(
 		peerSession.healingTargetProfile(creatureIndex),
 	)
 	if err != nil {
-		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("voodooCharmHealing: %w", err)
 	}
 	hitPoint := min(maximumHitPoint, character.HitPoints+healing)
@@ -891,7 +945,6 @@ func (r campaignDamageRuntime) applyVoodooCharmKill(
 			ObjectID: sourceObjectID, HitPoints: hitPoint, ManaPoints: manaPoint,
 		})
 		if resourceErr != nil {
-			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("voodooCharmResource: %w", resourceErr)
 		}
 		packets = append(packets, resourcePacket)
@@ -904,7 +957,6 @@ func (r campaignDamageRuntime) applyVoodooCharmKill(
 			ObjectID: sourceObjectID,
 		})
 		if effectErr != nil {
-			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("voodooCharmEffect: %w", effectErr)
 		}
 		packets = append(packets, effectPacket)
@@ -916,7 +968,6 @@ func (r campaignDamageRuntime) applyVoodooCharmKill(
 			IntegerHPChange: int32(character.HitPoints) - int32(hitPoint),
 		})
 		if healingErr != nil {
-			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("voodooCharmHealEvent: %w", healingErr)
 		}
 		packets = append(packets, healingPacket)
@@ -924,18 +975,12 @@ func (r campaignDamageRuntime) applyVoodooCharmKill(
 	if manaPoint != character.ManaPoints {
 		err = peerSession.setCampaignCharacterManaPoints(creatureIndex, manaPoint)
 		if err != nil {
-			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("voodooCharmMana: %w", err)
 		}
 	}
 	overflowPackets, healErr := peerSession.commitHeroHealing(creatureIndex, character.HitPoints, hitPoint, healing)
 	if healErr != nil {
-		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("voodooCharmHealth: %w", healErr)
 	}
-	if isResourceChanged || len(overflowPackets) > 0 {
-		r.registry.sessions[sessionKey] = peerSession
-	}
-	r.registry.mutex.Unlock()
 	return append(packets, overflowPackets...), nil
 }

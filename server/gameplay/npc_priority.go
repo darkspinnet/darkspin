@@ -53,7 +53,14 @@ func (e campaignNPCActionRuntime) producePriorityNPCAbility(
 		return e.produceVerdanthBasicOozeGrowth(packet, sessionKey, generation, source, timestamp)
 	}
 	if zonenpc.IsNashiraNoun(source.Plan.NounName) {
-		packets, isHandled, err := e.produceNashiraPanic(packet, sessionKey, generation, source.Plan.ObjectID, timestamp)
+		packets, isHandled, err := e.produceNashiraSplit(sessionKey, generation, source, timestamp)
+		if err != nil {
+			return packets, true, fmt.Errorf("prioritySplit: %w", err)
+		}
+		if isHandled {
+			return packets, true, nil
+		}
+		packets, isHandled, err = e.produceNashiraPanic(packet, sessionKey, generation, source.Plan.ObjectID, timestamp)
 		if err != nil {
 			return nil, false, fmt.Errorf("priorityPanic: %w", err)
 		}
@@ -67,7 +74,7 @@ func (e campaignNPCActionRuntime) producePriorityNPCAbility(
 		if isHandled {
 			return packets, true, nil
 		}
-		if source.Plan.OwnerObjectID == 0 && source.IsScenarioAIEnabled() {
+		if source.IsScenarioAIEnabled() {
 			step := campaignNPCFirstActionStep{runtime: e, packet: packet, sessionKey: sessionKey,
 				generation: generation, objectID: source.Plan.ObjectID, actionGeneration: source.ActionGeneration, timestamp: timestamp}
 			packets, err = step.produceNashiraPriority()

@@ -18,14 +18,21 @@ func (e operativeCageSchedule) beginSupportChannel(producer *operativeCageProduc
 	member, isCurrent := e.currentLocked()
 	isContinuing := isCurrent && !e.state.isComplete && member.isCampaignNPCActionActiveAt(e.generation, e.state.plan.SourceObjectID, e.runtime.now())
 	isTargetAlive := false
+	isHaunt := e.state.plan.Profile.AbilityName == "NocturnaSpecialHauntLockdown"
 	if isCurrent {
 		target, isTargetFound := member.campaignNPCTarget(e.generation, e.state.plan.TargetObjectID)
 		isTargetAlive = isTargetFound && target.HitPoint > 0
+		if isHaunt && e.state.isHauntSnared && isTargetAlive {
+			// Build 103 chunk 365 checks lockdownRange once, at the end of the wind-up.
+			enemy, isEnemyFound := member.zone.NPCs().NPC(e.state.plan.SourceObjectID)
+			isContinuing = isContinuing && isEnemyFound &&
+				campaignNPCSurfaceDistance(enemy.Plan, target.Position, target.ActorFootprintRadius) < 8
+		}
 	}
 	isContinuing = isContinuing && isTargetAlive
 	e.runtime.registry.mutex.RUnlock()
 	if !isContinuing {
-		if e.state.plan.Profile.AbilityName == "NocturnaSpecialHauntLockdown" && !e.state.isHauntSnared && !isTargetAlive {
+		if isHaunt && !e.state.isHauntSnared && !isTargetAlive {
 			e.runtime.registry.mutex.Lock()
 			e.state.isCooldownRemoved = true
 			e.runtime.registry.mutex.Unlock()
@@ -35,7 +42,7 @@ func (e operativeCageSchedule) beginSupportChannel(producer *operativeCageProduc
 	if e.state.plan.Profile.AbilityName == "FireStream" {
 		return e.tickFire(producer)
 	}
-	if e.state.plan.Profile.AbilityName == "NocturnaSpecialHauntLockdown" && !e.state.isHauntSnared {
+	if isHaunt && !e.state.isHauntSnared {
 		plan := e.state.plan
 		plan.Profile.ModifierName = "NocturnaSpecialHaunt_Snare"
 		plan.Profile.ModifierDuration = 2 * time.Second
@@ -47,12 +54,19 @@ func (e operativeCageSchedule) beginSupportChannel(producer *operativeCageProduc
 		e.runtime.registry.mutex.Lock()
 		e.state.isHauntSnared = true
 		e.runtime.registry.mutex.Unlock()
+		// Chunk 365 starts the victim's web with the snare, before the
+		// range check that decides whether the lockdown succeeds.
+		webPackets, webErr := e.attachSupportEffects()
+		if webErr != nil && e.runtime.logger != nil {
+			e.runtime.logger.Printf("Haunt web omitted target=%d: %v", plan.TargetObjectID, webErr)
+		}
+		packets = append(packets, webPackets...)
 		producer.nextStep = operativeCageBegin
 		producer.nextDelay = 1700 * time.Millisecond
 		return packets, nil
 	}
 	bindDelay := e.state.plan.Profile.HitDelay
-	if e.state.plan.Profile.AbilityName == "NocturnaSpecialHauntLockdown" {
+	if isHaunt {
 		// Chunk365 separates the .3-second snare from its two-second lockdown.
 		bindDelay = 2 * time.Second
 	}
@@ -73,15 +87,17 @@ func (e operativeCageSchedule) beginSupportChannel(producer *operativeCageProduc
 	if err != nil {
 		return e.fail("agentChannelLoop", err, packets)
 	}
-	effectPackets, effectErr := e.attachSupportEffects()
-	if effectErr != nil {
-		return e.fail("supportChannelEffect", effectErr, packets)
+	if !isHaunt {
+		effectPackets, effectErr := e.attachSupportEffects()
+		if effectErr != nil {
+			return e.fail("supportChannelEffect", effectErr, packets)
+		}
+		packets = append(packets, effectPackets...)
 	}
-	packets = append(packets, effectPackets...)
 	packets = append(packets, animation)
 	producer.nextStep = operativeCageTick
 	producer.nextDelay = operativeChannelStep
-	if e.state.plan.Profile.AbilityName == "NocturnaSpecialHauntLockdown" {
+	if isHaunt {
 		producer.nextDelay = 1200 * time.Millisecond
 	}
 	return packets, nil
@@ -91,11 +107,6 @@ func (e operativeCageSchedule) tickHaunt(producer *operativeCageProducer) ([][]b
 	e.runtime.registry.mutex.Lock()
 	member, isCurrent := e.currentLocked()
 	isContinuing := isCurrent && !e.state.isComplete && e.runtime.registry.isOperativeChannelLocked(member, e.state.plan.SourceObjectID, e.state.plan.TargetObjectID)
-	if isContinuing {
-		enemy, isEnemyFound := member.zone.NPCs().NPC(e.state.plan.SourceObjectID)
-		target, isTargetFound := member.campaignNPCTarget(e.generation, e.state.plan.TargetObjectID)
-		isContinuing = isEnemyFound && isTargetFound && enemy.Plan.Position.Sub(target.Position).Length() < 8+enemy.Plan.ActorFootprintRadius()+target.ActorFootprintRadius
-	}
 	if !isContinuing {
 		e.runtime.registry.mutex.Unlock()
 		return e.finish(producer)
@@ -146,7 +157,8 @@ func (e campaignNPCActionRuntime) selectHauntTarget(sessionKey string, generatio
 	if isStealthed {
 		maximumScore := float32(0)
 		for _, target := range targets {
-			if !target.IsHero || target.HitPoint <= 0 || enemy.Plan.Position.Sub(target.Position).Length() > 50 {
+			if !target.IsHero || target.HitPoint <= 0 || enemy.Plan.Position.Sub(target.Position).Length() >= 50+member.zone.NPCTargetSpatialRadius(target) ||
+				!e.canCageTargetLocked(member, objectID, target.ObjectID) {
 				continue
 			}
 			score := float32(0)
@@ -155,7 +167,7 @@ func (e campaignNPCActionRuntime) selectHauntTarget(sessionKey string, generatio
 					continue
 				}
 				distance := target.Position.Sub(ally.Position).Length()
-				if distance <= 50 {
+				if distance < 50+member.zone.NPCTargetSpatialRadius(ally) {
 					score += distance
 				}
 			}
@@ -168,11 +180,11 @@ func (e campaignNPCActionRuntime) selectHauntTarget(sessionKey string, generatio
 	if selectedObjectID == 0 {
 		closestDistance := float32(30)
 		for _, target := range targets {
-			if !target.IsHero || target.HitPoint <= 0 {
+			if !target.IsHero || target.HitPoint <= 0 || !e.canCageTargetLocked(member, objectID, target.ObjectID) {
 				continue
 			}
 			distance := enemy.Plan.Position.Sub(target.Position).Length()
-			if distance <= closestDistance {
+			if distance < 30+member.zone.NPCTargetSpatialRadius(target) && (selectedObjectID == 0 || distance <= closestDistance) {
 				closestDistance = distance
 				selectedObjectID = target.ObjectID
 			}

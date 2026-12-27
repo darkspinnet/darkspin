@@ -297,7 +297,10 @@ func (s *SharedServer) enqueueRakNet(
 		if worker.cancel != nil {
 			worker.cancel()
 		}
-		isRetired := rakNetServer.RetirePeerGeneration(remote, peerGeneration)
+		isRetired, closeErr := rakNetServer.ClosePeerGeneration(remote, peerGeneration)
+		if closeErr != nil {
+			s.logger.Printf("RakNet queue overflow close remote=%s: %v", remote, closeErr)
+		}
 		s.logger.Printf(
 			"RakNet peer queue full trace=%d remote=%s generation=%d capacity=%d retired=%t; worker discarded for reconnect",
 			work.traceID, remote, peerGeneration, rakNetPeerQueueLimit, isRetired,
@@ -420,9 +423,10 @@ func (s *SharedServer) processRakNetWork(
 	if !isDiagnosticsFound {
 		diagnostics = raknet.PeerDiagnostics{Generation: peerGeneration}
 	}
-	isRetired := rakNetServer.RetirePeerGeneration(
-		work.remote, peerGeneration,
-	)
+	isRetired, closeErr := rakNetServer.ClosePeerGeneration(work.remote, peerGeneration)
+	if closeErr != nil {
+		s.logger.Printf("RakNet dispatch timeout close remote=%s: %v", work.remote, closeErr)
+	}
 	s.mu.Lock()
 	if s.workers[key] == worker {
 		delete(s.workers, key)

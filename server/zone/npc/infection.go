@@ -92,7 +92,7 @@ func (e *Session) IsInfectionImmune(objectID uint32, at time.Time) bool {
 }
 
 func (e Snapshot) BlocksRootingPlague() bool {
-	return isStatusBlockedByShield(e)
+	return e.BlocksControlModifier("root", time.Now())
 }
 
 // AcceptPlague replaces each admitted Unique GUID after scheduling succeeds.
@@ -128,7 +128,7 @@ func (e *Session) AcceptPlague(objectID, instanceID, rootInstanceID uint32, root
 		replacedRootID = npc.status.bioEntangleInstanceID
 		npc.status.bioEntangleInstanceID = rootInstanceID
 		npc.status.bioEntangleExpiresAt = rootExpiresAt
-		if isStatusBlockedByShield(npc) {
+		if npc.BlocksRootingPlague() {
 			npc.status.bioEntangleExpiresAt = time.Time{}
 		}
 	}

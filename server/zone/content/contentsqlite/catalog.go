@@ -104,6 +104,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 		"LightningRogueSupport": zoneability.PlasmaWreathDefinition(),
 		"CastEnrage": {
 			Name: "CastEnrage", Kind: sim.AbilityKindTargetedAOE,
+			IsDescriptorFound: true, DescriptorMask: 0,
 			Cooldown: 10 * time.Second, Range: 35,
 			AnimationName: "lf_random_04", OutAnimationName: "lf_random_04_self",
 			HitDelay: 333333340 * time.Nanosecond, ReleaseDelay: 600 * time.Millisecond,
@@ -114,6 +115,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 		},
 		"Ghostform": {
 			Name: "Ghostform", Kind: sim.AbilityKindPointBlank,
+			IsDescriptorFound: true, DescriptorMask: 16,
 			Cooldown: 24 * time.Second, Duration: 6 * time.Second,
 			GlobalCooldown: sim.GlobalCooldownPolicy{IsKnown: true, IsManual: true},
 			AnimationName:  "su_ghostSentinel_support",
@@ -284,7 +286,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			HitDelay: 100 * time.Millisecond, ReleaseDelay: 1100 * time.Millisecond,
 			ManaCost: 18, ManaCoefficient: 0.09,
 			MinimumDamage: 4, MaximumDamage: 16, DamageCoefficient: 0.05,
-			DescriptorMask: 65, DamageType: 2, DamageSource: 0,
+			DescriptorMask: 65, DamageType: 1, DamageSource: 0,
 			IsDescriptorFound: true, IsDamageTypeFound: true,
 			IsDamageSourceFound: true,
 			ShotCount:           5, TickDuration: 200 * time.Millisecond,
@@ -302,6 +304,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 		},
 		"SummonSprite": {
 			Name: "SummonSprite", Kind: sim.AbilityKindSummonBuff,
+			IsDescriptorFound: true, DescriptorMask: 0,
 			Cooldown: 30 * time.Second, Range: 50,
 			AnimationName: "lf_random_01", ReleaseDelay: 900 * time.Millisecond,
 			ManaCost: 24, ManaCoefficient: 0.12,
@@ -489,7 +492,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			SecondaryMinimumDamage: 3, SecondaryMaximumDamage: 3,
 			DamageCoefficient: 0.05,
 			ManaCost:          24, ManaCoefficient: 0.12,
-			DescriptorMask: 164, DamageType: 2, DamageSource: 1,
+			DescriptorMask: 36, DamageType: 2, DamageSource: 1,
 			IsDescriptorFound: true, IsDamageTypeFound: true,
 			IsDamageSourceFound: true,
 			RootModifierID:      0x0cf6e44d,
@@ -620,7 +623,6 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			IsDamageSourceFound: true,
 			ProjectileNoun:      "Ability_Fireball.Noun",
 			TrailEffectName:     "el_random_03_link_effect.ServerEventDef",
-			ImpactEffectName:    "el_random_03_hit_effect.ServerEventDef",
 			Speed:               50, Distance: 40,
 			BurstTargeting: sim.ProjectileBurstTargetingArc,
 			RootModifierID: util.HashID(
@@ -639,10 +641,9 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			Duration:         6 * time.Second,
 			ManaCost:         24, ManaCoefficient: 0.12,
 			DescriptorMask: 1064, IsDescriptorFound: true,
-			StatusKind:           sim.AbilityStatusKindSleep,
-			RootModifierID:       util.HashID("SleepingCloud_SleepModifier"),
-			ActivationEffectName: "life_shroomtempest_sleeping_cloud_hit.ServerEventDef",
-			HitEffectName:        "status_sleeping.ServerEventDef",
+			StatusKind:     sim.AbilityStatusKindSleep,
+			RootModifierID: util.HashID("SleepingCloud_SleepModifier"),
+			HitEffectName:  "life_shroomtempest_sleeping_cloud_hit.ServerEventDef",
 		},
 		"SoulRavagerActive": {
 			Name: "SoulRavagerActive", Kind: sim.AbilityKindProjectileBurst,
@@ -685,6 +686,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 			MuzzleEffectName:    "ghost_shot_muzzle_effect_serverEventDef.ServerEventDef",
 			TrailEffectName:     "shadow_soul_rapid_fire_projectile.ServerEventDef",
 			ImpactEffectName:    "shadow_soul_homing_bullet_impact_effect.ServerEventDef",
+			MissEffectName:      "ineffective_common_small.ServerEventDef",
 			Speed:               12, Distance: 25,
 			IsHoming:       true,
 			BurstTargeting: sim.ProjectileBurstTargetingRetargetChannel,
@@ -752,8 +754,9 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 		},
 		"BioRandom2": {
 			Name: "BioRandom2", Kind: sim.AbilityKindCharge,
+			IsDescriptorFound: true, DescriptorMask: 8,
 			Cooldown: 12 * time.Second, Range: 30, Radius: 8,
-			AnimationName:    "entanglingrush_charge",
+			AnimationName:    "lf_beastsentinel_active_charge_loop",
 			OutAnimationName: "cast_arborealmight",
 			HitDelay:         233333 * time.Microsecond,
 			ReleaseDelay:     1290 * time.Millisecond,
@@ -844,6 +847,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 		},
 		"VoodooTempestSupport": {
 			Name: "VoodooTempestSupport", Kind: sim.AbilityKindStatusArea,
+			IsDescriptorFound: true, DescriptorMask: 8,
 			IsTargetedAreaTemplate: true,
 			GlobalCooldown:         sim.GlobalCooldownPolicy{IsKnown: true, IsManual: true},
 			Cooldown:               20 * time.Second, Range: 35, Radius: 8,
@@ -1006,6 +1010,7 @@ func recoveredHeroAbilityDefinitions() map[string]sim.AbilityDefinition {
 		},
 		"ShadowRavagerSupport": {
 			Name: "ShadowRavagerSupport", Kind: sim.AbilityKindModifier,
+			IsDescriptorFound: true, DescriptorMask: 0,
 			Cooldown: 15 * time.Second, ManaCost: 14, ManaCoefficient: 0.07,
 			AnimationName:  "su_shadowRavager_support",
 			ReleaseDelay:   600 * time.Millisecond,
@@ -2063,6 +2068,24 @@ func loadPlayerBasicAbilities(
 				definition.HitEffectName = "spacetime_slowing_hit_effect.ServerEventDef"
 			}
 		}
+		// Build 103 chunks 441, 86 and 528 use local muzzle offsets.
+		switch definition.Name {
+		case "MissileTempestBasic", "FieldMedicBasic", "ForcePulse":
+			definition.AnimationProjectileOffsets = make([][]sim.Position, len(definition.AnimationNames))
+			for index := range definition.AnimationNames {
+				offset := sim.Position{X: 0.2}
+				switch definition.Name {
+				case "MissileTempestBasic":
+					offset = sim.Position{X: 0.8, Y: -1, Z: 0.5}
+					if index == 1 {
+						offset.X = -offset.X
+					}
+				case "FieldMedicBasic":
+					offset = sim.Position{X: 0.4, Y: 1, Z: 1}
+				}
+				definition.AnimationProjectileOffsets[index] = []sim.Position{offset}
+			}
+		}
 		if definition.Name == lightspeedBasicName {
 			definition.AnimationProjectileOffsets = [][]sim.Position{
 				{{X: 0.65, Z: 0.4}},
@@ -2216,10 +2239,15 @@ func loadHeroKits(
 					definitionsByAsset[active.assetName] = recovered
 				}
 			}
-			if active.assetName == "FireTempestSupport" && definition.StatusDuration <= 0 {
-				// The compiled pulse script does not expose the healing reduction's
-				// lifetime. Keep its recovered build-103 rank-one duration.
+			if active.assetName == "FireTempestSupport" {
+				// Build 103 chunk 185 handles the opening strike and healing penalty
+				// in OnDamage, outside the generic targeted-area property table.
 				recovered := recoveredDefinitions[active.assetName]
+				definition.IsInitialPulse = recovered.IsInitialPulse
+				definition.IsInitialTargetOnly = recovered.IsInitialTargetOnly
+				definition.MinimumDamage = recovered.MinimumDamage
+				definition.MaximumDamage = recovered.MaximumDamage
+				definition.RootModifierID = recovered.RootModifierID
 				definition.StatusDuration = recovered.StatusDuration
 				definitionsByAsset[active.assetName] = definition
 			}

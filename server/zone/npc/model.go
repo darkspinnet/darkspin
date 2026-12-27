@@ -213,6 +213,7 @@ type Snapshot struct {
 	ActionOwner                     ActionOwner
 	ActionGeneration                uint64
 	PositionRevision                uint64
+	forcedTravel                    *game.ForcedTravel
 	IsDefeated                      bool
 	IsActionStarted                 bool
 	IsFirstActionStarted            bool
@@ -225,6 +226,8 @@ type Snapshot struct {
 	IsTurtleActive                  bool
 	IsSelfResurrectionTriggered     bool
 	stalkerResurrection             stalkerResurrectionCycle
+	invincitronShieldEnd            time.Time
+	publishedPassiveEnd             time.Time
 	IsAffixResurrectionTriggered    bool
 	IsAffixResurrectionPending      bool
 	IsCorruptorStageTwo             bool
@@ -233,6 +236,7 @@ type Snapshot struct {
 	status                          status
 	corruptorCombat                 corruptorCombat
 	merakBoltReadyAt                time.Time
+	merakDamage                     float32
 	nashiraTossReadyAt              time.Time
 	nashiraSwipeReadyAt             time.Time
 	nashiraPanicReadyAt             time.Time
@@ -245,18 +249,24 @@ type Snapshot struct {
 	BarracudaShotReadyAt            time.Time
 	BarracudaBlinkReadyAt           time.Time
 	NomadLeapReadyAt                time.Time
+	ElectronBursterReadyAt          time.Time
 	SpacetimeBlinkReadyAt           time.Time
 	IsBlastopodDeployed             bool
 	BlastopodBoltReadyAt            time.Time
 	cinematic                       cinematicHold
 	actionRetryAt                   time.Time
 	nashiraSplit                    nashiraSplitState
+	isNashiraSplitReady             bool
 	zapCharge                       *zapChargeState
 	voltroidCharge                  voltroidChargeCounter
 	introduction                    introductionTimeline
 }
 
 type DamageResult struct {
+	IsKnockback                bool
+	HitDirection               game.Vec3
+	IsPeriodic                 bool
+	IsAreaAttack               bool
 	Thorns                     *ThornsDamage
 	AffixResurrectionFraction  float32
 	ObjectID                   uint32
@@ -290,6 +300,7 @@ type DamageResult struct {
 }
 
 type PassiveHeal struct {
+	IsCritical     bool
 	SourceObjectID uint32
 	Target         Snapshot
 	Amount         float32
@@ -299,6 +310,7 @@ type PassiveHeal struct {
 // projection. Presentation adapters decide how to encode damage and immune
 // feedback for each client.
 type DamageEvent struct {
+	IsPeriodic     bool
 	SourceObjectID uint32
 	TargetObjectID uint32
 	Position       game.Vec3

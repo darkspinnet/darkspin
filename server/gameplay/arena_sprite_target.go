@@ -73,6 +73,7 @@ func (e *arenaAbilityTargets) hitSpriteLocked(run *arenaSpriteRun, actor zonecom
 	}
 	packets := [][]byte{healthPacket}
 	if hitPoint <= 0 {
+		run.world.retireCompanionStatusesLocked(run.objectID)
 		run.world.companion.Remove(run.objectID)
 		delete(run.world.sprites, run.objectID)
 		if run.cancel != nil {
@@ -80,6 +81,13 @@ func (e *arenaAbilityTargets) hitSpriteLocked(run *arenaSpriteRun, actor zonecom
 			run.cancel = nil
 		}
 		packets = append(packets, run.deletePacket)
+		owner := e.runtime.registry.sessions[run.sessionKey]
+		refreshes := e.runtime.registry.refreshArenaArborealMightLocked(run.gameID, owner.binding.Team,
+			actor.Position, e.runtime.now(), e.timestamp)
+		packets = append(packets, refreshes...)
+	}
+	if hitPoint > 0 && damage > 0 && !e.isEnvironment && !req.IsPeriodic && req.Metadata.DescriptorMask&4 == 0 {
+		e.applyCompanionPoisonLocked(run.world, req.SourceObjectID, run.objectID)
 	}
 	e.hits[run.objectID] = arenaAbilityHit{sourceObjectID: req.SourceObjectID, packets: packets, flags: flags}
 	return zonenpc.DamageResult{

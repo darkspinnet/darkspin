@@ -29,14 +29,7 @@ func NewPresenceRegistry() *PresenceRegistry {
 // presence publisher (build 103 sub_4E5300 -> sub_4E5270). Collection room 1
 // publishes 3, navigation room 2 publishes 4, and GameEditor publishes 7.
 func (e *PresenceRegistry) ReportLocation(userID int64) string {
-	if e == nil {
-		return ""
-	}
-	record, isFound := e.lookup(userID)
-	if !isFound {
-		return ""
-	}
-	switch fieldInteger(presenceVariableDataFields(record.variables), "STAT") {
+	switch e.ClientPresenceLevel(userID) {
 	case 3:
 		return "arsenal"
 	case 4:
@@ -46,6 +39,18 @@ func (e *PresenceRegistry) ReportLocation(userID int64) string {
 	default:
 		return ""
 	}
+}
+
+// ClientPresenceLevel returns the state sent in a build-103 presence update.
+func (e *PresenceRegistry) ClientPresenceLevel(userID int64) uint64 {
+	if e == nil {
+		return 0
+	}
+	record, isFound := e.lookup(userID)
+	if !isFound {
+		return 0
+	}
+	return fieldInteger(presenceVariableDataFields(record.variables), "STAT")
 }
 
 func (e *PresenceRegistry) update(userID int64, variables []tdf.Field) (presenceRecord, bool) {
@@ -131,7 +136,7 @@ func authoritativePresenceVariableFields(
 	replaceField(presenceFields, "GRP", tdf.IntegerValue(partySize))
 	presence := user.PresenceSnapshot()
 	replaceField(presenceFields, "LVL", tdf.IntegerValue(uint64(presence.Experience)))
-	replaceField(presenceFields, "XTRA", tdf.IntegerValue(uint64(presence.ChainProgression+1)))
+	replaceField(presenceFields, "XTRA", tdf.IntegerValue(uint64(presence.ChainProgression)))
 	variableField.Value.Fields = presenceFields
 	projectedVariables[0].Value.VariableField = &variableField
 	return projectedVariables

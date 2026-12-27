@@ -20,6 +20,7 @@ const (
 	heroAuraCount             = 9
 	blastopodStanceGeneration = nounPassiveGeneration - firstHeroAuraCount - 1
 	heroAuraGenerationFloor   = blastopodStanceGeneration - (heroAuraCount - firstHeroAuraCount)
+	timedPassiveGeneration    = heroAuraGenerationFloor - 1
 )
 
 type modifierSlot struct {
@@ -59,7 +60,7 @@ func (p *ModifierPool) Allocate() (uint32, error) {
 	p.freeSlots = p.freeSlots[:last]
 	p.nextGeneration++
 	for p.nextGeneration == 0 ||
-		(p.nextGeneration >= heroAuraGenerationFloor && p.nextGeneration <= nounModifierGeneration) {
+		(p.nextGeneration >= timedPassiveGeneration && p.nextGeneration <= nounModifierGeneration) {
 		p.nextGeneration++
 	}
 	p.slot[slot] = modifierSlot{
@@ -83,6 +84,11 @@ func NounCaptainModifierInstanceID(objectID uint32) uint32 {
 // NounPassiveModifierInstanceID identifies the permanent AI-owned spawn modifier.
 func NounPassiveModifierInstanceID(objectID uint32) uint32 {
 	return uint32(nounPassiveGeneration)<<16 | uint32(uint16(objectID))
+}
+
+// TimedPassiveInstanceID reserves a replayable child distinct from the permanent passive.
+func TimedPassiveInstanceID(objectID uint32) uint32 {
+	return uint32(timedPassiveGeneration)<<16 | uint32(uint16(objectID))
 }
 
 func BlastopodStanceInstanceID(objectID uint32) uint32 {

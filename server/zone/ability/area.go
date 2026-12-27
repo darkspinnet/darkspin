@@ -8,6 +8,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
+	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
@@ -148,8 +149,8 @@ func PlanZetawattBeam(
 	directionLength := float32(math.Sqrt(float64(
 		directionX*directionX + directionY*directionY + directionZ*directionZ,
 	)))
-	admissionRange := game.AbilityAdmissionRange(
-		definition.Range, creature.RangeIncrease, definition.DescriptorMask,
+	admissionRange := creature.AbilityAdmissionRange(
+		definition.Range, definition.DescriptorMask,
 		definition.IsDescriptorFound,
 	)
 	if directionLength <= 0 || directionLength > admissionRange {
@@ -178,28 +179,7 @@ func PlanZetawattBeam(
 		if enemy.Faction != zonenpc.FactionNonPlayerAligned {
 			continue
 		}
-		deltaX := enemy.Plan.Position.X - sourcePosition.X
-		deltaY := enemy.Plan.Position.Y - sourcePosition.Y
-		deltaZ := enemy.Plan.Position.Z - sourcePosition.Z
-		along := deltaX*directionX + deltaY*directionY + deltaZ*directionZ
-		if along < 0 || along > projected.Range {
-			continue
-		}
-		closest := game.Vec3{
-			X: sourcePosition.X + directionX*along,
-			Y: sourcePosition.Y + directionY*along,
-			Z: sourcePosition.Z + directionZ*along,
-		}
-		halfExtent := enemy.Plan.NPCProfile.FootprintRadius
-		if halfExtent <= 0 {
-			halfExtent = 0.5
-		}
-		deltaClosestX := closest.X - enemy.Plan.Position.X
-		deltaClosestY := closest.Y - enemy.Plan.Position.Y
-		horizontalDistance := float32(math.Sqrt(float64(
-			deltaClosestX*deltaClosestX + deltaClosestY*deltaClosestY,
-		)))
-		if horizontalDistance > halfExtent {
+		if !zonegeometry.SegmentIntersectsSphere(sourcePosition, endpoint, enemy.Plan.Position, enemy.Plan.SpatialRadius()) {
 			continue
 		}
 		target = append(target, enemy)
@@ -241,10 +221,8 @@ func PlanArea(
 	}
 	target := make([]zonenpc.Snapshot, 0)
 	for _, enemy := range enemies.LiveSnapshots() {
-		footprintRadius := max(float32(0), enemy.Plan.NPCProfile.FootprintRadius)
 		if enemy.Faction != zonenpc.FactionNonPlayerAligned ||
-			positionDistance(sourcePosition, enemy.Plan.Position) >
-				projected.Radius+footprintRadius {
+			positionDistance(sourcePosition, enemy.Plan.Position) >= projected.Radius+enemy.Plan.SpatialRadius() {
 			continue
 		}
 		target = append(target, enemy)
@@ -260,8 +238,8 @@ func PlanCursorArea(
 	sourcePosition game.Vec3, center game.Vec3, creature game.GameplayCreature,
 	definition sim.AbilityDefinition,
 ) (AreaPlan, error) {
-	admissionRange := game.AbilityAdmissionRange(
-		definition.Range, creature.RangeIncrease, definition.DescriptorMask,
+	admissionRange := creature.AbilityAdmissionRange(
+		definition.Range, definition.DescriptorMask,
 		definition.IsDescriptorFound,
 	)
 	plan, err := PlanCursorAreaWithAdmission(
@@ -419,7 +397,7 @@ func PlanCone(
 		distance := float32(math.Sqrt(float64(
 			deltaX*deltaX + deltaY*deltaY + deltaZ*deltaZ,
 		)))
-		if distance <= 0 || distance > projected.Radius {
+		if distance <= 0 || distance >= projected.Radius+enemy.Plan.SpatialRadius() {
 			continue
 		}
 		dot := (deltaX*directionX + deltaY*directionY + deltaZ*directionZ) / distance
@@ -427,7 +405,7 @@ func PlanCone(
 			continue
 		}
 		target = append(target, enemy)
-		distanceRatio := distance / projected.Radius
+		distanceRatio := min(distance/projected.Radius, 1)
 		targetScale := 1 - (1-minimumScale)*distanceRatio
 		switch definition.Name {
 		case "BinarySentinelActive":
@@ -662,10 +640,11 @@ func PlanTrapArea(
 	if err != nil {
 		return AreaPlan{}, fmt.Errorf("trapDamage: %w", err)
 	}
+	isCreatureOnly := definition.Name == "ClaymoreTrap" || definition.Name == "PipeBomb"
 	target := make([]zonenpc.Snapshot, 0)
 	for _, npc := range enemies.LiveSnapshots() {
-		if npc.Faction != zonenpc.FactionNonPlayerAligned ||
-			positionDistance(center, npc.Plan.Position) > definition.Radius {
+		if npc.Faction != zonenpc.FactionNonPlayerAligned || isCreatureOnly && npc.Plan.IsFixture ||
+			positionDistance(center, npc.Plan.Position) >= definition.Radius+npc.Plan.SpatialRadius() {
 			continue
 		}
 		target = append(target, npc)
@@ -693,8 +672,14 @@ func PlanFixedArea(
 	}
 	target := make([]zonenpc.Snapshot, 0)
 	for _, npc := range enemies.LiveSnapshots() {
-		if npc.Faction != zonenpc.FactionNonPlayerAligned ||
-			positionDistance(center, npc.Plan.Position) > definition.Radius {
+		if npc.Faction != zonenpc.FactionNonPlayerAligned {
+			continue
+		}
+		if definition.Name == "Psistorm" {
+			if npc.Plan.AuraDistance(center) > definition.Radius {
+				continue
+			}
+		} else if positionDistance(center, npc.Plan.Position) >= definition.Radius+npc.Plan.SpatialRadius() {
 			continue
 		}
 		target = append(target, npc)

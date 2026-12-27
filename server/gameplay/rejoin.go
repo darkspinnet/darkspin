@@ -1092,6 +1092,11 @@ func marshalGameplayCompanions(
 		if companion.EntrancePhase != zonecompanion.EntranceInactive {
 			attributes[enemyImmobilizedAttribute] = 1
 		}
+		if at.Before(companion.SpawnMovementEndsAt) {
+			attributes[enemyImmobilizedAttribute] = 1
+			attributes[beastPetSpawnIntangibleAttribute] = 1
+			attributes[11], attributes[12] = 0, 0
+		}
 		attribute, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
 			ObjectID: companion.ObjectID,
 			Value:    attributes,

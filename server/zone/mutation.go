@@ -24,12 +24,14 @@ func (e *Zone) AdvanceMutationAgents(at time.Time) ([]zonenpc.MutationEvent, err
 	controlledTargets := make([]zonenpc.Target, 0, len(heroes))
 	for _, actor := range heroes {
 		member, isFound := e.members[actor.UserID]
-		if !isFound || !member.IsConnected || member.PeerGeneration != actor.PeerGeneration {
+		if !isFound || !member.IsConnected || member.PeerGeneration != actor.PeerGeneration ||
+			actor.CreatureIndex >= uint32(len(member.Roster.Creatures)) {
 			continue
 		}
+		nounID := member.Roster.Creatures[actor.CreatureIndex].Noun
 		controlledTargets = append(controlledTargets, zonenpc.Target{
 			ObjectID: actor.ObjectID, Position: actor.Position,
-			FootprintRadius: actor.FootprintRadius,
+			FootprintRadius: e.actorFootprintRadius(nounID, actor.FootprintRadius),
 			Faction:         zonenpc.FactionPlayerAligned, IsAlive: actor.HitPoint > 0,
 			Owner: zonenpc.ActionOwner{UserID: actor.UserID, PeerGeneration: actor.PeerGeneration},
 		})

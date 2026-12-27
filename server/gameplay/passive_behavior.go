@@ -48,10 +48,21 @@ func (r gameplayPendingRuntime) pollPassiveBehaviors(packet raknet.Packet) ([][]
 	return packets, nil
 }
 
+// Build 103 9D68B7 assigns the creature tree by noun type. Enemy summons
+// use their own AI graph unless another controller owns their movement.
+func isSummonMovementReserved(actor zonenpc.Snapshot) bool {
+	if actor.Plan.OwnerObjectID == 0 {
+		return false
+	}
+	graph := actor.Plan.NPCProfile.AIGraph
+	return actor.Faction != zonenpc.FactionNonPlayerAligned || graph == nil || !graph.IsResolved ||
+		actor.Plan.ActionProfile.IsNativeOrbitControlled || zonenpc.IsAgentHealingChild(actor.Plan)
+}
+
 func isPassiveBehaviorActorEligible(actor zonenpc.Snapshot) bool {
 	if actor.IsDefeated || actor.HitPoint <= 0 || !actor.IsPublished || actor.IsBirthPending ||
 		actor.TargetObjectID != 0 || actor.IsActionStarted || actor.Plan.IsFixture ||
-		actor.Plan.OwnerObjectID != 0 || actor.Plan.NPCProfile.IsPlayerPet ||
+		isSummonMovementReserved(actor) || actor.Plan.NPCProfile.IsPlayerPet ||
 		!actor.IsScenarioAIEnabled() || actor.IsScenarioControlled() ||
 		actor.Plan.IsIntroductionHidden || actor.IsIntroductionPending() ||
 		zonenpc.IsAgentHealingChild(actor.Plan) {

@@ -1,9 +1,7 @@
 package gameplay
 
 import (
-	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
@@ -12,10 +10,9 @@ import (
 )
 
 type campaignNPCChargeupState struct {
-	isCharged                 bool
-	isStandardAttackPerformed bool
-	nextBuildTimestamp        uint64
-	revision                  uint64
+	isCharged          bool
+	nextBuildTimestamp uint64
+	revision           uint64
 }
 
 type campaignNPCChargeupSchedule struct {
@@ -27,21 +24,6 @@ type campaignNPCChargeupSchedule struct {
 	timestamp  uint64
 	revision   uint64
 	profile    zonenpc.ActionProfile
-}
-
-func campaignNPCChargeupCooldown(
-	cooldown time.Duration, variance time.Duration, draw float64,
-) (time.Duration, error) {
-	if cooldown <= 0 || variance < 0 || math.IsNaN(draw) || math.IsInf(draw, 0) ||
-		draw < 0 || draw >= 1 {
-		return 0, errors.New("enemy chargeup cooldown invalid")
-	}
-	adjustment := time.Duration((draw*2 - 1) * float64(variance))
-	result := cooldown + adjustment
-	if result <= 0 {
-		return 0, errors.New("enemy chargeup cooldown nonpositive")
-	}
-	return result, nil
 }
 
 func (e campaignNPCChargeupSchedule) hit() ([][]byte, error) {
@@ -121,14 +103,7 @@ func (r campaignNPCActionRuntime) produceZelemChargeupBuild(
 		r.registry.mutex.Unlock()
 		return r.produceEnemyMelee(packet, sessionKey, generation, objectID, timestamp)
 	}
-	cooldown, err := campaignNPCChargeupCooldown(
-		profile.Cooldown, 500*time.Millisecond,
-		peerSession.zone.NPCRandom().Float64(),
-	)
-	if err != nil {
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("enemyChargeupCooldown: %w", err)
-	}
+	cooldown := profile.RollCooldown(peerSession.zone.NPCRandom())
 	startPacket, err := npcraknet.AnimationState(
 		objectID, profile.AnimationName, timestamp,
 	)
@@ -137,7 +112,6 @@ func (r campaignNPCActionRuntime) produceZelemChargeupBuild(
 		return nil, fmt.Errorf("enemyChargeupStart: %w", err)
 	}
 	state := previous
-	state.isStandardAttackPerformed = false
 	state.nextBuildTimestamp = timestamp + uint64(cooldown/time.Millisecond)
 	state.revision++
 	peerSession.campaignNPCChargeups[objectID] = state

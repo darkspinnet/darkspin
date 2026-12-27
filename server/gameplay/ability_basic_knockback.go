@@ -5,12 +5,13 @@ import (
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
+	"github.com/darkspinnet/darkspin/server/raknet"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
-func (e campaignDamageRuntime) applyBasicKnockbackLocked(sessionKey string, peerSession *gameplayPeerSession, target zonenpc.Snapshot, timestamp uint64) ([][]byte, error) {
-	if target.IsMutationKnockbackImmune() {
+func (e campaignDamageRuntime) applyBasicKnockbackLocked(packet raknet.Packet, sessionKey string, peerSession *gameplayPeerSession, target zonenpc.Snapshot, timestamp uint64) ([][]byte, error) {
+	if target.IsMutationKnockbackImmune() || target.IsHeldByGravityStorm(e.npc.now()) {
 		return nil, nil
 	}
 	if peerSession.zone.NPCs().RootRemaining(target.Plan.ObjectID, e.npc.now()) > 0 {
@@ -38,12 +39,23 @@ func (e campaignDamageRuntime) applyBasicKnockbackLocked(sessionKey string, peer
 	if err != nil {
 		return nil, fmt.Errorf("basicKnockbackMarshal: %w", err)
 	}
-	err = peerSession.zone.NPCs().SetPosition(target.Plan.ObjectID, destination)
+	travel := basicKnockbackTravel(plan, destination)
+	err = peerSession.zone.NPCs().BeginForcedJump(plan, destination, e.npc.now(), travel, 0)
 	if err != nil {
 		return nil, fmt.Errorf("basicKnockbackMove: %w", err)
 	}
-	travel := basicKnockbackTravel(plan, destination)
-	peerSession.zone.NPCs().HoldForcedJump(target.Plan.ObjectID, e.npc.now().Add(travel))
+	moved, isLive := peerSession.zone.NPCs().LiveNPC(target.Plan.ObjectID)
+	if isLive && packet.ScheduleFunc != nil {
+		step := campaignAcceptedHitPushResetStep{
+			runtime: e, world: peerSession.zone, sessionKey: sessionKey,
+			generation: peerSession.generation, objectID: target.Plan.ObjectID,
+			positionRevision: moved.PositionRevision, isStopOnly: true,
+		}
+		err = packet.ScheduleFunc(max(time.Millisecond, travel), step.produce)
+		if err != nil && e.npc.logger != nil {
+			e.npc.logger.Printf("Force Pulse stop schedule failed target=%d: %v", target.Plan.ObjectID, err)
+		}
+	}
 	return append(interrupts, packets...), nil
 }
 

@@ -14,6 +14,7 @@ import (
 const spriteTargetRadius = float32(20)
 
 type spriteHealTarget struct {
+	spatialRadius   float32
 	objectID        uint32
 	position        game.Vec3
 	hitPoint        float32
@@ -48,7 +49,7 @@ func (e *spriteHealTarget) consider(candidate spriteHealTarget, origin game.Vec3
 		return
 	}
 	distance := candidate.position.Sub(origin).Length()
-	if distance > spriteTargetRadius || (e.objectID != 0 && candidate.priority > e.priority) {
+	if distance >= spriteTargetRadius+candidate.spatialRadius || (e.objectID != 0 && candidate.priority > e.priority) {
 		return
 	}
 	if e.objectID != 0 && candidate.priority == e.priority {
@@ -97,7 +98,7 @@ func (e *gameplaySessionRegistry) spriteHealTargetLocked(source gameplayPeerSess
 		if err != nil {
 			return spriteHealTarget{}, fmt.Errorf("spriteTargetPosition: %w", err)
 		}
-		target.consider(spriteHealTarget{objectID: member.deployedObjectID, position: position,
+		target.consider(spriteHealTarget{objectID: member.deployedObjectID, position: position, spatialRadius: member.deployedSpatialRadius(),
 			hitPoint: hitPoint, maximumHitPoint: maximumHitPoint,
 			priority: priority, memberKey: key}, origin, objectID)
 	}
@@ -115,14 +116,22 @@ func (e *gameplaySessionRegistry) spriteHealTargetLocked(source gameplayPeerSess
 		if pet.OwnerObjectID == sprite.OwnerObjectID {
 			priority = 3
 		}
-		target.consider(spriteHealTarget{objectID: pet.ObjectID, position: pet.Position,
+		radius := pet.FootprintRadius
+		if pet.ActorFootprint != nil {
+			spatialRadius, err := pet.ActorFootprint.SpatialRadius(1)
+			if err != nil {
+				return spriteHealTarget{}, fmt.Errorf("spritePetRadius: %w", err)
+			}
+			radius = spatialRadius
+		}
+		target.consider(spriteHealTarget{objectID: pet.ObjectID, position: pet.Position, spatialRadius: radius,
 			hitPoint: pet.HitPoint, maximumHitPoint: pet.MaximumHitPoint, priority: priority, isCompanion: true}, origin, objectID)
 	}
 	if !isArena && source.zone != nil && source.zone.NPCs() != nil {
 		for _, actor := range source.zone.NPCs().LiveSnapshots() {
 			if actor.Faction == zonenpc.FactionPlayerAligned && !actor.Plan.IsFixture &&
 				(objectID == 0 || !actor.IsIntangibleAt(at)) {
-				target.consider(spriteHealTarget{objectID: actor.Plan.ObjectID, position: actor.Plan.Position,
+				target.consider(spriteHealTarget{objectID: actor.Plan.ObjectID, position: actor.Plan.Position, spatialRadius: actor.Plan.SpatialRadius(),
 					hitPoint: actor.HitPoint, maximumHitPoint: actor.Plan.NPCProfile.HitPoint, priority: 4}, origin, objectID)
 			}
 		}
@@ -189,7 +198,7 @@ func (e campaignAbilityCommandRuntime) applySpriteHealingLocked(source gameplayP
 		criticalProfile.Rating = sprite.MirroredAttributes.CriticalRating
 	}
 	criticalProfile.DamageIncrease = 0
-	critical, err := resolveZoneNonPlayerCritical(random, criticalProfile, e.program.Critical, healing)
+	critical, err := resolveCompanionCritical(random, criticalProfile, e.program.Critical, healing, source.binding.Difficulty, false)
 	if err != nil {
 		return result, fmt.Errorf("spriteHealCritical: %w", err)
 	}

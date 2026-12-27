@@ -37,6 +37,7 @@ func (e *Matchmaking) ObserveQueues(at time.Time) []QueueObservation {
 	for _, reservation := range e.sessions {
 		criteria := reservation.Criteria
 		criteria.SelectedDifficulty = ""
+		criteria.IsEarlierMissionAllowed = false
 		for index := range observations {
 			observation := &observations[index]
 			if observation.Criteria != criteria {

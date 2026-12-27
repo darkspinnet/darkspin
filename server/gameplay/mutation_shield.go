@@ -31,7 +31,7 @@ func (e *gameplayPeerSession) absorbMutationShield(damage float32, at time.Time,
 		receipt.Result, receipt.At, receipt.Index = tcShieldAbsorption{Damage: damage}, at, e.deployedCreatureIndex
 		index := receipt.Index
 		if damage <= 0 || at.IsZero() || index >= uint32(len(e.binding.Creatures)) || index >= uint32(len(e.tcShieldAmount)) ||
-			e.binding.Creatures[index].PassiveAbility != util.HashID("TCShieldedSentinelPassive") {
+			!e.canUseTCShield(index, at) {
 			receipt.Phase = 7
 			return receipt.Result, nil
 		}

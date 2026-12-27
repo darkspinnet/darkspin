@@ -23,21 +23,21 @@ func (e Snapshot) IsScaldronBlinkReady(abilityName string, at time.Time) bool {
 	return !at.Before(e.scaldronBlinkTeleportReadyAt)
 }
 
-// The inherited melee template pays once after its first windup, including
-// the extra leading blink animation when that gambit was selected.
-func (e *Session) PayScaldronBlinkCooldown(plan AttackPlan, at time.Time) bool {
+// PayScaldronBlinkCooldown is invoked on the first swing, but the build-103
+// payment subtracts the elapsed ability time, including any leading blink.
+func (e *Session) PayScaldronBlinkCooldown(plan AttackPlan, startedAt time.Time) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	actor, isFound := e.npcs[plan.SourceObjectID]
 	if !isFound || actor.IsDefeated || !actor.IsActionStarted || actor.ActionGeneration != plan.ActionGeneration ||
-		!actor.IsScaldronBlinkReady(plan.Profile.AbilityName, at) {
+		!actor.IsScaldronBlinkReady(plan.Profile.AbilityName, startedAt) {
 		return false
 	}
 	switch plan.Profile.AbilityName {
 	case "ScaldronBasicBlink_Attack":
-		actor.scaldronBlinkMeleeReadyAt = at.Add(plan.Profile.Cooldown)
+		actor.scaldronBlinkMeleeReadyAt = startedAt.Add(plan.Profile.Cooldown)
 	case "ScaldronBasicBlink_AttackBlink":
-		actor.scaldronBlinkTeleportReadyAt = at.Add(plan.Profile.Cooldown)
+		actor.scaldronBlinkTeleportReadyAt = startedAt.Add(plan.Profile.Cooldown)
 	default:
 		return false
 	}

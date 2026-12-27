@@ -20,6 +20,8 @@ type heroDrainRun struct {
 	mutex              sync.Mutex
 	damageReduction    float32
 	isProtectionActive bool
+	protectionID       uint32
+	protectionPool     *modifierPool
 	effectPool         *attachedEffectPool
 	sourceObjectID     uint32
 	targetObjectID     uint32
@@ -174,7 +176,8 @@ func (e heroDrainSchedule) tick(deadline time.Duration) ([][]byte, error) {
 				Y: target.Plan.Position.Y,
 				Z: target.Plan.Position.Z,
 			},
-			e.definition.MaximumDrainDistance,
+			e.definition.MaximumDrainDistance+peerSession.deployedCampaignActorFootprintRadius()+
+				target.Plan.ActorFootprintRadius(),
 		) {
 		peerSession.heroDrain = nil
 		e.run.cast.release.Rollback(e.run.cast.releaseReservation)
@@ -187,7 +190,11 @@ func (e heroDrainSchedule) tick(deadline time.Duration) ([][]byte, error) {
 		}
 		return packets, nil
 	}
-	e.run.isProtectionActive = true
+	err := e.activateProtectionLocked(&peerSession, deadline)
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("drainProtection: %w", err)
+	}
 	e.run.cast.activateLocked(e.run.cast.revision)
 	tickDefinition := e.definition
 	tickDefinition.MinimumDamage = e.definition.MinimumDamagePerTick
@@ -275,8 +282,38 @@ func (e heroDrainSchedule) tick(deadline time.Duration) ([][]byte, error) {
 	return append(packets, overflowPackets...), nil
 }
 
+func (e heroDrainSchedule) activateProtectionLocked(source *gameplayPeerSession, deadline time.Duration) error {
+	if e.run.isProtectionActive {
+		return nil
+	}
+	if e.definition.RootModifierID != 0 && e.run.protectionPool != nil {
+		instanceID, err := e.run.protectionPool.Allocate()
+		if err != nil {
+			return fmt.Errorf("drainProtectionID: %w", err)
+		}
+		packet, err := raknet.MarshalApplication(raknet.ModifierCreatedMessage{
+			TargetID: e.sourceObjectID, ModifierGUID: e.definition.RootModifierID,
+			InstanceID: instanceID, StackCount: 1,
+			DurationMilliseconds: uint32(e.definition.Duration.Milliseconds()),
+			StartMilliseconds:    e.packet.SourceTime + uint64(deadline/time.Millisecond),
+		})
+		if err != nil {
+			return fmt.Errorf("drainProtectionPacket: %w", errors.Join(err, e.run.protectionPool.Release(instanceID)))
+		}
+		e.run.protectionID = instanceID
+		e.runtime.registry.sessions[e.sessionKey] = *source
+		e.run.queuePresentationLocked([][]byte{packet})
+		*source = e.runtime.registry.sessions[e.sessionKey]
+	}
+	e.run.isProtectionActive = true
+	return nil
+}
+
 func (e heroDrainSchedule) resolveHealing(random *sim.SimulatorRandom, source gameplayPeerSession) (float32, bool, error) {
-	roll := heroHealingRoll{random: random, creature: e.creature, definition: e.definition,
+	// Build 103 chunk 64 passes IsHoT separately to HealDamage.
+	definition := e.definition
+	definition.DescriptorMask = 1 << 12
+	roll := heroHealingRoll{random: random, creature: e.creature, definition: definition,
 		tuning: e.runtime.program.Critical, difficulty: e.binding.Difficulty,
 		minimum: e.definition.MinimumHealingPerTick, maximum: e.definition.MaximumHealingPerTick}
 	critical, err := roll.resolve()
@@ -564,6 +601,7 @@ func (r campaignAbilityCommandRuntime) handleHeroChannelDrain(
 	}
 	if projected.Name == "NecroRandom" {
 		run.damageReduction = projected.StatusDamageReduction
+		run.protectionPool = r.modifierPool
 		if peerSession.binding.Mode == game.ModeArena {
 			run.arenaGameID = peerSession.binding.GameID
 		}

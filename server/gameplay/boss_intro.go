@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/util"
 	"github.com/darkspinnet/darkspin/server/zone"
 	zoneboss "github.com/darkspinnet/darkspin/server/zone/boss"
 	bossraknet "github.com/darkspinnet/darkspin/server/zone/boss/raknet103"
@@ -88,7 +89,28 @@ func (e *campaignBossIntroPublication) commit() {
 			DisplayedBossObjectID: e.zone.Boss().DisplayedBoss(e.plan.ObjectID),
 		}, e.owner.UserID, e.owner.PeerGeneration)
 	}
+	if e.stage == zonenpc.IntroductionComplete && e.plan.Profile.FirstAggroAbilityName == "FirstAggro_Turret" {
+		e.publishTurretActivation()
+	}
 	e.zone.SaveCheckpoint(zonecheckpoint.ReasonIntroductionProgress)
+}
+
+// Build 103 chunk 590 notifies the turret effect again after the template wait.
+func (e *campaignBossIntroPublication) publishTurretActivation() {
+	packet, err := raknet.MarshalApplication(raknet.ServerEventMessage{
+		ObjectID: e.plan.ObjectID, Asset: util.HashID(zonenpc.TurretEntranceEffectName),
+	})
+	if err != nil {
+		if e.runtime.logger != nil {
+			e.runtime.logger.Printf("Turret activation missing object=%d: %v", e.plan.ObjectID, err)
+		}
+		return
+	}
+	registry := e.runtime.registry
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	registry.commitChannelRemovalsLocked()
+	registry.queueChannelPresentationLocked(e.zone, [][]byte{packet})
 }
 
 // Entrance completion is independent of whether its first combat action can

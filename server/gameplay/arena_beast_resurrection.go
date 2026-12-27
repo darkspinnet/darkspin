@@ -199,11 +199,12 @@ func (e *beastPetResurrectionRun) advanceArena(member *gameplayPeerSession,
 
 func (e *beastPetResurrectionRun) arenaBegin(member *gameplayPeerSession,
 	at time.Time, isOverdrive bool) ([][]byte, error) {
-	if !e.state.Begin(at, isOverdrive) {
+	isStarted, isNormalUsed := e.state.Begin(at, isOverdrive)
+	if !isStarted {
 		return nil, nil
 	}
 	member.squad.ReserveResurrection()
-	if !isOverdrive {
+	if isNormalUsed {
 		member.squad.ConsumeBeastResurrection()
 	}
 	pet := e.arenaWorld.combatPets[e.petObjectID]
@@ -312,6 +313,9 @@ func (e *beastPetResurrectionRun) stopArena(member *gameplayPeerSession) ([][]by
 		e.resumeCancel = nil
 	}
 	packets, err := e.arenaRemoveSign()
+	trackerPackets, trackerErr := e.removeOwnerMarker(&e.trackerInstanceID, util.HashID("BeastPetTracker"))
+	packets = append(packets, trackerPackets...)
+	err = errors.Join(err, trackerErr)
 	pet, isFound := e.arenaWorld.companion.Snapshot(e.petObjectID)
 	if isFound && pet.HitPoint > 0 && pet.IsAbilityControlled {
 		controlErr := e.arenaWorld.companion.ControlAbility(e.petObjectID,
@@ -348,7 +352,7 @@ func (e *beastPetResurrectionRun) arenaFailedRevivalSwitch(member *gameplayPeerS
 		}
 		at := e.runtime.now()
 		timestamp := e.timestamp(at)
-		packets, err := marshalCampaignCharacterSwitch(
+		packets, err := member.marshalCampaignCharacterSwitch(
 			uint8(member.binding.Slot), member.deployedObjectID, targetObjectID, index,
 			member.binding.Creatures[member.deployedCreatureIndex], member.binding.Creatures[index],
 			0, member.deployedManaPoint(), character.HitPoints, character.ManaPoints,

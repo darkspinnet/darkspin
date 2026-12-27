@@ -35,6 +35,39 @@ func campaignMagmaTargets(world *zone.Zone, center game.Vec3, radius float32) []
 	return targets
 }
 
+// Build 103 template 630 reads each valid target after WaitUntilTime.
+func isLaunchAimedToss(name string) bool {
+	switch name {
+	case "ShadowToss", "BabyToss", "HurlMagma", "NoctFlyerLob", "NomadShielderGrenade":
+		return true
+	}
+	return false
+}
+
+func (e campaignNPCActionRuntime) refreshNPCTossLocked(member *gameplayPeerSession, generation uint64,
+	plan zoneability.TossPlan,
+) (zoneability.TossPlan, error) {
+	destination := plan.TargetPosition
+	target, isFound := member.campaignNPCTarget(generation, plan.TargetObjectID)
+	if isFound {
+		sample, err := e.registry.sampleNPCTargetLocked(member.zone, target, e.now())
+		if err != nil {
+			return zoneability.TossPlan{}, fmt.Errorf("lobTarget: %w", err)
+		}
+		destination = sample.Position
+	}
+	toss, err := zoneability.RefreshTossLaunch(plan, sim.Position(destination), plan.Definition.HitDelay)
+	if err != nil {
+		return zoneability.TossPlan{}, fmt.Errorf("lobTrajectory: %w", err)
+	}
+	volume := e.program.ProjectileDefinition(toss.Definition.Toss.ProjectileNoun, 0).OtherVolume
+	toss, err = clipLobObstacles(member.zone.Navigation(), toss, volume)
+	if err != nil {
+		return zoneability.TossPlan{}, fmt.Errorf("lobScenery: %w", err)
+	}
+	return toss, nil
+}
+
 func (e campaignNPCActionRuntime) campaignNPCTossPlan(world *zone.Zone, source zonenpc.SpawnPlan, plan zonenpc.AttackPlan) (zoneability.TossPlan, error) {
 	definition := campaignNPCTossDefinition(plan.Profile)
 	origin := plan.SourcePosition
@@ -56,17 +89,29 @@ func (e campaignNPCActionRuntime) campaignNPCTossPlan(world *zone.Zone, source z
 	if err != nil {
 		return zoneability.TossPlan{}, fmt.Errorf("tossPosition: %w", err)
 	}
+	toss := zoneability.TossPlan{
+		SourceObjectID: plan.SourceObjectID, TargetObjectID: plan.TargetObjectID,
+		AbilityID: util.HashID(plan.Profile.AbilityName), Definition: definition,
+		Cast: cast, LaunchPosition: launchPosition, SourceCenter: origin, TargetPosition: plan.TargetPosition,
+	}
+	if isLaunchAimedToss(plan.Profile.AbilityName) || plan.Profile.AbilityName == "CitadelGrenadeRoll" {
+		return toss, nil
+	}
 	destination := sim.Position(plan.TargetPosition)
+	if distance < 3 {
+		offset := plan.TargetPosition.Sub(origin)
+		offset.Z = 0
+		if length := offset.Length(); length > 0 {
+			destination.X = origin.X + 3*offset.X/length
+			destination.Y = origin.Y + 3*offset.Y/length
+		}
+	}
 	lob, err := sim.BuildTossLob(plan.Profile.HitDelay, launchPosition, destination, cast.Height,
 		definition.Toss.FlightTime, cast.Speed, 0, 0, true, false)
 	if err != nil {
 		return zoneability.TossPlan{}, fmt.Errorf("tossTrajectory: %w", err)
 	}
-	toss := zoneability.TossPlan{
-		SourceObjectID: plan.SourceObjectID, TargetObjectID: plan.TargetObjectID,
-		AbilityID: util.HashID(plan.Profile.AbilityName), Definition: definition,
-		Cast: cast, LaunchPosition: launchPosition, Destination: destination, Lob: lob,
-	}
+	toss.Destination, toss.Lob = destination, lob
 	volume := e.program.ProjectileDefinition(definition.Toss.ProjectileNoun, 0).OtherVolume
 	toss, err = clipLobObstacles(world.Navigation(), toss, volume)
 	if err != nil {

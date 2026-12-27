@@ -241,7 +241,12 @@ func (e campaignTutorialActivation) mutateParticipant(
 		if !isFound {
 			return batch.Packets, nil
 		}
-		packets, err := peerSession.materializeCampaignCatalystUnlock(batch, sim.Position(hero.Position), time.Duration(e.sourceTime)*time.Millisecond+deadline)
+		// Build 103 chunk 222 calls DropCrystals for each player. The native
+		// DropCrystals call makes one attempt for each slot in the game.
+		packets, err := peerSession.materializeCampaignCatalystUnlockForParty(
+			batch, sim.Position(hero.Position), time.Duration(e.sourceTime)*time.Millisecond+deadline,
+			uint32(len(e.zone.Snapshot().Members)),
+		)
 		if err != nil {
 			return nil, fmt.Errorf("catalystMaterialize: %w", err)
 		}

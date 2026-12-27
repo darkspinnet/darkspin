@@ -94,6 +94,12 @@ func (e campaignNPCActionRuntime) isNPCStatusRecipientImmuneLocked(session *game
 	return isBlocked
 }
 
+func (e campaignNPCActionRuntime) isContactStatusImmuneLocked(session *gameplayPeerSession, targetObjectID uint32) bool {
+	target, isFound := session.zone.NPCContactTarget(targetObjectID)
+	return !isFound || e.isNPCTargetIntangibleLocked(session, target, e.now()) ||
+		e.isNPCStatusRecipientImmuneLocked(session, target)
+}
+
 // Distinguish an unavailable recipient from a living hero with immunity.
 func (e campaignNPCActionRuntime) npcStatusRecipientBlockLocked(session *gameplayPeerSession, target zone.NPCTarget) (isBlocked, isImmune bool) {
 	if target.HitPoint <= 0 {

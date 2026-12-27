@@ -28,7 +28,7 @@ const (
 	SelectDrainerWarning
 	SelectPackflyBoost
 	SelectAffixPresentation
-	SelectShadowEntranceEffect
+	SelectIntroductionEffect
 )
 
 func (e *Session) SelectedSnapshots(selection SnapshotSelection) []Snapshot {
@@ -99,8 +99,8 @@ func (e *Session) matchesSnapshotSelection(objectID uint32, selection SnapshotSe
 		return source.IsAffixPresentationActive(AffixPresentationResurrection, now) ||
 			source.IsAffixPresentationActive(AffixPresentationReflective, now) ||
 			source.IsAffixPresentationActive(AffixPresentationShifted, now)
-	case SelectShadowEntranceEffect:
-		return e.npcs[objectID].ShadowEntranceEffect(time.Now()) != ""
+	case SelectIntroductionEffect:
+		return e.npcs[objectID].IntroductionEffect(time.Now()) != ""
 	default:
 		return false
 	}

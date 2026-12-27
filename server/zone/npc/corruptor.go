@@ -58,22 +58,28 @@ func ScaldronBossPhaseProfile(
 func ScaldronBossMeleeProfile(
 	nounName string, special ActionProfile,
 ) (ActionProfile, bool) {
-	phase := CorruptorPhaseUnknown
-	switch special.AbilityName {
-	case "SummonGravityOrb":
-		phase = CorruptorPhaseQuantum
-	case "ScaldronBoss_ShadowPanic", "ScaldronBoss_ShadowCharge":
-		phase = CorruptorPhaseNecro
-	case "ChainLightningBolt":
-		phase = CorruptorPhasePlasma
-	case "VerdanthBossDiseaseCone":
-		phase = CorruptorPhaseLife
-	case "TwinLaser":
-		phase = CorruptorPhaseTech
-	default:
+	phase := corruptorSpecialPhase(special.AbilityName)
+	if phase == CorruptorPhaseUnknown {
 		return ActionProfile{}, false
 	}
 	return scaldronBossMeleeProfile(nounName, phase)
+}
+
+func corruptorSpecialPhase(abilityName string) CorruptorPhase {
+	switch abilityName {
+	case "SummonGravityOrb":
+		return CorruptorPhaseQuantum
+	case "ScaldronBoss_ShadowPanic", "ScaldronBoss_ShadowCharge":
+		return CorruptorPhaseNecro
+	case "ChainLightningBolt":
+		return CorruptorPhasePlasma
+	case "VerdanthBossDiseaseCone":
+		return CorruptorPhaseLife
+	case "TwinLaser":
+		return CorruptorPhaseTech
+	default:
+		return CorruptorPhaseUnknown
+	}
 }
 
 func scaldronBossMeleeProfile(

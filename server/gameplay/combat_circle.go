@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
+	"github.com/darkspinnet/darkspin/server/navigation"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/zone"
 	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
@@ -103,6 +104,71 @@ func campaignCircleTargetPoint(
 	}, true
 }
 
+type campaignCircleGoal struct {
+	position     game.Vec3
+	stopDistance float32
+	isClockwise  bool
+	isApproach   bool
+}
+
+// Build 103 chunk 75 probes from the target, then projects the shortened
+// radius onto the circling actor's layer. Reverse only when that side works.
+func campaignCircleDestination(mesh *navigation.Mesh, source zonenpc.Snapshot, target zone.NPCTarget,
+	radius, speed float32, isClockwise bool,
+) (campaignCircleGoal, error) {
+	for _, isClockwiseAttempt := range [...]bool{isClockwise, !isClockwise} {
+		point, isFound := campaignCircleTargetPoint(source.Plan.Position, target.Position, radius, speed, isClockwiseAttempt)
+		if !isFound {
+			break
+		}
+		destination, isAvailable, err := campaignCircleLanding(mesh, source, target, point, radius)
+		if err != nil {
+			return campaignCircleGoal{}, fmt.Errorf("circlePoint: %w", err)
+		}
+		if isAvailable {
+			return campaignCircleGoal{position: destination, stopDistance: 0.1, isClockwise: isClockwiseAttempt}, nil
+		}
+	}
+	return campaignCircleGoal{position: target.Position, stopDistance: 2, isClockwise: isClockwise, isApproach: true}, nil
+}
+
+func campaignCircleLanding(mesh *navigation.Mesh, source zonenpc.Snapshot, target zone.NPCTarget,
+	point game.Vec3, radius float32,
+) (game.Vec3, bool, error) {
+	if mesh == nil {
+		return point, false, nil
+	}
+	layer, isLayerFound := mesh.SelectFootprintLayer(target.FootprintRadius)
+	if isLayerFound {
+		clearance := source.Plan.ActorFootprintRadius() + target.ActorFootprintRadius + 0.1
+		probe, err := mesh.Probe(navigation.Vec3(target.Position), navigation.Vec3(point.Sub(target.Position)),
+			max(radius, clearance), layer)
+		if err == nil {
+			if probe.Distance < clearance {
+				return game.Vec3{}, false, nil
+			}
+			if probe.IsBlocked && clearance <= radius {
+				point = game.Vec3(probe.Position)
+			}
+			goal, isProjected, projectErr := zoneaction.NPCProjectPosition(mesh, point, source.NavigationRadius(), source.Navigation)
+			if projectErr != nil {
+				return game.Vec3{}, false, fmt.Errorf("circleProject: %w", projectErr)
+			}
+			return goal, isProjected, nil
+		}
+		if !errors.Is(err, navigation.ErrProjectionUnavailable) {
+			return game.Vec3{}, false, fmt.Errorf("circleProbe: %w", err)
+		}
+	}
+	// Airborne targets may not have a ground ray origin.
+	goal, isDirect, err := zoneaction.NPCDirectMovementDestination(mesh, source.Plan.Position, point,
+		source.NavigationRadius(), source.Navigation)
+	if err != nil {
+		return game.Vec3{}, false, fmt.Errorf("circleDirect: %w", err)
+	}
+	return goal, isDirect, nil
+}
+
 func (e campaignCircleTargetStep) next() ([][]byte, error) {
 	nextTimestamp := e.timestamp + uint64(campaignCircleTargetTick/time.Millisecond)
 	if nextTimestamp >= e.endTimestamp {
@@ -134,35 +200,20 @@ func (e campaignCircleTargetStep) produce() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	destination, isDestinationFound := campaignCircleTargetPoint(
-		enemy.Plan.Position, target.Position, e.radius,
-		profile.MovementSpeed, e.isClockwise,
-	)
-	if isDestinationFound {
-		destination, isDestinationFound, _ = zoneaction.NPCDirectMovementDestination(
-			peerSession.zone.Navigation(), enemy.Plan.Position, destination,
-			enemy.NavigationRadius(), enemy.Navigation,
-		)
+	target, err := e.runtime.registry.sampleNPCTargetLocked(peerSession.zone, target, e.runtime.now())
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("enemyCircleTarget: %w", err)
 	}
-	if !isDestinationFound {
-		e.isClockwise = !e.isClockwise
-		destination, isDestinationFound = campaignCircleTargetPoint(
-			enemy.Plan.Position, target.Position, e.radius,
-			profile.MovementSpeed, e.isClockwise,
-		)
-		if isDestinationFound {
-			destination, isDestinationFound, _ =
-				zoneaction.NPCDirectMovementDestination(
-					peerSession.zone.Navigation(), enemy.Plan.Position, destination,
-					enemy.NavigationRadius(), enemy.Navigation,
-				)
-		}
+	goal, err := campaignCircleDestination(peerSession.zone.Navigation(), enemy, target, e.radius,
+		profile.MovementSpeed, e.isClockwise)
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("enemyCircleGoal: %w", err)
 	}
-	if !isDestinationFound {
-		destination = target.Position
-	}
+	e.isClockwise = goal.isClockwise
 	step, err := peerSession.zone.NPCs().AdvancePursuit(
-		peerSession.zone.Navigation(), e.objectID, destination, 0.1,
+		peerSession.zone.Navigation(), e.objectID, goal.position, goal.stopDistance,
 		profile.MovementSpeed, enemy.Plan.NPCProfile.FootprintRadius,
 		campaignCircleTargetTick,
 	)
@@ -175,12 +226,14 @@ func (e campaignCircleTargetStep) produce() ([][]byte, error) {
 	var packets [][]byte
 	if step.IsBlocked {
 		packets, err = npcraknet.StopAtPose(e.objectID, step.Position, enemy.Facing)
+	} else if goal.isApproach {
+		packets, err = npcraknet.PursuitRedirect(e.objectID, step.Position, target.ObjectID, target.Position, goal.stopDistance)
 	} else {
 		// CircleTarget moves to its computed lateral point while facing the
 		// hero. Sending the hero as the movement goal makes the client charge
 		// straight inward while the authoritative actor circles elsewhere.
 		packets, err = npcraknet.CircleTargetMovement(
-			e.objectID, destination, target.ObjectID,
+			e.objectID, goal.position, target.ObjectID,
 		)
 	}
 	if err != nil {

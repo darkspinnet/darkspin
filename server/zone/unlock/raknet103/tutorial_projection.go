@@ -7,6 +7,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
 	zonehero "github.com/darkspinnet/darkspin/server/zone/hero"
+	heroraknet "github.com/darkspinnet/darkspin/server/zone/hero/raknet103"
 )
 
 func MarshalSageUnlock(
@@ -92,13 +93,11 @@ func marshalSageCharacter(
 	}
 	packet := [][]byte{createPacket}
 	resources := tutorialCreatureResources(creature)
-	messages := raknet.HeroResourceStateMessages(
-		objectID, resources.Health, resources.Mana, resources.MaxHealth, resources.MaxMana,
-	)
+	messages := []raknet.ApplicationMessage{
+		raknet.CombatantDataUpdateMessage{ObjectID: objectID, HitPoints: resources.Health, ManaPoints: resources.Mana},
+		heroraknet.AttributeSnapshot(objectID, creature, resources.MaxHealth, resources.MaxMana),
+	}
 	for _, message := range messages {
-		if attributes, isAttribute := message.(raknet.AttributeDataUpdateMessage); isAttribute {
-			attributes.Value[11], attributes.Value[12] = creature.MovementSpeeds()
-		}
 		statePacket, marshalErr := raknet.MarshalApplication(message)
 		if marshalErr != nil {
 			return nil, fmt.Errorf("sageState: %w", marshalErr)

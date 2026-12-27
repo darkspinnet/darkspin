@@ -124,7 +124,7 @@ func (r campaignAbilityCommandRuntime) continueTerrifyFlee(
 	if profile.MovementSpeed <= 0 {
 		profile.MovementSpeed = 5
 	}
-	profile.Range = 1.5 * max(float32(0.1), target.Plan.NPCProfile.FootprintRadius)
+	profile.Range = 1.5 * max(float32(0.1), target.Plan.ActorFootprintRadius())
 	destination, isDestinationFound, err := authoredFearDestination(
 		target.Plan.Position,
 		peerSession.zone.NPCRandom().Float64,
@@ -333,8 +333,24 @@ func (r campaignNPCActionRuntime) restartAfterTerrify(
 	}
 	npcSession := peerSession.zone.NPCs()
 	npc, isNPCFound := npcSession.NPC(objectID)
-	if !isNPCFound || npc.IsDefeated || npc.HitPoint <= 0 ||
-		npc.TargetObjectID == 0 || npcSession.FearRemaining(objectID, r.now()) > 0 {
+	if !isNPCFound || npc.IsDefeated || npc.HitPoint <= 0 {
+		r.registry.mutex.Unlock()
+		return nil, nil
+	}
+	now := r.now()
+	if npc.IsFearSpeedPublished() && !npc.IsFearSpeedActive(now) {
+		scale := r.registry.movementScaleLocked(peerSession, npc, now)
+		restore, err := marshalNPCSlowMovement(npcSession, npc.Plan, scale, false)
+		if err != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("fearSpeedRestore: %w", err)
+		}
+		if restore != nil {
+			r.registry.queueChannelPresentationLocked(peerSession.zone, [][]byte{restore})
+			peerSession = r.registry.sessions[sessionKey]
+		}
+	}
+	if npc.TargetObjectID == 0 || npcSession.FearRemaining(objectID, now) > 0 {
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -413,14 +429,14 @@ func (r campaignAbilityCommandRuntime) applyNPCFear(
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
-	if target.BlocksTerrify(at) {
+	isDeathsEmbrace := modifierName == "DeathsEmbraceDebuff"
+	if isDeathsEmbrace && target.BlocksDeathsEmbrace() || !isDeathsEmbrace && target.BlocksTerrify(at) {
 		r.registry.queueControlImmunityLocked(&peerSession, sourceObjectID, targetObjectID)
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
 	// The installed Death's Embrace child has a finite IsFear duration.
 	// Its player source contributes to the native hard-control history.
-	isDeathsEmbrace := modifierName == "DeathsEmbraceDebuff"
 	isPlayerControl := isDeathsEmbrace && !peerSession.binding.IsServerBot
 	var control zonenpc.PlayerControlAdmission
 	if isPlayerControl {
@@ -494,7 +510,13 @@ func (r campaignAbilityCommandRuntime) applyNPCFear(
 		_, releaseErr := run.release(r.modifierPool)
 		return nil, fmt.Errorf("heroFearSchedule: %w", errors.Join(err, releaseErr))
 	}
-	err = npc.ApplyFear(targetObjectID, expiresAt)
+	if isDeathsEmbrace {
+		err = npc.ApplyDeathsEmbraceFear(targetObjectID, expiresAt)
+	} else if modifierName == "Fear" {
+		err = npc.ApplyFixtureFear(targetObjectID, expiresAt)
+	} else {
+		err = npc.ApplyFear(targetObjectID, expiresAt)
+	}
 	if err != nil || npc.FearRemaining(targetObjectID, at) <= 0 {
 		peerSession.untrackCampaignNPCModifier(run)
 		r.registry.mutex.Unlock()

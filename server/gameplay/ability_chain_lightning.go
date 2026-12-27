@@ -84,9 +84,14 @@ func (e campaignChainLightningStep) produce() ([][]byte, error) {
 	}
 	enemies := runtime.registry.abilityTargetsLocked(runtime, current, e.plan.Definition,
 		schedule.packet.SourceTime+uint64(e.deadline/time.Millisecond))
+	random, err := runtime.registry.abilityRandomLocked(current)
+	if err != nil {
+		runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("chainRandom: %w", err)
+	}
 	plan, target, isTargetFound, err := zoneability.PlanChainLightningHop(
 		enemies, zoneability.ChainLightningHopRequest{
-			Plan: e.plan, Creature: schedule.creature,
+			Plan: e.plan, Creature: schedule.creature, Random: random,
 			PreviousPosition: e.previousPosition,
 			VisitedObjectIDs: e.visitedObjectIDs, HopIndex: e.hopIndex,
 		})
@@ -97,11 +102,6 @@ func (e campaignChainLightningStep) produce() ([][]byte, error) {
 	if !isTargetFound {
 		runtime.registry.mutex.Unlock()
 		return nil, nil
-	}
-	random, err := runtime.registry.abilityRandomLocked(current)
-	if err != nil {
-		runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("chainRandom: %w", err)
 	}
 	result, err := zoneability.CommitBasic(random,
 		enemies, plan, schedule.creature,

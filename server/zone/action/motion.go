@@ -3,15 +3,20 @@ package action
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/navigation"
 	"github.com/darkspinnet/darkspin/server/sim"
 	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
 )
 
 type Motion struct {
+	forcedTravel              *game.ForcedTravel
+	gravity                   sim.Position
+	baseSpeed                 float32
 	mu                        sync.RWMutex
 	movement                  *sim.LinearMovement
 	position                  sim.Position
@@ -27,6 +32,9 @@ type Motion struct {
 }
 
 type MotionSnapshot struct {
+	forcedTravel              *game.ForcedTravel
+	gravity                   sim.Position
+	baseSpeed                 float32
 	navigationObjectID        uint32
 	navigationAnchor          sim.Position
 	isNavigationAnchorPresent bool
@@ -89,6 +97,12 @@ func (e *Motion) SamplePosition(now time.Time) (sim.Position, error) {
 func (e *Motion) SampleMovement(now time.Time) (sim.LinearMovementSnapshot, error) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
+	if travel := e.forcedTravel; travel != nil && now.Before(travel.StartedAt.Add(travel.Duration)) {
+		sample := e.movement.Snapshot()
+		sample.Position = sim.Position(travel.PositionAt(now))
+		sample.At = max(sample.At, now.Sub(e.startedAt))
+		return sample, nil
+	}
 	movement := e.movement.Clone()
 	at := max(now.Sub(e.startedAt), movement.Snapshot().At)
 	position, isBlocked, err := e.advanceClearPathLocked(movement, at)
@@ -109,6 +123,52 @@ func (e *Motion) SampleMovement(now time.Time) (sim.LinearMovementSnapshot, erro
 func (e *Motion) SetSpeed(now time.Time, speed float32) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	err := e.retimeLocked(now, speed, e.gravity)
+	if err != nil {
+		return fmt.Errorf("motionSpeed: %w", err)
+	}
+	return nil
+}
+
+// SetGravity changes only walking speed. A stationary hero retains the force for the next path.
+func (e *Motion) SetGravity(now time.Time, force sim.Position) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.gravity == force && force == (sim.Position{}) {
+		return nil
+	}
+	if !e.movement.IsMoving() {
+		if e.gravity != force {
+			e.gravity = force
+			e.revision++
+		}
+		return nil
+	}
+	err := e.retimeLocked(now, e.baseSpeed, force)
+	if err != nil {
+		return fmt.Errorf("gravityRetime: %w", err)
+	}
+	return nil
+}
+
+// Build 103 0x9ea855 projects the capped force onto the mover's local axes.
+func gravitySpeed(speed float32, velocity, force sim.Position) float32 {
+	if force.X == 0 && force.Y == 0 {
+		return speed
+	}
+	length := math.Hypot(float64(velocity.X), float64(velocity.Y))
+	if length == 0 {
+		return speed
+	}
+	x, y := float64(force.X), float64(force.Y)
+	scale := max(1, math.Hypot(x, y)/0.8)
+	dx, dy := float64(velocity.X)/length, float64(velocity.Y)/length
+	side := (x*dy - y*dx) / scale
+	forward := (x*dx + y*dy) / scale
+	return speed * float32(min(2, max(0.1, math.Sqrt(1-side*side)+forward)))
+}
+
+func (e *Motion) retimeLocked(now time.Time, speed float32, force sim.Position) error {
 	elapsed, err := e.elapsed(now)
 	if err != nil {
 		return fmt.Errorf("speedTime: %w", err)
@@ -119,10 +179,11 @@ func (e *Motion) SetSpeed(now time.Time, speed float32) error {
 	if err != nil {
 		return fmt.Errorf("speedCollision: %w", err)
 	}
-	err = movement.SetSpeed(at, speed)
+	err = movement.SetSpeed(at, gravitySpeed(speed, movement.Velocity(), force))
 	if err != nil {
 		return fmt.Errorf("speedPath: %w", err)
 	}
+	e.gravity, e.baseSpeed = force, speed
 	e.movement = movement
 	if isBlocked {
 		e.position = position
@@ -161,6 +222,8 @@ func (m *Motion) Snapshot() MotionSnapshot {
 
 func (m *Motion) snapshot() MotionSnapshot {
 	return MotionSnapshot{
+		forcedTravel: m.forcedTravel,
+		gravity:      m.gravity, baseSpeed: m.baseSpeed,
 		navigationActor:  m.navigationActor,
 		navigationAnchor: m.navigationAnchor, isNavigationAnchorPresent: m.isNavigationAnchorPresent,
 		navigationObjectID: m.navigationObjectID,
@@ -179,6 +242,8 @@ func (m *Motion) Restore(snapshot MotionSnapshot, expectedRevision uint64) (sim.
 	if m.revision != expectedRevision {
 		return m.position, false
 	}
+	m.gravity, m.baseSpeed = snapshot.gravity, snapshot.baseSpeed
+	m.forcedTravel = snapshot.forcedTravel
 	m.navigationObjectID = snapshot.navigationObjectID
 	m.navigationActor = snapshot.navigationActor
 	m.navigationAnchor = snapshot.navigationAnchor
@@ -239,6 +304,9 @@ func (m *Motion) advance(
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if position, isForced := m.advanceForcedTravelLocked(now); isForced && m.forcedTravel != nil {
+		return position, position, nil
+	}
 	previous := m.position
 	elapsed, err := m.elapsed(now)
 	if err != nil {
@@ -273,6 +341,13 @@ func (m *Motion) advance(
 		if err != nil {
 			return sim.Position{}, sim.Position{}, fmt.Errorf("motionGoal: %w", err)
 		}
+		if m.gravity != (sim.Position{}) {
+			err = movement.SetSpeed(elapsed, gravitySpeed(speed, movement.Velocity(), m.gravity))
+			if err != nil {
+				return sim.Position{}, sim.Position{}, fmt.Errorf("gravityGoal: %w", err)
+			}
+		}
+		m.baseSpeed = speed
 	}
 	m.movement = movement
 	m.position = position
@@ -292,6 +367,9 @@ func (m *Motion) AdvancePosition(
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if position, isForced := m.advanceForcedTravelLocked(now); isForced {
+		return position, nil
+	}
 	elapsed, err := m.elapsed(now)
 	if err != nil {
 		return sim.Position{}, fmt.Errorf("positionTime: %w", err)
@@ -337,6 +415,9 @@ func (m *Motion) Stop(now time.Time) (sim.Position, error) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if position, isForced := m.advanceForcedTravelLocked(now); isForced {
+		return position, nil
+	}
 	elapsed, err := m.elapsed(now)
 	if err != nil {
 		return sim.Position{}, fmt.Errorf("stopTime: %w", err)
@@ -360,6 +441,34 @@ func (m *Motion) Stop(now time.Time) (sim.Position, error) {
 	return position, nil
 }
 
+// RetainForcedTravel samples a previously validated landing without routing
+// the airborne segment through walking navigation or changing its revision.
+func (e *Motion) RetainForcedTravel(travel game.ForcedTravel) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.forcedTravel = &travel
+	e.position = sim.Position(travel.Origin)
+}
+
+// AdvanceForcedTravel preserves the revision used by landing callbacks.
+func (e *Motion) AdvanceForcedTravel(now time.Time) (sim.Position, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.advanceForcedTravelLocked(now)
+}
+
+func (e *Motion) advanceForcedTravelLocked(now time.Time) (sim.Position, bool) {
+	travel := e.forcedTravel
+	if travel == nil {
+		return e.position, false
+	}
+	e.position = sim.Position(travel.PositionAt(now))
+	if !now.Before(travel.StartedAt.Add(travel.Duration)) {
+		e.forcedTravel = nil
+	}
+	return e.position, true
+}
+
 func (m *Motion) Teleport(now time.Time, destination sim.Position) error {
 	if m == nil {
 		return errors.New("nil motion")
@@ -374,6 +483,8 @@ func (m *Motion) Teleport(now time.Time, destination sim.Position) error {
 	if err != nil {
 		return fmt.Errorf("motionTeleport: %w", err)
 	}
+	m.gravity = sim.Position{}
+	m.forcedTravel = nil
 	m.position = destination
 	m.projectionRange = zonenavigation.ProjectionDistance
 	m.isNavigationAnchorPresent = false

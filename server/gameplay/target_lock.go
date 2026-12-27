@@ -1,11 +1,29 @@
 package gameplay
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/util"
 )
+
+func (e *gameplayPeerSession) observeTargetLockArrival(now time.Time) error {
+	index := e.deployedCreatureIndex
+	if index >= uint32(len(e.passiveStationarySince)) || e.playerMotion == nil ||
+		!e.passiveStationarySince[index].IsZero() || !e.hasActivePassive(util.HashID("MissileTempestPassive"), now) {
+		return nil
+	}
+	// Build 103 chunk 890 observes stillness even when click movement sends no stop.
+	movement, err := e.playerMotion.SampleMovement(now)
+	if err != nil {
+		return fmt.Errorf("sampleMotion: %w", err)
+	}
+	if !movement.IsMoving {
+		e.passiveStationarySince[index] = now
+	}
+	return nil
+}
 
 func (e gameplayPeerSession) missileTargetingStacks(creatureIndex uint32, now time.Time) uint32 {
 	if now.IsZero() || creatureIndex >= uint32(len(e.passiveStationarySince)) ||
@@ -18,17 +36,16 @@ func (e gameplayPeerSession) missileTargetingStacks(creatureIndex uint32, now ti
 	}
 	passiveID := util.HashID("MissileTempestPassive")
 	if e.binding.Creatures[creatureIndex].PassiveAbility != passiveID {
-		if creatureIndex != e.deployedCreatureIndex || !e.hasSoulLinkPassive(passiveID, now) {
-			return 0
-		}
-		link := e.activeSoulLink(now)
-		if link == nil {
+		if creatureIndex != e.deployedCreatureIndex || !e.hasBorrowedPassive(passiveID, now) {
 			return 0
 		}
 		// The borrowed passive creates fresh thread state at grant and after Overdrive.
-		grantAt := link.expiresAt.Add(-link.duration)
-		if e.overdriveObjectID == e.deployedObjectID && !now.Before(e.overdriveExpiresAt) && e.overdriveExpiresAt.After(grantAt) {
-			grantAt = e.overdriveExpiresAt
+		grantAt := e.overdriveStartsAt
+		if link := e.activeSoulLink(now); link != nil {
+			grantAt = link.expiresAt.Add(-link.duration)
+			if e.overdriveObjectID == e.deployedObjectID && !now.Before(e.overdriveExpiresAt) && e.overdriveExpiresAt.After(grantAt) {
+				grantAt = e.overdriveExpiresAt
+			}
 		}
 		if grantAt.After(stationarySince) {
 			stationarySince = grantAt
@@ -75,7 +92,7 @@ func (e gameplayPendingRuntime) collectHeroPassiveCountersLocked(observer gamepl
 				sourceObjectID: member.deployedObjectID, stackCount: stackCount, rank: rank,
 			}
 		}
-		if member.hasFireRavagerCounterPresentation() && member.fireRavagerPassive.counterStackCount > 0 {
+		if member.isFireRavagerCounterActive(now) && member.fireRavagerPassive.counterStackCount > 0 {
 			key := passiveAuraRecipient{objectID: member.deployedObjectID, aura: fireRavagerCounterRecipient}
 			recipients[key] = passiveAuraStatus{
 				sourceObjectID: member.deployedObjectID, stackCount: member.fireRavagerPassive.counterStackCount,

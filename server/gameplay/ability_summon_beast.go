@@ -27,6 +27,7 @@ const beastPetEnrageDamageIncrease = float32(0.50)
 const beastPetEnrageHealingPercent = float32(0.05)
 const beastPetEnrageBodyScale = float32(0.20)
 const beastPetSpawnReleaseDelay = 1400 * time.Millisecond
+const beastPetSpawnIntangibleAttribute = uint8(29)
 const beastPetRoarTauntName = "BeastPetRoarTaunt"
 const beastPetRoarTauntRadius = float32(5)
 const beastPetRoarTauntDuration = 4 * time.Second
@@ -100,7 +101,7 @@ func (e beastPetSpawnReleaseStep) produce() ([][]byte, error) {
 		if !isActorFound || actor.HitPoint <= 0 {
 			return nil, nil
 		}
-		speedPacket, err := companionraknet.MovementSpeed(actor)
+		speedPacket, err := beastPetSpawnReleasePacket(actor)
 		if err != nil {
 			return nil, fmt.Errorf("arenaBeastSpawnSpeed: %w", err)
 		}
@@ -123,7 +124,7 @@ func (e beastPetSpawnReleaseStep) produce() ([][]byte, error) {
 	if !isCurrent {
 		return nil, nil
 	}
-	speedPacket, err := companionraknet.MovementSpeed(pet)
+	speedPacket, err := beastPetSpawnReleasePacket(pet)
 	if err != nil {
 		return nil, fmt.Errorf("beastPetSpawnSpeed: %w", err)
 	}
@@ -134,6 +135,21 @@ func (e beastPetSpawnReleaseStep) produce() ([][]byte, error) {
 		return nil, fmt.Errorf("beastPetSpawnAttack: %w", err)
 	}
 	return append([][]byte{speedPacket}, attackPackets...), nil
+}
+
+func beastPetSpawnReleasePacket(pet zonecompanion.Actor) ([]byte, error) {
+	packet, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
+		ObjectID: pet.ObjectID,
+		Value: map[uint8]float32{
+			11:                        pet.NonCombatSpeed(zonecompanion.CompatibilityMovementSpeed),
+			12:                        pet.CombatSpeed(zonecompanion.CompatibilityMovementSpeed),
+			enemyImmobilizedAttribute: 0, beastPetSpawnIntangibleAttribute: 0,
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("beastSpawnAttributes: %w", err)
+	}
+	return packet, nil
 }
 
 func (e *beastPetEnrageRun) isCurrent(peerSession gameplayPeerSession, isFound bool) bool {
@@ -163,7 +179,7 @@ func (e *beastPetEnrageRun) activate() ([][]byte, error) {
 	e.autoCrit = creature.AutoCrit
 	e.difficulty = peerSession.binding.Difficulty
 	var tauntTargets []uint32
-	if creature.PassiveAbility == util.HashID("BeastSentinelPassive") && peerSession.deployedHitPoint() > 0 {
+	if peerSession.deployedHitPoint() > 0 && peerSession.isBeastPassiveActive(e.runtime.now()) {
 		pet, isPetFound := peerSession.zone.Companion().Snapshot(e.objectID)
 		if isPetFound && pet.HitPoint > 0 && pet.IsTargetable {
 			for _, candidate := range peerSession.zone.NPCs().LiveSnapshots() {
@@ -315,10 +331,10 @@ func (e *beastPetEnrageRun) healLocked(
 	if math.IsNaN(float64(healing)) || math.IsInf(float64(healing), 0) {
 		return nil, errors.New("invalid critical rage healing")
 	}
-	hitPoint := min(companion.MaximumHitPoint, companion.HitPoint+healing)
-	if hitPoint <= companion.HitPoint {
+	if healing <= 0 {
 		return nil, nil
 	}
+	hitPoint := min(companion.MaximumHitPoint, companion.HitPoint+healing)
 	integerChange := int32(hitPoint) - int32(companion.HitPoint)
 	messages := []raknet.ApplicationMessage{
 		raknet.DamageCombatEventMessage{
@@ -326,9 +342,11 @@ func (e *beastPetEnrageRun) healLocked(
 			TargetID: e.objectID, SourceID: peerSession.deployedObjectID,
 			IntegerHPChange: -integerChange,
 		},
-		raknet.CombatantDataDeltaMessage{
+	}
+	if hitPoint > companion.HitPoint {
+		messages = append(messages, raknet.CombatantDataDeltaMessage{
 			ObjectID: e.objectID, HitPoints: hitPoint, IsHitPointChanged: true,
-		},
+		})
 	}
 	packets := make([][]byte, 0, len(messages))
 	for index, message := range messages {
@@ -337,6 +355,9 @@ func (e *beastPetEnrageRun) healLocked(
 			return nil, fmt.Errorf("beastPetEnrageResourceMarshal[%d]: %w", index, marshalErr)
 		}
 		packets = append(packets, packet)
+	}
+	if hitPoint == companion.HitPoint {
+		return packets, nil
 	}
 	isRestored, err := peerSession.zone.Companion().RestoreHitPoint(companion, hitPoint)
 	if err != nil {
@@ -428,9 +449,10 @@ func (e *gameplayPeerSession) spawnBeastPet(
 		raknet.AttributeDataUpdateMessage{
 			ObjectID: objectID,
 			Value: companionraknet.AttributesWithMirror(map[uint8]float32{
-				11: 0,
-				12: 0,
-				48: 0,
+				11:                        0,
+				12:                        0,
+				48:                        0,
+				enemyImmobilizedAttribute: 1, beastPetSpawnIntangibleAttribute: 1,
 			}, mirror),
 		},
 		raknet.CombatantDataDeltaMessage{ObjectID: objectID, HitPoints: hitPoint, IsHitPointChanged: true},
@@ -837,8 +859,23 @@ func (r campaignAbilityCommandRuntime) handleSummonBeast(
 	} else {
 		err = peerSession.startBeastResurrection(r.damage, req.packet, sessionKey, req.packet.SourceTime)
 	}
+	if err == nil {
+		run := peerSession.beastPetResurrection
+		trackerPackets, trackerErr := run.createOwnerMarker(&run.trackerInstanceID, util.HashID("BeastPetTracker"), run.startedAt)
+		if trackerErr != nil {
+			err = fmt.Errorf("trackerCreate: %w", trackerErr)
+		} else {
+			spawnPackets = append(spawnPackets, trackerPackets...)
+		}
+	}
 	if err != nil {
 		if arenaWorld != nil {
+			if run := peerSession.beastPetResurrection; run != nil {
+				cleanupPackets, cleanupErr := run.stopArena(&peerSession)
+				r.registry.queueArenaForcePulsePacketsLocked(peerSession.binding.GameID, cleanupPackets)
+				err = errors.Join(err, cleanupErr)
+				peerSession.beastPetResurrection = nil
+			}
 			pet := arenaWorld.combatPets[objectID]
 			if pet != nil {
 				pet.isPublished = false
@@ -855,10 +892,13 @@ func (r campaignAbilityCommandRuntime) handleSummonBeast(
 			return nil, fmt.Errorf("arenaBeastResurrection: %w", errors.Join(err, paymentErr))
 		}
 		cleanupPackets, cleanupErr := peerSession.stopBeastPet()
+		paymentErr := peerSession.setDeployedManaPoints(previousManaPoint)
+		peerSession.abilityCooldownSession().Rollback(cooldownReservation)
+		peerSession.abilityReleaseSession().Rollback(releaseReservation)
 		peerSession.queueCampaignPackets(cleanupPackets)
 		r.registry.sessions[sessionKey] = peerSession
 		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("summonResurrection: %w", errors.Join(err, cleanupErr))
+		return nil, fmt.Errorf("summonResurrection: %w", errors.Join(err, cleanupErr, paymentErr))
 	}
 	generation := peerSession.generation
 	r.registry.sessions[sessionKey] = peerSession
@@ -930,6 +970,28 @@ func (r campaignDamageRuntime) startBeastPetAttackWithResume(
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
+	if peerSession.companionOwnerFollow == nil && !peerSession.isRejoinPending && !peerSession.isZoneTerminal() {
+		at := r.npc.now()
+		owner := game.Vec3(peerSession.playerPosition)
+		if peerSession.playerMotion != nil {
+			sample, sampleErr := peerSession.playerMotion.SampleMovement(at)
+			if sampleErr != nil {
+				r.registry.mutex.Unlock()
+				return nil, fmt.Errorf("beastOwnerSample: %w", sampleErr)
+			}
+			owner = game.Vec3(sample.Position)
+		}
+		recallPackets, recallErr := r.recallStrandedBeastLocked(packet.Autonomous(), sessionKey, &peerSession, owner, at, sourceTime)
+		if recallErr != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("beastRecall: %w", recallErr)
+		}
+		if len(recallPackets) > 0 {
+			r.registry.sessions[sessionKey] = peerSession
+			r.registry.mutex.Unlock()
+			return recallPackets, nil
+		}
+	}
 	ability := r.npc.program.BeastPetBasic
 	damageProfile, profileErr := peerSession.beastPetDamageProfile()
 	if profileErr != nil {
@@ -953,10 +1015,11 @@ func (r campaignDamageRuntime) startBeastPetAttackWithResume(
 		ability.MinimumDamage *= 1 + peerSession.beastPetDamageIncrease
 		ability.MaximumDamage *= 1 + peerSession.beastPetDamageIncrease
 	}
+	targets := peerSession.zone.NPCs().PetTargets()
 	plan, isPlanFound, err := r.registry.reserveCompanionAttackWithAuraLocked(
 		peerSession, peerSession.zone.Companion(), peerSession.beastPetObjectID,
-		peerSession.zone.NPCs().LiveSnapshots(), ability.Range,
-		r.npc.now(), ability.HitDelay+ability.Cooldown,
+		targets, ability.Range,
+		r.npc.now(), ability.Cooldown,
 	)
 	if err != nil {
 		r.registry.mutex.Unlock()
@@ -971,7 +1034,7 @@ func (r campaignDamageRuntime) startBeastPetAttackWithResume(
 		pursuit, isPursuitFound, pursuitErr :=
 			peerSession.zone.Companion().ReserveActorPursuit(
 				peerSession.beastPetObjectID,
-				peerSession.zone.NPCs().LiveSnapshots(), ability.Range,
+				targets, ability.Range,
 				actor.AcquisitionRange(),
 				zonecompanion.CompatibilityMovementSpeed,
 				r.npc.now(),

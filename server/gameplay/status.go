@@ -527,12 +527,8 @@ func (r gameplayStatusRuntime) campaignBeamOut(
 	}
 	planetsCompleted := currentSession.chainPlanetsCompleted + 1
 	startingExperience := uint32(max(float32(0), currentSession.binding.StartingAvatarXP))
-	if currentSession.chainResult != nil {
-		previousResult := currentSession.chainResult.Snapshot()
-		planetsCompleted = max(planetsCompleted, previousResult.PlanetsCompleted+1)
-		if previousResult.StartingExperience != 0 {
-			startingExperience = previousResult.StartingExperience
-		}
+	if currentSession.chainPlanetsCompleted != 0 {
+		startingExperience = currentSession.chainStartingExperience
 	}
 	resultBinding := currentSession.binding
 	r.registry.mutex.RLock()
@@ -558,11 +554,13 @@ func (r gameplayStatusRuntime) campaignBeamOut(
 	nextBinding := currentSession.binding
 	nextBinding.Level = snapshot.NextLevel
 	nextBinding.ChainLevelIndex = snapshot.CompletedIndex
-	if !snapshot.IsTerminal {
+	// Build 103 draws the next planet even when fuel disables Continue.
+	isPreviewAvailable := !snapshot.IsTerminal || snapshot.IsFuelLimited
+	if isPreviewAvailable {
 		nextBinding.ChainLevelIndex++
 	}
 	nextBinding.Difficulty = nextBinding.ChainLevelIndex
-	if !snapshot.IsTerminal {
+	if isPreviewAvailable {
 		destination, destinationErr := r.gameplayJoin.ResolveCampaignDestination(ctx, nextBinding)
 		if destinationErr != nil {
 			rollbackErr := r.rollbackCampaignBeamOut(sessionKey, generation)
@@ -1819,9 +1817,7 @@ func (s *gameplayPeerSession) applyDeveloperResetCommand(
 		s.squad.ResetDeployCooldown()
 	}
 	s.teleporterContact = sim.SphereContactState{}
-	s.campaignTunnelExitSource = game.Vec3{}
-	s.campaignTunnelExitRadius = 0
-	s.isCampaignTunnelExitPending = false
+	s.campaignTunnelExitRoute = nil
 	s.isClientBossBoundaryPending = false
 	packets = append(packets, teleportPackets...)
 	packets = append(packets, baselinePackets...)
@@ -2166,10 +2162,12 @@ func (r campaignResultRuntime) continueChain(
 		nextSession := gameplayPeerSession{
 			zoneMembership: zoneMembership{generation: nextGeneration},
 			chainPeerRuntime: chainPeerRuntime{
-				chainCashOutMask:      departedMask,
-				chainPlanetsCompleted: snapshot.PlanetsCompleted,
-				chainMedalCounts:      snapshot.MedalCounts,
-				chainStats:            snapshot.ChainStats,
+				chainCashOutMask:        departedMask,
+				chainPlanetsCompleted:   snapshot.PlanetsCompleted,
+				chainStartingExperience: snapshot.StartingExperience,
+				chainDNAAwards:          continueSession.cashOutDNAAwards(),
+				chainMedalCounts:        snapshot.MedalCounts,
+				chainStats:              snapshot.ChainStats,
 			},
 			controlledHeroState: controlledHeroState{
 				maximumHitPoints:  maximumHitPoints,

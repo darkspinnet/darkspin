@@ -151,7 +151,7 @@ func (e gameplayPendingRuntime) pollNightmareVineRootsLocked(
 		// Skip missed polls without moving the remaining cadence to poll time.
 		elapsedTicks := at.Sub(readyAt)/nightmareRootDamageInterval + 1
 		peerSession.nightmareRootDamageReadyAts[publication.ObjectID] = readyAt.Add(elapsedTicks * nightmareRootDamageInterval)
-		if publication.Position.Sub(heroPosition).Length() > nightmareRootDamageRadius || peerSession.deployedHitPoint() <= 0 {
+		if peerSession.heroAuraFootprint().AuraDistance(publication.Position, heroPosition, 1) > nightmareRootDamageRadius || peerSession.deployedHitPoint() <= 0 {
 			continue
 		}
 		rootPackets, err := e.applyNightmareRootDamageLocked(peerSession, source, timestamp)

@@ -47,7 +47,7 @@ func (e *nomadFrogCast) idle() ([][]byte, error) {
 	delta.Z = 0
 	distance := delta.Length()
 	travel := min(float32(10), distance-source.Plan.ActorFootprintRadius()-target.ActorFootprintRadius-1)
-	if distance <= 4 || travel < 3 {
+	if travel <= 4 {
 		return e.walkFrogFallback(source, target)
 	}
 	direction := delta.Scale(1 / distance)
@@ -75,14 +75,17 @@ func (e *nomadFrogCast) idle() ([][]byte, error) {
 	return [][]byte{packet}, nil
 }
 
-// Chunk265 computes footprint+1.5 but never passes that temporary to the
-// MoveTowardObject call. Its actual continuation threshold is center distance2.
-// This movement-only path never constructs a melee damage plan.
+// Build 103 chunk 265 continues walking while GetObjectDistance exceeds two.
+func frogWalkStopDistance(source zonenpc.Snapshot, target zone.NPCTarget) float32 {
+	return 2 + source.Plan.ActorFootprintRadius() + target.ActorFootprintRadius
+}
+
 func (e *nomadFrogCast) walkFrogFallback(source zonenpc.Snapshot, target zone.NPCTarget) ([][]byte, error) {
-	if source.Plan.Position.Sub(target.Position).Length() <= 2 {
+	stopDistance := frogWalkStopDistance(source, target)
+	if source.Plan.Position.Sub(target.Position).Length() <= stopDistance {
 		return nil, e.schedule(time.Second, e.idle)
 	}
-	packets, err := npcraknet.PursuitRedirect(e.plan.SourceObjectID, source.Plan.Position, target.ObjectID, target.Position, 2)
+	packets, err := npcraknet.PursuitRedirect(e.plan.SourceObjectID, source.Plan.Position, target.ObjectID, target.Position, stopDistance)
 	if err != nil {
 		return nil, fmt.Errorf("frogWalkMarshal: %w", err)
 	}
@@ -119,7 +122,10 @@ func (e *nomadFrogWalk) advance() ([][]byte, error) {
 		e.cast.runtime.registry.mutex.Unlock()
 		return nil, e.cast.schedule(time.Second, e.cast.idle)
 	}
-	travel := min(max(float32(0), distance-2), float32(max(time.Duration(0), e.cast.runtime.now().Sub(e.movementAt)).Seconds())*graspingDeadMovementSpeed(member, source.Plan.Position, movementProfile.MovementSpeed)*member.zone.NPCs().SlowMovementScale(e.cast.plan.SourceObjectID, e.cast.runtime.now()))
+	now := e.cast.runtime.now()
+	speed := movementProfile.MovementSpeed * e.cast.runtime.registry.movementScaleLocked(member, source, now)
+	remaining := max(float32(0), distance-frogWalkStopDistance(source, target))
+	travel := min(remaining, float32(max(time.Duration(0), now.Sub(e.movementAt)).Seconds())*speed)
 	position := source.Plan.Position
 	if travel > 0 && member.zone.Navigation() != nil {
 		step, err := zoneaction.AdvancePursuitPathStep(member.zone.Navigation(), position, target.Position, source.Plan.ActorFootprintRadius(), travel, source.Navigation)

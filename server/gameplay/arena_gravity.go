@@ -11,6 +11,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
+	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
@@ -34,6 +35,12 @@ type arenaGravityStormRun struct {
 	releaseAt         time.Duration
 	cleanupAt         time.Duration
 	releasePacket     []byte
+	reservation       zoneaction.ReleaseReservation
+	isSlamming        bool
+	isInterrupted     bool
+	isReleased        bool
+	cancelDrop        func()
+	lifts             map[uint32]*arenaHitStatus
 	targetIDs         []uint32
 	cancel            raknet.CancelSchedule
 	isEffectPublished bool
@@ -50,7 +57,7 @@ func (e *arenaGravityStormRun) currentLocked() (gameplayPeerSession, bool) {
 		source.generation == e.generation && source.binding.Mode == game.ModeArena &&
 		source.binding.GameID == e.gameID && source.isArenaCombatActive &&
 		source.deployedObjectID == e.objectID && source.deployedHitPoint() > 0
-	return source, isCurrent
+	return source, isCurrent && (!e.isInterrupted || e.isSlamming)
 }
 
 func (e *arenaGravityStormRun) retireLocked() {
@@ -58,6 +65,10 @@ func (e *arenaGravityStormRun) retireLocked() {
 		return
 	}
 	delete(e.world.gravityStorms, e.objectID)
+	if e.cancelDrop != nil {
+		e.cancelDrop()
+		e.cancelDrop = nil
+	}
 	if e.cancel != nil {
 		e.cancel()
 		e.cancel = nil
@@ -91,15 +102,20 @@ func (e *arenaGravityStormRun) retireLocked() {
 		e.isEffectBound = false
 	}
 	for _, objectID := range e.targetIDs {
+		isOwned := false
 		for key, member := range e.runtime.registry.sessions {
 			if member.binding.Mode != game.ModeArena || member.binding.GameID != e.gameID || member.deployedObjectID != objectID {
 				continue
 			}
 			status := member.arenaHitStatuses[arenaHitStatusKey{modifierID: e.definition.RootModifierID}]
-			if status != nil && status.sourceObjectID == e.objectID && status.kind == sim.AbilityStatusKindStun {
+			if status != nil && status == e.lifts[objectID] {
+				isOwned = true
 				status.retire(&member)
 				e.runtime.registry.sessions[key] = member
 			}
+		}
+		if !isOwned {
+			continue
 		}
 		packet, err := npcraknet.ResetAnimation(objectID, e.packet.SourceTime+uint64(e.runtime.now().Sub(e.startedAt)/time.Millisecond))
 		if err != nil {
@@ -110,6 +126,10 @@ func (e *arenaGravityStormRun) retireLocked() {
 			packets = append(packets, packet)
 		}
 	}
+	if e.isInterrupted || e.isReleased {
+		e.runtime.registry.queueArenaForcePulsePacketsLocked(e.gameID, packets)
+		return
+	}
 	packet, err := abilityraknet.AnimationReset(e.objectID, e.packet.SourceTime+uint64(e.runtime.now().Sub(e.startedAt)/time.Millisecond))
 	if err != nil {
 		if e.runtime.logger != nil {
@@ -119,6 +139,62 @@ func (e *arenaGravityStormRun) retireLocked() {
 		packets = append(packets, packet)
 	}
 	e.runtime.registry.queueArenaForcePulsePacketsLocked(e.gameID, packets)
+}
+
+func (e *gameplaySessionRegistry) interruptArenaGravityLocked(member gameplayPeerSession) {
+	match := e.arenaMatches[member.binding.GameID]
+	if match == nil || match.abilityWorld == nil {
+		return
+	}
+	run := match.abilityWorld.gravityStorms[member.deployedObjectID]
+	if run == nil || run.isInterrupted || run.isReleased || !run.isEffectPublished {
+		return
+	}
+	now := e.now()
+	run.isInterrupted = true
+	if member.abilityRelease.Complete(run.reservation, now) {
+		e.queueArenaForcePulsePacketsLocked(run.gameID, [][]byte{run.releasePacket})
+	}
+	// Build 103 modifier 352 stops reading the interrupt flag at slam start.
+	if run.isSlamming {
+		return
+	}
+	if len(run.targetIDs) == 0 || e.timer == nil {
+		run.retireLocked()
+		return
+	}
+	cancel, err := e.timer.Schedule(gravityStormDropDuration, run.finishDrop)
+	if err != nil || cancel == nil {
+		if e.logger != nil {
+			e.logger.Printf("Arena Gravity Storm drop unavailable caster=%d: %v", run.objectID, err)
+		}
+		run.retireLocked()
+		return
+	}
+	run.cancelDrop = cancel
+	timestamp := run.packet.SourceTime + uint64(max(0, now.Sub(run.startedAt))/time.Millisecond)
+	packets := make([][]byte, 0, len(run.targetIDs))
+	for _, objectID := range run.targetIDs {
+		if run.lifts[objectID].isRetired {
+			continue
+		}
+		packet, animationErr := npcraknet.AnimationState(objectID, "gravitystorm_target_drop", timestamp)
+		if animationErr != nil {
+			if e.logger != nil {
+				e.logger.Printf("Arena Gravity Storm drop animation failed target=%d: %v", objectID, animationErr)
+			}
+			continue
+		}
+		packets = append(packets, packet)
+	}
+	e.queueArenaForcePulsePacketsLocked(run.gameID, packets)
+}
+
+func (e *arenaGravityStormRun) finishDrop() {
+	e.runtime.registry.mutex.Lock()
+	defer e.runtime.registry.mutex.Unlock()
+	e.cancelDrop = nil
+	e.retireLocked()
 }
 
 func (e *gameplaySessionRegistry) retireArenaGravityStormsLocked(gameID uint32) {
@@ -225,7 +301,7 @@ func (e campaignAbilityCommandRuntime) handleArenaGravityStorm(packet raknet.Pac
 		e.registry.mutex.Unlock()
 		return nil, fmt.Errorf("gravityCooldown: %w", err)
 	}
-	channel, err := zoneability.ProjectDuration(creature, definition, definition.Duration)
+	channel, err := game.ResolveChannelDuration(definition.Duration, creature.TimingProfile)
 	if err != nil {
 		e.registry.mutex.Unlock()
 		return nil, fmt.Errorf("gravityDuration: %w", err)
@@ -263,7 +339,7 @@ func (e campaignAbilityCommandRuntime) handleArenaGravityStorm(packet raknet.Pac
 	createPacket, err := raknet.MarshalApplication(raknet.ObjectCreateMessage{
 		ObjectID: effectObjectID, Noun: util.HashID(definition.SpawnNoun),
 		PositionX: center.X, PositionY: center.Y, PositionZ: center.Z,
-		Scale: definition.Radius, Team: abilityActorTeam(source), OwnerID: source.deployedObjectID,
+		Scale: 1 + creature.PartAttribute[zoneability.AreaRadiusAttribute], Team: abilityActorTeam(source), OwnerID: source.deployedObjectID,
 		IsCollisionEnabled: false,
 	})
 	if err != nil {
@@ -314,6 +390,7 @@ func (e campaignAbilityCommandRuntime) handleArenaGravityStorm(packet raknet.Pac
 		center: center, creature: creature, definition: definition,
 		rootDuration: cleanupAt - definition.HitDelay,
 		slamStart:    slamStart, slamHit: slamHit, releaseAt: releaseAt, cleanupAt: cleanupAt,
+		reservation: releaseReservation, lifts: make(map[uint32]*arenaHitStatus),
 		releasePacket: start.Release, startedAt: startedAt, isEffectBound: true}
 	if world.gravityStorms == nil {
 		world.gravityStorms = make(map[uint32]*arenaGravityStormRun)
@@ -411,6 +488,7 @@ func (e *arenaGravityStormRun) lift() ([][]byte, error) {
 			continue
 		}
 		e.targetIDs = append(e.targetIDs, objectID)
+		e.lifts[objectID] = status
 		animation, animationErr := npcraknet.AnimationState(objectID, "gravitystorm_target_lift", timestamp)
 		if animationErr != nil {
 			e.runtime.registry.mutex.Unlock()
@@ -467,6 +545,7 @@ func (e *arenaGravityStormRun) startSlam() ([][]byte, error) {
 	if !isCurrent {
 		return nil, nil
 	}
+	e.isSlamming = true
 	timestamp := e.packet.SourceTime + uint64(e.slamStart/time.Millisecond)
 	packet, err := npcraknet.AnimationState(e.objectID, e.definition.SecondaryAnimationName, timestamp)
 	if err != nil {
@@ -474,6 +553,9 @@ func (e *arenaGravityStormRun) startSlam() ([][]byte, error) {
 	}
 	packets := [][]byte{packet}
 	for _, objectID := range e.targetIDs {
+		if e.lifts[objectID].isRetired {
+			continue
+		}
 		animation, animationErr := npcraknet.AnimationState(objectID, "gravitystorm_target_slam", timestamp)
 		if animationErr != nil {
 			return nil, fmt.Errorf("gravityTargetSlam: %w", animationErr)
@@ -495,6 +577,9 @@ func (e *arenaGravityStormRun) slam() ([][]byte, error) {
 	targets := e.runtime.registry.abilityTargetsLocked(e.runtime, source, e.definition, timestamp).(*arenaAbilityTargets)
 	snapshots := make([]zonenpc.Snapshot, 0, len(e.targetIDs))
 	for _, objectID := range e.targetIDs {
+		if e.lifts[objectID].isRetired {
+			continue
+		}
 		target, isFound := targets.NPC(objectID)
 		if isFound {
 			snapshots = append(snapshots, target)
@@ -537,6 +622,9 @@ func (e *arenaGravityStormRun) release() ([][]byte, error) {
 	timestamp := e.packet.SourceTime + uint64(e.releaseAt/time.Millisecond)
 	packets := make([][]byte, 0, len(e.targetIDs)+1)
 	for _, objectID := range e.targetIDs {
+		if e.lifts[objectID].isRetired {
+			continue
+		}
 		packet, err := npcraknet.AnimationState(objectID, "gravitystorm_target_getup", timestamp)
 		if err != nil {
 			return nil, fmt.Errorf("gravityGetUp: %w", err)
@@ -544,6 +632,10 @@ func (e *arenaGravityStormRun) release() ([][]byte, error) {
 		packets = append(packets, packet)
 	}
 	e.runtime.registry.queueArenaForcePulsePacketsLocked(e.gameID, packets)
+	e.isReleased = true
+	if e.isInterrupted {
+		return nil, nil
+	}
 	return [][]byte{e.releasePacket}, nil
 }
 

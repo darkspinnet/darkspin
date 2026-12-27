@@ -278,6 +278,17 @@ func (u *User) ClaimPlaygroup(id uint32) bool {
 	return true
 }
 
+// JoinMatchPlaygroup transfers membership only while the assigned game and old party still match.
+func (e *User) JoinMatchPlaygroup(gameID, previousID, partyID uint32) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if gameID == 0 || partyID == 0 || e.GameID != gameID || e.PlaygroupID != previousID {
+		return false
+	}
+	e.PlaygroupID = partyID
+	return true
+}
+
 // ReleasePlaygroup clears membership only when it still belongs to the given party.
 func (u *User) ReleasePlaygroup(id uint32) {
 	u.mu.Lock()
@@ -324,9 +335,17 @@ func (m *UserManager) CreatureTemplates() []*TemplateCreature {
 	return m.template.List()
 }
 
+// FlairDesign identifies Detail items that can share an editor slot.
+type FlairDesign struct {
+	Group              uint32
+	Instance           uint64
+	FallbackRigblockID uint16
+}
+
 // PartScorer is the itemization-owned port used to derive authoritative editor
 // scores and authored prices without coupling the profile feature to content storage.
 type PartScorer interface {
+	FlairDesign(uint16) FlairDesign
 	EquipmentScore([]Part) (float32, float32)
 	PartCost(uint16) uint32
 }

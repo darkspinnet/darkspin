@@ -202,7 +202,7 @@ func (r campaignAbilityCommandRuntime) applyMissileFlakLocked(
 			"MissileTempest_Support_FlakUpgradeModifier",
 		),
 		InstanceID: instanceID, DurationMilliseconds: uint32(missileFlakDuration.Milliseconds()),
-		StackCount: stackCount, StartMilliseconds: timestamp, NPCAffixAssetID: 0,
+		Rank: uint32(rank), StackCount: stackCount, StartMilliseconds: timestamp, NPCAffixAssetID: 0,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("missileFlakCreate: %w", errors.Join(err, run.release(r.modifierPool)))
@@ -240,17 +240,16 @@ func (r campaignAbilityCommandRuntime) applyMissileFlakLocked(
 	}
 	peerSession.binding.Creatures[run.creatureIndex].TimingProfile.AttackSpeed += run.attackSpeed
 	peerSession.missileFlakRun = run
-	packets = append(packets, createdPacket, effectPacket)
-	if peerSession.binding.Mode == game.ModeArena {
-		attribute, attributeErr := run.attributes(*peerSession)
-		if attributeErr != nil {
-			cleanup, cleanupErr := stopMissileFlak(peerSession, r.modifierPool)
-			if len(cleanup) > 0 && r.logger != nil {
-				r.logger.Printf("Flak rollback returned unexpected Arena packet")
-			}
-			return nil, fmt.Errorf("flakAttribute: %w", errors.Join(attributeErr, cleanupErr))
+	attribute, attributeErr := run.attributes(*peerSession)
+	if attributeErr != nil {
+		cleanup, cleanupErr := stopMissileFlak(peerSession, r.modifierPool)
+		if len(cleanup) > 0 && r.logger != nil {
+			r.logger.Printf("Flak rollback returned a modifier deletion")
 		}
-		packets = append(packets, attribute)
+		return nil, fmt.Errorf("flakAttribute: %w", errors.Join(attributeErr, cleanupErr))
+	}
+	packets = append(packets, createdPacket, effectPacket, attribute)
+	if peerSession.binding.Mode == game.ModeArena {
 		run.queue(peerSession, packets)
 		return nil, nil
 	}
@@ -286,11 +285,11 @@ func stopMissileFlak(
 	if err != nil {
 		return nil, fmt.Errorf("missileFlakStop: %w", errors.Join(err, releaseErr))
 	}
+	attribute, attributeErr := run.attributes(*peerSession)
+	if attributeErr != nil {
+		return nil, fmt.Errorf("flakClearAttribute: %w", errors.Join(attributeErr, releaseErr))
+	}
 	if peerSession.binding.Mode == game.ModeArena {
-		attribute, attributeErr := run.attributes(*peerSession)
-		if attributeErr != nil {
-			return nil, fmt.Errorf("flakClearAttribute: %w", errors.Join(attributeErr, releaseErr))
-		}
 		packets := [][]byte{packet, attribute}
 		if len(effectPacket) > 0 {
 			packets = append(packets, effectPacket)
@@ -298,8 +297,10 @@ func stopMissileFlak(
 		run.queue(peerSession, packets)
 		return nil, releaseErr
 	}
+	packets := [][]byte{attribute}
 	if len(effectPacket) > 0 {
-		run.queue(peerSession, [][]byte{effectPacket})
+		packets = append(packets, effectPacket)
 	}
+	run.queue(peerSession, packets)
 	return packet, releaseErr
 }

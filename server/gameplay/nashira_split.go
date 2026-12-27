@@ -76,27 +76,61 @@ func (e campaignNPCActionRuntime) startNashiraSplit(plan campaignNashiraSplitPla
 	return append(packets, animation), nil
 }
 
-func (s *gameplayPeerSession) planCampaignNashiraSplit(result zonenpc.DamageResult) (*campaignNashiraSplitPlan, error) {
+func (s *gameplayPeerSession) recordCampaignNashiraSplitReadiness(result zonenpc.DamageResult) {
 	if s == nil || s.zone == nil || s.zone.NPCs() == nil ||
-		result.ObjectID == 0 || result.IsDefeated || result.IsDamageImmune {
-		return nil, nil
+		result.ObjectID == 0 || result.Damage <= 0 || result.IsDefeated || result.IsDamageImmune {
+		return
 	}
 	npcSession := s.zone.NPCs()
 	nashira, isFound := npcSession.LiveNPC(result.ObjectID)
 	now := time.Now()
 	if !isFound || nashira.Plan.OwnerObjectID != 0 || !zonenpc.IsNashiraNoun(nashira.Plan.NounName) || nashira.IsNashiraSplitActive(now) {
-		return nil, nil
+		return
 	}
 	cloneCount := len(npcSession.NashiraDuplicateObjectIDs(result.ObjectID))
 	if cloneCount >= 2 {
-		return nil, nil
+		return
 	}
 	threshold := campaignNashiraFirstSplitHealthFraction
 	if cloneCount == 1 {
 		threshold = campaignNashiraSecondSplitHealthFraction
 	}
 	maximumHitPoint := nashira.Plan.NPCProfile.HitPoint
-	if maximumHitPoint <= 0 || result.HitPoint > maximumHitPoint*threshold {
+	if maximumHitPoint > 0 && result.HitPoint <= maximumHitPoint*threshold {
+		npcSession.MarkNashiraSplitReady(result.ObjectID)
+	}
+}
+
+func (e campaignNPCActionRuntime) produceNashiraSplit(sessionKey string, generation uint64, source zonenpc.Snapshot, timestamp uint64) ([][]byte, bool, error) {
+	e.registry.mutex.Lock()
+	member, isFound := e.registry.sessions[sessionKey]
+	if !isFound || !member.isCampaignNPCSourceGenerationActive(generation, source.Plan.ObjectID, source.ActionGeneration) {
+		e.registry.mutex.Unlock()
+		return nil, false, nil
+	}
+	plan, err := member.planCampaignNashiraSplit(source.Plan.ObjectID, source.ActionGeneration, e.now())
+	e.registry.mutex.Unlock()
+	if err != nil {
+		return nil, true, fmt.Errorf("nashiraSplitPlan: %w", err)
+	}
+	if plan == nil {
+		return nil, false, nil
+	}
+	packets, err := e.startNashiraSplit(*plan, timestamp)
+	if err != nil {
+		return packets, true, fmt.Errorf("nashiraSplitStart: %w", err)
+	}
+	return packets, true, nil
+}
+
+func (s *gameplayPeerSession) planCampaignNashiraSplit(sourceID uint32, actionGeneration uint64, now time.Time) (*campaignNashiraSplitPlan, error) {
+	npcSession := s.zone.NPCs()
+	nashira, isFound := npcSession.LiveNPC(sourceID)
+	if !isFound || !nashira.IsNashiraSplitReady() || nashira.IsNashiraSplitActive(now) {
+		return nil, nil
+	}
+	cloneCount := len(npcSession.NashiraDuplicateObjectIDs(sourceID))
+	if cloneCount >= 2 {
 		return nil, nil
 	}
 	objectID, err := s.reserveCampaignObjectID()
@@ -109,13 +143,13 @@ func (s *gameplayPeerSession) planCampaignNashiraSplit(result zonenpc.DamageResu
 		return nil, fmt.Errorf("cloneProfile: %w", err)
 	}
 	clone.NPCProfile = profile
-	if !npcSession.BeginNashiraSplit(result.ObjectID, objectID, now) {
+	if !npcSession.BeginNashiraSplit(sourceID, objectID, actionGeneration, now) {
 		return nil, nil
 	}
 	// The installed split captures GetBestTarget before the windup.
 	targetID, isThreatTarget := campaignNPCSplitTarget(s.zone, nashira)
 	return &campaignNashiraSplitPlan{
-		world: s.zone, objectID: result.ObjectID, targetID: targetID, isThreatTarget: isThreatTarget,
+		world: s.zone, objectID: sourceID, targetID: targetID, isThreatTarget: isThreatTarget,
 		clone: clone, cloneCount: cloneCount,
 	}, nil
 }

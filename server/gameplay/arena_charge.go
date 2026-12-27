@@ -10,37 +10,45 @@ import (
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
+	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	actionraknet "github.com/darkspinnet/darkspin/server/zone/action/raknet103"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
 // Arena hero charges belong to their match rather than a campaign NPC zone.
 type arenaHeroChargeRun struct {
-	runtime        campaignAbilityCommandRuntime
-	packet         raknet.Packet
-	world          *arenaAbilityWorld
-	sessionKey     string
-	gameID         uint32
-	generation     uint64
-	objectID       uint32
-	abilityID      uint32
-	start          raknet.Vector3
-	destination    raknet.Vector3
-	targetPosition raknet.Vector3
-	targetObjectID uint32
-	creature       game.GameplayCreature
-	definition     sim.AbilityDefinition
-	damage         game.DamageRange
-	impactDelay    time.Duration
-	chargeSpeed    float32
-	releaseDelay   time.Duration
-	releasePacket  []byte
-	removePacket   []byte
-	effectSlot     uint8
-	cancel         raknet.CancelSchedule
-	isImpacted     bool
-	movement       *heroChargeMovement
-	startedAt      time.Time
+	payment            *targetedAreaPayment
+	creatureIndex      uint32
+	releaseReservation zoneaction.ReleaseReservation
+	runtime            campaignAbilityCommandRuntime
+	packet             raknet.Packet
+	world              *arenaAbilityWorld
+	sessionKey         string
+	gameID             uint32
+	generation         uint64
+	objectID           uint32
+	abilityID          uint32
+	start              raknet.Vector3
+	destination        raknet.Vector3
+	targetPosition     raknet.Vector3
+	targetObjectID     uint32
+	creature           game.GameplayCreature
+	definition         sim.AbilityDefinition
+	damage             game.DamageRange
+	impactDelay        time.Duration
+	chargeSpeed        float32
+	releaseDelay       time.Duration
+	relaxDelay         time.Duration
+	releasePacket      []byte
+	removePacket       []byte
+	effectSlot         uint8
+	cancel             raknet.CancelSchedule
+	isImpacted         bool
+	isPredicted        bool
+	phantomSweep       *phantomChargeSweep
+	beastSweep         *beastChargeSweep
+	movement           *heroChargeMovement
+	startedAt          time.Time
 }
 
 func (e *arenaHeroChargeRun) currentLocked() (gameplayPeerSession, bool) {
@@ -71,13 +79,16 @@ func (e *arenaHeroChargeRun) retireLocked() {
 	if !isFound || source.generation != e.generation {
 		return
 	}
+	if e.payment != nil && !e.payment.isPaid {
+		source.abilityReleaseSession().Rollback(e.releaseReservation)
+	}
 	packets := make([][]byte, 0, 4)
 	if len(e.removePacket) != 0 {
 		packets = append(packets, e.removePacket)
 	}
 	speedPacket, speedErr := source.chargeMovementPacket(e.runtime.registry, e.objectID)
 	if speedErr == nil {
-		packets = append(packets, speedPacket)
+		packets = append(packets, speedPacket, chargeRepulsionPacket(e.objectID, false))
 	}
 	timestamp := e.packet.SourceTime + uint64(max(time.Duration(0), e.runtime.now().Sub(e.startedAt))/time.Millisecond)
 	animationPacket, animationErr := abilityraknet.AnimationReset(e.objectID, timestamp)
@@ -115,17 +126,31 @@ func (e *gameplaySessionRegistry) retireArenaChargeForOwnerLocked(gameID uint32,
 
 func (e *arenaHeroChargeRun) slide() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
-	_, isCurrent := e.currentLocked()
-	e.runtime.registry.mutex.Unlock()
+	defer e.runtime.registry.mutex.Unlock()
+	source, isCurrent := e.currentLocked()
 	if !isCurrent {
 		return nil, nil
+	}
+	if e.payment != nil && (source.isCampaignWindupInterrupted(e.objectID, e.creatureIndex, e.runtime.now()) ||
+		!source.abilityReleaseSession().IsCurrent(e.releaseReservation)) {
+		e.retireLocked()
+		return [][]byte{e.releasePacket}, nil
 	}
 	packet, err := actionraknet.ChargeSlide(e.objectID, game.Vec3(e.start), game.Vec3(e.destination),
 		e.chargeSpeed)
 	if err != nil {
 		return nil, fmt.Errorf("arenaSlide: %w", err)
 	}
-	return [][]byte{packet}, nil
+	if e.payment == nil {
+		return [][]byte{packet}, nil
+	}
+	packets, err := e.payment.payAtImpact(e.runtime, &source, e.objectID, e.creatureIndex)
+	if err != nil {
+		e.retireLocked()
+		return nil, fmt.Errorf("arenaSlidePayment: %w", err)
+	}
+	e.runtime.registry.sessions[e.sessionKey] = source
+	return append(packets, packet), nil
 }
 
 func (e *arenaHeroChargeRun) rushDamageTargets(targets *arenaAbilityTargets) []zonenpc.Snapshot {
@@ -153,7 +178,7 @@ func (e *arenaHeroChargeRun) rushRootTargets(targets *arenaAbilityTargets) []uin
 func (e *arenaHeroChargeRun) impact() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	source, isCurrent := e.currentLocked()
-	if !isCurrent {
+	if !isCurrent || (e.payment != nil && !e.payment.isPaid) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -177,7 +202,7 @@ func (e *arenaHeroChargeRun) impact() ([][]byte, error) {
 		return nil, fmt.Errorf("arenaChargeSpeed: %w", err)
 	}
 	movePackets := append([][]byte{positionPacket}, stopPackets...)
-	movePackets = append(movePackets, speedPacket)
+	movePackets = append(movePackets, speedPacket, chargeRepulsionPacket(e.objectID, false))
 	if e.definition.Name == "EntanglingRush" {
 		contactPacket, contactErr := abilityraknet.Animation(e.objectID, e.definition.OutAnimationName,
 			e.packet.SourceTime+uint64(e.impactDelay/time.Millisecond))
@@ -201,7 +226,18 @@ func (e *arenaHeroChargeRun) impact() ([][]byte, error) {
 	}
 	e.runtime.registry.sessions[e.sessionKey] = source
 	e.isImpacted = true
-	timestamp := e.packet.SourceTime + uint64(e.impactDelay/time.Millisecond)
+	packets, err := e.contactLocked(source, movePackets, e.destination, e.impactDelay)
+	if err != nil {
+		return nil, fmt.Errorf("arenaChargeContact: %w", err)
+	}
+	return packets, nil
+}
+
+// contactLocked releases the registry before publishing target updates.
+func (e *arenaHeroChargeRun) contactLocked(source gameplayPeerSession, movePackets [][]byte,
+	position raknet.Vector3, delay time.Duration,
+) ([][]byte, error) {
+	timestamp := e.packet.SourceTime + uint64(delay/time.Millisecond)
 	targets := e.runtime.registry.abilityTargetsLocked(e.runtime, source, e.definition, timestamp).(*arenaAbilityTargets)
 	if e.definition.Name == "BioRandom2" {
 		roarPackets, roarErr := e.impactRoarLocked(&source, targets, timestamp)
@@ -220,27 +256,23 @@ func (e *arenaHeroChargeRun) impact() ([][]byte, error) {
 	} else if isPhantom {
 		casterRadius = phantomChargeFootprint(e.runtime.program, e.creature.Noun, e.definition.Radius/phantomChargeTriggerMultiplier)
 		at := e.runtime.now()
-		passedObjectIDs := make(map[uint32]struct{})
 		for _, candidate := range targets.LiveSnapshots() {
-			if _, isPassed := passedObjectIDs[candidate.Plan.ObjectID]; isPassed {
-				continue
-			}
 			radius, isEligible := targets.phantomChargeTargetRadius(candidate, at)
-			if isEligible && phantomChargePassedTarget(game.Vec3(e.start), game.Vec3(e.destination), candidate, casterRadius, radius) {
-				candidates = append(candidates, candidate)
-				passedObjectIDs[candidate.Plan.ObjectID] = struct{}{}
-			}
-		}
-	} else {
-		for _, candidate := range targets.LiveSnapshots() {
-			if chargeSegmentDistance(game.Vec3(e.start), game.Vec3(e.destination), candidate.Plan.Position) <=
-				e.definition.Radius+candidate.Plan.ActorFootprintRadius() {
+			if isEligible && e.phantomSweep.contact(game.Vec3(position), candidate, casterRadius, radius) {
 				candidates = append(candidates, candidate)
 			}
 		}
+		e.phantomSweep.previous = game.Vec3(position)
+		if !e.isImpacted && len(candidates) == 0 {
+			e.runtime.registry.mutex.Unlock()
+			targets.finish()
+			return nil, nil
+		}
+	} else if e.beastSweep != nil {
+		candidates = e.beastSweep.contacts(targets, game.Vec3(position), e.definition.Radius)
 	}
 	plan := zoneability.AreaPlan{SourceObjectID: e.objectID, AbilityID: e.abilityID,
-		Definition: e.definition, Damage: e.damage, Center: game.Vec3(e.destination), Target: candidates}
+		Definition: e.definition, Damage: e.damage, Center: game.Vec3(position), Target: candidates}
 	results, err := zoneability.CommitArea(e.runtime.registry.arenaMatches[e.gameID].random, targets, plan,
 		e.creature, source.binding.Difficulty, e.runtime.program.Critical)
 	if err != nil {
@@ -261,13 +293,22 @@ func (e *arenaHeroChargeRun) impact() ([][]byte, error) {
 			}
 		}
 	}
-	_, err = e.runtime.applyArenaTargetStatusLocked(e.sessionKey, e.generation, e.objectID, timestamp, plan, targetIDs)
+	var pushPackets [][]byte
+	if e.definition.Name == "BeastCharge" {
+		pushPackets, err = targets.applyArenaPushesLocked(e.objectID, plan.Center, targetIDs, "BeastChargeKnockup")
+	} else {
+		_, err = e.runtime.applyArenaTargetStatusLocked(e.sessionKey, e.generation, e.objectID, timestamp, plan, targetIDs)
+	}
 	if err != nil && e.runtime.logger != nil {
 		e.runtime.logger.Printf("Arena hero charge status failed owner=%d: %v", e.objectID, err)
 	}
 	var effect func(zoneability.AreaResult) ([]byte, error)
 	if isPhantom {
 		effect = phantomChargeSlideEffect
+	} else if e.definition.Name == "BeastCharge" && e.definition.HitEffectName != "" {
+		impact := newBeastChargeImpact(e.definition.HitEffectName, game.Vec3(position),
+			game.Vec3(e.start), game.Vec3(e.destination))
+		effect = impact.marshal
 	} else if e.definition.HitEffectName != "" {
 		impact := campaignPointBlankImpact{assetName: e.definition.HitEffectName,
 			attackerID: e.objectID, source: e.destination}
@@ -275,7 +316,7 @@ func (e *arenaHeroChargeRun) impact() ([][]byte, error) {
 	}
 	var endpointTargets *arenaAbilityTargets
 	var endpointPackets [][]byte
-	if isPhantom && e.targetObjectID != 0 {
+	if isPhantom && e.isImpacted && e.targetObjectID != 0 {
 		endpointTargets, endpointPackets, err = e.phantomChargeEndpointLocked(plan, casterRadius, timestamp)
 		if err != nil && e.runtime.logger != nil {
 			e.runtime.logger.Printf("Arena Phantom Charge arrival failed owner=%d target=%d: %v", e.objectID, e.targetObjectID, err)
@@ -283,6 +324,7 @@ func (e *arenaHeroChargeRun) impact() ([][]byte, error) {
 	}
 	hitPackets, err := targets.packetsWithEffects(results, effect, true)
 	if err != nil {
+		movePackets = append(movePackets, pushPackets...)
 		fallbackPackets, fallbackErr := targets.packets(results)
 		e.runtime.registry.mutex.Unlock()
 		targets.finish()
@@ -300,24 +342,28 @@ func (e *arenaHeroChargeRun) impact() ([][]byte, error) {
 		}
 		return append(movePackets, endpointPackets...), nil
 	}
-	if e.definition.Name == "BeastCharge" {
-		for _, objectID := range targetIDs {
-			reactionPacket, reactionErr := abilityraknet.Animation(objectID, "react_knockup", timestamp)
-			if reactionErr != nil {
-				if e.runtime.logger != nil {
-					e.runtime.logger.Printf("Arena Beast Charge reaction failed target=%d: %v", objectID, reactionErr)
-				}
-				continue
-			}
-			hitPackets = append(hitPackets, reactionPacket)
-		}
-	}
+	hitPackets = append(hitPackets, pushPackets...)
 	e.runtime.registry.mutex.Unlock()
 	targets.finish()
 	if endpointTargets != nil {
 		endpointTargets.finish()
 	}
 	return append(append(movePackets, hitPackets...), endpointPackets...), nil
+}
+
+func (e *arenaHeroChargeRun) predictRelax() ([][]byte, error) {
+	e.runtime.registry.mutex.Lock()
+	defer e.runtime.registry.mutex.Unlock()
+	_, isCurrent := e.currentLocked()
+	if !isCurrent {
+		return nil, nil
+	}
+	packet, err := abilityraknet.Animation(e.objectID, e.definition.OutAnimationName,
+		e.packet.SourceTime+uint64(e.relaxDelay/time.Millisecond))
+	if err != nil {
+		return nil, fmt.Errorf("arenaChargeRelax: %w", err)
+	}
+	return [][]byte{packet}, nil
 }
 
 func (e *arenaHeroChargeRun) release() ([][]byte, error) {
@@ -330,14 +376,16 @@ func (e *arenaHeroChargeRun) release() ([][]byte, error) {
 	timestamp := e.packet.SourceTime + uint64(e.releaseDelay/time.Millisecond)
 	var animationPacket []byte
 	var err error
-	if e.definition.OutAnimationName != "" && e.definition.Name != "EntanglingRush" {
-		animationPacket, err = abilityraknet.Animation(e.objectID, e.definition.OutAnimationName, timestamp)
-	} else {
-		animationPacket, err = abilityraknet.AnimationReset(e.objectID, timestamp)
-	}
-	if err != nil {
-		e.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("arenaChargeAnimationReset: %w", err)
+	if !e.isPredicted {
+		if e.definition.OutAnimationName != "" && e.definition.Name != "EntanglingRush" {
+			animationPacket, err = abilityraknet.Animation(e.objectID, e.definition.OutAnimationName, timestamp)
+		} else {
+			animationPacket, err = abilityraknet.AnimationReset(e.objectID, timestamp)
+		}
+		if err != nil {
+			e.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("arenaChargeAnimationReset: %w", err)
+		}
 	}
 	delete(e.world.charges, e.objectID)
 	e.cancel = nil
@@ -349,7 +397,10 @@ func (e *arenaHeroChargeRun) release() ([][]byte, error) {
 	if len(e.removePacket) != 0 {
 		packets = append(packets, e.removePacket)
 	}
-	return append(packets, animationPacket, e.releasePacket), nil
+	if len(animationPacket) != 0 {
+		packets = append(packets, animationPacket)
+	}
+	return append(packets, e.releasePacket), nil
 }
 
 func (e *arenaHeroChargeRun) fail(cause error) {

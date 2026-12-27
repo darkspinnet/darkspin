@@ -93,6 +93,14 @@ func IsHostileMeleeTarget(enemy zonenpc.Snapshot) bool {
 	return IsHostileTarget(enemy)
 }
 
+// TargetScore follows build 103 TargetUtils.FindBestTargetInArc for an admitted target.
+func (e MeleeArc) TargetScore(actorPosition, targetPosition game.Vec3) float64 {
+	x := float64(targetPosition.X) - float64(actorPosition.X)
+	y := float64(targetPosition.Y) - float64(actorPosition.Y)
+	distance := float64(positionDistance(actorPosition, targetPosition))
+	return min(1.0, distance/float64(e.Length)) + min(1.0, e.angle(x, y)/e.HalfAngle)
+}
+
 // BestTarget keeps the first enumerated hostile candidate on equal native
 // distance-plus-angle scores. Query enumeration remains the session's policy.
 func (e MeleeArc) BestTarget(enemies TargetReader, actorPosition game.Vec3, facing game.Vec3) (zonenpc.Snapshot, bool) {
@@ -107,10 +115,7 @@ func (e MeleeArc) BestTarget(enemies TargetReader, actorPosition game.Vec3, faci
 		if !IsHostileMeleeTarget(enemy) || !e.Contains(enemy.Plan.Position, enemy.Plan.ActorFootprintRadius()) {
 			continue
 		}
-		x := float64(enemy.Plan.Position.X) - float64(actorPosition.X)
-		y := float64(enemy.Plan.Position.Y) - float64(actorPosition.Y)
-		distance := float64(positionDistance(actorPosition, enemy.Plan.Position))
-		score := min(1.0, distance/float64(e.Length)) + min(1.0, actorArc.angle(x, y)/e.HalfAngle)
+		score := actorArc.TargetScore(actorPosition, enemy.Plan.Position)
 		if score < bestScore {
 			selected, bestScore = enemy, score
 		}

@@ -71,12 +71,26 @@ func (e gameplayActionRuntime) globalCooldownAbility(peer gameplayPeerSession, c
 	if !isFound {
 		return zonecontent.HeroAbility{}
 	}
-	if isManualPlacementTrap(ability.AssetName) || (ability.AssetName == "EnergySentinelActive" && peer.binding.Mode != game.ModeArena) {
-		// Placement and Arc Weld both pay after their windup.
+	if isManualPlacementTrap(ability.AssetName) || isAttackPaymentDeferred(ability.Definition.Name, peer.binding.Mode) ||
+		(peer.binding.Mode != game.ModeArena && ability.AssetName == "EnergySentinelActive") {
 		ability.Definition.GlobalCooldown.IsKnown = true
 		ability.Definition.GlobalCooldown.IsManual = true
 	}
 	return ability
+}
+
+// Templates 832 and 38 pay on the first swing or launch in either mode.
+func isAttackPaymentDeferred(name string, mode game.Mode) bool {
+	switch name {
+	case "EnergySentinelSupport", "ShadowRavagerActive", "LFPoisonRavager_Expunge",
+		"LightningTempest_Support", "TechRandom3", "FireRavagerActive", "LightspeedTempestSupport", "SpacetimeRandom1", "AfflictionBolt", "PhantomCharge":
+		return true
+	case "CastEnrage", "PlasmaSentinelSupport", "TechRandom":
+		return true
+	case "EnergySentinelActive":
+		return mode != game.ModeArena
+	}
+	return false
 }
 
 func (e gameplayActionRuntime) isGlobalCooldownActive(sessionKey string, peer gameplayPeerSession, at time.Time) bool {

@@ -356,9 +356,7 @@ func (r campaignNPCActionRuntime) produceNomadShielderShield(
 		return nil, false, nil
 	}
 	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(objectID)
-	profile, isProfileFound := zonenpc.NomadShielderDirectionalShieldProfile(
-		enemy.Plan.NounName,
-	)
+	profile, isProfileFound := zonenpc.NomadShielderDirectionalShieldProfile(enemy.Plan)
 	isSetup := peerSession.campaignNPCShielderShieldSetups[objectID]
 	isShieldStopping := peerSession.campaignNPCShielderShields[objectID] != nil &&
 		!enemy.IsShieldActive
@@ -369,9 +367,10 @@ func (r campaignNPCActionRuntime) produceNomadShielderShield(
 	if !isEnemyFound || !isProfileFound {
 		return nil, false, nil
 	}
+	isVisible := isTargetFound && isNPCPositionSightClear(peerSession.zone, enemy, target.Position)
 	if enemy.IsShieldActive {
 		return r.produceShieldedNomadAction(
-			packet, sessionKey, generation, enemy, target, isTargetFound, timestamp,
+			packet, sessionKey, generation, enemy, target, isVisible, timestamp,
 		)
 	}
 	if isSetup {
@@ -403,11 +402,8 @@ func (r campaignNPCActionRuntime) produceNomadShielderShield(
 		Family: zonenpc.ActionMelee, AbilityName: "NomadShielderPositionForAttack",
 		Range: profile.Range, MovementSpeed: profile.MovementSpeed,
 	}
-	grenadeProfile, isGrenadeFound := zonenpc.NomadShielderGrenadeProfile(enemy.Plan.NounName)
-	if isGrenadeFound {
-		// PositionForAttack allows up to 20; also stay inside the rank's
-		// grenade range so the primary attack never requests shielded pursuit.
-		actionProfile.Range = min(actionProfile.Range, grenadeProfile.Range)
+	if !isVisible {
+		actionProfile.Range = blockedPositionRange
 	}
 	action, err := campaignNPCActionWithProfile(
 		enemy.Plan, target.ObjectID, target.Position, actionProfile,
@@ -417,7 +413,8 @@ func (r campaignNPCActionRuntime) produceNomadShielderShield(
 		r.releaseAction(sessionKey, generation, objectID)
 		return nil, true, fmt.Errorf("shielderShieldPlan: %w", err)
 	}
-	if action.IsPursuitNeeded {
+	isInRange := campaignNPCSurfaceDistance(enemy.Plan, target.Position, target.ActorFootprintRadius) <= profile.Range
+	if action.IsPursuitNeeded && (!isVisible || !isInRange) {
 		packets, marshalErr := npcraknet.Pursuit(action)
 		if marshalErr != nil {
 			r.releaseAction(sessionKey, generation, objectID)
@@ -425,13 +422,25 @@ func (r campaignNPCActionRuntime) produceNomadShielderShield(
 		}
 		scheduleErr := r.pursuit.schedule(
 			packet, sessionKey, generation, objectID, timestamp,
-			action.TargetPosition, actionProfile, request.resume,
+			action.TargetPosition, action.Profile, request.resume,
 		)
 		if scheduleErr != nil {
 			r.releaseAction(sessionKey, generation, objectID)
 			return nil, true, fmt.Errorf("shielderShieldPursuitSchedule: %w", scheduleErr)
 		}
 		return packets, true, nil
+	}
+	if !isVisible {
+		const delay = 100 * time.Millisecond
+		step := campaignNPCFirstActionStep{runtime: r, packet: packet, sessionKey: sessionKey,
+			generation: generation, objectID: objectID, actionGeneration: enemy.ActionGeneration,
+			timestamp: timestamp + uint64(delay/time.Millisecond)}
+		err = scheduleNPCProducer(r.registry, packet, delay, step.produce)
+		if err != nil {
+			r.releaseActionGeneration(sessionKey, generation, objectID, enemy.ActionGeneration)
+			return nil, true, fmt.Errorf("shielderSightRetry: %w", err)
+		}
+		return nil, true, nil
 	}
 	r.registry.mutex.Lock()
 	peerSession, isFound = r.registry.sessions[sessionKey]

@@ -3,6 +3,7 @@ package interact
 import (
 	"errors"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -12,18 +13,20 @@ import (
 )
 
 type Orb struct {
-	ObjectID    uint32
-	Request     sim.OrbPickupRequest
-	AvailableAt time.Time
+	ObjectID          uint32
+	Request           sim.OrbPickupRequest
+	AvailableAt       time.Time
+	TriggerHalfExtent game.Vec3
 }
 
 type OrbRegistry struct {
-	mu   sync.Mutex
-	orbs map[uint32]Orb
+	mu                 sync.Mutex
+	orbs               map[uint32]Orb
+	triggerHalfExtents map[string]game.Vec3
 }
 
-func NewOrbRegistry() *OrbRegistry {
-	return &OrbRegistry{orbs: make(map[uint32]Orb)}
+func NewOrbRegistry(triggerHalfExtents map[string]game.Vec3) *OrbRegistry {
+	return &OrbRegistry{orbs: make(map[uint32]Orb), triggerHalfExtents: triggerHalfExtents}
 }
 
 func (r *OrbRegistry) Add(orb Orb) error {
@@ -35,6 +38,7 @@ func (r *OrbRegistry) Add(orb Orb) error {
 	if _, isFound := r.orbs[orb.ObjectID]; isFound {
 		return errors.New("duplicate campaign orb")
 	}
+	orb.TriggerHalfExtent = r.triggerHalfExtents[strings.ToLower(orb.Request.NounName)]
 	r.orbs[orb.ObjectID] = orb
 	return nil
 }
@@ -83,14 +87,7 @@ func (r *OrbRegistry) Contacts(
 		if !orb.AvailableAt.IsZero() && now.Before(orb.AvailableAt) {
 			continue
 		}
-		position := game.Vec3{
-			X: orb.Request.Destination.X,
-			Y: orb.Request.Destination.Y,
-			Z: orb.Request.Destination.Z,
-		}
-		if zonegeometry.SegmentIntersectsSphere(
-			start, end, position, maximumDistance,
-		) {
+		if orb.IntersectsContact(start, end, maximumDistance) {
 			contacts = append(contacts, orb)
 		}
 	}
@@ -98,6 +95,15 @@ func (r *OrbRegistry) Contacts(
 		return contacts[left].ObjectID < contacts[right].ObjectID
 	})
 	return contacts
+}
+
+// IntersectsContact uses the authored pickup trigger at the settled pose.
+func (e Orb) IntersectsContact(start, end game.Vec3, fallbackRadius float32) bool {
+	position := game.Vec3(e.Request.Destination)
+	if e.TriggerHalfExtent != (game.Vec3{}) {
+		return zonegeometry.SegmentIntersectsBox(start, end, position, e.TriggerHalfExtent)
+	}
+	return zonegeometry.SegmentIntersectsSphere(start, end, position, fallbackRadius)
 }
 
 func (r *OrbRegistry) Remove(objectID uint32) bool {

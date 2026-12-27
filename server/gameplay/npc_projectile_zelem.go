@@ -12,7 +12,6 @@ import (
 	"github.com/darkspinnet/darkspin/server/sim"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
-	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	geometryraknet "github.com/darkspinnet/darkspin/server/zone/geometry/raknet103"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
@@ -228,15 +227,6 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 	}
 	r.registry.mutex.RUnlock()
 	if isSourceFound && !volley.isActive {
-		fleePackets, isFleeSelected, fleeErr := r.produceRayKillerFlee(
-			packet, sessionKey, generation, objectID, timestamp,
-		)
-		if fleeErr != nil {
-			return nil, fmt.Errorf("enemyRayKillerFlee: %w", fleeErr)
-		}
-		if isFleeSelected {
-			return fleePackets, nil
-		}
 		healPackets, isHealSelected, healErr :=
 			r.produceVerdanthBasicHealerRootedHeal(
 				packet, sessionKey, generation, source, timestamp,
@@ -298,8 +288,11 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		targetObjectID = target.ObjectID
 		enemy.TargetObjectID = targetObjectID
 	}
-	if volley.isActive && len(volley.targets) > volley.shotIndex {
-		targetObjectID = volley.targets[volley.shotIndex].ObjectID
+	if volley.isActive {
+		targetObjectID = volley.plan.TargetObjectID
+		if len(volley.targets) > volley.shotIndex {
+			targetObjectID = volley.targets[volley.shotIndex].ObjectID
+		}
 	}
 	peerSession, err = r.pursuit.advanceTargetPoseLocked(
 		peerSession, targetObjectID,
@@ -311,7 +304,14 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 	target, isTargetFound := peerSession.campaignNPCAttackTarget(
 		generation, objectID, targetObjectID,
 	)
-	if !isTargetFound {
+	// Build 103 projectile template 38 keeps firing at the cast position after target loss.
+	if !isTargetFound && volley.isActive && isCampaignNPCProjectileSampled(volley.plan.Profile) {
+		target.ObjectID = targetObjectID
+		target.Position = volley.retainedTargetPosition
+		if len(volley.targets) > volley.shotIndex {
+			target.Position = volley.targets[volley.shotIndex].Position
+		}
+	} else if !isTargetFound {
 		r.registry.mutex.Unlock()
 		if isNomadDrone {
 			return droneSelection.waitForNomadDroneTarget()
@@ -437,16 +437,25 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 			return nil, nil
 		}
 	}
+	if !volley.isActive && isNPCShotObstructed(peerSession.zone, enemy, target, profile) {
+		r.registry.sessions[sessionKey] = peerSession
+		r.registry.mutex.Unlock()
+		if isBarracudaShot {
+			resume.isShotPending = false
+		}
+		packets, sightErr := r.pursuit.approachForSight(packet, sessionKey, generation, timestamp,
+			peerSession.zone, enemy, target, profile, resume.resume)
+		if sightErr != nil {
+			r.releaseActionGeneration(sessionKey, generation, objectID, actionGeneration)
+			return nil, fmt.Errorf("projectileSight: %w", sightErr)
+		}
+		return packets, nil
+	}
 	if profile.AbilityName == "CitadelSpecificFour_Bolt" && enemy.IsScenarioAIEnabled() {
 		isInRange := campaignNPCSurfaceDistance(enemy.Plan, target.Position, target.ActorFootprintRadius) <= blastopodAttackDistance
-		isClear, sightErr := isCampaignLaserPathClear(peerSession.zone, enemy.Plan.Position, target.Position,
-			enemy.NavigationRadius(), enemy.Navigation)
-		if sightErr != nil {
-			r.registry.mutex.Unlock()
-			return nil, fmt.Errorf("blastopodSight: %w", sightErr)
-		}
+		isClear := isNPCPositionSightClear(peerSession.zone, enemy, target.Position)
 		isReady := enemy.IsBlastopodDeployed && isInRange && isClear &&
-			blastopodFacingWithin(enemy, target.Position, min(blastopodStanceAngle(enemy.Plan), 25)) &&
+			blastopodFacingWithin(enemy, target.Position, 25) &&
 			!r.now().Before(enemy.BlastopodBoltReadyAt)
 		if !isReady {
 			r.registry.mutex.Unlock()
@@ -491,6 +500,9 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 	}
 	isControlProjectile := profile.AbilityName == "Puller"
 	isThornNova := profile.AbilityName == "ScaldronBasicThorno_ThornNova"
+	if profile.AbilityName == "ScaldronBasicDoppler_Shot" {
+		profile.Cooldown = profile.RollCooldown(peerSession.zone.NPCRandom())
+	}
 	ability, abilityErr := campaignNPCProjectileAbility(profile)
 	if abilityErr != nil {
 		r.registry.mutex.Unlock()
@@ -500,48 +512,8 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 	plan := zonenpc.AttackPlan{}
 	var planErr error
 	if volley.isActive {
-		if profile.ProjectileShotCount < 2 ||
-			(len(volley.targets) == 0 && volley.plan.TargetObjectID != target.ObjectID) {
+		if profile.ProjectileShotCount < 2 {
 			r.registry.mutex.Unlock()
-			if volley.plan.Profile.AbilityName == "BurstShot" {
-				err = r.scheduleZelemVolleyBoundary(packet, sessionKey, generation, objectID, timestamp, volley, volley.plan.Profile)
-				if err != nil {
-					r.releaseActionGeneration(sessionKey, generation, objectID, volley.plan.ActionGeneration)
-					return nil, fmt.Errorf("enemyBurstTargetChanged: %w", err)
-				}
-			}
-			return nil, nil
-		}
-		attackRange := profile.Range
-		if profile.ProjectileTargetRadius > 0 {
-			attackRange = profile.ProjectileTargetRadius
-		}
-		volleyRange, rangeErr := zoneaction.NPCStopDistance(
-			attackRange, enemy.Plan.ActorFootprintRadius(),
-			target.ActorFootprintRadius,
-		)
-		isVolleyTargetInRange := rangeErr == nil &&
-			zonegeometry.Distance(enemy.Plan.Position, target.Position) < volleyRange
-		if !isVolleyTargetInRange && !isThornNova {
-			r.registry.mutex.Unlock()
-			r.logger.Printf(
-				"RakNet campaign projectile volley stopped object=%d target=%d shot=%d/%d distance=%.3f range=%.3f reason=live target out of range",
-				objectID, target.ObjectID, volley.shotIndex+1,
-				profile.ProjectileShotCount,
-				zonegeometry.Distance(enemy.Plan.Position, target.Position),
-				volleyRange,
-			)
-			err = r.scheduleZelemVolleyBoundary(
-				packet, sessionKey, generation, objectID, timestamp,
-				volley, profile,
-			)
-			if err != nil {
-				r.releaseActionGeneration(
-					sessionKey, generation, objectID,
-					volley.plan.ActionGeneration,
-				)
-				return nil, fmt.Errorf("enemyZelemVolleyRange: %w", err)
-			}
 			return nil, nil
 		}
 		plan = volley.plan
@@ -674,14 +646,10 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 	sourcePosition, targetPosition := campaignNPCProjectileEndpoints(
 		enemy, aimTarget, aimGeometry, r.program.NounPhysics[enemy.Plan.NounName],
 	)
-	if profile.AbilityName == "SawBladeShot" && !volley.isActive {
-		sourcePosition.Z += profile.ProjectileOffset.Z
-	}
-	if profile.AbilityName == "ZelemBasicHybridProjectile" {
-		sourcePosition.Z += profile.ProjectileOffset.Z
-		sourcePosition = campaignNPCParallelProjectileSource(
-			sourcePosition, targetPosition, profile.ProjectileOffset, 0,
-		)
+	if !volley.isActive {
+		offset := profile.ProjectileOffset
+		sourcePosition = campaignNPCProjectileSourceOffset(sourcePosition, targetPosition, offset)
+		sourcePosition.Z += offset.Z
 	}
 	projectileOffset := profile.ProjectileOffset
 	if volley.isActive && volley.shotIndex < len(profile.ProjectileOffsets) {
@@ -690,12 +658,8 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 	if volley.isActive {
 		sourcePosition.Z += projectileOffset.Z
 	}
-	isBurstShotRooted := profile.AbilityName == "BurstShot" &&
+	isBurstFacingRooted := profile.AbilityName == "BurstShot" &&
 		peerSession.zone.NPCs().RootRemaining(objectID, r.now()) > 0
-	if isBurstShotRooted {
-		// Immobilized gunners can fire along their existing heading.
-		targetPosition = sourcePosition.Add(enemy.Facing.Scale(profile.ProjectileDistance))
-	}
 	if volley.isActive && profile.IsProjectileParallelVolley && len(volley.targets) == 0 && !isThornNova {
 		if volley.shotIndex < len(profile.ProjectileOffsets) {
 			sourcePosition = campaignNPCProjectileSourceOffset(
@@ -732,7 +696,7 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		profile.ProjectileMaximumLeadAngle > 0 {
 		maximumLeadAngle := profile.ProjectileMaximumLeadAngle
 		if maximumLeadAngle <= 0 {
-			maximumLeadAngle = 180
+			maximumLeadAngle = 45
 		}
 		if profile.AbilityName == "CryosBasicFireWave" {
 			// The accepted cast owns the source heading. Native prediction
@@ -765,11 +729,8 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 			sourcePosition, targetPosition, profile.ProjectileDistance,
 		)
 	}
-	sourceFootprint := enemy.Plan.NPCProfile.FootprintRadius
-	if profile.AbilityName == "CryosBasicFireWave" {
-		// Chunk 367 authors launchFromCenter for every rank.
-		sourceFootprint = 0
-	}
+	// Build 103 template 38 applies the footprint along the aim even for launchFromCenter.
+	sourceFootprint := enemy.Plan.ActorFootprintRadius()
 	if isThornNova {
 		// Build 103 SpawnThorn starts at the caster center. GetFixedDir
 		// spaces the one-based shot indices around the world XY plane.
@@ -865,7 +826,7 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		return nil, fmt.Errorf("enemyZelemProjectileRun: %w", err)
 	}
 	// Most casts face the selected target independently of projectile spread.
-	if !isBurstShotRooted &&
+	if !isBurstFacingRooted &&
 		(!volley.isActive || volley.shotIndex == 0 || profile.IsProjectileTrackingBetweenShots) {
 		facingPlan := plan
 		facingPlan.SourcePosition = enemy.Plan.Position
@@ -882,7 +843,7 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		}
 		// Burst Shot validates its target again for each shot. A live object
 		// facing goal would keep tracking independently of those checks.
-		isLiveTracking := profile.IsProjectileTrackingBetweenShots && profile.AbilityName != "BurstShot"
+		isLiveTracking := isTargetFound && profile.IsProjectileTrackingBetweenShots && profile.AbilityName != "BurstShot"
 		turnPackets, turnErr := npcraknet.FaceTarget(facingPlan, isLiveTracking)
 		if turnErr != nil {
 			projectileRun.Stop()
@@ -960,7 +921,7 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		producers = append(producers, raknet.ScheduledPacketProducer{Delay: profile.HitDelay, Produce: step.produce})
 	}
 	if isBarracudaShot {
-		step := campaignBarracudaShotCooldown{schedule: projectileSchedule}
+		step := campaignBarracudaShotCooldown{schedule: projectileSchedule, startedAt: startedAt}
 		producers = append(producers, raknet.ScheduledPacketProducer{Delay: profile.HitDelay, Produce: step.pay})
 	}
 	// Sampled missiles expire when the flight exhausts its actual range. A

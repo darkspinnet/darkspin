@@ -52,9 +52,9 @@ func (e campaignTossSchedule) produceLaunch() ([][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("tossRefresh: %w", err)
 	}
-	if peerSession.zone != nil {
+	if mesh := e.runtime.registry.abilityNavigationLocked(peerSession); mesh != nil {
 		volume := e.runtime.program.ProjectileDefinition(plan.Definition.Toss.ProjectileNoun, 0).OtherVolume
-		plan, err = clipLobObstacles(peerSession.zone.Navigation(), plan, volume)
+		plan, err = clipLobObstacles(mesh, plan, volume)
 		if err != nil {
 			return nil, fmt.Errorf("tossScenery: %w", err)
 		}
@@ -64,30 +64,10 @@ func (e campaignTossSchedule) produceLaunch() ([][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("tossLaunch: %w", err)
 	}
-	landingElapses := []time.Duration{0}
-	if e.plan.Definition.Toss.Behavior == sim.TossAbilityBehaviorTrapper {
-		landingElapses = []time.Duration{
-			0, 500 * time.Millisecond, time.Second, e.plan.Definition.Toss.GrenadeTimer,
-		}
-	}
-	producers := make([]raknet.ScheduledPacketProducer, 0, len(landingElapses))
-	for _, elapsed := range landingElapses {
-		producers = append(producers, e.landingProducer(elapsed))
-	}
-	// This callback already owns the registry write lock. Capture the guard
-	// identity from that session instead of acquiring the same lock again.
-	identity := gameplayProducerIdentityFromSession(e.sessionKey, peerSession, isFound)
-	producers = e.runtime.registry.producerGuard.scheduledProducersForIdentity(identity, producers)
-	var cancel raknet.CancelSchedule
-	if e.packet.ScheduleGroupResult != nil {
-		cancel, err = e.packet.ScheduleGroupResult(producers, e.fail)
-	} else {
-		cancel, err = e.packet.ScheduleProducers(producers)
-	}
+	err = e.scheduleLandingLocked(peerSession)
 	if err != nil {
-		return nil, fmt.Errorf("tossLandingSchedule: %w", err)
+		return nil, fmt.Errorf("tossFlight: %w", err)
 	}
-	e.run.landingCancel = cancel
 	e.run.isLaunched = true
 	e.run.lob = newGraviticLob(e.runtime.now(), e.plan.LaunchPosition, e.plan.Lob)
 	e.runtime.logger.Printf(
@@ -100,4 +80,38 @@ func (e campaignTossSchedule) produceLaunch() ([][]byte, error) {
 		isTargetFound && !target.IsDefeated && target.HitPoint > 0,
 	)
 	return packets, nil
+}
+
+func (e campaignTossSchedule) scheduleLandingLocked(member gameplayPeerSession) error {
+	delay := e.plan.Lob.Duration
+	deadline := e.plan.Lob.StartTime + delay
+	isSettled := e.run.grenade != nil
+	if isSettled {
+		delay = 0
+		deadline = e.runtime.now().Sub(e.startTime)
+	}
+	elapses := []time.Duration{0}
+	// Build 103 template 630 starts ProjectileLanded only after the last bounce.
+	if e.plan.Definition.Toss.Behavior == sim.TossAbilityBehaviorTrapper && isSettled {
+		elapses = []time.Duration{0, 500 * time.Millisecond, time.Second, e.plan.Definition.Toss.GrenadeTimer}
+	}
+	producers := make([]raknet.ScheduledPacketProducer, 0, len(elapses))
+	for _, elapsed := range elapses {
+		step := campaignTossLandingStep{schedule: e, elapsed: elapsed, deadline: deadline + elapsed}
+		producers = append(producers, raknet.ScheduledPacketProducer{Delay: delay + elapsed, Produce: step.produce})
+	}
+	identity := gameplayProducerIdentityFromSession(e.sessionKey, member, true)
+	producers = e.runtime.registry.producerGuard.scheduledProducersForIdentity(identity, producers)
+	var cancel raknet.CancelSchedule
+	var err error
+	if e.packet.ScheduleGroupResult != nil {
+		cancel, err = e.packet.ScheduleGroupResult(producers, e.fail)
+	} else {
+		cancel, err = e.packet.ScheduleProducers(producers)
+	}
+	if err != nil {
+		return fmt.Errorf("tossLandingSchedule: %w", err)
+	}
+	e.run.landingCancel = cancel
+	return nil
 }

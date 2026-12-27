@@ -107,11 +107,11 @@ func planTutorialHorde(
 	}, nextObjectID, nil
 }
 
-func (e *tutorialHordeSession) reserveStart(position game.Vec3, now time.Time, isEligible bool) bool {
+func (e *tutorialHordeSession) reserveStart(position game.Vec3, now time.Time, isEligible bool, footprint *game.NavigationFootprint) bool {
 	if e.isTriggered || e.isComplete {
 		return false
 	}
-	if !isEligible || !e.finale.Contains(position) {
+	if !isEligible || !e.finale.Contains(position, footprint) {
 		e.occupiedSince = time.Time{}
 		return false
 	}
@@ -136,8 +136,8 @@ func (e *tutorialHordeSession) rollbackStart() {
 	e.nextWave = 0
 }
 
-func (e *tutorialHordeSession) observeMovement(position game.Vec3) {
-	if !e.isTriggered && !e.occupiedSince.IsZero() && !e.finale.Contains(position) {
+func (e *tutorialHordeSession) observeMovement(position game.Vec3, footprint *game.NavigationFootprint) {
+	if !e.isTriggered && !e.occupiedSince.IsZero() && !e.finale.Contains(position, footprint) {
 		e.occupiedSince = time.Time{}
 	}
 }

@@ -168,8 +168,7 @@ func fieldMedicEnemyInRange(
 	center game.Vec3, radius float32,
 ) bool {
 	npc, isFound := peerSession.zone.NPCs().NPC(objectID)
-	return isFound && npc.Faction == zonenpc.FactionNonPlayerAligned &&
-		zonegeometry.Distance(center, npc.Plan.Position) <= radius
+	return isFound && isFieldMedicEnemyInRange(npc, center, radius)
 }
 
 func isFieldMedicBuffSupported(guid uint32) bool {
@@ -395,6 +394,14 @@ func (r campaignAbilityCommandRuntime) applyFieldMedicSupportHealthBuff(
 				peerSession.deployedObjectID != target.objectID ||
 				peerSession.deployedHitPoint() <= 0)) {
 		return nil, nil
+	}
+	if !target.isCompanion {
+		recipient := peerSession.binding.Creatures[target.creatureIndex]
+		duration, durationErr := projectRecipientModifierDuration(definition.StatusDuration, 1<<4, recipient, 0)
+		if durationErr != nil {
+			return nil, fmt.Errorf("healthDuration: %w", durationErr)
+		}
+		definition.StatusDuration = duration
 	}
 	inventory, err := r.registry.abilityEffectsLocked(peerSession)
 	if err != nil {
@@ -662,7 +669,7 @@ func fieldMedicLivingHeroInRange(
 	return isActivePartyRecipient(peerSession, sourceSession) && peerSession.deployedObjectID != 0 &&
 		peerSession.deployedCreatureIndex < uint32(len(peerSession.binding.Creatures)) &&
 		peerSession.deployedHitPoint() > 0 &&
-		zonegeometry.Distance(center, game.Vec3(peerSession.playerPosition)) <= radius
+		zonegeometry.Distance(center, game.Vec3(peerSession.playerPosition)) < radius+peerSession.deployedSpatialRadius()
 }
 
 func (e fieldMedicActiveSchedule) transferBuffToHeroLocked(

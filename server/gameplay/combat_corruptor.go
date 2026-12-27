@@ -42,18 +42,19 @@ type campaignCorruptorState struct {
 }
 
 type campaignCorruptorPhaseStep struct {
-	world           *zone.Zone
-	sceneGeneration uint64
-	identity        gameplayProducerIdentity
-	continuation    *corruptorPhaseContinuation
-	phaseGeneration uint64
-	runtime         campaignNPCActionRuntime
-	packet          raknet.Packet
-	sessionKey      string
-	generation      uint64
-	objectID        uint32
-	timestamp       uint64
-	isStageTwoStart bool
+	world            *zone.Zone
+	sceneGeneration  uint64
+	identity         gameplayProducerIdentity
+	continuation     *corruptorPhaseContinuation
+	phaseGeneration  uint64
+	runtime          campaignNPCActionRuntime
+	packet           raknet.Packet
+	sessionKey       string
+	generation       uint64
+	objectID         uint32
+	timestamp        uint64
+	isStageTwoStart  bool
+	isEntranceResume bool
 }
 
 type campaignCorruptorPortalRespawnPlan struct {
@@ -231,7 +232,10 @@ func (s *gameplayPeerSession) prepareCampaignCorruptorStageTwo(objectID uint32) 
 		randomFloat = s.zone.NPCRandom().Float64
 	}
 	state := newCampaignCorruptorState(randomFloat)
-	state.phaseGeneration = s.campaignCorruptorStates[objectID].phaseGeneration + 1
+	previous := s.campaignCorruptorStates[objectID]
+	state.phaseGeneration = previous.phaseGeneration + 1
+	// Chunk 347 belongs to each surviving portal. Leave respawn slots with the old phase.
+	state.portals = previous.portals
 	state.isStageTwo = true
 	state.isPhasePending = true
 	s.campaignCorruptorStates[objectID] = state
@@ -304,7 +308,10 @@ func (e campaignCorruptorPortalRespawnStep) produce() ([][]byte, error) {
 	}
 	state = state.clonePortals()
 	state.portalReadyAts[e.plan.portalIndex] = time.Time{}
-	phase := state.phases[state.phaseIndex]
+	phase := zonenpc.CorruptorPhaseUnknown
+	if state.isPhaseActivated {
+		phase = state.phases[state.phaseIndex]
+	}
 	targetObjectID := corruptorPopulationTarget(peerSession, boss)
 	plans, state, err := e.runtime.planCorruptorPhasePopulation(
 		&peerSession, boss, state, phase,
@@ -385,7 +392,8 @@ func (r campaignNPCActionRuntime) advanceCorruptorPhase(
 		// invalidates the entrance action generation at the same deadline.
 		delay = 10 * time.Millisecond
 	}
-	if delay > 0 {
+	isEntrancePending := delay > 0 && !state.isStageTwo && !state.isPhaseActivated
+	if delay > 0 && !isEntrancePending {
 		r.registry.mutex.Unlock()
 		step.timestamp += uint64((delay + time.Millisecond - 1) / time.Millisecond)
 		err := scheduleNPCProducer(r.registry, step.packet, delay, step.produce)
@@ -398,7 +406,14 @@ func (r campaignNPCActionRuntime) advanceCorruptorPhase(
 		r.registry.mutex.Unlock()
 		return step.continuation.admit(step)
 	}
-	state.phaseIndex++
+	if step.isEntranceResume {
+		if !state.isPhaseActivated || state.phaseIndex != 0 || state.isPhasePending {
+			r.registry.mutex.Unlock()
+			return nil, nil
+		}
+	} else {
+		state.phaseIndex++
+	}
 	if state.phaseIndex >= len(state.phases) {
 		state.phases = shuffleCorruptorPhases(
 			state.phases, peerSession.zone.NPCRandom().Float64,
@@ -413,10 +428,19 @@ func (r campaignNPCActionRuntime) advanceCorruptorPhase(
 		r.registry.mutex.Unlock()
 		return nil, errors.New("corruptor phase profile unavailable")
 	}
-	boss, err := peerSession.zone.NPCs().SetActionProfile(step.objectID, profile)
-	if err != nil {
+	if !isEntrancePending {
+		var err error
+		boss, err = peerSession.zone.NPCs().SetCorruptorPhase(step.objectID, profile,
+			state.isPhaseActivated && !step.isEntranceResume)
+		if err != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("corruptorPhaseProfile: %w", err)
+		}
+	}
+	if step.isEntranceResume {
 		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("corruptorPhaseProfile: %w", err)
+		return r.restartCorruptorAction(step.packet, step.sessionKey, step.generation,
+			boss, step.timestamp, step.sceneGeneration, step.world)
 	}
 	state.isPhaseActivated = true
 	state.isPhasePending = false
@@ -471,10 +495,25 @@ func (r campaignNPCActionRuntime) advanceCorruptorPhase(
 	continuation.packets = append(phasePackets, spawnPackets...)
 	continuation.isPrepared = true
 	continuation.isStageTwo = state.isStageTwo
+	// Build 103 chunks 305 and 81 update the phase independently of the cast.
+	continuation.isActionRestarted = boss.IsActionStarted
+	if isEntrancePending {
+		// Chunk 305 opens portals before the entrance releases the boss action.
+		continuation.isActionRestarted = true
+		step.isEntranceResume = true
+		step.world = peerSession.zone
+	}
 	r.registry.mutex.Unlock()
 	packets, err := continuation.admit(step)
 	if err != nil {
 		return packets, fmt.Errorf("phaseAdmission: %w", err)
+	}
+	if isEntrancePending {
+		step.timestamp += uint64((delay + time.Millisecond - 1) / time.Millisecond)
+		err = scheduleNPCProducer(r.registry, step.packet, delay, step.produce)
+		if err != nil {
+			return packets, fmt.Errorf("entranceResume: %w", err)
+		}
 	}
 	return packets, nil
 }

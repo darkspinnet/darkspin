@@ -84,6 +84,7 @@ func AdditionalSelfHealProfile() ActionProfile {
 func AdditionalBurrowNovaProfile() ActionProfile {
 	profile := stagnantNovaAboveProfile(4 * time.Second)
 	profile.AbilityName = "StagnantNova"
+	profile.AbilityRank = 1 // Build 103 Burrow requests the nova without a rank.
 	profile.AnimationName = "burrow_attack1"
 	profile.HitDelay = 1299999952 * time.Nanosecond
 	profile.ReleaseDelay = 4 * time.Second

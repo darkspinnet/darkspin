@@ -34,17 +34,32 @@ func (e campaignConeSchedule) hitMerakChain() ([][]byte, error) {
 		return nil, nil
 	}
 	source, isSourceFound := member.zone.NPCs().NPC(e.objectID)
-	if !isSourceFound || e.isMerak && (member.zone.NPCs().SilenceRemaining(e.objectID, now) > 0 ||
-		!member.zone.NPCs().PayMerakCooldown(e.plan, now)) {
+	if !isSourceFound || e.isMerak && !member.zone.NPCs().PayMerakCooldown(e.plan, e.startedAt) {
 		runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
 	primary, isPrimaryFound := member.campaignNPCAttackTarget(e.generation, e.plan.SourceObjectID, e.plan.TargetObjectID)
 	isPrimaryEligible := isPrimaryFound && !runtime.isNPCTargetIntangibleLocked(&member, primary, now)
+	if !isPrimaryEligible {
+		// Build 103 chunk 987 searches from the cast's original target position.
+		targets, err := runtime.merakTargetsLocked(&member, e.plan.SourceObjectID, now)
+		if err != nil {
+			runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("chainFallbackTargets: %w", err)
+		}
+		for _, target := range targets {
+			if target.Position.Sub(e.plan.TargetPosition).Length() < 5+member.zone.NPCTargetSpatialRadius(target) {
+				primary = target
+				isPrimaryEligible = true
+				break
+			}
+		}
+	}
 	runtime.registry.mutex.Unlock()
 	if !isPrimaryEligible {
 		return nil, nil
 	}
+	e.plan.TargetObjectID = primary.ObjectID
 	packets, err := npcraknet.CryosBossChainStart(e.plan)
 	if err != nil {
 		return nil, fmt.Errorf("chainStart: %w", err)
@@ -58,18 +73,18 @@ func (e campaignConeSchedule) hitMerakChain() ([][]byte, error) {
 		return nil, fmt.Errorf("chainCleanup: %w", err)
 	}
 	step := merakChainStep{cast: e, source: source, timestamp: e.timestamp + uint64(e.plan.Profile.HitDelay/time.Millisecond)}
-	hitPackets, isApplied, err := step.damage(primary)
+	hitPackets, isTargetValid, err := step.damage(primary)
 	if err != nil {
 		return packets, fmt.Errorf("chainPrimary: %w", err)
 	}
 	packets = append(packets, hitPackets...)
-	if !isApplied {
+	if !isTargetValid {
 		return packets, nil
 	}
 	step.previous = primary
 	step.visitedIDs = append(step.visitedIDs, primary.ObjectID)
-	// Lua enters the first jump immediately and waits after every successful
-	// jump before selecting the next target.
+	// Build 103 chunk 987 enters the first jump immediately and waits
+	// after each jump before selecting the next target.
 	jumpPackets, err := step.produce()
 	if err != nil {
 		return packets, fmt.Errorf("chainFirstJump: %w", err)
@@ -122,7 +137,9 @@ func (e merakChainStep) damage(target zone.NPCTarget) ([][]byte, bool, error) {
 		return packets, false, fmt.Errorf("chainStats: %w", err)
 	}
 	if !isApplied {
-		return packets, false, nil
+		// The TakeDamage result controls the shock, while the chain still
+		// advances from an eligible target that avoided damage.
+		return packets, true, nil
 	}
 	modifierPackets, err := runtime.applyCampaignNPCTimedModifier(e.cast.packet, e.cast.sessionKey, e.cast.generation, plan, e.timestamp)
 	if err != nil {
@@ -168,13 +185,13 @@ func (e merakChainStep) produce() ([][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("chainLink: %w", err)
 	}
-	packets, isApplied, err := e.damage(next)
+	packets, isTargetValid, err := e.damage(next)
 	packets = append([][]byte{linkPacket}, packets...)
 	if err != nil {
 		return packets, fmt.Errorf("chainJumpDamage: %w", err)
 	}
 	e.visitedIDs = append(e.visitedIDs, next.ObjectID)
-	if !isApplied || uint32(len(e.visitedIDs)) >= e.cast.plan.Profile.MaximumTargetCount {
+	if !isTargetValid || uint32(len(e.visitedIDs)) >= e.cast.plan.Profile.MaximumTargetCount {
 		return packets, nil
 	}
 	e.previous = next

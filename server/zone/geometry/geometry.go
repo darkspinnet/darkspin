@@ -6,6 +6,17 @@ import (
 	"github.com/darkspinnet/darkspin/server/game"
 )
 
+// GateDisplacement applies build 103 chunk 199's slide limit before projection.
+func GateDisplacement(current, destination game.Vec3) (game.Vec3, bool) {
+	const maximumDisplacement = 7
+	delta := destination.Sub(current)
+	distance := delta.Length()
+	if distance <= maximumDisplacement {
+		return destination, false
+	}
+	return current.Add(delta.Scale(maximumDisplacement / distance)), true
+}
+
 func IsFinite(position game.Vec3) bool {
 	return IsFiniteScalar(position.X) && IsFiniteScalar(position.Y) &&
 		IsFiniteScalar(position.Z)

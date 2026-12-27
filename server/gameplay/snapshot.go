@@ -58,7 +58,7 @@ func (e *gameplaySessionRegistry) SyncSnapshot(
 		}
 		frame.Sessions = append(
 			frame.Sessions,
-			snapshotSession(remote, peerSession, frame.CapturedAt),
+			e.snapshotSession(remote, peerSession, frame.CapturedAt),
 		)
 	}
 	for _, decision := range e.diagnosticDecisions {
@@ -141,7 +141,7 @@ func isSnapshotSessionSelected(
 	return true
 }
 
-func snapshotSession(
+func (e *gameplaySessionRegistry) snapshotSession(
 	remote string, peerSession gameplayPeerSession, capturedAt time.Time,
 ) snapshot.SessionState {
 	state := snapshot.SessionState{
@@ -311,9 +311,7 @@ func snapshotSession(
 		if object.IsEliteModifierApplied || object.BodyScaleBonus != 0 || objectScale != 1 {
 			object.ObjectScale = objectScale
 		}
-		object.SlowMovementScale = peerSession.zone.NPCs().SlowMovementScale(
-			npc.Plan.ObjectID, capturedAt,
-		)
+		object.SlowMovementScale = e.movementScaleLocked(peerSession, npc, capturedAt)
 		object.StunRemainingMS = snapshotDurationMS(
 			peerSession.zone.NPCs().StunRemaining(npc.Plan.ObjectID, capturedAt),
 		)
@@ -333,9 +331,7 @@ func snapshotSession(
 		if isProfileFound {
 			object.AbilityName = profile.AbilityName
 			object.StopDistance = profile.Range
-			object.Speed = graspingDeadMovementSpeed(
-				peerSession, npc.Plan.Position, profile.MovementSpeed,
-			) * object.SlowMovementScale
+			object.Speed = profile.MovementSpeed * object.SlowMovementScale
 		}
 		target, isTargetFound := peerSession.campaignNPCAttackTarget(
 			peerSession.generation, npc.Plan.ObjectID, npc.TargetObjectID,
@@ -701,10 +697,10 @@ func snapshotAbilityRuntimes(
 			OwnerObjectID: run.ownerID,
 		})
 	}
-	for abilityID, run := range peerSession.heroStatusAreas {
+	for key, run := range peerSession.heroStatusAreas {
 		if run != nil {
 			states = append(states, snapshot.AbilityRuntimeState{
-				Kind: "status_area", AbilityID: abilityID,
+				Kind: "status_area", AbilityID: key.abilityID, ObjectID: key.targetID,
 			})
 		}
 	}
@@ -726,9 +722,11 @@ func snapshotAbilityRuntimes(
 	states = appendActiveAbilityRuntime(states, "infection", len(peerSession.heroInfections) != 0)
 	states = appendActiveAbilityRuntime(states, "healing_ticks", peerSession.heroHealingTicks != nil)
 	states = appendActiveAbilityRuntime(states, "charge", peerSession.heroCharge != nil)
-	states = appendActiveAbilityRuntime(states, "electron_sphere", peerSession.sphereAttack != nil)
+	states = appendActiveAbilityRuntime(states, "electron_sphere", len(peerSession.sphereAttacks) > 0)
 	states = appendActiveAbilityRuntime(states, "tree_of_life", peerSession.treeOfLifeRun != nil)
-	states = appendAbilityObjectRuntime(states, "electron_sphere_object", peerSession.sphereObjectID)
+	for objectID := range peerSession.sphereAttacks {
+		states = appendAbilityObjectRuntime(states, "electron_sphere_object", objectID)
+	}
 	for _, objectID := range peerSession.fieldMedicDroneObjectIDs {
 		states = appendAbilityObjectRuntime(states, "field_medic_drone", objectID)
 	}
@@ -934,9 +932,12 @@ func snapshotProjectileObjects(
 		collectSnapshotProjectile(projectilesByID, attack, capturedAt)
 	}
 	if peerSession.fireTempestActive != nil {
-		collectSnapshotProjectile(
-			projectilesByID, peerSession.fireTempestActive.attack, capturedAt,
-		)
+		if peerSession.fireTempestActive.arenaWorld != nil {
+			collectSnapshotProjectile(projectilesByID, peerSession.fireTempestActive.attack, capturedAt)
+		}
+		for _, flight := range peerSession.fireTempestActive.fireballs {
+			collectSnapshotProjectile(projectilesByID, flight, capturedAt)
+		}
 	}
 	objectIDs := make([]uint32, 0, len(projectilesByID))
 	for objectID := range projectilesByID {

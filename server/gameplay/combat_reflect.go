@@ -41,9 +41,10 @@ func (r campaignDamageRuntime) applyScaldronThornoReflection(
 		return nil, sporenet.PlayerStatDelta{}, nil
 	}
 	reflectionProfile := zonenpc.ActionProfile{
-		AbilityName:      "ScaldronBasicThorno_ThornsPassive",
-		DamageSource:     0,
-		ImpactEffectName: "life_common_melee_hit.ServerEventDef",
+		AbilityName: "ScaldronBasicThorno_ThornsPassive",
+		DamageType:  2, DamageSource: 0,
+		DescriptorMask: 1<<4 | 1<<11 | 1<<15, IsDamageProfileKnown: true,
+		ImpactEffectName: "ScaldronBasicThorno_ThornProjectileImpact.ServerEventDef",
 	}
 	plan := zonenpc.AttackPlan{
 		SourceObjectID: result.Snapshot.Plan.ObjectID,
@@ -55,7 +56,7 @@ func (r campaignDamageRuntime) applyScaldronThornoReflection(
 	reflectedDamage := result.Damage.Damage * profile.PassiveMeleeDamageReflection
 	packets, statDelta, _, err := r.npc.applyEnemyReflectedDamage(
 		&peerSession, generation, plan,
-		zonenpc.AttackResult{Damage: reflectedDamage}, timestamp,
+		result.Snapshot, reflectedDamage, timestamp,
 	)
 	if err == nil {
 		r.registry.sessions[sessionKey] = peerSession

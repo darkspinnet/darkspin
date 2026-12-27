@@ -11,6 +11,7 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/navigation"
+	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
@@ -597,13 +598,7 @@ func (s *Session) ConstrainMovement(
 }
 
 func GateDisplacement(current game.Vec3, destination game.Vec3) (game.Vec3, bool) {
-	const maximumDisplacement = 7
-	delta := destination.Sub(current)
-	distance := delta.Length()
-	if distance <= maximumDisplacement {
-		return destination, false
-	}
-	return current.Add(delta.Scale(maximumDisplacement / distance)), true
+	return zonegeometry.GateDisplacement(current, destination)
 }
 
 func clonePublication(

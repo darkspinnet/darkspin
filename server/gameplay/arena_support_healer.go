@@ -122,8 +122,7 @@ func (e targetedAOESchedule) produceArenaSupportHealerLocked(
 	}
 	if deadline == e.finalDeadline {
 		current := e.runtime.registry.sessions[e.sessionKey]
-		current.sphereAttack = nil
-		current.sphereObjectID = 0
+		delete(current.sphereAttacks, e.effectObjectID)
 		e.run.ClearCancel()
 		e.runtime.registry.sessions[e.sessionKey] = current
 	}
@@ -187,5 +186,21 @@ func (e targetedAOESchedule) healArenaSupportPartyLocked(
 		packets = append(packets, overflowPackets...)
 		e.runtime.registry.queueArenaAbilityResourcesLocked(caster, append([][]byte{resourcePacket}, overflowPackets...))
 	}
+	random, err := e.runtime.registry.abilityRandomLocked(caster)
+	if err != nil {
+		return packets, fmt.Errorf("arenaBriarCompanionRandom: %w", err)
+	}
+	roll := heroHealingRoll{random: random, creature: e.creature, definition: e.definition,
+		tuning: e.runtime.program.Critical, difficulty: e.binding.Difficulty,
+		minimum: pulse.HealingMinimum, maximum: pulse.HealingMaximum}
+	healings, err := e.runtime.registry.healArenaCompanionsLocked(e.runtime, caster, game.Vec3(pulse.Position), pulse.Radius, roll)
+	if err != nil && e.runtime.logger != nil {
+		e.runtime.logger.Printf("Arena Strangling Briars companions failed: %v", err)
+	}
+	companionPackets, err := arenaCompanionHealingPackets(e.sourceObjectID, healings)
+	if err != nil && e.runtime.logger != nil {
+		e.runtime.logger.Printf("Arena Strangling Briars companion presentation failed: %v", err)
+	}
+	packets = append(packets, companionPackets...)
 	return packets, nil
 }

@@ -103,6 +103,9 @@ func IntroductionProfile(plan SpawnPlan, profile ActionProfile) ActionProfile {
 	if plan.IsStartupInitialized && plan.IsSecondaryStart &&
 		plan.Introduction != SpawnIntroductionFloorWarp {
 		graph := plan.NPCProfile.AIGraph
+		if profile.IsSpawnStealthed && strings.EqualFold(plan.selectedPreAggroIdle(), "nBehavior_Wander") {
+			profile.IsSpawnStealthed = false
+		}
 		if graph != nil && isHiddenPreAggroIdle(graph.PreAggroIdle) &&
 			!isHiddenPreAggroIdle(plan.selectedPreAggroIdle()) &&
 			(graph.FirstAggroAbility2 == nil ||

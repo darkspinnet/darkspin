@@ -202,7 +202,8 @@ func (e quantumStateReactionStep) produceStatusLocked(
 		return nil, quantumStateStatusExpiry{}, nil
 	}
 	if e.kind == quantumStateReactionKnockback && target.IsMutationKnockbackImmune() ||
-		e.kind == quantumStateReactionBanish && target.IsMutationBanishImmune() {
+		e.kind == quantumStateReactionBanish && target.BlocksControlModifier("banish", runtime.npc.now()) ||
+		e.kind == quantumStateReactionSlow && target.BlocksControlModifier("slow", runtime.npc.now()) {
 		return nil, quantumStateStatusExpiry{}, nil
 	}
 	duration := quantumStateSlowDuration
@@ -364,9 +365,9 @@ func (e quantumStateReactionStep) produceAreaLocked(
 		}
 		return packet, nil
 	}
-	presentation, err := raknet.MarshalApplication(raknet.ServerEventMessage{
+	presentation, err := raknet.MarshalApplication(raknet.DropPresentationMessage{
 		Asset:    util.HashID(definition.ActivationEffectName),
-		ObjectID: e.run.quantum.ownerObjectID,
+		Position: raknet.Vector3(center),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("quantumStateAreaEffect: %w", err)

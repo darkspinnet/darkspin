@@ -36,6 +36,10 @@ type EnrageModifierState interface {
 	RemoveEnrageModifier(uint32, uint32, bool, uint32, float32) error
 }
 
+type EnrageHeroHealingState interface {
+	ApplyEnrageHeroHealing(uint32, float32, float32, float32, float32) error
+}
+
 type EnrageRun struct {
 	creatureIndex      uint32
 	targetObjectID     uint32
@@ -77,7 +81,7 @@ func NewEnrageRun(
 }
 
 func (r *EnrageRun) Replace(previous *EnrageRun) bool {
-	if r == nil || previous == nil || r.creatureIndex != previous.creatureIndex ||
+	if r == nil || r.isApplied || previous == nil || r.targetObjectID != previous.targetObjectID ||
 		!previous.isApplied {
 		return false
 	}
@@ -85,6 +89,16 @@ func (r *EnrageRun) Replace(previous *EnrageRun) bool {
 	r.replacedInstanceID = previous.instanceID
 	r.replacedRun = previous
 	return true
+}
+
+// DiscardReplacement restores the pending run when its first tick fails.
+func (r *EnrageRun) DiscardReplacement() {
+	if r.replacedRun == nil {
+		return
+	}
+	r.isApplied = false
+	r.replacedInstanceID = 0
+	r.replacedRun = nil
 }
 
 func (r *EnrageRun) LivingTarget(state EnrageState) (EnrageTarget, bool) {
@@ -135,7 +149,8 @@ func (r *EnrageRun) Apply(state EnrageState, target EnrageTarget,
 		if err != nil {
 			return nil, 0, fmt.Errorf("enrageEffectBind: %w", err)
 		}
-		if r.replacedRun != nil && r.replacedRun.ReleaseEffect() {
+		damageBonus = r.damageBonus - r.replacedRun.damageBonus
+		if r.replacedRun.isEffectBound {
 			messages = append(messages, raknet.AttachedEffectMessage{
 				Slot: r.replacedRun.effectSlot + 1, IsRemovalRequested: true,
 				IsHardStop: true, ObjectID: target.ObjectID,
@@ -178,7 +193,7 @@ func (r *EnrageRun) Apply(state EnrageState, target EnrageTarget,
 	}
 	hitPoint := min(maximumHitPoint, target.Character.HitPoints+healing)
 	healedAmount := hitPoint - target.Character.HitPoints
-	if healedAmount > 0 {
+	if healing > 0 {
 		integerChange := int32(hitPoint) - int32(target.Character.HitPoints)
 		flags := uint16(0x0002)
 		if healingResult.IsCritical {
@@ -187,10 +202,14 @@ func (r *EnrageRun) Apply(state EnrageState, target EnrageTarget,
 		messages = append(
 			messages,
 			raknet.DamageCombatEventMessage{
-				Flags: flags, DeltaHealth: -healedAmount,
+				Flags: flags, DeltaHealth: -healing,
 				TargetID: target.ObjectID, SourceID: r.sourceObjectID,
 				IntegerHPChange: -integerChange,
 			},
+		)
+	}
+	if healedAmount > 0 {
+		messages = append(messages,
 			raknet.CombatantDataDeltaMessage{
 				ObjectID: target.ObjectID, HitPoints: hitPoint,
 				IsHitPointChanged: true,
@@ -202,14 +221,20 @@ func (r *EnrageRun) Apply(state EnrageState, target EnrageTarget,
 		return nil, 0, fmt.Errorf("enrageMarshal: %w", err)
 	}
 	modifierState, isModifierState := state.(EnrageModifierState)
+	healingState, isHealingState := state.(EnrageHeroHealingState)
 	if isModifierState && r.isCompanion {
 		err = modifierState.ApplyEnrageModifier(r.creatureIndex, r.targetObjectID, true,
 			r.instanceID, r.replacedInstanceID, r.damageBonus, hitPoint)
+	} else if isHealingState && !r.isCompanion {
+		err = healingState.ApplyEnrageHeroHealing(r.creatureIndex, damageBonus, target.Character.HitPoints, hitPoint, healing)
 	} else {
 		err = state.ApplyEnrage(r.creatureIndex, r.targetObjectID, r.isCompanion, damageBonus, hitPoint)
 	}
 	if err != nil {
 		return nil, 0, fmt.Errorf("enrageCommit: %w", err)
+	}
+	if r.replacedRun != nil {
+		r.replacedRun.ReleaseEffect()
 	}
 	r.isApplied = true
 	r.replacedInstanceID = 0
@@ -220,6 +245,10 @@ func (r *EnrageRun) Apply(state EnrageState, target EnrageTarget,
 func (r *EnrageRun) Expire(state EnrageState) ([][]byte, error) {
 	if r == nil || state == nil {
 		return nil, errors.New("campaign Enrage expiry unavailable")
+	}
+	if !r.isApplied {
+		r.ReleaseEffect()
+		return nil, nil
 	}
 	target, isFound := state.EnrageTarget(
 		r.creatureIndex, r.targetObjectID, r.isCompanion,
@@ -252,18 +281,16 @@ func (r *EnrageRun) Expire(state EnrageState) ([][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("enrageScaleReset: %w", err)
 	}
-	if r.isApplied {
-		modifierState, isModifierState := state.(EnrageModifierState)
-		if isModifierState && r.isCompanion {
-			err = modifierState.RemoveEnrageModifier(r.creatureIndex, r.targetObjectID, true, r.instanceID, r.damageBonus)
-		} else {
-			err = state.RemoveEnrage(r.creatureIndex, r.targetObjectID, r.isCompanion, r.damageBonus)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("enrageRemove: %w", err)
-		}
-		r.isApplied = false
+	modifierState, isModifierState := state.(EnrageModifierState)
+	if isModifierState && r.isCompanion {
+		err = modifierState.RemoveEnrageModifier(r.creatureIndex, r.targetObjectID, true, r.instanceID, r.damageBonus)
+	} else {
+		err = state.RemoveEnrage(r.creatureIndex, r.targetObjectID, r.isCompanion, r.damageBonus)
 	}
+	if err != nil {
+		return nil, fmt.Errorf("enrageRemove: %w", err)
+	}
+	r.isApplied = false
 	packets = append(packets, attributePacket)
 	return packets, nil
 }

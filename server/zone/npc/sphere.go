@@ -8,8 +8,9 @@ import (
 )
 
 type SphereRequest struct {
-	Center game.Vec3
-	Radius float32
+	Center               game.Vec3
+	Radius               float32
+	IsBodyOverlapAllowed bool
 }
 
 func (s *Session) ActorsInSphere(req SphereRequest) ([]Snapshot, error) {
@@ -29,8 +30,12 @@ func (s *Session) ActorsInSphere(req SphereRequest) ([]Snapshot, error) {
 			npc.HitPoint <= 0 {
 			continue
 		}
+		radius := req.Radius
+		if req.IsBodyOverlapAllowed {
+			radius += npc.Plan.SpatialRadius()
+		}
 		if !zonegeometry.ContainsSphereStrict(
-			req.Center, npc.Plan.Position, req.Radius,
+			req.Center, npc.Plan.Position, radius,
 		) {
 			continue
 		}

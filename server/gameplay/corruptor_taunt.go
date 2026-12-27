@@ -2,7 +2,6 @@ package gameplay
 
 import (
 	"fmt"
-	"time"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
@@ -44,37 +43,4 @@ func corruptorDamageTauntPackets(objectID uint32, tauntMask uint8) ([][]byte, er
 		packets = append(packets, packet)
 	}
 	return packets, nil
-}
-
-func (e *corruptorCinematicRun) scheduleStageTwoIntroTauntLocked() {
-	if e.isDirectEntry {
-		// Direct entry already publishes the taunt with its ten-second setup.
-		return
-	}
-	deadline := e.entryAt.Add(campaignCorruptorActivationDelay)
-	err := e.zone.Timeline().Schedule(e.key()+":intro-taunt", max(time.Duration(0), deadline.Sub(e.runtime.now())),
-		e.playStageTwoIntroTaunt, e.runtime.timer.Schedule)
-	if err != nil && e.runtime.logger != nil {
-		e.runtime.logger.Printf("Corruptor stage two taunt deadline failed object=%d: %v", e.objectID, err)
-	}
-}
-
-func (e *corruptorCinematicRun) playStageTwoIntroTaunt() {
-	e.runtime.registry.mutex.Lock()
-	defer e.runtime.registry.mutex.Unlock()
-	if !e.zone.IsActive() {
-		return
-	}
-	boss, isFound := e.zone.NPCs().LiveNPC(e.objectID)
-	if !isFound || boss.SecondAggroGeneration() != e.sourceGeneration {
-		return
-	}
-	packet, err := corruptorTauntPacket(e.objectID, 4)
-	if err != nil {
-		if e.runtime.logger != nil {
-			e.runtime.logger.Printf("Corruptor stage two taunt failed object=%d: %v", e.objectID, err)
-		}
-		return
-	}
-	e.queueLocked([][]byte{packet})
 }

@@ -42,6 +42,9 @@ func (e *Session) admitControlStatus(objectID uint32, at, expiresAt time.Time, k
 	}
 	switch kind {
 	case "stun":
+		if expiresAt.After(at) {
+			actor.status.stunGeneration++
+		}
 		if actor.status.stunExpiresAt.Before(expiresAt) {
 			actor.status.stunExpiresAt = expiresAt
 		}

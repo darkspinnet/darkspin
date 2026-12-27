@@ -210,6 +210,7 @@ func (s *Server) removeExpiredPeer(
 	if currentPeer != candidate.peer || !currentPeer.isExpiredAt(now) {
 		return false
 	}
+	s.notifyCloseLocked(currentPeer)
 	delete(s.peers, candidate.address.String())
 	return true
 }

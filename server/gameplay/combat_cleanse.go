@@ -3,6 +3,7 @@ package gameplay
 import (
 	"errors"
 	"fmt"
+	"github.com/darkspinnet/darkspin/server/game"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
@@ -19,11 +20,22 @@ type campaignMaserCleanseStep struct {
 	objectID         uint32
 	timestamp        uint64
 	profile          zonenpc.ActionProfile
+	center           game.Vec3
+	cleanedObjectIDs map[uint32]struct{}
 }
 
-const maserCleanseChance = 0.0075
+type campaignMaserCleansePulse struct {
+	cast  *campaignMaserCleanseStep
+	delay time.Duration
+}
 
-func (e campaignMaserCleanseStep) hit() ([][]byte, error) {
+const (
+	maserCleanseChance        = 0.0075
+	maserCleansePulseInterval = 50 * time.Millisecond
+)
+
+func (p campaignMaserCleansePulse) produce() ([][]byte, error) {
+	e := p.cast
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := isFound && peerSession.isCampaignNPCSourceGenerationActive(
@@ -38,26 +50,33 @@ func (e campaignMaserCleanseStep) hit() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
+	if p.delay == 0 {
+		e.center = source.Plan.Position
+		packet, err := npcraknet.PositionedEffect(e.profile.TrailEffectName, e.center)
+		e.runtime.registry.mutex.Unlock()
+		if err != nil {
+			return nil, fmt.Errorf("maserCleanseNova: %w", err)
+		}
+		return [][]byte{packet}, nil
+	}
+	// The build-103 nova template begins with a two-unit offset from the query radius.
+	radius := min(e.profile.Radius-2, float32(p.delay.Seconds())*e.profile.ProjectileSpeed)
 	allies, err := peerSession.zone.NPCs().ActorsInSphere(zonenpc.SphereRequest{
-		Center: source.Plan.Position, Radius: e.profile.Radius,
+		Center: e.center, Radius: radius, IsBodyOverlapAllowed: true,
 	})
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("maserCleanseAllies: %w", err)
 	}
-	packets := make([][]byte, 0, len(allies)+1)
-	novaPacket, err := npcraknet.PositionedEffect(
-		e.profile.TrailEffectName, source.Plan.Position,
-	)
-	if err != nil {
-		e.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("maserCleanseNova: %w", err)
-	}
-	packets = append(packets, novaPacket)
+	var packets [][]byte
 	for _, ally := range allies {
-		if ally.Faction != source.Faction {
+		if ally.Plan.ObjectID == e.objectID || ally.Faction != source.Faction {
 			continue
 		}
+		if _, isCleaned := e.cleanedObjectIDs[ally.Plan.ObjectID]; isCleaned {
+			continue
+		}
+		e.cleanedObjectIDs[ally.Plan.ObjectID] = struct{}{}
 		purge, cleanseErr := e.runtime.registry.purgeCampaignNPCDebuffsLocked(peerSession, ally.Plan.ObjectID, e.runtime.modifierPool)
 		packets = append(packets, purge.packets...)
 		// Shared debuff removal can update the owner's queued packets.
@@ -139,7 +158,7 @@ func (r campaignNPCActionRuntime) produceScaldronBasicMaserCleanse(
 		return nil, false, nil
 	}
 	allies, err := peerSession.zone.NPCs().ActorsInSphere(zonenpc.SphereRequest{
-		Center: source.Plan.Position, Radius: profile.Radius,
+		Center: source.Plan.Position, Radius: profile.Radius, IsBodyOverlapAllowed: true,
 	})
 	if err != nil {
 		r.registry.mutex.Unlock()
@@ -180,11 +199,20 @@ func (r campaignNPCActionRuntime) produceScaldronBasicMaserCleanse(
 		runtime: r, packet: packet, sessionKey: sessionKey,
 		generation: generation, actionGeneration: source.ActionGeneration,
 		objectID: objectID, timestamp: timestamp, profile: profile,
+		cleanedObjectIDs: make(map[uint32]struct{}),
 	}
-	cancel, err := scheduleNPCProducers(r.registry, packet, []raknet.ScheduledPacketProducer{
-		{Delay: profile.HitDelay, Produce: step.hit},
-		{Delay: profile.ReleaseDelay, Produce: step.next},
-	})
+	waveDuration := time.Duration(float64((profile.Radius-2)/profile.ProjectileSpeed) * float64(time.Second))
+	step.profile.ReleaseDelay = max(profile.ReleaseDelay, profile.HitDelay+waveDuration)
+	producers := make([]raknet.ScheduledPacketProducer, 0, int(waveDuration/maserCleansePulseInterval)+2)
+	for delay := time.Duration(0); ; delay = min(delay+maserCleansePulseInterval, waveDuration) {
+		pulse := campaignMaserCleansePulse{cast: &step, delay: delay}
+		producers = append(producers, raknet.ScheduledPacketProducer{Delay: profile.HitDelay + delay, Produce: pulse.produce})
+		if delay == waveDuration {
+			break
+		}
+	}
+	producers = append(producers, raknet.ScheduledPacketProducer{Delay: step.profile.ReleaseDelay, Produce: step.next})
+	cancel, err := scheduleNPCProducers(r.registry, packet, producers)
 	if err == nil && cancel == nil {
 		err = errors.New("nil cancellation")
 	}

@@ -57,7 +57,7 @@ func (e *Session) RefreshSwift() []SwiftChange {
 				}
 				rank := source.Plan.AffixRank(swiftAuraModifierName)
 				radius := float32(8 + 4*rank)
-				if target.Plan.Position.Sub(source.Plan.Position).Length() > radius {
+				if target.Plan.AuraDistance(source.Plan.Position) > radius {
 					continue
 				}
 				if sourceID == 0 || source.Plan.ObjectID == previousSourceID {

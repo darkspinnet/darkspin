@@ -63,6 +63,7 @@ func (e *arenaSpriteRun) retireLocked() {
 	if e.world.sprites[e.objectID] != e {
 		return
 	}
+	e.world.retireCompanionStatusesLocked(e.objectID)
 	delete(e.world.sprites, e.objectID)
 	actor, isFound := e.world.companion.Snapshot(e.objectID)
 	e.world.companion.Remove(e.objectID)
@@ -267,6 +268,7 @@ func (e *arenaSpriteRun) expire() ([][]byte, error) {
 	}
 	actor, isFound := e.world.companion.Snapshot(e.objectID)
 	e.world.companion.Remove(e.objectID)
+	e.world.retireCompanionStatusesLocked(e.objectID)
 	delete(e.world.sprites, e.objectID)
 	e.cancel = nil
 	e.runtime.registry.mutex.Unlock()

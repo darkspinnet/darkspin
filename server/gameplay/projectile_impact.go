@@ -17,6 +17,8 @@ import (
 )
 
 type campaignProjectileSchedule struct {
+	payment            *targetedAreaPayment
+	creatureIndex      uint32
 	runtime            campaignAbilityCommandRuntime
 	packet             raknet.Packet
 	sessionKey         string
@@ -206,7 +208,7 @@ func (e campaignProjectileStep) produceElectronSplash(
 		schedule.packet.SourceTime+uint64(e.deadline/time.Millisecond))
 	if arenaTargets, isArena := enemies.(*arenaAbilityTargets); isArena &&
 		directTargetObjectID != 0 && arenaTargets.isGhostFormTarget(directTargetObjectID) {
-		return e.finishGhostContactLocked(directTargetObjectID, sim.Position(impactPosition))
+		return e.finishGhostContactLocked(arenaTargets, directTargetObjectID, sim.Position(impactPosition))
 	}
 	launchPosition := campaignProjectileLaunchPosition(schedule.sourcePosition, game.Vec3(schedule.targetPosition), schedule.actorFootprint)
 	impactPlan, err := zoneability.PlanElectronSphereImpact(
@@ -262,11 +264,17 @@ func (e campaignProjectileStep) produceElectronSplash(
 		damage = results[0].Damage.Damage
 		isCritical = results[0].IsCritical
 	}
-	packets, err := schedule.run.ResolveCollision(
-		context.Background(), e.deadline, isAccepted, isAccepted,
-		previousHealth, damage, isCritical,
-		sim.Position(impactPosition), sim.Position(schedule.facing),
-	)
+	var packets [][]byte
+	if schedule.retirement != nil && schedule.retirement.flakContact != nil {
+		packets, err = schedule.run.ResolveWorldCollision(context.Background(), e.deadline,
+			true, sim.Position(impactPosition), schedule.retirement.flakContact.Direction)
+	} else {
+		packets, err = schedule.run.ResolveCollision(
+			context.Background(), e.deadline, isAccepted, isAccepted,
+			previousHealth, damage, isCritical,
+			sim.Position(impactPosition), sim.Position(schedule.facing),
+		)
+	}
 	if schedule.flight != nil {
 		if peerSession.binding.Mode == game.ModeArena {
 			peerSession = schedule.runtime.registry.sessions[schedule.sessionKey]
@@ -389,7 +397,7 @@ func (e campaignProjectileStep) produceContact(
 	schedule := e.schedule
 	targets := schedule.runtime.registry.abilityTargetsLocked(schedule.runtime, peerSession, schedule.definition, schedule.packet.SourceTime+uint64(e.deadline/time.Millisecond))
 	if arenaTargets, isArena := targets.(*arenaAbilityTargets); isArena && arenaTargets.isGhostFormTarget(liveNPC.Plan.ObjectID) {
-		return e.finishGhostContactLocked(liveNPC.Plan.ObjectID, collision.Position)
+		return e.finishGhostContactLocked(arenaTargets, liveNPC.Plan.ObjectID, collision.Position)
 	}
 	if schedule.isAreaImpact() {
 		packets, err := e.produceProjectileAreaImpact(peerSession, collision.Position, livePlan.Damage)

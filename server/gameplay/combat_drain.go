@@ -238,16 +238,20 @@ func (e campaignNPCDrainSchedule) tick(
 		runtime.registry.mutex.Unlock()
 		return e.endPacket(deadline)
 	}
-	currentPlan, err := zonenpc.PlanAttackWithProfile(
-		currentNPC, currentTarget.ObjectID, currentTarget.Position,
-		e.plan.Profile, currentTarget.ActorFootprintRadius,
-	)
-	if err != nil {
-		if isLast && errors.Is(err, zonenpc.ErrControlTargetOutOfRange) {
+	// Build 103 health drain tests GetObjectDistance against the authored range on each tick.
+	distance := campaignNPCSurfaceDistance(currentNPC.Plan, currentTarget.Position, currentTarget.ActorFootprintRadius)
+	if distance > e.plan.Profile.Range {
+		if isLast {
 			e.run.Complete()
 		}
 		runtime.registry.mutex.Unlock()
 		return e.endPacket(deadline)
+	}
+	currentPlan, err := zonenpc.PlanAreaAttackWithProfile(currentNPC, currentTarget.ObjectID,
+		currentTarget.Position, e.plan.Profile)
+	if err != nil {
+		runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("enemyDrainPlan: %w", err)
 	}
 	if current.zone.NPCRandom() == nil {
 		runtime.registry.mutex.Unlock()

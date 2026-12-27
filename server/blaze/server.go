@@ -56,20 +56,22 @@ type Server struct {
 
 // Session is one connected Blaze client.
 type Session struct {
-	ID                    uint32
-	server                *Server
-	conn                  net.Conn
-	write                 sync.Mutex
-	operationMutex        sync.Mutex
-	data                  sync.Map
-	userID                int64
-	account               string
-	displayName           string
-	recentRequests        map[requestKey]requestRecord
-	pendingPlaygroupLeave *playgroupDisconnectLeave
-	presenceSubscriptions map[int64]struct{}
-	loginHistoryMutex     sync.Mutex
-	loginHistoryUsers     map[int64]struct{}
+	ID                           uint32
+	server                       *Server
+	conn                         net.Conn
+	write                        sync.Mutex
+	operationMutex               sync.Mutex
+	data                         sync.Map
+	userID                       int64
+	account                      string
+	displayName                  string
+	recentRequests               map[requestKey]requestRecord
+	pendingPlaygroupLeave        *playgroupDisconnectLeave
+	disconnectedPartyIDsByMember map[int64]uint32 // Protected by the party lifecycle gate.
+	presenceSubscriptions        map[int64]struct{}
+	presenceFlagsByUser          map[int64]uint64
+	loginHistoryMutex            sync.Mutex
+	loginHistoryUsers            map[int64]struct{}
 }
 
 type requestKey struct {
@@ -257,6 +259,11 @@ func (s *Session) Delete(key string) {
 		return
 	}
 	s.server.unbindUserSession(s)
+	s.data.Delete(sessionPresenceRevisionsKey)
+	s.write.Lock()
+	clear(s.presenceSubscriptions)
+	clear(s.presenceFlagsByUser)
+	s.write.Unlock()
 }
 
 // Notify sends an unsolicited Blaze notification.

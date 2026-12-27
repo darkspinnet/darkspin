@@ -215,9 +215,8 @@ func (e campaignCloudLobSchedule) commitCloudPoisonTargetLocked(target *campaign
 	}
 	definition := origin.plan.Definition
 	definition.IsWeaponDamageRange = false
-	// The requested child modifier has IsDoT|IsEnergyDamage|IsDebuff,
-	// independently of the launching basic ability's Basic/AoE flags.
-	definition.DescriptorMask = 1<<2 | 1<<5 | 1<<7
+	// Build 103 chunk 982 gives SproutPoison IsBasic, IsDoT and IsDebuff.
+	definition.DescriptorMask = 1<<1 | 1<<2 | 1<<5
 	definition.IsDescriptorFound = true
 	minimum := creature.MinimumWeaponDamage / float32(definition.CloudLob.TickCount)
 	maximum := creature.MaximumWeaponDamage / float32(definition.CloudLob.TickCount)

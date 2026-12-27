@@ -5,9 +5,11 @@ import (
 	"math"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/navigation"
 	"github.com/darkspinnet/darkspin/server/sim"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
+	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
 type grenadeBounce struct {
@@ -32,7 +34,7 @@ func (e campaignTossSchedule) startGrenadeBounceLocked(member *gameplayPeerSessi
 	if err != nil {
 		return nil, fmt.Errorf("grenadeStart: %w", err)
 	}
-	return e.grenadePackets()
+	return e.grenadePackets(*member)
 }
 
 func (e campaignTossSchedule) continueGrenadeBounce() ([][]byte, error) {
@@ -47,24 +49,33 @@ func (e campaignTossSchedule) continueGrenadeBounce() ([][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("grenadeContinue: %w", err)
 	}
-	return e.grenadePackets()
+	return e.grenadePackets(member)
 }
 
 func (e campaignTossSchedule) advanceGrenadeLocked(member *gameplayPeerSession,
 	origin, contact sim.Position, previous sim.CrystalLob,
 ) error {
 	e.run.grenade = &grenadeBounce{end: contact}
-	if member.zone == nil || previous.BounceCount == 0 || previous.BounceRestitution <= 0 {
+	if previous.BounceCount == 0 || previous.BounceRestitution <= 0 {
 		return nil
 	}
-	mesh := member.zone.Navigation()
+	if previous.IsStopBounceOnCreature {
+		isHit, err := e.grenadeHitCreature(*member, origin, previous)
+		if err != nil {
+			return fmt.Errorf("grenadeCollision: %w", err)
+		}
+		if isHit {
+			return nil
+		}
+	}
+	mesh := e.runtime.registry.abilityNavigationLocked(*member)
 	layer, isFound := mesh.SelectDropLayer()
 	if !isFound {
 		return nil
 	}
-	random := member.zone.NPCRandom()
-	if random == nil {
-		return nil
+	random, err := e.runtime.registry.abilityRandomLocked(*member)
+	if err != nil {
+		return fmt.Errorf("grenadeRandom: %w", err)
 	}
 	// A30D60 varies each planar component independently and uses a two-unit
 	// forward hop when the reflected displacement squared is below two.
@@ -121,12 +132,62 @@ func grenadeLanding(mesh *navigation.Mesh, layer uint8, start sim.Position, dx, 
 	return sim.Position(point), true
 }
 
-func (e campaignTossSchedule) grenadePackets() ([][]byte, error) {
+func (e campaignTossSchedule) grenadeHitCreature(member gameplayPeerSession, origin sim.Position, lob sim.CrystalLob) (bool, error) {
+	volume := e.runtime.program.ProjectileDefinition(e.plan.Definition.Toss.ProjectileNoun, 0).CreatureVolumeFor(false)
+	if volume.Kind == sim.ProjectileVolumeNone {
+		return false, nil
+	}
+	now := e.runtime.now()
+	timestamp := advanceHeroArrivalTimestamp(e.packet.SourceTime, e.startTime, now)
+	enemies := e.runtime.registry.abilityTargetsLocked(e.runtime, member, e.plan.Definition, timestamp)
+	arena, isArena := enemies.(*arenaAbilityTargets)
+	for _, target := range enemies.LiveSnapshots() {
+		if isArena && arena.isIntangible(target.Plan.ObjectID, now) {
+			continue
+		}
+		if target.Plan.IsFixture || target.Faction != zonenpc.FactionNonPlayerAligned || !target.IsPublished || target.IsDefeated || target.HitPoint <= 0 {
+			continue
+		}
+		geometry, isFallback, err := abilityTargetProjectileGeometryLocked(e.runtime, member, target)
+		if err != nil {
+			return false, fmt.Errorf("grenadeGeometry: %w", err)
+		}
+		if isFallback && geometry.TargetMaximum == geometry.TargetMinimum {
+			continue
+		}
+		for elapsed := time.Duration(0); elapsed < lob.Duration; elapsed += abilityraknet.ProjectileCollisionTick {
+			start := sim.LobPositionAt(origin, lob, elapsed)
+			end := sim.LobPositionAt(origin, lob, min(elapsed+abilityraknet.ProjectileCollisionTick, lob.Duration))
+			delta := game.Vec3(end).Sub(game.Vec3(start))
+			length := delta.Length()
+			if length <= 0 {
+				continue
+			}
+			hit, collisionErr := sim.ResolveProjectileVolumeCollision(sim.ProjectileBoxCollisionInput{
+				ProjectilePosition: start, ProjectileDirection: sim.Position(delta.Scale(1 / length)), MaximumDistance: length,
+				TargetPosition: sim.Position(target.Plan.Position), TargetMinimum: geometry.TargetMinimum, TargetMaximum: geometry.TargetMaximum,
+			}, volume)
+			if collisionErr != nil {
+				return false, fmt.Errorf("grenadeSweep: %w", collisionErr)
+			}
+			if hit.IsDirectHit {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func (e campaignTossSchedule) grenadePackets(member gameplayPeerSession) ([][]byte, error) {
 	bounce := e.run.grenade
 	if bounce.lob.Duration == 0 {
 		packet, err := abilityraknet.SettleGrenade(e.projectileObjectID, bounce.end)
 		if err != nil {
 			return nil, fmt.Errorf("grenadeStop: %w", err)
+		}
+		err = e.scheduleLandingLocked(member)
+		if err != nil {
+			return nil, fmt.Errorf("grenadeFuse: %w", err)
 		}
 		return [][]byte{packet}, nil
 	}

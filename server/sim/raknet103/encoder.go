@@ -21,6 +21,7 @@ type Binding struct {
 	Team               uint8
 	ManaPoints         float32
 	AnimationSyncStamp uint8
+	AnimationScale     float32
 }
 
 // RoleResolver is owned by the gameplay session adapter. Implementations must
@@ -151,9 +152,13 @@ func (e *Encoder) encodeEvent(ctx context.Context, event sim.Event) ([]byte, err
 		if err != nil {
 			return nil, fmt.Errorf("animationTime: %w", err)
 		}
+		scale := binding.AnimationScale
+		if scale <= 0 {
+			scale = 1
+		}
 		return marshalApplication(raknet.SetAnimationStateMessage{
 			ObjectID: binding.ObjectID, State: util.HashID(intent.AnimationName),
-			Timestamp: timestamp, Scale: 1, SyncStamp: binding.AnimationSyncStamp,
+			Timestamp: timestamp, Scale: scale, SyncStamp: binding.AnimationSyncStamp,
 		})
 	case sim.AnimationResetIntent:
 		binding, err := e.resolveRole(ctx, intent.Role)
@@ -245,6 +250,9 @@ func (e *Encoder) encodeEvent(ctx context.Context, event sim.Event) ([]byte, err
 			return nil, fmt.Errorf("effectRole: %w", err)
 		}
 		assetID := util.HashID(intent.EffectName)
+		if intent.IsObjectOnly {
+			return marshalApplication(raknet.ObjectPresentationMessage{Asset: assetID, ObjectID: binding.ObjectID})
+		}
 		if intent.ActorRole != "" {
 			if intent.IsStopped {
 				return nil, errors.New("object effect cannot stop")

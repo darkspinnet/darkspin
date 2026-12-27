@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
+	"github.com/darkspinnet/darkspin/server/navigation"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
@@ -26,15 +27,17 @@ const plasmaSentinelFallbackHitPoint = float32(50)
 const plasmaSentinelFallbackFootprint = float32(0.75)
 
 type plasmaSentinelPetRun struct {
+	fireThornsDamage   float32
+	fireThornsSlot     uint8
 	objectID           uint32
 	modifierInstanceID uint32
 	recallReadyAt      time.Time
-	recallReleaseAt    time.Time
 	cancel             func()
 	cancelEntrance     func()
 }
 
 type plasmaSentinelActiveRun struct {
+	previous       *plasmaSentinelActiveRun
 	runtime        campaignAbilityCommandRuntime
 	packet         raknet.Packet
 	arenaWorld     *arenaAbilityWorld
@@ -111,21 +114,51 @@ func (e *plasmaSentinelActiveRun) petIndex(objectID uint32) (int, bool) {
 	return 0, false
 }
 
+// Build 103 chunks 67 and 307 give each cast its own summon count.
+// Older pets retain their own timers, recall state and owner modifiers.
 func (e *plasmaSentinelActiveRun) petObjectIDs() []uint32 {
 	objectIDs := make([]uint32, 0, plasmaSentinelMaximumPetCount)
-	for _, pet := range e.pets {
-		if pet.objectID != 0 {
-			objectIDs = append(objectIDs, pet.objectID)
+	for run := e; run != nil; run = run.previous {
+		for _, pet := range run.pets {
+			if pet.objectID != 0 {
+				objectIDs = append(objectIDs, pet.objectID)
+			}
 		}
 	}
 	return objectIDs
 }
 
+func (e *plasmaSentinelActiveRun) petCast(objectID uint32) *plasmaSentinelActiveRun {
+	for run := e; run != nil; run = run.previous {
+		if run.hasPet(objectID) {
+			return run
+		}
+	}
+	return nil
+}
+
+func (e *gameplayPeerSession) removePlasmaCast(cast *plasmaSentinelActiveRun) {
+	for link := &e.plasmaSentinelActive; *link != nil; link = &(*link).previous {
+		if *link == cast {
+			*link = cast.previous
+			cast.previous = nil
+			return
+		}
+	}
+}
+
 func (e *plasmaSentinelActiveRun) isCurrent(
 	peerSession gameplayPeerSession, isFound bool,
 ) bool {
-	return e != nil && isFound && peerSession.generation == e.generation &&
-		peerSession.plasmaSentinelActive == e
+	if e == nil || !isFound || peerSession.generation != e.generation {
+		return false
+	}
+	for run := peerSession.plasmaSentinelActive; run != nil; run = run.previous {
+		if run == e {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *plasmaSentinelActiveRun) expire() ([][]byte, error) {
@@ -142,7 +175,7 @@ func (e *plasmaSentinelActiveRun) expire() ([][]byte, error) {
 	}
 	e.isShieldActive = false
 	if !e.hasPets() {
-		peerSession.plasmaSentinelActive = nil
+		peerSession.removePlasmaCast(e)
 	}
 	e.cancel = nil
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
@@ -184,8 +217,9 @@ func (e *plasmaSentinelActiveRun) expirePet(objectID uint32) ([][]byte, error) {
 			}
 		}
 		e.pets[petIndex] = plasmaSentinelPetRun{}
-		if peerSession.plasmaSentinelActive == e && !e.isShieldActive && !e.hasPets() {
-			peerSession.plasmaSentinelActive = nil
+		peerSession = e.runtime.registry.sessions[e.sessionKey]
+		if !e.isShieldActive && !e.hasPets() {
+			peerSession.removePlasmaCast(e)
 		}
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 		e.runtime.registry.mutex.Unlock()
@@ -204,8 +238,8 @@ func (e *plasmaSentinelActiveRun) expirePet(objectID uint32) ([][]byte, error) {
 		return nil, fmt.Errorf("petExpiry: %w", err)
 	}
 	e.pets[petIndex] = plasmaSentinelPetRun{}
-	if peerSession.plasmaSentinelActive == e && !e.isShieldActive && !e.hasPets() {
-		peerSession.plasmaSentinelActive = nil
+	if !e.isShieldActive && !e.hasPets() {
+		peerSession.removePlasmaCast(e)
 	}
 	delete(peerSession.sagePassiveActivations, objectID)
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
@@ -246,10 +280,15 @@ func (e *plasmaSentinelActiveRun) retirePetLocked(peerSession *gameplayPeerSessi
 		actor.retireLocked()
 		return packets, nil
 	}
+	packets, err := pet.stopFireThorns(e.runtime.effectPool)
+	if err != nil {
+		return nil, fmt.Errorf("petThornsStop: %w", err)
+	}
 	modifierPacket, err := effectraknet.ModifierDelete(e.ownerObjectID, pet.modifierInstanceID)
 	if err != nil {
 		return nil, fmt.Errorf("petModifier: %w", err)
 	}
+	packets = append(packets, modifierPacket)
 	err = e.runtime.modifierPool.Release(pet.modifierInstanceID)
 	if err != nil {
 		// A previously released owner modifier must not strand its summon.
@@ -259,7 +298,7 @@ func (e *plasmaSentinelActiveRun) retirePetLocked(peerSession *gameplayPeerSessi
 		peerSession.cancelPetPlasmaBurn(pet.objectID)
 		actor, isFound := peerSession.zone.Companion().Snapshot(pet.objectID)
 		if !isFound || actor.Noun != util.HashID("PlasmaSentinelPet.Noun") || actor.OwnerObjectID != e.ownerObjectID {
-			return [][]byte{modifierPacket}, nil
+			return packets, nil
 		}
 		if peerSession.zone.IsActive() && !e.runtime.registry.isClosed {
 			if actor.HitPoint > 0 {
@@ -278,7 +317,7 @@ func (e *plasmaSentinelActiveRun) retirePetLocked(peerSession *gameplayPeerSessi
 				e.runtime.logger.Printf("RakNet Pain Hound death fallback object=%d: %v", pet.objectID, deathErr)
 			}
 			if isHandled {
-				return [][]byte{modifierPacket}, nil
+				return packets, nil
 			}
 		}
 		peerSession.zone.Companion().Remove(pet.objectID)
@@ -287,15 +326,27 @@ func (e *plasmaSentinelActiveRun) retirePetLocked(peerSession *gameplayPeerSessi
 	if err != nil {
 		return nil, fmt.Errorf("petDelete: %w", err)
 	}
-	return [][]byte{modifierPacket, deletePacket}, nil
+	return append(packets, deletePacket), nil
 }
 
 func (e *gameplayPeerSession) stopPlasmaSentinelActive() ([][]byte, error) {
 	if e == nil || e.plasmaSentinelActive == nil {
 		return nil, nil
 	}
-	run := e.plasmaSentinelActive
-	e.plasmaSentinelActive = nil
+	var removals [][]byte
+	for e.plasmaSentinelActive != nil {
+		run := e.plasmaSentinelActive
+		e.removePlasmaCast(run)
+		packets, err := e.stopPlasmaCast(run)
+		if err != nil {
+			return removals, fmt.Errorf("plasmaStop: %w", err)
+		}
+		removals = append(removals, packets...)
+	}
+	return removals, nil
+}
+
+func (e *gameplayPeerSession) stopPlasmaCast(run *plasmaSentinelActiveRun) ([][]byte, error) {
 	if run.cancel != nil {
 		run.cancel()
 		run.cancel = nil
@@ -345,7 +396,7 @@ func (r campaignAbilityCommandRuntime) handlePlasmaSentinelActive(
 		r.registry.mutex.Unlock()
 		return req.reject("plasma sentinel definition unavailable")
 	}
-	if peerSession.plasmaSentinelActive != nil {
+	if peerSession.plasmaSentinelActive != nil && peerSession.plasmaSentinelActive.isShieldActive {
 		r.registry.mutex.Unlock()
 		return req.reject("plasma sentinel active already running")
 	}
@@ -442,6 +493,7 @@ func (r campaignAbilityCommandRuntime) handlePlasmaSentinelActive(
 		orientation: req.command.Common.Orientation, effectSlot: effectSlot,
 		isShieldActive: true,
 	}
+	run.previous = peerSession.plasmaSentinelActive
 	peerSession.plasmaSentinelActive = run
 	r.registry.sessions[sessionKey] = peerSession
 	r.registry.mutex.Unlock()
@@ -453,7 +505,7 @@ func (r campaignAbilityCommandRuntime) handlePlasmaSentinelActive(
 		r.registry.mutex.Lock()
 		latest, isFound := r.registry.sessions[sessionKey]
 		if run.isCurrent(latest, isFound) {
-			latest.plasmaSentinelActive = nil
+			latest.removePlasmaCast(run)
 			latest.abilityCooldownSession().Rollback(cooldownReservation)
 			manaErr := latest.setDeployedManaPoints(previousManaPoint)
 			if manaErr != nil {
@@ -538,6 +590,15 @@ func (r campaignNPCActionRuntime) spawnPlasmaSentinelPet(
 	if r.timer == nil {
 		return nil, fmt.Errorf("plasmaSentinelPetTimer: unavailable")
 	}
+	if peerSession.deployedCreatureIndex >= uint32(len(peerSession.binding.Creatures)) {
+		return nil, fmt.Errorf("hound owner unavailable")
+	}
+	// Build 103 chunk 95 snapshots the pet's stats without the melee template's PetDamage multiplier.
+	thorns, err := resolveHoundDamage(peerSession.binding.Creatures[peerSession.deployedCreatureIndex],
+		game.AbilityDamage{Minimum: 6, Maximum: 6, Coefficient: 0.04})
+	if err != nil {
+		return nil, fmt.Errorf("houndThorns: %w", err)
+	}
 	objectID, err := peerSession.reserveCampaignObjectID()
 	if err != nil {
 		return nil, fmt.Errorf("plasmaSentinelPetObjectID: %w", err)
@@ -556,9 +617,8 @@ func (r campaignNPCActionRuntime) spawnPlasmaSentinelPet(
 	if footprintErr != nil || footprint <= 0 {
 		footprint = plasmaSentinelFallbackFootprint
 	}
-	position, err := plasmaSentinelSpawnPosition(
-		*peerSession, run.orientation, petIndex, footprint,
-	)
+	position, err := r.plasmaSentinelSpawnPosition(*peerSession, run.orientation, footprint,
+		peerSession.zone.Navigation())
 	if err != nil {
 		_ = r.modifierPool.Release(instanceID)
 		return nil, fmt.Errorf("plasmaSentinelPetPosition: %w", err)
@@ -581,7 +641,7 @@ func (r campaignNPCActionRuntime) spawnPlasmaSentinelPet(
 		return nil, fmt.Errorf("plasmaSentinelPetPut: %w", err)
 	}
 	run.pets[petIndex] = plasmaSentinelPetRun{
-		objectID: objectID, modifierInstanceID: instanceID,
+		objectID: objectID, modifierInstanceID: instanceID, fireThornsDamage: thorns.Minimum,
 	}
 	if peerSession.sagePassiveActivations == nil {
 		peerSession.sagePassiveActivations = make(map[uint32]summonCompanionActivation)
@@ -633,6 +693,19 @@ func (r campaignNPCActionRuntime) spawnPlasmaSentinelPet(
 		rollbackPlasmaSentinelPet(peerSession, run, objectID)
 		return nil, fmt.Errorf("plasmaSentinelPetBreakoff: %w", err)
 	}
+	var auraPacket []byte
+	slot, isAllocated := run.runtime.effectPool.Allocate(objectID)
+	if isAllocated {
+		run.pets[petIndex].fireThornsSlot = slot + 1
+		auraPacket, err = raknet.MarshalApplication(raknet.AttachedEffectMessage{
+			Slot: slot + 1, IsForceAttached: true, ObjectID: objectID,
+			Asset: util.HashID("FireThornsStatus.ServerEventDef"),
+		})
+		if err != nil {
+			rollbackPlasmaSentinelPet(peerSession, run, objectID)
+			return nil, fmt.Errorf("houndAura: %w", err)
+		}
+	}
 	expiry := plasmaSentinelPetExpiryStep{
 		run: run, zone: peerSession.zone, objectID: objectID,
 	}
@@ -648,6 +721,9 @@ func (r campaignNPCActionRuntime) spawnPlasmaSentinelPet(
 	run.pets[petIndex].cancel = cancel
 	packets := append([][]byte{modifierPacket}, createPackets...)
 	packets = append(packets, attributePacket, healthPacket, breakoffPacket)
+	if len(auraPacket) != 0 {
+		packets = append(packets, auraPacket)
+	}
 	birth := plasmaPetBirthStep{
 		run: run, identity: gameplayProducerIdentityFromSession(run.sessionKey, *peerSession, true),
 		packet: run.packet.Autonomous(), objectID: objectID, timestamp: timestamp, packets: packets,
@@ -678,31 +754,47 @@ func rollbackPlasmaSentinelPet(
 		peerSession.zone.Companion().Remove(objectID)
 	}
 	delete(peerSession.sagePassiveActivations, objectID)
+	if pet.fireThornsSlot != 0 {
+		run.runtime.effectPool.Release(objectID, pet.fireThornsSlot-1)
+	}
 	_ = run.runtime.modifierPool.Release(pet.modifierInstanceID)
 	run.pets[petIndex] = plasmaSentinelPetRun{}
 }
 
-func plasmaSentinelSpawnPosition(
-	peerSession gameplayPeerSession,
-	orientation raknet.Quaternion,
-	petIndex int,
-	footprint float32,
+func (r campaignNPCActionRuntime) plasmaSentinelSpawnPosition(
+	peerSession gameplayPeerSession, orientation raknet.Quaternion,
+	footprint float32, mesh *navigation.Mesh,
 ) (game.Vec3, error) {
+	if peerSession.zone != nil && peerSession.zone.Hero() != nil {
+		owner, isFound := peerSession.zone.Hero().Snapshot(peerSession.binding.UserID, peerSession.generation)
+		if isFound && owner.ObjectID == peerSession.deployedObjectID {
+			orientation = raknet.Quaternion(owner.Orientation)
+		}
+	}
 	facing, err := geometryraknet.Forward(orientation)
 	if err != nil {
 		return game.Vec3{}, fmt.Errorf("plasmaSentinelFacing: %w", err)
 	}
-	angle := math.Atan2(float64(facing.Y), float64(facing.X)) - math.Pi/3
-	if petIndex%2 == 1 {
-		angle += 2 * math.Pi / 3
+	center := game.Vec3(peerSession.playerPosition)
+	if peerSession.playerMotion != nil {
+		position, err := peerSession.playerMotion.SamplePosition(r.now())
+		if err != nil {
+			return game.Vec3{}, fmt.Errorf("plasmaSentinelOwner: %w", err)
+		}
+		center = game.Vec3(position)
 	}
-	desired := game.Vec3(peerSession.playerPosition).Add(game.Vec3{
+	random, err := r.registry.abilityRandomLocked(peerSession)
+	if err != nil {
+		return game.Vec3{}, fmt.Errorf("plasmaSentinelRandom: %w", err)
+	}
+	// Chunk 307 rotates the current right direction by random() times 3.14.
+	angle := math.Atan2(float64(-facing.X), float64(facing.Y)) + random.Float64()*3.14
+	desired := center.Add(game.Vec3{
 		X: float32(math.Cos(angle)) * 5,
 		Y: float32(math.Sin(angle)) * 5,
 	})
 	position, isProjected, err := zonenavigation.DirectMovementDestination(
-		peerSession.zone.Navigation(), game.Vec3(peerSession.playerPosition),
-		desired, footprint,
+		mesh, center, desired, footprint,
 	)
 	if err != nil {
 		return game.Vec3{}, fmt.Errorf("plasmaSentinelProjection: %w", err)
@@ -753,7 +845,7 @@ func (r campaignDamageRuntime) startPlasmaSentinelPetActorAttack(
 	isCurrent := isFound && peerSession.generation == generation &&
 		peerSession.plasmaSentinelActive != nil &&
 		peerSession.deployedObjectID == peerSession.plasmaSentinelActive.ownerObjectID &&
-		peerSession.plasmaSentinelActive.hasPet(objectID) &&
+		peerSession.plasmaSentinelActive.petCast(objectID) != nil &&
 		peerSession.zone != nil && peerSession.zone.Companion() != nil &&
 		peerSession.zone.NPCs() != nil
 	if !isCurrent {
@@ -770,20 +862,16 @@ func (r campaignDamageRuntime) startPlasmaSentinelPetActorAttack(
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
-	run := peerSession.plasmaSentinelActive
+	run := peerSession.plasmaSentinelActive.petCast(objectID)
 	at := r.npc.now()
-	recallPackets, recallErr := run.recallCampaignPetLocked(&peerSession, plasmaPetOwnerPosition(peerSession, at), at, sourceTime, objectID)
+	recallPackets, recallErr := run.recallCampaignPetLocked(&peerSession, plasmaPetOwnerPosition(peerSession, at), at, objectID)
 	if len(recallPackets) != 0 {
 		r.registry.sessions[sessionKey] = peerSession
 		r.registry.queueChannelPresentationLocked(peerSession.zone, recallPackets)
 	}
-	index, isPetFound := run.petIndex(objectID)
-	if recallErr != nil || !isPetFound || at.Before(run.pets[index].recallReleaseAt) {
+	if recallErr != nil {
 		r.registry.mutex.Unlock()
-		if recallErr != nil {
-			return nil, fmt.Errorf("plasmaRecallAdmission: %w", recallErr)
-		}
-		return nil, nil
+		return nil, fmt.Errorf("plasmaRecallAdmission: %w", recallErr)
 	}
 	ability := r.npc.program.PlasmaSentinelPetBasic
 	damageRange, err := peerSession.plasmaPetDamageRange(ability)
@@ -793,9 +881,10 @@ func (r campaignDamageRuntime) startPlasmaSentinelPetActorAttack(
 	}
 	ability.MinimumDamage = damageRange.Minimum
 	ability.MaximumDamage = damageRange.Maximum
+	targets := peerSession.zone.NPCs().PetTargets()
 	plan, isPlanFound, err := r.registry.reserveCompanionAttackWithAuraLocked(
-		peerSession, peerSession.zone.Companion(), objectID, peerSession.zone.NPCs().LiveSnapshots(), ability.Range,
-		r.npc.now(), ability.HitDelay+ability.Cooldown,
+		peerSession, peerSession.zone.Companion(), objectID, targets, ability.Range,
+		r.npc.now(), ability.Cooldown,
 	)
 	if err != nil {
 		r.registry.mutex.Unlock()
@@ -804,7 +893,7 @@ func (r campaignDamageRuntime) startPlasmaSentinelPetActorAttack(
 	if !isPlanFound {
 		pursuit, isPursuitFound, pursuitErr :=
 			peerSession.zone.Companion().ReserveActorPursuit(
-				objectID, peerSession.zone.NPCs().LiveSnapshots(), ability.Range,
+				objectID, targets, ability.Range,
 				actor.AcquisitionRange(),
 				zonecompanion.CompatibilityMovementSpeed,
 				r.npc.now(),

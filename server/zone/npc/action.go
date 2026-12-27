@@ -36,6 +36,7 @@ const (
 )
 
 type ActionProfile struct {
+	AnimationScale float32
 	// Native mode-5 ownership is set only by the verified orbit controller.
 	// Presentation may turn/animate this actor without publishing its forecast pose.
 	IsNativeOrbitControlled bool
@@ -113,13 +114,13 @@ type ActionProfile struct {
 	PassiveCreateEffectName          string
 	RevealEffectName                 string
 	PassiveEnergyDefense             float32
-	PassivePhysicalDefense           float32
 	PassiveAbsorptionShield          float32
 	PassiveAbsorptionShieldRecharge  time.Duration
 	PassivePhysicalDamageReduction   float32
 	PassiveMeleeDamageReflection     float32
 	SelfDamageReduction              float32
 	ProjectileExitEffectName         string
+	ProjectileHitEffectName          string
 	EmergeEffectName                 string
 	EmergeDelay                      time.Duration
 	TargetEffectName                 string
@@ -397,7 +398,8 @@ func NomadSnipeMeleeProfile(nounName string) ActionProfile {
 	return ActionProfile{
 		Family: ActionNomadSnipe, AbilityName: "NomadSnipe_Melee",
 		AnimationName: "nomad_lieu_sp_4_attack1", HitDelay: 466667 * time.Microsecond,
-		ReleaseDelay: 1500 * time.Millisecond, Cooldown: 1500 * time.Millisecond,
+		ImpactEffectName: "spacetime_large_hit_effect_npc.ServerEventDef",
+		ReleaseDelay:     1500 * time.Millisecond, Cooldown: 1500 * time.Millisecond,
 		Range: 1.5, MovementSpeed: movementSpeed,
 		NonCombatMovementSpeed: nonCombatMovementSpeed,
 		MinimumDamage:          5, MaximumDamage: 8,
@@ -538,7 +540,7 @@ func noctHopperJumpProfile(
 		ForcedMovementSpeed:    24,
 		MinimumDamage:          5,
 		MaximumDamage:          8,
-		DescriptorMask:         128,
+		DescriptorMask:         1<<1 | 1<<3 | 1<<7,
 		DamageType:             4,
 		DamageSource:           1,
 		EndAnimationDelay:      700 * time.Millisecond,
@@ -573,45 +575,38 @@ func stealtherMeleeProfile(
 }
 
 func StealtherStealthProfile(nounName string) (ActionProfile, bool) {
-	radius := float32(0)
-	fearDuration := time.Duration(0)
 	movementSpeed := float32(0)
 	nonCombatMovementSpeed := float32(0)
 	switch strings.ToLower(nounName) {
 	case "nct_lieu_su_stealther.noun", "nct_lieu_su_stealther_captain.noun":
-		radius = 5
-		fearDuration = 3 * time.Second
 		movementSpeed, nonCombatMovementSpeed = 6, 4
 	case "nct_lieu_su_stealther_2.noun", "nct_lieu_su_stealther_captain_2.noun":
-		radius = 6.5
-		fearDuration = 4 * time.Second
 		movementSpeed, nonCombatMovementSpeed = 9, 5
 	case "nct_lieu_su_stealther_3.noun", "nct_lieu_su_stealther_captain_3.noun":
-		radius = 8
-		fearDuration = 5 * time.Second
 		movementSpeed, nonCombatMovementSpeed = 12, 6
 	default:
 		return ActionProfile{}, false
 	}
 	return ActionProfile{
 		Family: ActionLeap, AbilityName: "StealthAttack",
-		AnimationName:             "nct_lieu_su_stealther_attack3",
-		EndAnimationName:          "nct_lieu_su_stealther_attack1",
-		HitDelay:                  240 * time.Millisecond,
-		ReleaseDelay:              1500 * time.Millisecond,
-		Cooldown:                  10 * time.Second,
-		Range:                     15,
-		MinimumRange:              5,
-		MovementSpeed:             movementSpeed,
-		NonCombatMovementSpeed:    nonCombatMovementSpeed,
-		MinimumDamage:             18,
-		MaximumDamage:             24,
-		DescriptorMask:            1 | 1<<6,
-		DamageType:                4,
-		DamageSource:              0,
-		Radius:                    radius,
+		AnimationName:          "nct_lieu_su_stealther_attack3",
+		EndAnimationName:       "nct_lieu_su_stealther_attack1",
+		HitDelay:               240 * time.Millisecond,
+		ReleaseDelay:           1500 * time.Millisecond,
+		Cooldown:               10 * time.Second,
+		Range:                  15,
+		MinimumRange:           5,
+		MovementSpeed:          movementSpeed,
+		NonCombatMovementSpeed: nonCombatMovementSpeed,
+		MinimumDamage:          18,
+		MaximumDamage:          24,
+		DescriptorMask:         1 | 1<<6,
+		DamageType:             4,
+		DamageSource:           0,
+		// Build 103 StealthAttack requests FearNova without a rank.
+		Radius:                    5,
 		ModifierName:              "FearNova",
-		ModifierDuration:          fearDuration,
+		ModifierDuration:          3 * time.Second,
 		StealthType:               game.StealthType(2),
 		IsDamageProfileKnown:      true,
 		IsFirstAggroDurationKnown: true,
@@ -624,15 +619,17 @@ func nocturnaSpecialMunchMeleeProfile(
 ) ActionProfile {
 	return ActionProfile{
 		Family: ActionCone, AbilityName: "NocturnaSpecialMunchMelee",
-		AnimationName: "nct_lieu_su_03_attack1",
-		HitDelay:      533333 * time.Microsecond,
-		ReleaseDelay:  1800 * time.Millisecond,
-		Cooldown:      cooldown,
-		Range:         2.25,
-		Radius:        3,
-		Angle:         90,
-		MovementSpeed: movementSpeed, NonCombatMovementSpeed: nonCombatMovementSpeed,
+		MaximumTargetCount: 1,
+		AnimationName:      "nct_lieu_su_03_attack1",
+		HitDelay:           533333 * time.Microsecond,
+		ReleaseDelay:       1800 * time.Millisecond,
+		Cooldown:           cooldown,
+		Range:              2.25,
+		Radius:             3,
+		Angle:              90,
+		MovementSpeed:      movementSpeed, NonCombatMovementSpeed: nonCombatMovementSpeed,
 		MinimumDamage: 5, MaximumDamage: 8,
+		DamageCoefficient:         0.05,
 		DescriptorMask:            1 | 1<<1 | 1<<6,
 		DamageType:                4,
 		DamageSource:              0,
@@ -910,7 +907,7 @@ func scaldronBossChainLightningProfile(nounName string) (ActionProfile, bool) {
 		ModifierName:              "CryosBossShock",
 		ModifierDuration:          2500 * time.Millisecond,
 		ModifierChance:            100,
-		MaximumTargetCount:        5,
+		MaximumTargetCount:        6,
 		TrailEffectName:           "cryos_boss_chain_lightning_attack_beam_effect.ServerEventDef",
 		SecondaryTrailEffectName:  "cryos_boss_chain_lightning_link_effect.ServerEventDef",
 		TargetEffectName:          "cryos_boss_chain_lightning_attack_beam_effect_target.ServerEventDef",
@@ -941,28 +938,28 @@ func citadelSpecificFourBoltProfile(
 ) ActionProfile {
 	return ActionProfile{
 		Family: ActionProjectile, AbilityName: "CitadelSpecificFour_Bolt",
-		AnimationName:          "ctd_minn_tc_x4_attack1",
-		HitDelay:               224999994 * time.Nanosecond,
-		ReleaseDelay:           1500 * time.Millisecond,
-		Cooldown:               cooldown,
-		Range:                  23,
-		MovementSpeed:          movementSpeed,
-		NonCombatMovementSpeed: nonCombatMovementSpeed,
-		MinimumDamage:          3,
-		MaximumDamage:          6,
-		DamageCoefficient:      0.05,
-		DescriptorMask:         1<<7 | 1<<13,
-		DamageType:             0,
-		DamageSource:           1,
-		ProjectileNoun:         "Ability_Fireball.Noun",
-		TrailEffectName:        "ctd_minn_tc_x4_missile.ServerEventDef",
-		ImpactEffectName:       "ctd_minn_tc_x4_missile_hit.ServerEventDef",
-		MissEffectName:         "ineffective_common_small.ServerEventDef",
-		ProjectileSpeed:        projectileSpeed,
-		ProjectileDistance:     30,
-		ProjectileOffset:       game.Vec3{Z: 1.7999999523162842},
-		HomingDelay:            time.Millisecond,
-		IsDamageProfileKnown:   true,
+		AnimationName:           "ctd_minn_tc_x4_attack1",
+		HitDelay:                224999994 * time.Nanosecond,
+		ReleaseDelay:            1500 * time.Millisecond,
+		Cooldown:                cooldown,
+		Range:                   23,
+		MovementSpeed:           movementSpeed,
+		NonCombatMovementSpeed:  nonCombatMovementSpeed,
+		MinimumDamage:           3,
+		MaximumDamage:           6,
+		DamageCoefficient:       0.05,
+		DescriptorMask:          1<<7 | 1<<13,
+		DamageType:              0,
+		DamageSource:            1,
+		ProjectileNoun:          "Ability_Fireball.Noun",
+		TrailEffectName:         "ctd_minn_tc_x4_missile.ServerEventDef",
+		ProjectileHitEffectName: "ctd_minn_tc_x4_missile_hit.ServerEventDef",
+		MissEffectName:          "ineffective_common_small.ServerEventDef",
+		ProjectileSpeed:         projectileSpeed,
+		ProjectileDistance:      30,
+		ProjectileOffset:        game.Vec3{Z: 1.7999999523162842},
+		HomingDelay:             time.Millisecond,
+		IsDamageProfileKnown:    true,
 	}
 }
 
@@ -1080,17 +1077,18 @@ func ZelemMarkSeekerProfile(nounName string) (ActionProfile, bool) {
 		Range:         30,
 		MovementSpeed: 5,
 		MinimumDamage: 6, MaximumDamage: 10,
-		DamageCoefficient:   0.05,
-		DescriptorMask:      1<<7 | 1<<13,
-		DamageType:          1,
-		DamageSource:        1,
-		ProjectileNoun:      "Ability_TallProjectile.Noun",
-		TrailEffectName:     "spacetime_boss_shot_effect.ServerEventDef",
-		ImpactEffectName:    "spacetime_lightspeed_hit_effect.ServerEventDef",
-		MissEffectName:      "ineffective_common_small.ServerEventDef",
-		ProjectileSpeed:     projectileSpeed,
-		ProjectileDistance:  100,
-		ProjectileShotCount: 6,
+		DamageCoefficient:          0.05,
+		DescriptorMask:             1<<7 | 1<<13,
+		DamageType:                 1,
+		DamageSource:               1,
+		ProjectileNoun:             "Ability_TallProjectile.Noun",
+		TrailEffectName:            "spacetime_boss_shot_effect.ServerEventDef",
+		ImpactEffectName:           "spacetime_lightspeed_hit_effect.ServerEventDef",
+		MissEffectName:             "ineffective_common_small.ServerEventDef",
+		ProjectileSpeed:            projectileSpeed,
+		ProjectileDistance:         100,
+		ProjectileMaximumLeadAngle: 45,
+		ProjectileShotCount:        6,
 		ProjectileShotDeadlines: []time.Duration{
 			0, 0, 2700 * time.Millisecond, 2700 * time.Millisecond,
 			3260 * time.Millisecond, 3260 * time.Millisecond,
@@ -1270,7 +1268,7 @@ func cryosBasicLightningRangedProfile(
 func cryosBasicChainLightningProfile(rank int32) ActionProfile {
 	cooldowns := [...]time.Duration{2 * time.Second, 1750 * time.Millisecond, 1500 * time.Millisecond}
 	return ActionProfile{
-		Family: ActionMelee, AbilityName: "ChainLightning", AbilityRank: rank,
+		Family: ActionMelee, AbilityName: "ChainLightning",
 		AnimationName: "cry_minn_el_arcMelee_attack1",
 		HitDelay:      270 * time.Millisecond, ReleaseDelay: 1100 * time.Millisecond,
 		Cooldown: cooldowns[rank-1], Range: 0.75, Radius: 1.25,
@@ -1343,6 +1341,7 @@ func nomadWithDroneProfile(
 	return ActionProfile{
 		Family: ActionNomadDrone, AbilityName: "NomadWithDronePunch",
 		AnimationName:           "nomad_lieu_tc_3_attack",
+		ImpactEffectName:        "nomad_lieu_tc_3_punch_hit.ServerEventDef",
 		PreAggroAnimationName:   "zlm_minn_tc_2_shutdown",
 		FirstAggroAbilityName:   "FirstAggro_ActivateRobot",
 		FirstAggroAnimationName: "zlm_minn_tc_2_aggro",
@@ -1394,6 +1393,7 @@ func NomadDroneLaserProfile(definition sim.AbilityDefinition) (ActionProfile, er
 		DamageSource:       uint8(definition.DamageSource),
 		ProjectileNoun:     definition.ProjectileNoun,
 		TrailEffectName:    definition.TrailEffectName,
+		SourceEffectName:   definition.MuzzleEffectName,
 		ImpactEffectName:   definition.ImpactEffectName,
 		MissEffectName:     definition.MissEffectName,
 		ProjectileSpeed:    definition.Speed,
@@ -1437,19 +1437,14 @@ func cryosSpecialOneBurstShotProfile(
 	}
 }
 
-func cryosSpecialTwoSpreadShotProfile(
-	cooldown time.Duration, projectileSpeed float32, shotInterval time.Duration,
-	shotAngles []float32, modifierDuration time.Duration,
-	movementSpeed float32, nonCombatMovementSpeed float32,
-) ActionProfile {
-	return ActionProfile{
+func cryosSpecialTwoSpreadShotProfile(rank int32, movementSpeed, nonCombatMovementSpeed float32) ActionProfile {
+	profile := ActionProfile{
 		Family: ActionProjectile, AbilityName: "SpreadShot",
 		AnimationName:                 "cry_lieu_el_spread_attack1",
 		FirstAggroAnimationName:       "cry_lieu_el_spread_burrow_out",
 		FirstAggroDelay:               1630 * time.Millisecond,
 		HitDelay:                      170 * time.Millisecond,
 		ReleaseDelay:                  1800 * time.Millisecond,
-		Cooldown:                      cooldown,
 		Range:                         15,
 		MovementSpeed:                 movementSpeed,
 		NonCombatMovementSpeed:        nonCombatMovementSpeed,
@@ -1460,7 +1455,6 @@ func cryosSpecialTwoSpreadShotProfile(
 		DamageType:                    3,
 		DamageSource:                  1,
 		ModifierName:                  "OnFire",
-		ModifierDuration:              modifierDuration,
 		ModifierChance:                25,
 		ModifierTickDuration:          2 * time.Second,
 		ModifierMinimumTickDamage:     6,
@@ -1474,16 +1468,13 @@ func cryosSpecialTwoSpreadShotProfile(
 		TrailEffectName:               "plasma_ball_projectile.ServerEventDef",
 		ImpactEffectName:              "plasma_common_fire_hit_small_effect.ServerEventDef",
 		MissEffectName:                "ineffective_common_small.ServerEventDef",
-		ProjectileSpeed:               projectileSpeed,
 		ProjectileDistance:            50,
-		ProjectileShotInterval:        shotInterval,
-		ProjectileShotCount:           uint32(len(shotAngles)),
-		ProjectileShotAngles:          shotAngles,
 		TargetEffectName:              "status_burning.ServerEventDef",
 		IsModifierDamageProfileKnown:  true,
 		IsDamageProfileKnown:          true,
 		IsFirstAggroDurationKnown:     true,
 	}
+	return rankedSpreadShot(profile, rank)
 }
 
 func verdanthBasicDiseasedPoisonCloudProfile(
@@ -1491,7 +1482,7 @@ func verdanthBasicDiseasedPoisonCloudProfile(
 ) ActionProfile {
 	tickDamage := [...]float32{3, 4, 5}[rank-1]
 	return ActionProfile{
-		Family: ActionProjectile, AbilityName: "PoisonCloud", AbilityRank: int32(rank),
+		Family: ActionProjectile, AbilityName: "PoisonCloud",
 		AnimationName: "ver_minn_lf_diseased_attack1",
 		HitDelay:      170 * time.Millisecond,
 		ReleaseDelay:  1860 * time.Millisecond,
@@ -1698,8 +1689,7 @@ func citadelBasicRangedBoltProfile(
 		DamageSource:               1,
 		ProjectileNoun:             "Ability_Fireball.Noun",
 		TrailEffectName:            "ctd_minn_tc_1_bolt.ServerEventDef",
-		ImpactEffectName:           "ctd_minn_tc_1_bolt_tunnel_in.ServerEventDef",
-		ProjectileExitEffectName:   "ctd_minn_tc_1_bolt_tunnel_out.ServerEventDef",
+		ProjectileHitEffectName:    "ctd_minn_tc_1_bolt_tunnel_in.ServerEventDef",
 		MissEffectName:             "ineffective_common_small.ServerEventDef",
 		ProjectileSpeed:            projectileSpeed,
 		ProjectileDistance:         30,
@@ -1741,7 +1731,7 @@ func citadelSpecialTwoHomingStunProfile(
 		DamageSource:              1,
 		ProjectileNoun:            "CitadelSpecialTwo_HomingProjectile.Noun",
 		TrailEffectName:           "ctd_lieu_tc_2_stunMissile.ServerEventDef",
-		ImpactEffectName:          "ctd_lieu_tc_2_stunMissile_hit.ServerEventDef",
+		ProjectileHitEffectName:   "ctd_lieu_tc_2_stunMissile_hit.ServerEventDef",
 		MissEffectName:            "ineffective_common_small.ServerEventDef",
 		ProjectileSpeed:           [...]float32{12, 16, 20}[rank-1],
 		ProjectileDistance:        50,
@@ -2074,39 +2064,27 @@ func nomadShielderBashProfile(
 	}
 }
 
-func NomadShielderGrenadeProfile(nounName string) (ActionProfile, bool) {
-	attackRange := float32(0)
-	cooldown := time.Duration(0)
-	submunitionCount := uint32(0)
-	movementSpeed := float32(0)
-	nonCombatMovementSpeed := float32(0)
-	switch strings.ToLower(nounName) {
-	case "nomadshielder.noun", "nomadshielder_captain.noun":
-		attackRange, cooldown = 18, 3*time.Second
-		movementSpeed, nonCombatMovementSpeed = 6, 5
-	case "nomadshielder_2.noun", "nomadshielder_captain_2.noun":
-		attackRange, cooldown, submunitionCount = 20, 2500*time.Millisecond, 3
-		movementSpeed, nonCombatMovementSpeed = 9, 5
-	case "nomadshielder_3.noun", "nomadshielder_captain_3.noun":
-		attackRange, cooldown, submunitionCount = 22, 2*time.Second, 5
-		movementSpeed, nonCombatMovementSpeed = 12, 5
-	default:
+func NomadShielderGrenadeProfile(plan SpawnPlan) (ActionProfile, bool) {
+	movementSpeed := nomadShielderMovementSpeed(plan.NounName)
+	if movementSpeed == 0 {
 		return ActionProfile{}, false
 	}
+	index := EffectiveNPCRank(plan) - 1
 	return ActionProfile{
 		Family: ActionProjectile, AbilityName: "NomadShielderGrenade",
 		AnimationName: "nomad_lieu_tc_2_grenade_toss",
 		HitDelay:      500 * time.Millisecond, ReleaseDelay: 1500 * time.Millisecond,
-		Cooldown: cooldown, Range: attackRange,
-		MovementSpeed: movementSpeed, NonCombatMovementSpeed: nonCombatMovementSpeed,
+		Cooldown:      [...]time.Duration{3 * time.Second, 2500 * time.Millisecond, 2 * time.Second}[index],
+		Range:         [...]float32{18, 20, 22}[index],
+		MovementSpeed: movementSpeed, NonCombatMovementSpeed: 5,
 		MinimumDamage: 6, MaximumDamage: 12,
 		DescriptorMask: 1<<3 | 1<<7, DamageType: 0, DamageSource: 1,
 		ProjectileNoun:   "Ability_Epic_Fireball.Noun",
 		TrailEffectName:  "nomad_lieu_tc_2_grenade.ServerEventDef",
 		ImpactEffectName: "nomad_lieu_tc_2_grenade_explosion.ServerEventDef",
-		ProjectileSpeed:  16, ProjectileHeight: 3,
+		ProjectileSpeed:  16, ProjectileHeight: 3, ProjectileCloseRange: 8,
 		ProjectileOffset: game.Vec3{X: 1, Y: 1, Z: 1}, Radius: 2,
-		SubmunitionCount:         submunitionCount,
+		SubmunitionCount:         [...]uint32{0, 3, 5}[index],
 		SubmunitionMinimumDamage: 3, SubmunitionMaximumDamage: 6,
 		SubmunitionRadius:          1,
 		SubmunitionMinimumDistance: 3.5, SubmunitionMaximumDistance: 7,
@@ -2131,20 +2109,23 @@ type NomadShielderShieldProfile struct {
 	MovementSpeed      float32
 }
 
-func NomadShielderDirectionalShieldProfile(
-	nounName string,
-) (NomadShielderShieldProfile, bool) {
-	setupWait := time.Duration(0)
+func nomadShielderMovementSpeed(nounName string) float32 {
 	switch strings.ToLower(nounName) {
 	case "nomadshielder.noun", "nomadshielder_captain.noun":
-		setupWait = 500 * time.Millisecond
+		return 6
 	case "nomadshielder_2.noun", "nomadshielder_captain_2.noun":
-		setupWait = 250 * time.Millisecond
+		return 9
 	case "nomadshielder_3.noun", "nomadshielder_captain_3.noun":
-		setupWait = 0
-	default:
+		return 12
+	}
+	return 0
+}
+
+func NomadShielderDirectionalShieldProfile(plan SpawnPlan) (NomadShielderShieldProfile, bool) {
+	if nomadShielderMovementSpeed(plan.NounName) == 0 {
 		return NomadShielderShieldProfile{}, false
 	}
+	setupWait := time.Duration(3-EffectiveNPCRank(plan)) * 250 * time.Millisecond
 	return NomadShielderShieldProfile{
 		SetupAnimationName: "nomad_lieu_tc_2_shield_start",
 		IdleAnimationName:  "nomad_lieu_tc_2_shield_idle",
@@ -2381,8 +2362,9 @@ func verdanthBasicRangedProfile(
 		AbilityName:               "HomingSwarm",
 		IsFacingSuppressed:        true, // Installed VerdanthBasicRanged AI does not face the target.
 		AnimationName:             "minion_lf_homing_shoot",
+		FirstAggroAbilityName:     "FirstAggro_Turret",
 		FirstAggroAnimationName:   "minion_lf_homing_aggro",
-		FirstAggroEffectName:      "bee_turret_active_effect.ServerEventDef",
+		FirstAggroEffectName:      TurretEntranceEffectName,
 		FirstAggroDelay:           830 * time.Millisecond,
 		HitDelay:                  300 * time.Millisecond,
 		ReleaseDelay:              800 * time.Millisecond,
@@ -2395,7 +2377,7 @@ func verdanthBasicRangedProfile(
 		DamageSource:              1,
 		ProjectileNoun:            "Ability_Fireball.Noun",
 		TrailEffectName:           "bee_swarm_effect.ServerEventDef",
-		ImpactEffectName:          "bee_impact_effect.ServerEventDef",
+		ProjectileHitEffectName:   "bee_impact_effect.ServerEventDef",
 		MissEffectName:            "ineffective_common_small.ServerEventDef",
 		ProjectileSpeed:           projectileSpeed,
 		ProjectileDistance:        40,
@@ -2432,7 +2414,7 @@ func verdanthBasicHealerThornDartProfile(
 		ProjectileShotInterval:           shotInterval,
 		ProjectileShotCount:              uint32(shotCount),
 		ProjectileSpreadAngle:            15,
-		ProjectileOffset:                 game.Vec3{Z: 0.6},
+		ProjectileOffset:                 game.Vec3{Y: 0.5, Z: 0.6},
 		IsDamageProfileKnown:             true,
 		IsFirstAggroDurationKnown:        true,
 		IsProjectileTrackingBetweenShots: isTrackingBetweenShots,
@@ -2601,34 +2583,40 @@ func noctFlyerLobProfile(
 ) ActionProfile {
 	return ActionProfile{
 		Family: ActionProjectile, AbilityName: "NoctFlyerLob",
-		AnimationName:             "nct_minn_su_05_attack",
-		HitDelay:                  606061 * time.Microsecond,
-		ReleaseDelay:              1600 * time.Millisecond,
-		Cooldown:                  cooldown,
-		Range:                     15,
-		MovementSpeed:             movementSpeed,
-		NonCombatMovementSpeed:    nonCombatMovementSpeed,
-		MinimumDamage:             damage,
-		MaximumDamage:             damage,
-		DescriptorMask:            8320,
-		DamageType:                4,
-		DamageSource:              1,
-		ModifierName:              "NoctFlyerPoison",
-		ModifierDuration:          6 * time.Second,
-		ModifierTickDuration:      2 * time.Second,
-		ModifierTickDamage:        2,
-		ModifierMaximumStack:      3,
-		ProjectileNoun:            "Ability_Epic_Fireball.Noun",
-		TrailEffectName:           "shadow_minion_lob_effect.ServerEventDef",
-		ImpactEffectName:          "shadow_minion_lob_explosion.ServerEventDef",
-		MissEffectName:            "ineffective_common_small.ServerEventDef",
-		ProjectileSpeed:           projectileSpeed,
-		ProjectileDistance:        15,
-		ProjectileHeight:          2,
-		Radius:                    0.005,
-		ProjectileOffset:          game.Vec3{Y: 0.5, Z: 2.8},
-		IsDamageProfileKnown:      true,
-		IsFirstAggroDurationKnown: true,
+		AnimationName:                 "nct_minn_su_05_attack",
+		HitDelay:                      606061 * time.Microsecond,
+		ReleaseDelay:                  1600 * time.Millisecond,
+		Cooldown:                      cooldown,
+		Range:                         15,
+		MovementSpeed:                 movementSpeed,
+		NonCombatMovementSpeed:        nonCombatMovementSpeed,
+		MinimumDamage:                 damage,
+		MaximumDamage:                 damage,
+		DescriptorMask:                8320,
+		DamageType:                    4,
+		DamageSource:                  1,
+		ModifierName:                  "NoctFlyerPoison",
+		ModifierDuration:              6 * time.Second,
+		ModifierTickDuration:          2 * time.Second,
+		ModifierMinimumTickDamage:     2,
+		ModifierMaximumTickDamage:     2,
+		ModifierTickDamageCoefficient: 0.05,
+		ModifierDescriptorMask:        1<<2 | 1<<5,
+		ModifierDamageType:            4,
+		ModifierDamageSource:          1,
+		IsModifierDamageProfileKnown:  true,
+		ModifierMaximumStack:          3,
+		ProjectileNoun:                "Ability_Epic_Fireball.Noun",
+		TrailEffectName:               "shadow_minion_lob_effect.ServerEventDef",
+		ImpactEffectName:              "shadow_minion_lob_explosion.ServerEventDef",
+		MissEffectName:                "ineffective_common_small.ServerEventDef",
+		ProjectileSpeed:               projectileSpeed,
+		ProjectileDistance:            15,
+		ProjectileHeight:              2,
+		Radius:                        0.005,
+		ProjectileOffset:              game.Vec3{Y: 0.5, Z: 2.8},
+		IsDamageProfileKnown:          true,
+		IsFirstAggroDurationKnown:     true,
 	}
 }
 
@@ -3037,13 +3025,6 @@ func RezzerGhostlyBoltProfile(nounName string) (ActionProfile, bool) {
 	}, true
 }
 
-func weaverResurrectionProfile() ActionProfile {
-	profile := rezzerResurrectionProfile(9, 7)
-	profile.PassivePhysicalDefense = 250
-	profile.PassiveEffectName = "shadow_ghostform_shader_effect.ServerEventDef"
-	return profile
-}
-
 func boomerChargeProfile(attackRange float32) ActionProfile {
 	return ActionProfile{
 		Family: ActionCharge, AbilityName: "BoomerCharge",
@@ -3231,7 +3212,6 @@ func noctGhostChargeProfile(
 		EndAnimationDelay:          1033332944 * time.Nanosecond,
 		ImpactEffectName:           "shadow_pass_thru_damage_effect.ServerEventDef",
 		PassiveEffectName:          "shadow_ghostform_shader_effect.ServerEventDef",
-		StealthType:                game.StealthType(2),
 		IsDamageProfileKnown:       true,
 	}
 }
@@ -3366,6 +3346,7 @@ func slothTailZapProfile(
 		Radius:        1.25,
 		MovementSpeed: movementSpeed, NonCombatMovementSpeed: nonCombatMovementSpeed,
 		MinimumDamage: 5, MaximumDamage: 10,
+		DamageCoefficient:    0.05,
 		DescriptorMask:       67,
 		DamageType:           3,
 		DamageSource:         0,
@@ -3441,8 +3422,8 @@ func NocturnaSpecialDriftAuraProfile(plan SpawnPlan) ActionProfile {
 		AbilityName:   "NocturnaSpecialDrift_HealthLeechModifier",
 		Radius:        [...]float32{8, 10, 12}[EffectivePassiveRank(plan)-1],
 		MinimumDamage: 2, MaximumDamage: 2, DamageType: 4, DamageSource: 1,
-		DescriptorMask: 1<<3 | 1<<7 | 1<<14,
-		TickDuration:   5 * time.Second, LifeSteal: 0.5,
+		// Build 103 passes a literal zero to TakeDamage despite the modifier's descriptors.
+		TickDuration: 5 * time.Second, LifeSteal: 0.5,
 		IsDamageProfileKnown: true, IsRetainedVolumeDamage: true,
 	}
 }
@@ -3457,7 +3438,7 @@ func NomadSpecialOneChargingAttackProfile() ActionProfile {
 		Range:         0.75,
 		MovementSpeed: 5,
 		MinimumDamage: 10, MaximumDamage: 18,
-		DescriptorMask:             1 | 1<<1 | 1<<6,
+		DescriptorMask:             1 | 1<<6,
 		DamageType:                 2,
 		DamageSource:               0,
 		ModifierName:               "NomadBioSpecialOneKnockbackModifier",
@@ -3613,7 +3594,7 @@ func ZelemSpecialTwoActionProfileForPlan(
 	if err != nil {
 		return ActionProfile{}, fmt.Errorf("magneticProfile: %w", err)
 	}
-	rank := zelemSpecialTwoRank(plan)
+	rank := EffectiveNPCRank(plan)
 	if profile.IsPull {
 		cooldowns := [...]time.Duration{12 * time.Second, 10 * time.Second, 8 * time.Second}
 		ranges := [...]float32{10, 12, 14}
@@ -3626,26 +3607,12 @@ func ZelemSpecialTwoActionProfileForPlan(
 	return ApplyAffixTiming(authoredCombatSpeed(plan, profile), plan), nil
 }
 
-func zelemSpecialTwoRank(plan SpawnPlan) int32 {
-	rank := plan.NPCProfile.NPCRank
-	if rank < 1 || rank > 3 {
-		rank = 1
-		noun := strings.ToLower(plan.NounName)
-		if strings.HasSuffix(noun, "_2.noun") {
-			rank = 2
-		} else if strings.HasSuffix(noun, "_3.noun") {
-			rank = 3
-		}
-	}
-	return rank
-}
-
 func zelemSpecialTwoDecisionProfile(plan SpawnPlan, profile ActionProfile) ActionProfile {
 	if profile.AbilityName != "ZelemSpecialTwo" {
 		return profile
 	}
 	ranges := [...]float32{10, 12, 14}
-	profile.Range = ranges[zelemSpecialTwoRank(plan)-1]
+	profile.Range = ranges[EffectiveNPCRank(plan)-1]
 	return profile
 }
 
@@ -4041,20 +4008,11 @@ func ActionProfileForNoun(nounName string) (ActionProfile, bool) {
 	case "cryosspecialone_3.noun", "cryosspecialone_captain_3.noun":
 		return cryosSpecialOneBurstShotProfile(17, 35, true, 10.5, 6), true
 	case "cryosspecialtwo.noun", "cryosspecialtwo_captain.noun":
-		return cryosSpecialTwoSpreadShotProfile(
-			4*time.Second, 10, 150*time.Millisecond,
-			[]float32{25, 0, -25}, 6*time.Second, 5, 3.5,
-		), true
+		return cryosSpecialTwoSpreadShotProfile(1, 5, 3.5), true
 	case "cryosspecialtwo_2.noun", "cryosspecialtwo_captain_2.noun":
-		return cryosSpecialTwoSpreadShotProfile(
-			3500*time.Millisecond, 16, 100*time.Millisecond,
-			[]float32{30, 5, -5, -30}, 8*time.Second, 7.5, 4.5,
-		), true
+		return cryosSpecialTwoSpreadShotProfile(2, 7.5, 4.5), true
 	case "cryosspecialtwo_3.noun", "cryosspecialtwo_captain_3.noun":
-		return cryosSpecialTwoSpreadShotProfile(
-			3*time.Second, 22, 60*time.Millisecond,
-			[]float32{40, 20, 5, 0, -5, -20, -40}, 10*time.Second, 10, 5.5,
-		), true
+		return cryosSpecialTwoSpreadShotProfile(3, 10, 5.5), true
 	case "verdanthbasicdiseased.noun":
 		return verdanthBasicDiseasedPoisonCloudProfile(8, 6, 20, 1), true
 	case "verdanthbasicdiseased_2.noun":
@@ -4198,7 +4156,7 @@ func ActionProfileForNoun(nounName string) (ActionProfile, bool) {
 	case "rezzer.noun":
 		return rezzerResurrectionProfile(4.5, 3.5), true
 	case "rezzer_captain.noun":
-		return weaverResurrectionProfile(), true
+		return rezzerResurrectionProfile(9, 7), true
 	case "rezzer_2.noun", "rezzer_captain_2.noun":
 		return rezzerResurrectionProfile(6.5, 4.5), true
 	case "rezzer_3.noun", "rezzer_captain_3.noun":
@@ -4372,8 +4330,8 @@ func ActionProfileForNoun(nounName string) (ActionProfile, bool) {
 		"zelembasicmelee_captain_2.noun", "zelembasicmelee_captain_3.noun":
 		return ActionProfile{
 			Family: ActionNomadDrone, AbilityName: "ZelemBasicMeleeAttack",
-			AnimationName: "zlm_minn_sp_3_attack",
-			HitDelay:      260 * time.Millisecond, ReleaseDelay: 600 * time.Millisecond,
+			AnimationName: "zlm_minn_sp_3_attack", ImpactEffectName: "spacetime_bite.ServerEventDef",
+			HitDelay: 260 * time.Millisecond, ReleaseDelay: 600 * time.Millisecond,
 			Cooldown: 1500 * time.Millisecond, Range: 0.75, MovementSpeed: 8,
 			MinimumDamage: 4, MaximumDamage: 7, IsFirstAggroDurationKnown: true,
 			DamageCoefficient: 0.05, DescriptorMask: 1 | 1<<1 | 1<<6, DamageType: 1, DamageSource: 0, IsDamageProfileKnown: true,
@@ -4738,7 +4696,6 @@ func ScaldronBasicNestleWanderProfile(nounName string) (ActionProfile, bool) {
 	return ActionProfile{
 		AbilityName:            "ScaldronBasicNestle_Wander",
 		ReleaseDelay:           pause,
-		Cooldown:               8 * time.Second,
 		MinimumRange:           2.5,
 		Range:                  5,
 		ModifierDuration:       duration - pause,
@@ -4793,7 +4750,6 @@ func scaldronBasicMinesDeathProfile(
 		ModifierDuration:         5 * time.Second,
 		MinimumDamage:            8,
 		MaximumDamage:            16,
-		DamageCoefficient:        0.05,
 		DescriptorMask:           1<<3 | 1<<7,
 		DamageType:               3,
 		DamageSource:             1,
@@ -4811,17 +4767,12 @@ func scaldronBasicMinesDeathProfile(
 	}
 }
 
-func BoomerDeathDetonationProfile(nounName string) (ActionProfile, bool) {
-	switch strings.ToLower(strings.TrimSpace(nounName)) {
-	case "boomer.noun", "boomer_captain.noun":
-		return boomerDeathDetonationProfile(8, 16), true
-	case "boomer_2.noun", "boomer_captain_2.noun":
-		return boomerDeathDetonationProfile(12, 24), true
-	case "boomer_3.noun", "boomer_captain_3.noun":
-		return boomerDeathDetonationProfile(16, 32), true
-	default:
+func BoomerDeathDetonationProfile(plan SpawnPlan) (ActionProfile, bool) {
+	if nounSpecies(plan.NounName) != "boomer" {
 		return ActionProfile{}, false
 	}
+	damage := [...]float32{8, 12, 16}[EffectiveNPCRank(plan)-1]
+	return boomerDeathDetonationProfile(damage, 2*damage), true
 }
 
 func boomerDeathDetonationProfile(
@@ -4833,7 +4784,7 @@ func boomerDeathDetonationProfile(
 		HitDelay:             1300 * time.Millisecond,
 		MinimumDamage:        minimumDamage,
 		MaximumDamage:        maximumDamage,
-		Radius:               10,
+		Radius:               7,
 		DescriptorMask:       1<<3 | 1<<7,
 		DamageType:           3,
 		DamageSource:         1,
@@ -4858,7 +4809,6 @@ func scaldronBasicThornoNovaProfile(
 		NonCombatMovementSpeed:         5.5,
 		MinimumDamage:                  minimumDamage,
 		MaximumDamage:                  maximumDamage,
-		DamageCoefficient:              0.05,
 		DescriptorMask:                 1 << 6,
 		DamageType:                     2,
 		DamageSource:                   0,

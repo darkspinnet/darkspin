@@ -12,8 +12,8 @@ import (
 func (e *gameplaySessionRegistry) nomadSnipeSlowPlanLocked(member *gameplayPeerSession,
 	actor zonenpc.Snapshot, target zone.NPCTarget, at time.Time,
 ) (zonenpc.AttackPlan, bool) {
-	const radius = 15
-	if !actor.IsNomadSnipeSlowReady(at) || target.Position.Sub(actor.Plan.Position).LengthSquared() > radius*radius {
+	radius := 15 + member.zone.NPCTargetSpatialRadius(target)
+	if !actor.IsNomadSnipeSlowReady(at) || target.Position.Sub(actor.Plan.Position).LengthSquared() >= radius*radius {
 		return zonenpc.AttackPlan{}, false
 	}
 	plan, err := zonenpc.PlanSnipeSlow(actor, target.ObjectID, target.Position, target.ActorFootprintRadius)

@@ -7,7 +7,6 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
-	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
@@ -31,78 +30,60 @@ var scaldronBlinkHitDelays = [...]time.Duration{
 }
 
 type campaignScaldronBlinkHitStep struct {
-	attack  campaignNPCAttackSchedule
-	run     *campaignScaldronBlinkBurstRun
-	isFirst bool
+	attack campaignNPCAttackSchedule
+	isLast bool
 }
 
 type campaignScaldronBlinkBurstRun struct {
+	startedAt      time.Time
 	isCooldownPaid bool
+	isAborted      bool
 }
 
 func (e campaignScaldronBlinkHitStep) produce() ([][]byte, error) {
-	req := e.attack.request
-	req.runtime.registry.mutex.Lock()
-	peerSession, isFound := req.runtime.registry.sessions[req.sessionKey]
-	if !isFound || !peerSession.isCampaignNPCSourceGenerationActive(
-		req.generation, req.objectID, e.attack.plan.ActionGeneration,
-	) {
-		req.runtime.registry.mutex.Unlock()
-		return nil, nil
-	}
-	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(req.objectID)
-	target, isTargetFound := peerSession.campaignNPCAttackTarget(req.generation, req.objectID, e.attack.plan.TargetObjectID)
-	if !isEnemyFound || !isTargetFound || !peerSession.isCampaignNPCActionActiveAt(req.generation, req.objectID, req.runtime.now()) {
-		req.runtime.registry.mutex.Unlock()
-		return nil, nil
-	}
-	if e.isFirst {
-		e.run.isCooldownPaid = !enemy.IsScenarioAIEnabled() ||
-			peerSession.zone.NPCs().PayScaldronBlinkCooldown(e.attack.plan, req.runtime.now())
-	}
-	if !e.run.isCooldownPaid {
-		req.runtime.registry.mutex.Unlock()
-		return nil, nil
-	}
-	req.runtime.registry.mutex.Unlock()
-	// The inherited melee template makes a 90-degree arc with hitArcLength=3.
-	arc, err := zoneability.NewMeleeArc(enemy.Plan.Position, enemy.Facing,
-		3+enemy.Plan.ActorFootprintRadius(), 90)
-	if err != nil {
-		return nil, fmt.Errorf("blinkHitArc: %w", err)
-	}
-	if !arc.Contains(target.Position, target.ActorFootprintRadius) {
+	// The shared melee template breaks only after its alternate target search fails.
+	if e.attack.blink.isAborted {
 		return nil, nil
 	}
 	packets, err := e.attack.hit()
 	if err != nil {
 		return nil, fmt.Errorf("blinkMeleeHit: %w", err)
 	}
-	return packets, nil
-}
-
-type campaignScaldronBlinkRestStep struct {
-	attack    campaignNPCAttackSchedule
-	timestamp uint64
-}
-
-func (e campaignScaldronBlinkRestStep) produce() ([][]byte, error) {
+	if !e.isLast && !e.attack.blink.isAborted {
+		return packets, nil
+	}
 	req := e.attack.request
+	generation := e.attack.plan.ActionGeneration
 	req.runtime.registry.mutex.RLock()
-	peerSession, isFound := req.runtime.registry.sessions[req.sessionKey]
-	isCurrent := isFound && peerSession.isCampaignNPCSourceGenerationActive(
-		req.generation, req.objectID, e.attack.plan.ActionGeneration,
-	)
+	member, isFound := req.runtime.registry.sessions[req.sessionKey]
+	isCurrent := isFound && member.isCampaignNPCSourceGenerationActive(req.generation, req.objectID, generation)
 	req.runtime.registry.mutex.RUnlock()
 	if !isCurrent {
-		return nil, nil
+		return packets, nil
 	}
-	packet, err := npcraknet.AnimationState(req.objectID, e.attack.plan.Profile.EndAnimationName,
-		e.timestamp)
+	rest, err := npcraknet.AnimationState(req.objectID, e.attack.plan.Profile.EndAnimationName, req.timestamp)
 	if err != nil {
-		return nil, fmt.Errorf("blinkRestAnimation: %w", err)
+		return e.attack.fail("blinkRestAnimation", err)
 	}
-	return [][]byte{packet}, nil
+	away := campaignScaldronBlinkAwayStep{
+		runtime: req.runtime, packet: req.packet, sessionKey: req.sessionKey,
+		generation: req.generation, objectID: req.objectID, actionGeneration: generation,
+		timestamp: req.timestamp + uint64(scaldronBlinkRest/time.Millisecond),
+	}
+	releaseDelay := scaldronBlinkRest + scaldronBlinkOutDuration + scaldronBlinkInDuration
+	next := campaignScaldronBlinkSelection{
+		runtime: req.runtime, packet: req.packet, sessionKey: req.sessionKey,
+		generation: req.generation, objectID: req.objectID, actionGeneration: generation,
+		timestamp: req.timestamp + uint64(releaseDelay/time.Millisecond), isEndOfCast: true,
+	}
+	_, scheduleErr := scheduleNPCProducers(req.runtime.registry, req.packet, []raknet.ScheduledPacketProducer{
+		{Delay: scaldronBlinkRest, Produce: away.produce},
+		{Delay: releaseDelay, Produce: next.produce},
+	})
+	if scheduleErr != nil {
+		return e.attack.fail("blinkRecovery", scheduleErr)
+	}
+	return append(packets, rest), nil
 }
 
 type campaignScaldronBlinkTeleportStep struct {
@@ -113,6 +94,7 @@ type campaignScaldronBlinkTeleportStep struct {
 	objectID         uint32
 	actionGeneration uint64
 	timestamp        uint64
+	startedAt        time.Time
 	isNear           bool
 }
 
@@ -148,22 +130,25 @@ func (e campaignScaldronBlinkTeleportStep) produce() ([][]byte, error) {
 		e.runtime.releaseAction(e.sessionKey, e.generation, e.objectID)
 		return nil, nil
 	}
+	target, err := e.runtime.registry.sampleNPCTargetLocked(peerSession.zone, target, e.runtime.now())
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return e.fail("scaldronBlinkTarget", err)
+	}
 	minimumDistance := profile.TeleportMinimumDistance
-	normalDistance := profile.TeleportNormalDistance
 	maximumDistance := profile.TeleportMaximumDistance
 	if e.isNear {
 		minimumDistance = 3
-		normalDistance = 3.5
 		maximumDistance = scaldronBlinkCloseRange
 	}
 	destination, isDestinationFound, err :=
 		zonenavigation.RandomTeleportDestination(
 			peerSession.zone.Navigation(), peerSession.zone.NPCRandom(),
 			zonenavigation.RandomTeleportRequest{
-				SourcePosition:  target.Position,
-				FootprintRadius: enemy.Plan.NPCProfile.FootprintRadius,
+				SourcePosition: target.Position,
+				// Chunk 922 passes GetTargetID to both FindRandomPosition calls.
+				FootprintRadius: target.ActorFootprintRadius,
 				MinimumDistance: minimumDistance,
-				NormalDistance:  normalDistance,
 				MaximumDistance: maximumDistance,
 			},
 		)
@@ -200,6 +185,7 @@ func (e campaignScaldronBlinkTeleportStep) produce() ([][]byte, error) {
 		generation: e.generation, objectID: e.objectID,
 		actionGeneration: e.actionGeneration,
 		timestamp:        e.timestamp + uint64(profile.TeleportAnimationDelay/time.Millisecond),
+		startedAt:        e.startedAt,
 	}
 	_, scheduleErr := scheduleNPCProducers(e.runtime.registry, e.packet, []raknet.ScheduledPacketProducer{{
 		Delay: profile.TeleportAnimationDelay, Produce: resume.produce,
@@ -218,11 +204,12 @@ type campaignScaldronBlinkResumeStep struct {
 	objectID         uint32
 	actionGeneration uint64
 	timestamp        uint64
+	startedAt        time.Time
 }
 
 func (e campaignScaldronBlinkResumeStep) produce() ([][]byte, error) {
 	packets, err := e.runtime.produceScaldronBlinkBurst(
-		e.packet, e.sessionKey, e.generation, e.objectID, e.actionGeneration, e.timestamp, false,
+		e.packet, e.sessionKey, e.generation, e.objectID, e.actionGeneration, e.timestamp, e.startedAt, false,
 	)
 	if err != nil {
 		e.runtime.releaseAction(e.sessionKey, e.generation, e.objectID)
@@ -338,7 +325,7 @@ func (r campaignNPCActionRuntime) produceScaldronBasicBlink(
 		}
 	}
 	if distance <= 3 && enemy.IsScaldronBlinkReady("ScaldronBasicBlink_Attack", now) {
-		packets, err := r.produceScaldronBlinkBurst(packet, sessionKey, generation, objectID, enemy.ActionGeneration, timestamp, true)
+		packets, err := r.produceScaldronBlinkBurst(packet, sessionKey, generation, objectID, enemy.ActionGeneration, timestamp, now, true)
 		if err != nil {
 			return nil, fmt.Errorf("scaldronCloseAttack: %w", err)
 		}
@@ -353,7 +340,7 @@ func (r campaignNPCActionRuntime) produceScaldronBasicBlink(
 
 func (r campaignNPCActionRuntime) produceScaldronBlinkBurst(
 	packet raknet.Packet, sessionKey string, generation uint64,
-	objectID uint32, actionGeneration uint64, timestamp uint64, isMelee bool,
+	objectID uint32, actionGeneration uint64, timestamp uint64, startedAt time.Time, isMelee bool,
 ) ([][]byte, error) {
 	r.registry.mutex.RLock()
 	peerSession, isFound := r.registry.sessions[sessionKey]
@@ -382,10 +369,11 @@ func (r campaignNPCActionRuntime) produceScaldronBlinkBurst(
 	// Resume the accepted burst directly after arrival, even if the target has
 	// moved away; the client does not recursively blink again before tick().
 	profile.Range = 3
-	lastHit := hitOffset + scaldronBlinkHitDelays[len(scaldronBlinkHitDelays)-1]
-	awayDelay := lastHit + scaldronBlinkRest
-	profile.HitDelay = hitOffset + scaldronBlinkHitDelays[0]
-	profile.ReleaseDelay = awayDelay + scaldronBlinkOutDuration + scaldronBlinkInDuration
+	// Chunk 832 waits until each cast-relative deadline, including time spent blinking in.
+	hitOffset -= max(0, r.now().Sub(startedAt).Truncate(time.Millisecond))
+	lastHit := max(0, hitOffset+scaldronBlinkHitDelays[len(scaldronBlinkHitDelays)-1])
+	profile.HitDelay = max(0, hitOffset+scaldronBlinkHitDelays[0])
+	profile.ReleaseDelay = lastHit + scaldronBlinkRest + scaldronBlinkOutDuration + scaldronBlinkInDuration
 	plan, err := zonenpc.PlanAreaAttackWithProfile(
 		enemy, target.ObjectID, target.Position, profile,
 	)
@@ -403,31 +391,30 @@ func (r campaignNPCActionRuntime) produceScaldronBlinkBurst(
 		generation: generation, objectID: objectID, timestamp: timestamp,
 		kind: campaignNPCAttackMelee,
 	}
-	attack := campaignNPCAttackSchedule{request: request, plan: plan}
-	away := campaignScaldronBlinkAwayStep{
-		runtime: r, packet: packet, sessionKey: sessionKey,
-		generation: generation, objectID: objectID,
-		actionGeneration: actionGeneration,
-		timestamp:        timestamp + uint64(awayDelay/time.Millisecond),
+	attack := campaignNPCAttackSchedule{
+		request: request, plan: plan, blink: &campaignScaldronBlinkBurstRun{startedAt: startedAt},
 	}
-	producers := make([]raknet.ScheduledPacketProducer, 0, len(scaldronBlinkHitDelays)+3)
-	run := &campaignScaldronBlinkBurstRun{}
+	producers := make([]raknet.ScheduledPacketProducer, 0, len(scaldronBlinkHitDelays))
 	for index, hitDelay := range scaldronBlinkHitDelays {
-		delay := hitOffset + hitDelay
-		hit := campaignScaldronBlinkHitStep{attack: attack, run: run, isFirst: index == 0}
+		delay := max(0, hitOffset+hitDelay)
+		hit := campaignScaldronBlinkHitStep{attack: attack, isLast: index == len(scaldronBlinkHitDelays)-1}
 		hit.attack.request.timestamp += uint64(delay / time.Millisecond)
+		// Keep overdue contacts in order behind the arrival animation.
+		if delay == 0 {
+			contacts, hitErr := hit.produce()
+			if hitErr != nil {
+				return nil, fmt.Errorf("blinkArrivalHit: %w", hitErr)
+			}
+			startPackets = append(startPackets, contacts...)
+			if attack.blink.isAborted || hit.isLast {
+				return startPackets, nil
+			}
+			continue
+		}
 		producers = append(producers, raknet.ScheduledPacketProducer{
 			Delay: delay, Produce: hit.produce,
 		})
 	}
-	rest := campaignScaldronBlinkRestStep{attack: attack, timestamp: timestamp + uint64(lastHit/time.Millisecond)}
-	next := campaignScaldronBlinkSelection{runtime: r, packet: packet, sessionKey: sessionKey, generation: generation,
-		objectID: objectID, actionGeneration: actionGeneration, timestamp: timestamp + uint64(profile.ReleaseDelay/time.Millisecond), isEndOfCast: true}
-	producers = append(producers,
-		raknet.ScheduledPacketProducer{Delay: lastHit, Produce: rest.produce},
-		raknet.ScheduledPacketProducer{Delay: awayDelay, Produce: away.produce},
-		raknet.ScheduledPacketProducer{Delay: profile.ReleaseDelay, Produce: next.produce},
-	)
 	_, scheduleErr := scheduleNPCProducers(r.registry, packet, producers)
 	if scheduleErr != nil {
 		r.releaseAction(sessionKey, generation, objectID)
@@ -455,7 +442,8 @@ func (r campaignNPCActionRuntime) startScaldronBlinkNearTeleport(
 		return nil, nil
 	}
 	leadTime := scaldronBlinkOutDuration + scaldronBlinkInDuration
-	idlePackets, isWindowSet, err := prepareNPCIdleWindow(peerSession.zone.NPCs(), enemy, r.now(), leadTime, leadTime)
+	startedAt := r.now()
+	idlePackets, isWindowSet, err := prepareNPCIdleWindow(peerSession.zone.NPCs(), enemy, startedAt, leadTime, leadTime)
 	if err != nil {
 		return nil, fmt.Errorf("scaldronBlinkNearIdle: %w", err)
 	}
@@ -474,6 +462,7 @@ func (r campaignNPCActionRuntime) startScaldronBlinkNearTeleport(
 		generation: generation, objectID: objectID,
 		actionGeneration: actionGeneration,
 		timestamp:        timestamp + uint64(scaldronBlinkOutDuration/time.Millisecond),
+		startedAt:        startedAt,
 		isNear:           true,
 	}
 	_, scheduleErr := scheduleNPCProducers(r.registry, packet, []raknet.ScheduledPacketProducer{{
@@ -523,7 +512,7 @@ func (e campaignScaldronBlinkSelection) startBlink(distance float32) ([][]byte, 
 		return packets, nil
 	}
 	packets, err := e.runtime.produceScaldronBlinkBurst(
-		e.packet, e.sessionKey, e.generation, e.objectID, e.actionGeneration, e.timestamp, false)
+		e.packet, e.sessionKey, e.generation, e.objectID, e.actionGeneration, e.timestamp, e.runtime.now(), false)
 	if err != nil {
 		return nil, fmt.Errorf("scaldronBlinkBurst: %w", err)
 	}

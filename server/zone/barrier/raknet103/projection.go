@@ -20,7 +20,7 @@ func Create(plans []zonebarrier.Plan, state zonebarrier.State) ([][]byte, error)
 		isCollidable := state == zonebarrier.StateClosed || state == zonebarrier.StateInitial && object.IsCollisionEnabled
 		createPacket, err := raknet.MarshalApplication(
 			raknet.EnemyObjectCreateMessage{
-				ObjectID: object.ObjectID, Noun: util.HashID(object.NounName),
+				ObjectID: object.ObjectID, Noun: util.HashID(object.NounName), SourceMarkerID: plans[index].MarkerID(),
 				Position: raknet.Vector3{
 					X: object.Position.X, Y: object.Position.Y,
 					Z: object.Position.Z,

@@ -480,8 +480,8 @@ func (s *Server) Close() error {
 	}
 	s.outboundMu.Lock()
 	s.mu.Lock()
-	conn := s.detachConnectionLocked()
 	departures := s.detachPeersLocked()
+	conn := s.detachConnectionLocked()
 	s.mu.Unlock()
 	s.outboundMu.Unlock()
 	if len(departures) != 0 {
@@ -516,6 +516,7 @@ func (s *Server) detachPeersLocked() []peerDeparture {
 			delete(s.peers, endpoint)
 			continue
 		}
+		s.notifyCloseLocked(currentPeer)
 		departures = append(departures, peerDeparture{
 			address:    cloneUDPAddress(currentPeer.address),
 			generation: currentPeer.generation,
@@ -575,7 +576,10 @@ func (s *Server) legacyOpenReply(
 	}
 	s.mu.Lock()
 	if previousPeer != nil && previousPeer.clientGUID == clientGUID {
-		isConnected, mtu := previousPeer.isConnected, previousPeer.mtu
+		isConnected := previousPeer.isConnected
+		if !isConnected {
+			previousPeer.mtu = min(previousPeer.mtu, len(packet))
+		}
 		s.mu.Unlock()
 		if isConnected {
 			writer := NewWriter(1 + len(offlineMagic) + 8)
@@ -584,7 +588,7 @@ func (s *Server) legacyOpenReply(
 			writer.Uint64(s.guid)
 			return writer.Bytes(), nil
 		}
-		return s.marshalLegacyOpenReply(address, mtu), nil
+		return s.marshalLegacyOpenReply(address, len(packet)), nil
 	}
 	if s.peers == nil {
 		s.peers = make(map[string]*peer)
@@ -761,7 +765,7 @@ func (s *Server) HandleAndWriteDatagrams(ctx context.Context, address *net.UDPAd
 	)
 	responses, handleErr := s.HandleDatagrams(managedContext, address, packet)
 	if handleErr != nil && len(responses) == 0 {
-		isRemoved := s.removeExpectedPeer(address, currentPeer)
+		isRemoved := s.retireFailedResponse(address, currentPeer, transport.isLocked)
 		shouldNotifyRemoval = shouldNotifyRemoval || isRemoved
 		return nil, fmt.Errorf("datagramHandle: %w", handleErr)
 	}
@@ -780,7 +784,7 @@ func (s *Server) HandleAndWriteDatagrams(ctx context.Context, address *net.UDPAd
 	}
 	encoded, err := s.encodeResponsePayloads(address, transport.payloads)
 	if err != nil {
-		isRemoved := s.removeExpectedPeer(address, currentPeer)
+		isRemoved := s.retireFailedResponse(address, currentPeer, transport.isLocked)
 		shouldNotifyRemoval = shouldNotifyRemoval || isRemoved
 		return nil, fmt.Errorf("datagramEncode: %w", err)
 	}
@@ -822,12 +826,12 @@ func (s *Server) HandleAndWriteDatagrams(ctx context.Context, address *net.UDPAd
 	s.outboundMu.RUnlock()
 	commitErr := commitCollector.commit()
 	if commitErr != nil {
-		isRemoved := s.removeExpectedPeer(address, currentPeer)
+		isRemoved := s.retireFailedResponse(address, currentPeer, transport.isLocked)
 		shouldNotifyRemoval = shouldNotifyRemoval || isRemoved
 		return responses, fmt.Errorf("datagramCommit: %w", commitErr)
 	}
 	if handleErr != nil {
-		isRemoved := s.removeExpectedPeer(address, currentPeer)
+		isRemoved := s.retireFailedResponse(address, currentPeer, transport.isLocked)
 		shouldNotifyRemoval = shouldNotifyRemoval || isRemoved
 		return responses, fmt.Errorf("datagramHandle: %w", handleErr)
 	}
@@ -887,6 +891,9 @@ func (s *Server) handleConnectedPayload(ctx context.Context, address *net.UDPAdd
 		responses, err := s.connectedPayloadResponse(ctx, address, pong)
 		if err != nil {
 			return nil, fmt.Errorf("connectedPong: %w", err)
+		}
+		if !s.isPeerConnected(address) {
+			return responses, nil
 		}
 		polled, err := s.pollConnected(ctx, address)
 		if err != nil {
@@ -1026,7 +1033,8 @@ func (s *Server) connectedPongPayload(
 	serverTime := s.sourceTime()
 	s.mu.Lock()
 	currentPeer := s.peers[address.String()]
-	if currentPeer == nil || !currentPeer.isConnected {
+	// Build 103 may send its unordered ping before the ordered 0x11 arrives.
+	if currentPeer == nil || !currentPeer.isClockSynced {
 		s.mu.Unlock()
 		return nil, errors.New("connected ping from inactive peer")
 	}
@@ -1134,6 +1142,26 @@ func cloneUDPAddress(address *net.UDPAddr) *net.UDPAddr {
 	cloned := *address
 	cloned.IP = append(net.IP(nil), address.IP...)
 	return &cloned
+}
+
+func (e *Server) retireFailedResponse(address *net.UDPAddr, expected *peer, isLocked bool) bool {
+	if expected == nil || address == nil {
+		return false
+	}
+	if !isLocked {
+		if !expected.outboundMu.TryLock() {
+			return e.removeExpectedPeer(address, expected)
+		}
+		defer expected.outboundMu.Unlock()
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.peers[address.String()] != expected {
+		return false
+	}
+	e.notifyCloseLocked(expected)
+	delete(e.peers, address.String())
+	return true
 }
 
 func (s *Server) removeExpectedPeer(address *net.UDPAddr, expected *peer) bool {

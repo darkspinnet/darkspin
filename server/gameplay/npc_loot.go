@@ -63,7 +63,7 @@ func (e *gameplayPeerSession) removeUnpublishedLoot(objectIDs []uint32) {
 func (e *gameplayPeerSession) spawnCampaignCrystalAttempts(
 	req game.CampaignScriptInvocation, definitions []sim.CrystalDefinition,
 	offsets []sim.CrystalLevelOffset, sourceTime uint64, npcType uint32,
-	selectionBag *campaignCrystalSelectionBag, clearance float32,
+	selectionBag *campaignCrystalSelectionBag, footprint, clearance float32,
 ) ([][]byte, []uint32, error) {
 	if e == nil || e.zone == nil {
 		return nil, nil, errors.New("crystal emitter unavailable")
@@ -79,7 +79,7 @@ func (e *gameplayPeerSession) spawnCampaignCrystalAttempts(
 	objectIDs := make([]uint32, 0, attemptCount)
 	for attempt := uint32(0); attempt < attemptCount; attempt++ {
 		// Complete successful definition selection before the next chance draw.
-		dropPackets, objectID, dropErr := e.spawnCampaignCrystal(req, definitions, offsets, sourceTime, nil, selectionBag, clearance)
+		dropPackets, objectID, dropErr := e.spawnCampaignCrystal(req, definitions, offsets, sourceTime, nil, selectionBag, footprint, clearance)
 		if objectID != 0 {
 			objectIDs = append(objectIDs, objectID)
 		}
@@ -224,7 +224,7 @@ func (s *gameplayPeerSession) spawnCampaignNPCCrystal(
 	pendingSelectionBag := s.campaignCrystalSelectionBag.Clone()
 	packets, objectIDs, err := s.spawnCampaignCrystalAttempts(
 		game.CampaignScriptInvocation{Position: enemy.Plan.Position, Challenge: challenge},
-		definitions, offsets, sourceTime, npcType, &pendingSelectionBag, clearance,
+		definitions, offsets, sourceTime, npcType, &pendingSelectionBag, enemy.Plan.ActorFootprintRadius(), clearance,
 	)
 	if err != nil {
 		reservation.Release()

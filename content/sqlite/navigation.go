@@ -12,6 +12,7 @@ import (
 )
 
 const bfxNavigationType = uint32(0x1999ae0b)
+const levelPhysicsType = uint32(0x2699c284)
 
 type navigationAssetKey struct {
 	instanceID uint64
@@ -26,6 +27,48 @@ func levelNavigationKey(payload []byte) (navigationAssetKey, bool) {
 		instanceID: uint64(binary.LittleEndian.Uint32(payload[24:28])),
 		groupID:    binary.LittleEndian.Uint32(payload[32:36]),
 	}, true
+}
+
+// Build 103 stores the terrain key at Level +0x28, separate from BFX.
+func levelPhysicsKey(payload []byte) (navigationAssetKey, bool) {
+	if len(payload) < 52 || binary.LittleEndian.Uint32(payload[44:48]) != levelPhysicsType {
+		return navigationAssetKey{}, false
+	}
+	return navigationAssetKey{
+		instanceID: uint64(binary.LittleEndian.Uint32(payload[40:44])),
+		groupID:    binary.LittleEndian.Uint32(payload[48:52]),
+	}, true
+}
+
+type LevelGeometry struct {
+	Terrain []byte
+	Scenery []byte
+}
+
+func (e *Store) LevelPhysics(ctx context.Context, levelName string) (LevelGeometry, error) {
+	var payload, sceneryPayload []byte
+	err := e.database.QueryRowContext(ctx, `
+		SELECT physics_payload, scenery_payload FROM level_navigation
+		JOIN level_alias USING (level_id)
+		WHERE level_alias.alias=? COLLATE NOCASE`, levelName).Scan(&payload, &sceneryPayload)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && payload == nil {
+		return LevelGeometry{}, nil
+	}
+	if err != nil {
+		return LevelGeometry{}, fmt.Errorf("physicsRead: %w", err)
+	}
+	data, err := decompressContent(payload)
+	if err != nil {
+		return LevelGeometry{}, fmt.Errorf("physicsDecode: %w", err)
+	}
+	geometry := LevelGeometry{Terrain: data}
+	if len(sceneryPayload) != 0 {
+		geometry.Scenery, err = decompressContent(sceneryPayload)
+		if err != nil {
+			return LevelGeometry{}, fmt.Errorf("sceneryDecode: %w", err)
+		}
+	}
+	return geometry, nil
 }
 
 func (s *Store) LevelNavigation(ctx context.Context, levelName string) ([]byte, error) {

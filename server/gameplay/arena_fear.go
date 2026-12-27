@@ -81,7 +81,7 @@ func (e campaignAbilityCommandRuntime) applyArenaFearStatusLocked(source gamepla
 	if !isFound {
 		return nil, nil
 	}
-	if member.isHeroDebuffImmune(targetObjectID) || member.isOverdriveActiveAt(now) {
+	if member.isHeroDebuffImmune(targetObjectID) {
 		e.registry.queueControlImmunityLocked(&member, source.deployedObjectID, targetObjectID)
 		return nil, nil
 	}
@@ -211,7 +211,7 @@ func (e *arenaFearRun) advance(member *gameplayPeerSession, match *arenaMatchSta
 	}
 	destination, isFound, err := authoredFearDestination(position, match.random.Float64,
 		func(candidate game.Vec3) (game.Vec3, bool, error) {
-			return zonenavigation.DirectMovementDestination(match.navigation, position, candidate, member.deployedCampaignNavigationRadius())
+			return zonenavigation.ReachableTeleportDestination(match.navigation, position, candidate, member.deployedCampaignNavigationRadius())
 		})
 	if err != nil {
 		return fmt.Errorf("arenaFearDestination: %w", err)

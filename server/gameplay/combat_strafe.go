@@ -241,7 +241,7 @@ func (r campaignNPCActionRuntime) produceBoundedStrafeOrIdle(
 		return produceCampaignNPCStrafeResume(resume, timestamp)
 	}
 	stopDistance := max(
-		enemy.Plan.NPCProfile.FootprintRadius*1.5, float32(0.25),
+		enemy.Plan.ActorFootprintRadius()*1.5, float32(0.25),
 	)
 	maximumPeriod := time.Duration(
 		float64(zonegeometry.Distance(enemy.Plan.Position, destination)/movementSpeed)*
@@ -306,12 +306,7 @@ func (r campaignNPCActionRuntime) strafeMovementSpeed(
 	if !isProfileFound {
 		return 0
 	}
-	movementSpeed := graspingDeadMovementSpeed(
-		peerSession, enemy.Plan.Position, profile.MovementSpeed,
-	)
-	movementSpeed *= peerSession.zone.NPCs().SlowMovementScale(
-		enemy.Plan.ObjectID, r.now(),
-	)
+	movementSpeed := profile.MovementSpeed * r.registry.movementScaleLocked(peerSession, enemy, r.now())
 	if abilityName == "NomadDrag_Meteor" {
 		movementSpeed -= 0.2
 	}
@@ -366,7 +361,7 @@ func (e campaignNPCStrafeStep) produce() ([][]byte, error) {
 	step, err := peerSession.zone.NPCs().AdvancePursuit(
 		peerSession.zone.Navigation(), e.objectID, e.destination,
 		e.stopDistance, movementSpeed,
-		enemy.Plan.NPCProfile.FootprintRadius, campaignNPCStrafeTick,
+		enemy.Plan.ActorFootprintRadius(), campaignNPCStrafeTick,
 	)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()

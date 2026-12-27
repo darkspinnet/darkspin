@@ -15,7 +15,7 @@ func (r campaignResultRuntime) cashOutReceiptRequest(
 		PlayerSlot: member.binding.Slot, Receipt: receipt,
 		CompletedIndex: snapshot.CompletedIndex, PlanetsCompleted: snapshot.PlanetsCompleted,
 		MedalCounts: snapshot.MedalCounts, StartingExperience: snapshot.StartingExperience,
-		FinalExperience: snapshot.FinalExperience,
+		FinalExperience: snapshot.FinalExperience, DNAAwards: member.cashOutDNAAwards(),
 	}
 	if member.zone == nil || member.zone.CompletionID() != snapshot.ResultID {
 		return req
@@ -32,6 +32,19 @@ func (r campaignResultRuntime) cashOutReceiptRequest(
 		}
 	}
 	return req
+}
+
+func (e gameplayPeerSession) cashOutDNAAwards() [4]uint32 {
+	dnaAwards := e.chainDNAAwards
+	if e.zone == nil {
+		return dnaAwards
+	}
+	missionDNAAwards, missionXPAwards := e.zone.MissionRewardAmounts()
+	_ = missionXPAwards
+	for slot, amount := range missionDNAAwards {
+		dnaAwards[slot] += min(amount, ^uint32(0)-dnaAwards[slot])
+	}
+	return dnaAwards
 }
 
 func addCashOutPartyMember(members *[4]resultraknet.CashOutParticipant,

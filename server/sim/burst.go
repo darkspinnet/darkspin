@@ -12,6 +12,10 @@ type ProjectileBurstInput struct {
 	ActorRole             Role
 	TargetRole            Role
 	ProjectileRoles       []Role
+	AscentRoles           []Role
+	AscentOrigins         []Position
+	AscentDelay           time.Duration
+	AscentDistance        float32
 	AbilityName           string
 	AnimationName         string
 	ProjectileNoun        string
@@ -29,6 +33,7 @@ type ProjectileBurstInput struct {
 	ProjectileSpeed       float32
 	ProjectileDistance    float32
 	IsHoming              bool
+	IsSwept               bool
 	HomingDelay           time.Duration
 	Damage                float32
 	TargetHitPoint        float32
@@ -39,20 +44,23 @@ type ProjectileBurstInput struct {
 }
 
 type projectileBurstShot struct {
-	role            Role
-	actorPosition   Position
-	targetPosition  Position
-	actorFacing     Position
-	isTargetValid   bool
-	isLaunched      bool
-	isResolved      bool
-	motionElapsed   time.Duration
-	motionUpdated   time.Duration
-	speedScale      float32
-	motionPosition  Position
-	motionDirection Position
-	motionDistance  float32
-	motionSegments  []ProjectileMotionSegment
+	role               Role
+	actorPosition      Position
+	targetPosition     Position
+	actorFacing        Position
+	isTargetValid      bool
+	isAscending        bool
+	isLaunched         bool
+	isResolved         bool
+	motionElapsed      time.Duration
+	motionUpdated      time.Duration
+	speedScale         float32
+	motionSpeed        float32
+	isGravityDeflected bool
+	motionPosition     Position
+	motionDirection    Position
+	motionDistance     float32
+	motionSegments     []ProjectileMotionSegment
 }
 
 type ProjectileBurstBehavior struct {
@@ -69,14 +77,15 @@ type ProjectileBurstBehavior struct {
 // ProjectileBurstShotSnapshot is one active burst projectile projected at a
 // wall-clock offset from the activation boundary.
 type ProjectileBurstShotSnapshot struct {
-	SpeedScale        float32
-	Index             int
-	Position          Position
-	Direction         Position
-	TargetPosition    Position
-	RemainingDistance float32
-	IsTargetValid     bool
-	IsActive          bool
+	SpeedScale         float32
+	Index              int
+	Position           Position
+	Direction          Position
+	TargetPosition     Position
+	RemainingDistance  float32
+	IsTargetValid      bool
+	IsActive           bool
+	IsGravityDeflected bool
 }
 
 // Snapshots projects every launched, unresolved shot without advancing or
@@ -92,8 +101,8 @@ func (b *ProjectileBurstBehavior) Snapshots(
 		if !shot.isLaunched || shot.isResolved {
 			continue
 		}
-		if b.input.IsHoming {
-			snapshots = append(snapshots, b.homingShotSnapshot(index, elapsed))
+		if b.IsSwept() {
+			snapshots = append(snapshots, b.sweptShotSnapshot(index, elapsed))
 			continue
 		}
 		launchPosition := addPosition(
@@ -134,7 +143,7 @@ func StartProjectileBurst(
 	}
 	if input.ActorRole == "" || input.TargetRole == "" || input.AbilityName == "" ||
 		input.AnimationName == "" || input.ProjectileNoun == "" ||
-		input.ImpactEffectName == "" || len(input.ShotDelays) == 0 ||
+		len(input.ShotDelays) == 0 ||
 		len(input.ProjectileRoles) != len(input.ShotDelays) || input.FootprintRadius < 0 ||
 		input.ReleaseDelay < 0 || input.Cooldown < 0 || input.ProjectileSpeed <= 0 ||
 		input.ProjectileDistance <= 0 || input.Damage <= 0 || input.TargetHitPoint < 0 || input.HomingDelay < 0 {
@@ -146,6 +155,10 @@ func StartProjectileBurst(
 	}
 	if !simulator.isScopeActive(scope) {
 		return nil, errors.New("inactive scope")
+	}
+	if input.AscentDelay != 0 && (input.AscentDelay < 0 || input.AscentDistance <= 0 ||
+		len(input.AscentRoles) != len(input.ShotDelays) || len(input.AscentOrigins) != len(input.ShotDelays)) {
+		return nil, errors.New("invalid burst ascent")
 	}
 	previousDelay := time.Duration(-1)
 	for index, delay := range input.ShotDelays {
@@ -165,7 +178,7 @@ func StartProjectileBurst(
 	}
 	for index, role := range input.ProjectileRoles {
 		behavior.shots[index] = projectileBurstShot{
-			speedScale: 1, motionUpdated: input.ShotDelays[index],
+			speedScale: 1, motionUpdated: input.ShotDelays[index] + input.AscentDelay,
 			role: role, actorPosition: input.ActorPosition,
 			targetPosition: input.TargetPosition, actorFacing: facing,
 			isTargetValid: input.IsTargetValid,
@@ -189,6 +202,15 @@ func StartProjectileBurst(
 			return nil, fmt.Errorf("launchSchedule[%d]: %w", index, err)
 		}
 	}
+	if input.AscentDelay > 0 {
+		for index, delay := range input.ShotDelays {
+			step := burstDescent{burst: behavior, index: index}
+			err = behavior.schedule(delay+input.AscentDelay, step.start)
+			if err != nil {
+				return nil, fmt.Errorf("descentSchedule[%d]: %w", index, err)
+			}
+		}
+	}
 	err = behavior.schedule(input.ReleaseDelay, behavior.release)
 	if err != nil {
 		return nil, fmt.Errorf("releaseSchedule: %w", err)
@@ -204,7 +226,7 @@ func (b *ProjectileBurstBehavior) PrepareLaunch(
 	if b == nil || b.simulator == nil || index < 0 || index >= len(b.shots) {
 		return errors.New("invalid burst launch")
 	}
-	if b.shots[index].isLaunched || b.isCanceled || !isFinitePosition(actorPosition) ||
+	if b.shots[index].isLaunched || b.shots[index].isAscending || b.isCanceled || !isFinitePosition(actorPosition) ||
 		!isFinitePosition(targetPosition) ||
 		!isFinitePosition(actorFacing) {
 		return errors.New("burst launch unavailable")
@@ -224,10 +246,43 @@ func (b *ProjectileBurstBehavior) launch(index int) error {
 	if b.areLaunchesStopped {
 		return nil
 	}
+	return b.fire(index, b.input.AscentDelay > 0)
+}
+
+type burstDescent struct {
+	burst *ProjectileBurstBehavior
+	index int
+}
+
+func (e burstDescent) start() error {
+	if !e.burst.shots[e.index].isAscending {
+		return nil
+	}
+	err := e.burst.emit(DespawnIntent{Role: e.burst.input.AscentRoles[e.index]})
+	if err != nil {
+		return fmt.Errorf("ascentEnd: %w", err)
+	}
+	return e.burst.fire(e.index, false)
+}
+
+func (b *ProjectileBurstBehavior) fire(index int, isAscent bool) error {
 	shot := &b.shots[index]
-	launchPosition := addPosition(shot.actorPosition,
-		scalePosition(shot.actorFacing, b.input.FootprintRadius))
-	direction, err := normalizePosition(subtractPosition(shot.targetPosition, launchPosition))
+	role := shot.role
+	distance := b.input.ProjectileDistance
+	launchPosition := addPosition(shot.actorPosition, scalePosition(shot.actorFacing, b.input.FootprintRadius))
+	aim := subtractPosition(shot.targetPosition, launchPosition)
+	if isAscent {
+		role = b.input.AscentRoles[index]
+		distance = b.input.AscentDistance
+		launchPosition = b.input.AscentOrigins[index]
+		ground := Position{X: shot.actorPosition.X, Y: shot.actorPosition.Y, Z: shot.targetPosition.Z}
+		toward, err := normalizePosition(subtractPosition(ground, launchPosition))
+		if err != nil {
+			return fmt.Errorf("ascentAim: %w", err)
+		}
+		aim = Position{X: toward.X * 0.15, Y: toward.Y * 0.15, Z: 1}
+	}
+	direction, err := normalizePosition(aim)
 	if err != nil {
 		return fmt.Errorf("directionNormalize[%d]: %w", index, err)
 	}
@@ -238,7 +293,7 @@ func (b *ProjectileBurstBehavior) launch(index int) error {
 	if err != nil {
 		return fmt.Errorf("launchValidate[%d]: %w", index, err)
 	}
-	if index == 0 && !b.input.IsCooldownSuppressed {
+	if !shot.isAscending && index == 0 && !b.input.IsCooldownSuppressed {
 		err = b.emit(CooldownIntent{
 			Role: b.input.ActorRole, AbilityName: b.input.AbilityName, Duration: b.input.Cooldown,
 		})
@@ -251,27 +306,26 @@ func (b *ProjectileBurstBehavior) launch(index int) error {
 		targetRole = b.input.TargetRole
 	}
 	intent := make([]Intent, 0, 3)
-	if b.input.MuzzleEffectName != "" {
-		intent = append(intent, EffectIntent{
-			Role: b.input.ActorRole, ActorRole: b.input.ActorRole,
-			EffectName: b.input.MuzzleEffectName,
+	if !shot.isAscending && b.input.MuzzleEffectName != "" {
+		intent = append(intent, PositionedEffectIntent{
+			EffectName: b.input.MuzzleEffectName, Position: launchPosition, Facing: direction,
 		})
 	}
 	intent = append(intent, ProjectileLaunchIntent{
-		Role: shot.role, ActorRole: b.input.ActorRole, TargetRole: targetRole,
+		Role: role, ActorRole: b.input.ActorRole, TargetRole: targetRole,
 		NounName: b.input.ProjectileNoun, Position: launchPosition, Direction: direction,
-		Speed: b.input.ProjectileSpeed, Distance: b.input.ProjectileDistance,
+		Speed: b.input.ProjectileSpeed, Distance: distance,
 		IsHoming:                b.input.IsHoming && shot.isTargetValid,
 		IsOrientationRecomputed: true,
 	})
 	if b.input.TrailEffectName != "" {
 		intent = append(intent, EffectIntent{
-			Role: shot.role, EffectName: b.input.TrailEffectName,
+			Role: role, EffectName: b.input.TrailEffectName,
 		})
 	}
 	intent = append(intent, ProjectileMotionIntent{
-		Role: shot.role, TargetRole: targetRole, Direction: direction, Speed: b.input.ProjectileSpeed,
-		Distance: b.input.ProjectileDistance,
+		Role: role, TargetRole: targetRole, Direction: direction, Speed: b.input.ProjectileSpeed,
+		Distance: distance,
 		IsHoming: b.input.IsHoming && shot.isTargetValid, HomingDelay: b.input.HomingDelay,
 	})
 	for intentIndex, emitted := range intent {
@@ -280,7 +334,12 @@ func (b *ProjectileBurstBehavior) launch(index int) error {
 			return fmt.Errorf("launchEmit[%d/%d]: %w", index, intentIndex, err)
 		}
 	}
+	shot.isAscending = isAscent
+	if isAscent {
+		return nil
+	}
 	shot.isLaunched = true
+	shot.motionSpeed = b.input.ProjectileSpeed
 	shot.motionPosition = launchPosition
 	shot.motionDirection = direction
 	return nil
@@ -322,9 +381,9 @@ func (b *ProjectileBurstBehavior) ResolveCollision(
 	if err != nil {
 		return fmt.Errorf("impactEmit[%d]: %w", index, err)
 	}
-	effectName := b.input.MissEffectName
-	if isDirectHit {
-		effectName = b.input.ImpactEffectName
+	effectName := b.input.ImpactEffectName
+	if !isDirectHit && b.input.MissEffectName != "" {
+		effectName = b.input.MissEffectName
 	}
 	if effectName != "" {
 		err = b.emit(PositionedEffectIntent{
@@ -374,7 +433,7 @@ func (e *ProjectileBurstBehavior) StopLaunching() {
 }
 
 func (e *ProjectileBurstBehavior) IsShotLaunched(index int) bool {
-	return e != nil && index >= 0 && index < len(e.shots) && e.shots[index].isLaunched
+	return e != nil && index >= 0 && index < len(e.shots) && (e.shots[index].isLaunched || e.shots[index].isAscending)
 }
 
 // ResetActorAnimation releases presentation without canceling projectiles that
@@ -399,6 +458,13 @@ func (b *ProjectileBurstBehavior) Cancel() error {
 	}
 	b.tasks = nil
 	for index := range b.shots {
+		if b.shots[index].isAscending {
+			err := b.emit(DespawnIntent{Role: b.input.AscentRoles[index]})
+			if err != nil {
+				return fmt.Errorf("ascentCancel[%d]: %w", index, err)
+			}
+			b.shots[index].isAscending = false
+		}
 		if !b.shots[index].isLaunched || b.shots[index].isResolved {
 			continue
 		}

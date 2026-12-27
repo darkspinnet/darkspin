@@ -70,6 +70,7 @@ func NewMeleeRun(input MeleeInput) (*MeleeRun, [][]byte, error) {
 		timedMeleeActorRole: {
 			ObjectID: input.ActorObjectID, Position: input.ActorPosition, Team: input.ActorTeam,
 			AnimationSyncStamp: sequenceAnimationStamp(input.Ability, input.ActionSyncStamp),
+			AnimationScale:     input.Ability.AnimationScale,
 		},
 		timedMeleeTargetRole: {
 			ObjectID: input.TargetObjectID, Position: input.TargetPosition, ManaPoints: input.TargetManaPoint,

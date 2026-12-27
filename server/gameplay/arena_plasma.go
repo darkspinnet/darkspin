@@ -7,7 +7,6 @@ import (
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
-	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
@@ -44,7 +43,7 @@ func (e *arenaAbilityTargets) applyPlasmaModifierLocked(result zonenpc.DamageRes
 	if !isFound {
 		return nil
 	}
-	if target.isHeroDebuffImmune(result.ObjectID) || target.isOverdriveActiveAt(e.runtime.now()) {
+	if target.isHeroDebuffImmune(result.ObjectID) {
 		if plan.Kind == zoneability.PlasmaModifierShock {
 			e.runtime.registry.queueControlImmunityLocked(&target, e.source.deployedObjectID, result.ObjectID)
 		}
@@ -73,7 +72,6 @@ func (e *arenaAbilityTargets) applyPlasmaShockLocked(key string, target gameplay
 	if previous := target.arenaHitStatuses[status.key()]; previous != nil {
 		previous.retire(&target)
 	}
-	e.retireOtherPlasmaStatusLocked(&target, status.modifierID)
 	target.arenaHitStatuses[status.key()] = status
 	attributePackets, err := status.refresh(&target)
 	if err != nil {
@@ -130,19 +128,8 @@ func (e *arenaAbilityTargets) applyPlasmaBurnLocked(key string, target gameplayP
 	if previous := target.arenaHitStatuses[status.key()]; previous != nil {
 		previous.retire(&target)
 	}
-	e.retireOtherPlasmaStatusLocked(&target, status.modifierID)
 	target.arenaHitStatuses[status.key()] = status
 	status.queue(&target, [][]byte{createPacket})
 	e.runtime.registry.sessions[key] = target
 	return nil
-}
-
-func (e *arenaAbilityTargets) retireOtherPlasmaStatusLocked(target *gameplayPeerSession, modifierID uint32) {
-	otherID := util.HashID("PlasmaSentinelShock")
-	if modifierID == otherID {
-		otherID = util.HashID("PlasmaSentinelBurn")
-	}
-	if previous := target.arenaHitStatuses[arenaHitStatusKey{modifierID: otherID}]; previous != nil {
-		previous.retire(target)
-	}
 }

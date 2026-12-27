@@ -105,6 +105,15 @@ func (e campaignProjectileSchedule) applyDamageHealingLocked(
 	}
 	if e.binding.Mode == game.ModeArena {
 		e.runtime.registry.queueArenaAbilityResourcesLocked(sourceSession, packets)
+		healings, healErr := e.runtime.registry.healArenaCompanionsLocked(e.runtime, sourceSession, center, e.definition.HealingRadius, roll)
+		if healErr != nil && e.runtime.logger != nil {
+			e.runtime.logger.Printf("Arena Healing Shot companions failed: %v", healErr)
+		}
+		companionPackets, packetErr := arenaCompanionHealingPackets(e.sourceObjectID, healings)
+		if packetErr != nil && e.runtime.logger != nil {
+			e.runtime.logger.Printf("Arena Healing Shot companion presentation failed: %v", packetErr)
+		}
+		packets = append(packets, companionPackets...)
 		return packets, nil
 	}
 	for _, companion := range sourceZone.Companion().Snapshots() {

@@ -9,6 +9,24 @@ import (
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
+// KnockbackLanding clears the old locomotion goal after the reaction reset
+// as in build 103 template_modifier_knockback. Force Pulse has no reaction.
+func KnockbackLanding(objectID uint32, position game.Vec3, timestamp uint64, isStopOnly bool) ([][]byte, error) {
+	if objectID == 0 || !isFiniteVec3(position) {
+		return nil, errors.New("invalid knockback landing")
+	}
+	messages := make([]raknet.ApplicationMessage, 0, 2)
+	if !isStopOnly {
+		messages = append(messages, raknet.SetAnimationStateMessage{
+			ObjectID: objectID, Timestamp: timestamp, Scale: 1,
+		})
+	}
+	messages = append(messages, raknet.ObjectPlayerMoveMessage{
+		ObjectID: objectID, GoalFlags: 0x20, GoalPosition: vector(position),
+	})
+	return marshalMessages(messages, "knockbackLanding")
+}
+
 // ForcedJump projects JumpInDirection's retained destination, facing and
 // speed/arc fields into the client's 44-byte ObjectJump physics snapshot.
 // Unlike ObjectTeleport, it lets the client's mover play the displacement.

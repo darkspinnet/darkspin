@@ -28,7 +28,16 @@ func (e heroInfectionTickStep) scheduleNext() error {
 	if !isCurrent {
 		return nil
 	}
-	next := heroInfectionTickStep{schedule: schedule, deadline: e.deadline + schedule.definition.TickDuration}
+	// Fractional duration bonuses can expire between two damage ticks.
+	interval := schedule.definition.TickDuration
+	deadline := (e.deadline/interval + 1) * interval
+	for _, entry := range schedule.run.Entries() {
+		expiry := entry.expiresAt.Sub(schedule.startedAt)
+		if !entry.isConsumed && expiry > e.deadline && expiry < deadline {
+			deadline = expiry
+		}
+	}
+	next := heroInfectionTickStep{schedule: schedule, deadline: deadline}
 	producers := schedule.runtime.registry.producerGuard.scheduledProducers(schedule.sessionKey,
 		[]raknet.ScheduledPacketProducer{{
 			Delay:   max(time.Duration(0), schedule.startedAt.Add(next.deadline).Sub(schedule.runtime.now())),

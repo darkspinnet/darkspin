@@ -9,6 +9,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
+	zonecontent "github.com/darkspinnet/darkspin/server/zone/content"
 	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
 )
 
@@ -18,6 +19,28 @@ const campaignPortalAnimationDuration = 500 * time.Millisecond
 
 func (e gameplayPeerSession) isCampaignPortalTransferActive() bool {
 	return e.campaignTunnelTransfer != nil && !e.campaignTunnelTransfer.route.IsTunnel
+}
+
+func (e gameplayActionRuntime) isPortalAbilityIndependent(member gameplayPeerSession, index uint32) bool {
+	creatureIndex := member.deployedCreatureIndex
+	var slot zonecontent.HeroAbilitySlot
+	switch index {
+	case 2:
+		slot = zonecontent.HeroAbilitySpecialTwo
+	case 3:
+		slot = zonecontent.HeroAbilityRandom
+	case 6, 7, 8:
+		creatureIndex = index - 6
+		slot = zonecontent.HeroAbilitySpecialOne
+	default:
+		return false
+	}
+	if creatureIndex >= uint32(len(member.binding.Creatures)) {
+		return false
+	}
+	// Build 103 chunk 67 explicitly leaves the agent free while activating Pain Hound.
+	ability, isFound := e.ability.program.HeroAbility(member.binding.Creatures[creatureIndex].Noun, slot)
+	return isFound && ability.AssetName == "PlasmaSentinelActive"
 }
 
 func campaignPortalAnimation(objectID uint32, animationName string, timestamp uint64) ([]byte, error) {
@@ -103,13 +126,8 @@ func (e *gameplayPeerSession) advanceCampaignPortal(now time.Time, orientation r
 	if e.binding.Mode == game.ModeTutorial {
 		e.isTutorialTeleporterUsed = true
 	} else {
-		exitSource, exitRadius, isExitFound := campaignTunnelExitTrigger(
+		e.campaignTunnelExitRoute = campaignTunnelExitRoute(
 			e.zone.DirectorDefinition().TeleportRoutes(), route, e.deployedCampaignActorFootprintRadius())
-		if isExitFound {
-			e.campaignTunnelExitSource = exitSource
-			e.campaignTunnelExitRadius = exitRadius
-			e.isCampaignTunnelExitPending = true
-		}
 	}
 	poseErr := e.syncZoneHeroPose()
 	if poseErr != nil {

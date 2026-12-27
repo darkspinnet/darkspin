@@ -36,9 +36,12 @@ func (e gameplayPeerSession) activeSoulLink(at time.Time) *heroModifierRun {
 	return nil
 }
 
-func (e gameplayPeerSession) soulLinkPassiveIDs(at time.Time) [2]uint32 {
+func (e gameplayPeerSession) borrowedPassiveIDs(at time.Time) [2]uint32 {
 	var passiveIDs [2]uint32
-	if e.activeSoulLink(at) == nil {
+	// Build 103 at 0x9c365e grants each squad passive to the active hero
+	// during Overdrive. Soul Link suspends its own grants for this interval.
+	if e.deployedCreatureIndex >= uint32(len(e.binding.Creatures)) ||
+		(!e.isOverdriveActiveAt(at) && e.activeSoulLink(at) == nil) {
 		return passiveIDs
 	}
 	ownPassiveID := e.binding.Creatures[e.deployedCreatureIndex].PassiveAbility
@@ -54,21 +57,57 @@ func (e gameplayPeerSession) soulLinkPassiveIDs(at time.Time) [2]uint32 {
 	return passiveIDs
 }
 
-func (e gameplayPeerSession) hasSoulLinkPassive(passiveID uint32, at time.Time) bool {
-	passiveIDs := e.soulLinkPassiveIDs(at)
+func (e gameplayPeerSession) hasBorrowedPassive(passiveID uint32, at time.Time) bool {
+	passiveIDs := e.borrowedPassiveIDs(at)
 	return passiveID != 0 && (passiveID == passiveIDs[0] || passiveID == passiveIDs[1])
 }
 
-func (e gameplayPeerSession) projectSoulLinkPassives(creature *game.GameplayCreature, at time.Time) {
-	for _, passiveID := range e.soulLinkPassiveIDs(at) {
+func (e gameplayPeerSession) hasActivePassive(id uint32, at time.Time) bool {
+	if e.deployedCreatureIndex >= uint32(len(e.binding.Creatures)) {
+		return false
+	}
+	return e.binding.Creatures[e.deployedCreatureIndex].PassiveAbility == id ||
+		e.binding.Mode == game.ModeChain && e.borrowedEffects.ownerID == e.deployedObjectID &&
+			(e.borrowedEffects.passiveIDs[0] == id || e.borrowedEffects.passiveIDs[1] == id) && e.hasBorrowedPassive(id, at)
+}
+
+func (e gameplayPeerSession) isBeastPassiveActive(at time.Time) bool {
+	if e.deployedCreatureIndex >= uint32(len(e.binding.Creatures)) {
+		return false
+	}
+	passiveID := util.HashID("BeastSentinelPassive")
+	return e.binding.Creatures[e.deployedCreatureIndex].PassiveAbility == passiveID || e.hasBorrowedPassive(passiveID, at)
+}
+
+func (e gameplayPeerSession) projectBorrowedPassives(creature *game.GameplayCreature, at time.Time) {
+	isOverdrive := e.isOverdriveActiveAt(at)
+	for _, passiveID := range e.borrowedPassiveIDs(at) {
 		switch passiveID {
+		case util.HashID("SoulRavagerPassive"):
+			if e.binding.Mode == game.ModeChain {
+				creature.PassiveMaximumStack = soulRavagerSlotCount
+				creature.PassiveKillDamageIncrease = 0.05
+				if isOverdrive {
+					creature.PassiveKillDamageIncrease = 0.08
+				}
+				creature.DamageProfile.DamageBuff += float32(e.soulCount(at)) * creature.PassiveKillDamageIncrease
+			}
 		case util.HashID("QuantumPositioning"):
 			creature.PhysicalDefense *= 2
 			creature.DamageProfile.PhysicalDefenseBoost *= 2
+			if isOverdrive {
+				creature.EnergyDefense *= 1.50
+			}
 		case util.HashID("LightningRoguePassive"):
 			creature.CriticalDamageIncrease += 0.50
+			if isOverdrive {
+				creature.CriticalRating += blitzOverdriveCriticalIncrease(*creature)
+			}
 		case util.HashID("ShadowRavagerPassive"):
 			creature.PassiveBehindDamage = max(creature.PassiveBehindDamage, float32(0.25))
+			if isOverdrive {
+				creature.PassiveBehindDamage = max(creature.PassiveBehindDamage, float32(0.30))
+			}
 		case util.HashID("BinarySentinelPassive"):
 			creature.DamageProfile.PhysicalDefenseDamageBoost += 0.01
 		case util.HashID("RampantGrowth"):
@@ -80,7 +119,13 @@ func (e gameplayPeerSession) projectSoulLinkPassives(creature *game.GameplayCrea
 		case util.HashID("TimeRavagerPassiveModifier"):
 			creature.TimingProfile.AttackSpeed += timeRavagerAttackSpeedBonus
 		case util.HashID("LightningTempest_Passive"):
-			creature.CriticalRating += chargeFieldCriticalIncrease(creature.CriticalRating, false)
+			creature.CriticalRating += chargeFieldCriticalIncrease(e.binding.Creatures[e.deployedCreatureIndex].CriticalRating, isOverdrive)
+		}
+		if isOverdrive {
+			switch passiveID {
+			case util.HashID("BinarySentinelPassive"), util.HashID("RampantGrowth"), util.HashID("GravityTempestPassive"):
+				*creature = applyOverdrivePassiveRank(*creature, passiveID)
+			}
 		}
 	}
 }

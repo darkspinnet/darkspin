@@ -1,6 +1,21 @@
 package gameplay
 
-import "log"
+import (
+	"log"
+
+	"github.com/darkspinnet/darkspin/server/raknet"
+)
+
+func chargeRepulsionPacket(objectID uint32, isDisabled bool) []byte {
+	packet, err := raknet.MarshalApplication(raknet.ObjectUpdateContractMessage{
+		ObjectID: objectID, Object: raknet.ObjectReflection{IsRepulsionDisabled: &isDisabled},
+	})
+	if err != nil {
+		log.Printf("Charge navigation update failed object=%d: %v", objectID, err)
+		return nil
+	}
+	return packet
+}
 
 // Retire the temporary movement bonus before cancelling its scheduled restoration.
 // Every caller holds the registry lock, just like animation retirement.
@@ -34,7 +49,7 @@ func (e *heroChargeRun) resetChargeSpeedLocked() [][]byte {
 		log.Printf("RakNet charge speed retirement failed owner=%d: %v", e.ownerObjectID, err)
 		return nil
 	}
-	packets := [][]byte{packet}
+	packets := [][]byte{packet, chargeRepulsionPacket(e.ownerObjectID, false)}
 	if e.registry != nil {
 		e.registry.queueChargePacketsLocked(e.zone, packets)
 		return nil

@@ -145,10 +145,9 @@ func (e campaignNPCPoisonStep) produce() ([][]byte, error) {
 		return nil, nil
 	}
 	if profile.ModifierName == "ShadowCurse" {
-		source, isSourceFound := peerSession.zone.NPCs().NPC(e.run.plan.SourceObjectID)
+		// Build 103 chunk 649 inherits OnAgentDeath from DoT149; the initiator's damage is already snapshotted.
 		target, isTargetFound := peerSession.campaignNPCTarget(e.generation, e.run.plan.TargetObjectID)
-		if !isSourceFound || source.IsDefeated || source.HitPoint <= 0 ||
-			!isTargetFound || target.HitPoint <= 0 || peerSession.isZoneTerminal() {
+		if !isTargetFound || target.HitPoint <= 0 || peerSession.isZoneTerminal() {
 			delete(peerSession.campaignNPCPoisons, e.run.key)
 			peerSession.untrackCampaignNPCModifier(e.run.modifier)
 			e.runtime.registry.sessions[e.sessionKey] = peerSession
@@ -203,9 +202,7 @@ func (e campaignNPCPoisonStep) produce() ([][]byte, error) {
 		e.expireDiseaseLocked(&peerSession)
 	}
 	spreadPlan := make([]zonenpc.AttackPlan, 0)
-	isDiseaseSpreader := profile.ModifierName == "LifePlagueSpread" ||
-		profile.ModifierName == "VerdanthBossPrimaryPlague" || isDiseasedPlague(profile.ModifierName)
-	if isApplied && e.run.disease != nil && isDiseaseSpreader {
+	if isApplied && e.run.disease != nil && isCampaignNPCDiseaseProfile(profile) {
 		target, isTargetFound := peerSession.campaignNPCTarget(
 			e.generation, e.run.plan.TargetObjectID,
 		)
@@ -213,8 +210,8 @@ func (e campaignNPCPoisonStep) produce() ([][]byte, error) {
 			for _, candidate := range peerSession.zone.LiveNPCTargets() {
 				if candidate.ObjectID == target.ObjectID || candidate.HitPoint <= 0 ||
 					!e.run.disease.canAdmit(candidate.ObjectID) ||
-					zonegeometry.Distance(target.Position, candidate.Position) >
-						campaignNPCDiseaseSpreadRadius {
+					!zonegeometry.ContainsSphereStrict(candidate.Position, target.Position,
+						campaignNPCDiseaseSpreadRadius+peerSession.zone.NPCTargetSpatialRadius(candidate)) {
 					continue
 				}
 				plan := e.run.plan
@@ -230,15 +227,16 @@ func (e campaignNPCPoisonStep) produce() ([][]byte, error) {
 			}
 		}
 	}
+	disease, packet, tickDamage := e.run.disease, e.run.packet, e.run.tickDamage
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
 	var retainedTickDamages []game.DamageRange
 	if isDiseasedPlague(profile.ModifierName) {
-		retainedTickDamages = []game.DamageRange{e.run.tickDamage}
+		retainedTickDamages = []game.DamageRange{tickDamage}
 	}
 	for index, plan := range spreadPlan {
 		spreadPackets, spreadErr := e.runtime.applyCampaignNPCDisease(
-			e.run.disease, e.run.packet, e.sessionKey, e.generation, plan, e.timestamp,
+			disease, packet, e.sessionKey, e.generation, plan, e.timestamp,
 			retainedTickDamages...,
 		)
 		if spreadErr != nil {
@@ -328,21 +326,27 @@ func (r campaignNPCActionRuntime) applyCampaignNPCDisease(
 	target, isTargetFound := peerSession.campaignNPCTarget(
 		generation, plan.TargetObjectID,
 	)
+	if profile.ModifierName == "MushroomCryosPoison" {
+		target, isTargetFound = peerSession.zone.NPCContactTarget(plan.TargetObjectID)
+	}
 	if !isTargetFound {
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
-	if isCampaignNPCDiseaseProfile(profile) &&
+	// Build 103 modifiers 508 and 485 are Unique. DOT 149 checks immunity only on spread.
+	isDirectPlague := disease == nil && (profile.ModifierName == "PrimaryPlague" ||
+		profile.ModifierName == "VerdanthBossPrimaryPlague")
+	if !isDirectPlague && isCampaignNPCDiseaseProfile(profile) &&
 		timestamp < peerSession.campaignNPCDiseaseImmunityEnds[plan.TargetObjectID] {
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
-	if isDiseasedPlague(profile.ModifierName) &&
+	if !isDirectPlague && isDiseasedPlague(profile.ModifierName) &&
 		r.hasDiseasedPlagueProtectionLocked(&peerSession, plan.TargetObjectID, timestamp) {
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
-	if r.isTargetStatusImmuneLocked(&peerSession, plan.TargetObjectID) {
+	if r.isNPCStatusRecipientImmuneLocked(&peerSession, target) {
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -413,7 +417,8 @@ func (r campaignNPCActionRuntime) applyCampaignNPCDisease(
 		}
 		return packets, nil
 	}
-	if previous != nil && (isCampaignNPCDiseaseProfile(profile) || profile.ModifierName == "ShadowCurse" || profile.ModifierName == "NomadSpecialFour_Poison") {
+	if previous != nil && !isDirectPlague && (isCampaignNPCDiseaseProfile(profile) ||
+		profile.ModifierName == "ShadowCurse" || profile.ModifierName == "NomadSpecialFour_Poison") {
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -471,7 +476,11 @@ func (r campaignNPCActionRuntime) applyCampaignNPCDisease(
 	run.plan = tickPlan
 	run.tickDamage = tickDamage
 	run.revision++
-	run.stackCount = min(profile.ModifierMaximumStack, run.stackCount+1)
+	if isDirectPlague {
+		run.stackCount = 1
+	} else {
+		run.stackCount = min(profile.ModifierMaximumStack, run.stackCount+1)
+	}
 	if isCadencedNPCPoison(profile.ModifierName) {
 		startedAt := r.now()
 		run.stackingTickAt = startedAt.Add(profile.ModifierTickDuration)
@@ -548,6 +557,12 @@ func (r campaignNPCActionRuntime) applyCampaignNPCDisease(
 		latest.campaignNPCPoisons[key] == run &&
 		run.revision == revision
 	if isLatest {
+		if isDirectPlague && !isNew {
+			run.disease.expire(plan.TargetObjectID)
+			run.disease = newCampaignNPCDiseaseRun()
+			run.disease.activeObjectIDs[plan.TargetObjectID] = struct{}{}
+			run.packet = packet
+		}
 		run.cancel = cancel
 		r.registry.sessions[sessionKey] = latest
 	}

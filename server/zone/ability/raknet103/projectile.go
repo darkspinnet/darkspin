@@ -64,6 +64,7 @@ type ProjectileRun struct {
 	deadlines          []time.Duration
 	cancel             raknet.CancelSchedule
 	ability            sim.AbilityDefinition
+	isControl          bool
 	objectID           uint32
 	sourceObjectID     uint32
 	targetObjectID     uint32
@@ -153,6 +154,7 @@ func NewProjectileRun(input ProjectileInput) (*ProjectileRun, [][]byte, error) {
 		poisonCloudActorRole: {
 			ObjectID: input.ActorObjectID, Position: input.ActorPosition, Team: input.ActorTeam,
 			AnimationSyncStamp: sequenceAnimationStamp(input.Ability, input.ActionSyncStamp),
+			AnimationScale:     input.Ability.AnimationScale,
 		},
 		poisonCloudTargetRole: {
 			ObjectID: input.TargetObjectID, Position: input.TargetPosition, ManaPoints: input.TargetManaPoint,
@@ -209,6 +211,8 @@ func NewProjectileRun(input ProjectileInput) (*ProjectileRun, [][]byte, error) {
 		ProjectileEffectName: input.ProjectileEffectName,
 		MuzzleEffectName:     input.Ability.MuzzleEffectName,
 		ImpactEffectName:     input.Ability.ImpactEffectName,
+		MissEffectName:       input.Ability.MissEffectName,
+		HitEffectName:        input.Ability.HitEffectName,
 		ActorPosition:        input.ActorPosition, TargetPosition: input.TargetPosition,
 		ActorFacing: input.ActorFacing, ImpactPosition: input.ImpactPosition,
 		LaunchPose:      input.LaunchPose,
@@ -244,7 +248,7 @@ func NewProjectileRun(input ProjectileInput) (*ProjectileRun, [][]byte, error) {
 	run := &ProjectileRun{
 		resolver:  resolver,
 		simulator: simulator, session: session, behavior: behavior, outbox: outbox, deadlines: deadlines,
-		ability: input.Ability, objectID: input.ProjectileObjectID,
+		ability: input.Ability, objectID: input.ProjectileObjectID, isControl: input.IsControl,
 		sourceObjectID: input.ActorObjectID, targetObjectID: input.TargetObjectID,
 	}
 	launchPosition := sim.Position{
@@ -302,6 +306,24 @@ func NewProjectileRun(input ProjectileInput) (*ProjectileRun, [][]byte, error) {
 	return run, outbox.Drain(), nil
 }
 
+// PrepareLaunch keeps the launch packet and sampled motion on the same trajectory.
+func (e *ProjectileRun) PrepareLaunch(pose sim.ProjectileLaunchPose, target sim.Position, obstacle *sim.Position) error {
+	e.motionMutex.Lock()
+	defer e.motionMutex.Unlock()
+	err := e.behavior.PrepareLaunch(pose, target, obstacle)
+	if err != nil {
+		return fmt.Errorf("launchAim: %w", err)
+	}
+	e.launchPosition = pose.Position
+	e.motionPosition = pose.Position
+	e.direction = pose.Direction
+	e.targetPosition = target
+	role := e.resolver[poisonCloudTargetRole]
+	role.Position = target
+	e.resolver[poisonCloudTargetRole] = role
+	return nil
+}
+
 // SetImpactTarget binds presentation to the object actually struck, which can
 // differ from the selected target when another object intercepts the shot.
 func (e *ProjectileRun) SetImpactTarget(objectID uint32, position sim.Position) error {
@@ -313,6 +335,14 @@ func (e *ProjectileRun) SetImpactTarget(objectID uint32, position sim.Position) 
 	target.Position = position
 	e.resolver[poisonCloudTargetRole] = target
 	return nil
+}
+
+// InterceptionEffect omits control effects owned by a target modifier.
+func (e *ProjectileRun) InterceptionEffect() string {
+	if e.isControl {
+		return ""
+	}
+	return e.ability.ImpactEffectName
 }
 
 func (r *ProjectileRun) Snapshot(now time.Time) ProjectileSnapshot {
@@ -639,37 +669,17 @@ func (r *ProjectileRun) ApplyGravity(
 		math.IsNaN(float64(acceleration)) || math.IsInf(float64(acceleration), 0) {
 		return nil, errors.New("projectile gravity invalid")
 	}
+	// Fixed-target impacts cannot follow a deflected trajectory.
+	if !r.isCollisionSampled {
+		return nil, nil
+	}
 	snapshot := r.Snapshot(now)
 	if !snapshot.IsActive || snapshot.Speed <= 0 {
 		return nil, nil
 	}
-	delta := sim.Position{
-		X: center.X - snapshot.Position.X,
-		Y: center.Y - snapshot.Position.Y,
-		Z: center.Z - snapshot.Position.Z,
-	}
-	distance := float32(math.Sqrt(float64(
-		delta.X*delta.X + delta.Y*delta.Y + delta.Z*delta.Z,
-	)))
-	if distance <= 0 {
-		return nil, nil
-	}
-	attractionScale := acceleration * float32(duration.Seconds()) / distance
-	velocity := sim.Position{
-		X: snapshot.Direction.X*snapshot.Speed + delta.X*attractionScale,
-		Y: snapshot.Direction.Y*snapshot.Speed + delta.Y*attractionScale,
-		Z: snapshot.Direction.Z*snapshot.Speed + delta.Z*attractionScale,
-	}
-	velocityLength := float32(math.Sqrt(float64(
-		velocity.X*velocity.X + velocity.Y*velocity.Y + velocity.Z*velocity.Z,
-	)))
+	direction, velocityLength := gravityVelocity(snapshot, center, acceleration, duration)
 	if velocityLength <= 0 {
 		return nil, nil
-	}
-	direction := sim.Position{
-		X: velocity.X / velocityLength,
-		Y: velocity.Y / velocityLength,
-		Z: velocity.Z / velocityLength,
 	}
 	r.motionMutex.Lock()
 	r.advanceMotionLocked(now)
@@ -703,6 +713,45 @@ func (r *ProjectileRun) ApplyGravity(
 	r.gravityDirection = direction
 	r.gravityDistance = remainingDistance
 	r.motionMutex.Unlock()
+	packets, err := marshalGravityMotion(r.objectID, direction, gravityTargetPosition, velocityLength, remainingDistance)
+	if err != nil {
+		return nil, fmt.Errorf("gravityMotion: %w", err)
+	}
+	return packets, nil
+}
+
+func gravityVelocity(snapshot ProjectileSnapshot, center sim.Position, acceleration float32, duration time.Duration) (sim.Position, float32) {
+	delta := sim.Position{
+		X: center.X - snapshot.Position.X,
+		Y: center.Y - snapshot.Position.Y,
+	}
+	distance := float32(math.Sqrt(float64(
+		delta.X*delta.X + delta.Y*delta.Y + delta.Z*delta.Z,
+	)))
+	if distance <= 0 {
+		return sim.Position{}, 0
+	}
+	attractionScale := acceleration * float32(duration.Seconds()) / distance
+	velocity := sim.Position{
+		X: snapshot.Direction.X*snapshot.Speed + delta.X*attractionScale,
+		Y: snapshot.Direction.Y*snapshot.Speed + delta.Y*attractionScale,
+		Z: snapshot.Direction.Z*snapshot.Speed + delta.Z*attractionScale,
+	}
+	velocityLength := float32(math.Sqrt(float64(
+		velocity.X*velocity.X + velocity.Y*velocity.Y + velocity.Z*velocity.Z,
+	)))
+	if velocityLength <= 0 {
+		return sim.Position{}, 0
+	}
+	direction := sim.Position{
+		X: velocity.X / velocityLength,
+		Y: velocity.Y / velocityLength,
+		Z: velocity.Z / velocityLength,
+	}
+	return direction, velocityLength
+}
+
+func marshalGravityMotion(objectID uint32, direction, gravityTargetPosition sim.Position, velocityLength, remainingDistance float32) ([][]byte, error) {
 	targetPosition := raknet.Vector3{
 		X: gravityTargetPosition.X,
 		Y: gravityTargetPosition.Y,
@@ -712,7 +761,7 @@ func (r *ProjectileRun) ApplyGravity(
 	targetObjectID := uint32(0)
 	lastUpdate := int32(1000)
 	packet, err := raknet.MarshalApplication(raknet.LocomotionUpdateContractMessage{
-		ObjectID: r.objectID,
+		ObjectID: objectID,
 		Locomotion: raknet.LocomotionReflection{
 			Projectile: &raknet.ProjectileParameter{
 				Speed: velocityLength, Range: remainingDistance,
@@ -781,6 +830,29 @@ func (r *ProjectileRun) ResolveCollision(
 	targetHitPoint float32, damage float32, isCritical bool,
 	impactPosition sim.Position, facing sim.Position,
 ) ([][]byte, error) {
+	packets, err := r.resolveCollision(ctx, deadline, isDirectHit, isTargetValid, false,
+		targetHitPoint, damage, isCritical, impactPosition, facing)
+	if err != nil {
+		return nil, fmt.Errorf("projectileCollision: %w", err)
+	}
+	return packets, nil
+}
+
+// ResolveWorldCollision distinguishes a scenery hit from range expiry.
+func (r *ProjectileRun) ResolveWorldCollision(
+	ctx context.Context, deadline time.Duration, isBlocked bool, impactPosition, facing sim.Position,
+) ([][]byte, error) {
+	packets, err := r.resolveCollision(ctx, deadline, false, false, isBlocked, 0, 0, false, impactPosition, facing)
+	if err != nil {
+		return nil, fmt.Errorf("worldCollision: %w", err)
+	}
+	return packets, nil
+}
+
+func (r *ProjectileRun) resolveCollision(
+	ctx context.Context, deadline time.Duration, isDirectHit, isTargetValid, isWorldBlocked bool,
+	targetHitPoint, damage float32, isCritical bool, impactPosition, facing sim.Position,
+) ([][]byte, error) {
 	if r == nil || r.simulator == nil || r.session == nil || r.behavior == nil || r.outbox == nil {
 		return nil, errors.New("nil Poison Cloud run")
 	}
@@ -788,9 +860,13 @@ func (r *ProjectileRun) ResolveCollision(
 	if err != nil {
 		return nil, fmt.Errorf("clockAdvance: %w", err)
 	}
-	err = r.behavior.PrepareCollision(
-		isDirectHit, isTargetValid, targetHitPoint, damage, isCritical, impactPosition, facing,
-	)
+	if isWorldBlocked {
+		err = r.behavior.PrepareObstacleCollision(impactPosition, facing)
+	} else {
+		err = r.behavior.PrepareCollision(
+			isDirectHit, isTargetValid, targetHitPoint, damage, isCritical, impactPosition, facing,
+		)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("collisionPrepare: %w", err)
 	}

@@ -29,6 +29,7 @@ type arenaBasicBurnRun struct {
 	damage          game.DamageRange
 	definition      sim.AbilityDefinition
 	interval        time.Duration
+	firstTickDelay  time.Duration
 	tickLimit       uint32
 	timestamp       uint64
 	tickCount       uint32
@@ -42,7 +43,7 @@ func (e *arenaAbilityTargets) applyBasicBurnLocked(result zonenpc.DamageResult,
 		return errors.New("arena burn timer unavailable")
 	}
 	key, target, isFound := e.member(result.ObjectID)
-	if !isFound || target.isHeroDebuffImmune(result.ObjectID) || target.isOverdriveActiveAt(e.runtime.now()) {
+	if !isFound || target.isHeroDebuffImmune(result.ObjectID) {
 		return nil
 	}
 	now := e.runtime.now()
@@ -112,7 +113,15 @@ func (e *arenaBasicBurnRun) nextDelay(at time.Time) time.Duration {
 }
 
 func (e *arenaBasicBurnRun) nextTickAt() time.Time {
-	return e.status.expiresAt.Add(-e.status.duration + time.Duration(e.tickCount+1)*e.interval)
+	return e.status.expiresAt.Add(-e.status.duration + e.relativeTickTime())
+}
+
+func (e *arenaBasicBurnRun) relativeTickTime() time.Duration {
+	delay := e.firstTickDelay
+	if delay == 0 {
+		delay = e.interval
+	}
+	return delay + time.Duration(e.tickCount)*e.interval
 }
 
 func (e *arenaBasicBurnRun) tick() {
@@ -120,13 +129,20 @@ func (e *arenaBasicBurnRun) tick() {
 	status.runtime.registry.mutex.Lock()
 	member, isFound := status.runtime.registry.sessions[status.targetKey]
 	match := status.runtime.registry.arenaMatches[status.gameID]
+	if status.periodic != nil && status.periodic != e {
+		status.runtime.registry.mutex.Unlock()
+		return
+	}
 	isExpired := e.isDurationOwned && (e.tickCount >= e.tickLimit ||
 		(!status.runtime.now().Before(status.expiresAt) && e.nextTickAt().Before(status.expiresAt)))
-	if !isFound || !status.matches(member) || match == nil || match.random == nil || !match.isCombatActive ||
-		member.deployedHitPoint() <= 0 || isExpired {
+	isActive := isFound && status.matches(member) && member.deployedHitPoint() > 0
+	if status.companionWorld != nil {
+		isActive = status.isCurrentCompanionLocked(match)
+	}
+	if !isActive || match == nil || match.random == nil || !match.isCombatActive || isExpired {
 		status.cancel = nil
 		status.retire(&member)
-		if isFound {
+		if isFound && status.companionWorld == nil {
 			status.runtime.registry.sessions[status.targetKey] = member
 		}
 		status.runtime.registry.mutex.Unlock()
@@ -139,21 +155,27 @@ func (e *arenaBasicBurnRun) tick() {
 		e.retireFailedLocked(&member, "arenaBurnSelect", err)
 		return
 	}
-	timestamp := e.timestamp + uint64(e.tickCount+1)*uint64(e.interval/time.Millisecond)
+	critical, err := resolveArenaPeriodicCritical(status.runtime, match, e.source, e.creature, selected)
+	if err != nil {
+		e.retireFailedLocked(&member, "arenaBurnCritical", err)
+		return
+	}
+	tickAt := e.nextTickAt()
+	timestamp := e.timestamp + uint64(e.relativeTickTime()/time.Millisecond)
 	targets := arenaAbilityTargets{
 		runtime: status.runtime, source: e.source, definition: e.definition,
 		timestamp: timestamp, hits: make(map[uint32]arenaAbilityHit),
 	}
 	result, err := targets.Hit(zonenpc.HitRequest{
 		SourceObjectID: status.sourceObjectID, TargetObjectID: status.objectID,
-		Damage: selected, IsPeriodic: true,
+		Damage: critical.Damage, IsCritical: critical.IsCritical, IsPeriodic: true,
 		Metadata: zoneability.NPCDamageMetadata(e.definition),
 	})
 	if err != nil {
 		e.retireFailedLocked(&member, "arenaBurnHit", err)
 		return
 	}
-	packets, err := targets.packets([]zoneability.AreaResult{{Damage: result,
+	packets, err := targets.packets([]zoneability.AreaResult{{Damage: result, IsCritical: critical.IsCritical,
 		Definition: e.definition}})
 	if err != nil {
 		member = status.runtime.registry.sessions[status.targetKey]
@@ -164,11 +186,13 @@ func (e *arenaBasicBurnRun) tick() {
 	e.queueHitLocked(packets)
 	e.tickCount++
 	member = status.runtime.registry.sessions[status.targetKey]
-	isFinalTick := e.tickCount >= e.tickLimit && (!e.isDurationOwned || status.duration%e.interval == 0)
+	isFinalTick := e.tickCount >= e.tickLimit && (!e.isDurationOwned || !tickAt.Before(status.expiresAt))
 	if isFinalTick || result.IsDefeated {
 		status.cancel = nil
 		status.retire(&member)
-		status.runtime.registry.sessions[status.targetKey] = member
+		if status.companionWorld == nil {
+			status.runtime.registry.sessions[status.targetKey] = member
+		}
 		status.runtime.registry.mutex.Unlock()
 		targets.finish()
 		return
@@ -180,13 +204,27 @@ func (e *arenaBasicBurnRun) tick() {
 	if err != nil {
 		status.cancel = nil
 		status.retire(&member)
-		status.runtime.registry.sessions[status.targetKey] = member
+		if status.companionWorld == nil {
+			status.runtime.registry.sessions[status.targetKey] = member
+		}
 		if status.runtime.logger != nil {
 			status.runtime.logger.Printf("Arena burn next tick failed target=%d: %v", status.objectID, err)
 		}
 	}
 	status.runtime.registry.mutex.Unlock()
 	targets.finish()
+}
+
+func resolveArenaPeriodicCritical(runtime campaignAbilityCommandRuntime, match *arenaMatchState,
+	source gameplayPeerSession, creature game.GameplayCreature, damage float32,
+) (sim.CriticalDamageResult, error) {
+	critical, err := sim.ResolveCriticalDamage(match.random, damage, source.binding.Difficulty, sim.CriticalProfile{
+		Rating: creature.CriticalRating, AutoCrit: creature.AutoCrit, DamageIncrease: creature.CriticalDamageIncrease,
+	}, runtime.program.Critical)
+	if err != nil {
+		return sim.CriticalDamageResult{}, fmt.Errorf("arenaPeriodicRoll: %w", err)
+	}
+	return critical, nil
 }
 
 func (e *arenaBasicBurnRun) queueHitLocked(packets [][]byte) {
@@ -213,6 +251,8 @@ func (e *arenaBasicBurnRun) retireFailedLocked(member *gameplayPeerSession, step
 	}
 	status.cancel = nil
 	status.retire(member)
-	status.runtime.registry.sessions[status.targetKey] = *member
+	if status.companionWorld == nil {
+		status.runtime.registry.sessions[status.targetKey] = *member
+	}
 	status.runtime.registry.mutex.Unlock()
 }

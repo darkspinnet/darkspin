@@ -85,27 +85,72 @@ type StalkerResurrectionEffect struct {
 	IsActive bool
 }
 
-func (e *Session) StalkerResurrectionEffects(at time.Time) []StalkerResurrectionEffect {
+type TimedPassive struct {
+	ObjectID  uint32
+	Name      string
+	Rank      uint32
+	Remaining time.Duration
+	IsRemoval bool
+}
+
+// TimedPassive returns the remaining lifetime for new and rejoining observers.
+func (e Snapshot) TimedPassive(at time.Time) TimedPassive {
+	if !e.IsPublished || e.IsBirthPending || e.IsDefeated || e.HitPoint <= 0 {
+		return TimedPassive{}
+	}
+	cycle := e.stalkerResurrection
+	var name string
+	var remaining time.Duration
+	switch {
+	case e.IsShieldActive && at.Before(e.invincitronShieldEnd):
+		name = "NomadWithDroneShield"
+		remaining = e.invincitronShieldEnd.Sub(at)
+	case cycle.period > 0 && !at.Before(cycle.startedAt):
+		// Chunk 337 starts the buff before the resurrection visual arms.
+		name = "NomadBioSpecialTwoResurrectModifier"
+		remaining = cycle.period - at.Sub(cycle.startedAt)%cycle.period
+	default:
+		return TimedPassive{}
+	}
+	return TimedPassive{ObjectID: e.Plan.ObjectID, Name: name, Rank: uint32(EffectivePassiveRank(e.Plan)), Remaining: remaining}
+}
+
+func (e *Session) PassiveChanges(at time.Time) ([]StalkerResurrectionEffect, []TimedPassive) {
 	if e == nil || at.IsZero() {
-		return nil
+		return nil, nil
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var effects []StalkerResurrectionEffect
+	var changes []TimedPassive
 	for _, objectID := range e.objectIDs {
 		actor := e.npcs[objectID]
 		cycle := &actor.stalkerResurrection
-		if cycle.startedAt.IsZero() || !actor.IsPublished || actor.IsBirthPending || actor.IsDefeated {
+		if cycle.startedAt.IsZero() && actor.invincitronShieldEnd.IsZero() {
 			continue
 		}
 		isActive := actor.IsStalkerResurrectionEffectActive(at)
 		if cycle.isEffectPublished != isActive {
 			cycle.isEffectPublished = isActive
-			e.npcs[objectID] = actor
 			effects = append(effects, StalkerResurrectionEffect{ObjectID: objectID, IsActive: isActive})
 		}
+		buff := actor.TimedPassive(at)
+		var end time.Time
+		if buff.Remaining > 0 {
+			end = at.Add(buff.Remaining)
+		}
+		if !end.Equal(actor.publishedPassiveEnd) {
+			if !actor.publishedPassiveEnd.IsZero() {
+				changes = append(changes, TimedPassive{ObjectID: objectID, IsRemoval: true})
+			}
+			if !end.IsZero() {
+				changes = append(changes, buff)
+			}
+			actor.publishedPassiveEnd = end
+		}
+		e.npcs[objectID] = actor
 	}
-	return effects
+	return effects, changes
 }
 
 func (e *Session) ResurrectStalker(objectID uint32) (Snapshot, error) {

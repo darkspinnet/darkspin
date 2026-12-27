@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
-	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
@@ -19,8 +18,10 @@ func (e heroDrainSchedule) tickArenaNecroLocked(source gameplayPeerSession, dead
 	targets := e.runtime.registry.abilityTargetsLocked(e.runtime, source, e.definition, timestamp).(*arenaAbilityTargets)
 	target, isFound := targets.NPC(e.targetObjectID)
 	_, _, isPlayerTarget := targets.member(e.targetObjectID)
+	maximumDistance := e.definition.MaximumDrainDistance +
+		source.deployedCampaignActorFootprintRadius() + target.Plan.ActorFootprintRadius()
 	if !isFound || !isPlayerTarget || target.HitPoint <= 0 ||
-		!isInsideZoneTrigger(source.playerPosition, raknet.Vector3(target.Plan.Position), e.definition.MaximumDrainDistance) {
+		game.Vec3(source.playerPosition).Sub(target.Plan.Position).Length() > maximumDistance {
 		source.heroDrain = nil
 		e.run.cast.release.Rollback(e.run.cast.releaseReservation)
 		e.run.clearCancel()
@@ -32,7 +33,11 @@ func (e heroDrainSchedule) tickArenaNecroLocked(source gameplayPeerSession, dead
 		}
 		return packets, nil
 	}
-	e.run.isProtectionActive = true
+	err := e.activateProtectionLocked(&source, deadline)
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("arenaNecroProtection: %w", err)
+	}
 	e.run.cast.activateLocked(e.run.cast.revision)
 	tickDefinition := e.definition
 	tickDefinition.MinimumDamage = e.definition.MinimumDamagePerTick

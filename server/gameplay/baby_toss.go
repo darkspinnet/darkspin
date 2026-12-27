@@ -19,21 +19,16 @@ import (
 // does not establish GetOwnerID: the new actor survives its mortar's death.
 func (e campaignNPCLobSchedule) babyLandingLocked(member *gameplayPeerSession) ([][]byte, error) {
 	center := game.Vec3{X: e.toss.Destination.X, Y: e.toss.Destination.Y, Z: e.toss.Destination.Z}
-	targets := campaignLobAreaTargets(member.zone.LiveNPCTargets(), center, e.plan.Profile.Radius)
-	source, isSourceFound := member.zone.NPCs().NPC(e.objectID)
-	if !isSourceFound || member.zone.NPCRandom() == nil {
+	targets := campaignLobAreaTargets(member.zone, member.zone.LiveNPCTargets(), center, e.plan.Profile.Radius)
+	if member.zone.NPCRandom() == nil {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
 	var packets [][]byte
 	statDelta := sporenet.PlayerStatDelta{}
 	for _, target := range targets {
-		plan, err := zonenpc.PlanAreaAttackWithProfile(source, target.ObjectID, target.Position, e.plan.Profile)
-		if err != nil {
-			e.runtime.registry.mutex.Unlock()
-			return e.fail("babyAreaPlan", err)
-		}
-		result, err := zonenpc.CommitAttack(member.zone.NPCRandom(), plan, source.EffectiveCriticalRating(), e.runtime.program.Critical)
+		plan := e.landingPlan(target)
+		result, err := zonenpc.CommitAttack(member.zone.NPCRandom(), plan, e.source.EffectiveCriticalRating(), e.runtime.program.Critical)
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
 			return e.fail("babyAreaCommit", err)

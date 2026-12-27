@@ -107,17 +107,25 @@ func (e *gameplayPeerSession) clearHeroControlKind(kind heroControlKind) {
 // The caller holds the registry lock and owns the source and target copies.
 // Commit every deletion to its outgoing queue before recycling any handle.
 func (e campaignNPCActionRuntime) wakeHeroSleepLocked(source, target *gameplayPeerSession) error {
+	err := e.removeHeroControlRunsLocked(source, target, heroControlSleep)
+	if err != nil {
+		return fmt.Errorf("sleepWake: %w", err)
+	}
+	return nil
+}
+
+func (e campaignNPCActionRuntime) removeHeroControlRunsLocked(source, target *gameplayPeerSession, kind heroControlKind) error {
 	packets := make([][]byte, 0)
 	runs := make([]*campaignNPCModifierRun, 0)
 	for instanceID, contribution := range target.heroControls {
 		run := contribution.run
-		if contribution.kind != heroControlSleep || contribution.targetObjectID != target.deployedObjectID ||
-			!run.isActive() || run.record.GUID != util.HashID("SleepModifier") {
+		if contribution.kind != kind || contribution.targetObjectID != target.deployedObjectID ||
+			!run.isActive() || (kind == heroControlSleep && run.record.GUID != util.HashID("SleepModifier")) {
 			continue
 		}
 		packet, err := effectraknet.ModifierDelete(contribution.targetObjectID, instanceID)
 		if err != nil {
-			return fmt.Errorf("sleepDelete: %w", err)
+			return fmt.Errorf("controlDelete: %w", err)
 		}
 		packets = append(packets, packet)
 		runs = append(runs, run)
@@ -151,7 +159,7 @@ func (e campaignNPCActionRuntime) wakeHeroSleepLocked(source, target *gameplayPe
 		target.zone.Effect().Remove(run.instanceID)
 		isCreated, releaseErr := run.release(e.modifierPool)
 		if releaseErr != nil {
-			return fmt.Errorf("sleepRelease: %w", releaseErr)
+			return fmt.Errorf("controlRelease: %w", releaseErr)
 		}
 		if !isCreated {
 			// The queued deletion also safely retires an already-released alias.

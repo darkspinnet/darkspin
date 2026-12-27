@@ -102,16 +102,21 @@ func (e basicHitModifierStep) produce() ([][]byte, error) {
 	}
 	// CasterUnique burn retains the initiator's creation-time damage snapshot.
 	sessionKey, peerSession := e.runtime.registry.basicModifierOwnerLocked(e.npc, e.run.binding.UserID)
-	damage := e.run.damage.Minimum
+	critical := sim.CriticalDamageResult{Damage: e.run.damage.Minimum}
 	if sessionKey != "" {
 		selected, err := sim.SelectRankDamage(peerSession.zone.NPCRandom(), sim.DamageRange{Minimum: e.run.damage.Minimum, Maximum: e.run.damage.Maximum})
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("basicBurnSelect: %w", err)
 		}
-		damage = selected
+		critical, err = e.runtime.periodicCritical(peerSession.zone.NPCRandom(), e.run.sourceCreature, e.run.binding.Difficulty, selected)
+		if err != nil {
+			e.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("basicBurnCritical: %w", err)
+		}
 	}
-	result, err := e.npc.Hit(zonenpc.HitRequest{SourceObjectID: e.run.sourceID, TargetObjectID: e.key.targetID, Damage: damage, Metadata: zonenpc.DamageMetadata{DamageSource: 1, DamageType: 3, IsDamageTypeKnown: true, DescriptorMask: 36}})
+	result, err := e.npc.Hit(zonenpc.HitRequest{SourceObjectID: e.run.sourceID, TargetObjectID: e.key.targetID,
+		Damage: critical.Damage, IsCritical: critical.IsCritical, IsPeriodic: true, Metadata: zonenpc.DamageMetadata{DamageSource: 1, DamageType: 3, IsDamageTypeKnown: true, DescriptorMask: 36}})
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("basicBurnHit: %w", err)
@@ -141,7 +146,7 @@ func (e basicHitModifierStep) produce() ([][]byte, error) {
 	if sessionKey == "" {
 		return packets, nil
 	}
-	published, err := e.runtime.publishAreaResults(e.run.packet, sessionKey, peerSession.generation, e.run.sourceID, timestamp, e.run.binding, []zoneability.AreaResult{{Snapshot: target, Damage: result}}, []campaignDamageTransition{transition}, nil, false)
+	published, err := e.runtime.publishAreaResults(e.run.packet, sessionKey, peerSession.generation, e.run.sourceID, timestamp, e.run.binding, []zoneability.AreaResult{{Snapshot: target, Damage: result, IsCritical: critical.IsCritical}}, []campaignDamageTransition{transition}, nil, false)
 	if err != nil {
 		return nil, fmt.Errorf("basicBurnPublish: %w", err)
 	}

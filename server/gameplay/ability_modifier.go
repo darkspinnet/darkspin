@@ -175,7 +175,7 @@ func (r campaignAbilityCommandRuntime) updateStealthOnAcceptedAbility(
 		return nil, nil
 	}
 	var breakPackets [][]byte
-	if isTrapperBreak {
+	if isTrapperBreak && peerSession.binding.Mode != game.ModeArena {
 		var err error
 		breakPackets, err = peerSession.breakTrapperStealth()
 		if err != nil {
@@ -589,8 +589,9 @@ func (r campaignAbilityCommandRuntime) handleHeroSelfModifier(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("heroModifierTiming: %w", err)
 	}
-	if definition.Name == "ArborealMight" || definition.Name == "CastSoulLink" {
-		// Build-103 modifiers 343 and 452 have native IsBuff durations.
+	switch definition.Name {
+	case "ArborealMight", "CastSoulLink", "QuantumState", "TechRandom2":
+		// Build 103 marks these modifiers IsBuff independently of the cast.
 		definition.Duration, err = projectRecipientModifierDuration(definition.Duration, 1<<4, creature, 0)
 		if err != nil {
 			r.registry.mutex.Unlock()
@@ -744,7 +745,7 @@ func (r campaignAbilityCommandRuntime) handleHeroSelfModifier(
 	isImmunityCommitted := false
 	if isShadowCloak {
 		var immunityPacket []byte
-		immunityRun, immunityPacket, err = r.prepareShadowCloakImmunity(run, req.startTime, req.packet.SourceTime)
+		immunityRun, immunityPacket, err = r.prepareShadowCloakImmunity(run, creature, req.startTime, req.packet.SourceTime)
 		if err != nil {
 			run.releaseEffect(r.effectPool)
 			if isInstanceAllocated {
@@ -988,6 +989,7 @@ func (r campaignAbilityCommandRuntime) purgeHeroDebuffsLocked(
 	}
 	packets := make([][]byte, 0)
 	isSlowPurged := false
+	isSilencePurged := false
 	for _, modifier := range peerSession.zone.Effect().Snapshot() {
 		if modifier.TargetObjectID != objectID ||
 			modifier.Kind != zoneeffect.ModifierKindDebuff {
@@ -1027,6 +1029,7 @@ func (r campaignAbilityCommandRuntime) purgeHeroDebuffsLocked(
 			run.cancel()
 			run.cancel = nil
 		}
+		isSilencePurged = isSilencePurged || peerSession.heroControls[modifier.InstanceID].kind == heroControlSilence
 		clearFieldMedicHeroStatus(&peerSession, modifier)
 		peerSession.zone.Effect().Remove(modifier.InstanceID)
 		peerSession.untrackCampaignNPCModifier(run)
@@ -1080,6 +1083,7 @@ func (r campaignAbilityCommandRuntime) purgeHeroDebuffsLocked(
 			run.cancel()
 			run.cancel = nil
 		}
+		isSilencePurged = true
 		delete(peerSession.campaignNPCSilences, objectID)
 		peerSession.clearHeroControl(run.modifier.instanceID, objectID)
 		peerSession.untrackCampaignNPCModifier(run.modifier)
@@ -1093,6 +1097,14 @@ func (r campaignAbilityCommandRuntime) purgeHeroDebuffsLocked(
 		if packet != nil {
 			packets = append(packets, packet)
 		}
+	}
+	if isSilencePurged {
+		attribute, attributeErr := nativeSilenceAttribute(peerSession, r.now())
+		if attributeErr != nil {
+			r.registry.sessions[sessionKey] = peerSession
+			return packets, fmt.Errorf("purgeSilenceAttribute: %w", attributeErr)
+		}
+		packets = append(packets, attribute)
 	}
 	if run := peerSession.campaignNPCPhysicalVulnerabilities[objectID]; run != nil {
 		if run.cancel != nil {

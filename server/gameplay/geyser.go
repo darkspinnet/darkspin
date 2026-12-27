@@ -136,8 +136,7 @@ func (e *gameplayPeerSession) cryosGeyserTargetsLocked(runtime campaignNPCAction
 	targets = targets[:0]
 	for _, target := range samples {
 		// Native103 spatial membership is strict leaf-radius + query-radius.
-		// ActorFootprintRadius is the established server leaf projection.
-		if target.Position.Sub(position).Length() >= 0.1+target.ActorFootprintRadius {
+		if target.Position.Sub(position).Length() >= 0.1+e.zone.NPCTargetSpatialRadius(target) {
 			continue
 		}
 		targets = append(targets, target)

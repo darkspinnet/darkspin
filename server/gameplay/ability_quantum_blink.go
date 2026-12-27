@@ -130,9 +130,7 @@ func (e heroQuantumBlinkSchedule) selectTarget(
 	for offset := range count {
 		index := (start + offset) % len(e.targetObjectIDs)
 		target, isFound := npc.NPC(e.targetObjectIDs[index])
-		if isFound && !target.IsDefeated && target.HitPoint > 0 &&
-			target.Faction == zonenpc.FactionNonPlayerAligned &&
-			!target.Plan.IsFixture {
+		if isFound && zoneability.IsDamageableTarget(target) {
 			if strikeIndex > 0 {
 				e.run.nextTargetIndex = (index + 1) % len(e.targetObjectIDs)
 			}
@@ -159,13 +157,24 @@ func (e heroQuantumBlinkSchedule) animate(
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("quantumBlinkAnimate: %w", err)
 	}
+	posePackets := [][]byte{packet}
+	if peerSession.playerPosition != e.initialDestination {
+		slidePacket, err := actionraknet.ChargeSlide(e.sourceObjectID, game.Vec3(peerSession.playerPosition),
+			game.Vec3(e.initialDestination), 100)
+		if err != nil {
+			e.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("quantumBlinkSlide: %w", err)
+		}
+		posePackets = append(posePackets, slidePacket)
+	}
 	packets, err := e.payment.pay(&peerSession, e.runtime.now())
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("quantumBlinkPay: %w", err)
 	}
+	e.runtime.breakCastRootLocked(&peerSession)
 	e.run.isImmune.Store(true)
-	err = e.runtime.registry.queueQuantumBlinkPoseLocked(&peerSession, [][]byte{packet})
+	err = e.runtime.registry.queueHeroPoseLocked(&peerSession, posePackets)
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
 	if err != nil {
@@ -270,7 +279,7 @@ func (e heroQuantumBlinkSchedule) strike(
 	if len(animationPacket) > 0 {
 		packets = append(packets, animationPacket)
 	}
-	err = e.runtime.registry.queueQuantumBlinkPoseLocked(&peerSession, packets)
+	err = e.runtime.registry.queueHeroPoseLocked(&peerSession, packets)
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
 	if err != nil {
@@ -394,7 +403,7 @@ func (e heroQuantumBlinkSchedule) finishLocked(peerSession gameplayPeerSession, 
 		return nil, fmt.Errorf("quantumBlinkReset: %w", err)
 	}
 	packets = append(packets, resetPacket)
-	err = e.runtime.registry.queueQuantumBlinkPoseLocked(&peerSession, packets)
+	err = e.runtime.registry.queueHeroPoseLocked(&peerSession, packets)
 	if err != nil {
 		return nil, fmt.Errorf("quantumBlinkFinishQueue: %w", err)
 	}
@@ -473,7 +482,7 @@ func (r campaignAbilityCommandRuntime) handleHeroQuantumBlink(
 	initialTargetIndex := -1
 	var selectedDistance float32
 	for _, target := range peerSession.zone.NPCs().LiveSnapshots() {
-		if target.Faction != zonenpc.FactionNonPlayerAligned || target.Plan.IsFixture {
+		if !zoneability.IsDamageableTarget(target) {
 			continue
 		}
 		distance := zonegeometry.Distance(game.Vec3(cursor), target.Plan.Position)

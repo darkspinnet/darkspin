@@ -99,7 +99,6 @@ func affixAttributes(npc zonenpc.Snapshot) map[uint8]float32 {
 	physical, energy := plan.AffixDefenseBonuses()
 	profile, isFound := zonenpc.ActionProfileForPlan(plan)
 	if isFound {
-		physical += profile.PassivePhysicalDefense
 		if !npc.IsTurtleActive {
 			energy += profile.PassiveEnergyDefense
 		}
@@ -114,7 +113,10 @@ func affixAttributes(npc zonenpc.Snapshot) map[uint8]float32 {
 	if plan.HasAffixModifier("Shifted_NPCAffixModifier") {
 		attributes[27] = min(attributes[27]+0.75, 1)
 	}
-	if plan.IsCaptain {
+	if plan.HasBossControlImmunity() {
+		attributes[59], attributes[60], attributes[61] = 1, 1, 1
+	}
+	if plan.HasReducedControlDuration() {
 		attributes[93] = 0.5
 	}
 	if plan.HasAffixModifier("Unstoppable_NPCAffixModifier") {

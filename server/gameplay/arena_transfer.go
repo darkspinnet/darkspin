@@ -21,6 +21,20 @@ type arenaTransferMember struct {
 	lockedUntil time.Time
 }
 
+func (e *gameplayPeerSession) arenaTransferAttributes(at time.Time, swapDisabled float32) ([][]byte, error) {
+	packets, err := e.refreshEnemyImmobilizedAttributes(at)
+	if err != nil {
+		return nil, fmt.Errorf("transferHold: %w", err)
+	}
+	packet, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
+		ObjectID: e.deployedObjectID, Value: map[uint8]float32{58: swapDisabled},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("transferSwap: %w", err)
+	}
+	return append(packets, packet), nil
+}
+
 func arenaTeleportAnimation(objectID uint32, name string, timestamp uint64) ([]byte, error) {
 	packet, err := raknet.MarshalApplication(raknet.SetAnimationStateMessage{
 		ObjectID: objectID, State: util.HashID(name),
@@ -92,7 +106,7 @@ func (e arenaCountdownJob) execute() {
 		}
 		member.heroInputLockedObjectID = member.deployedObjectID
 		member.heroInputLockedUntil = e.members[key].lockedUntil
-		holdPackets, err := member.refreshEnemyImmobilizedAttributes(now)
+		holdPackets, err := member.arenaTransferAttributes(now, 1)
 		if err != nil {
 			e.registry.sessions[key] = member
 			e.releaseTransferLocked(state)
@@ -197,14 +211,19 @@ func (e arenaCountdownJob) activate() {
 }
 
 func (e arenaCountdownJob) areTransferMembersCurrentLocked() bool {
-	for key, expected := range e.members {
-		member, isFound := e.registry.sessions[key]
-		if !isFound || member.generation != expected.generation || member.deployedObjectID != expected.objectID ||
-			member.binding.GameID != e.gameID || member.binding.Mode != game.ModeArena {
+	// A departure can shrink the roster between the two teleport phases.
+	count := 0
+	for key, member := range e.registry.sessions {
+		if member.binding.GameID != e.gameID || member.binding.Mode != game.ModeArena {
+			continue
+		}
+		expected, isFound := e.members[key]
+		if !isFound || member.generation != expected.generation || member.deployedObjectID != expected.objectID {
 			return false
 		}
+		count++
 	}
-	return len(e.members) > 0
+	return count > 0
 }
 
 func (e arenaCountdownJob) releaseTransferLocked(state *arenaMatchState) {
@@ -217,7 +236,7 @@ func (e arenaCountdownJob) releaseTransferLocked(state *arenaMatchState) {
 		}
 		member.heroInputLockedObjectID = 0
 		member.heroInputLockedUntil = time.Time{}
-		holdPackets, err := member.refreshEnemyImmobilizedAttributes(e.registry.now())
+		holdPackets, err := member.arenaTransferAttributes(e.registry.now(), member.campaignSwapDisabled(e.registry.now()))
 		if err != nil {
 			if e.logger != nil {
 				e.logger.Printf("Arena transfer release failed game=%d object=%d: %v", e.gameID, expected.objectID, err)

@@ -7,12 +7,14 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
+	zonehero "github.com/darkspinnet/darkspin/server/zone/hero"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
 const crystalThornsDescriptor = 1 << 11 // nDescriptors.HitReactNone
 
 type heroDamageReaction struct {
+	critical       sim.CriticalProfile
 	runtime        campaignNPCActionRuntime
 	identity       gameplayProducerIdentity
 	packet         raknet.Packet
@@ -40,12 +42,32 @@ func (e campaignNPCActionRuntime) scheduleCrystalThornsLocked(
 		DescriptorMask: crystalThornsDescriptor, IsDescriptorFound: true,
 		DamageType: 2, IsDamageTypeFound: true, DamageSource: 0, IsDamageSourceFound: true,
 	}
-	e.scheduleHeroReactionLocked(member, plan, timestamp, damages, definition, 0)
+	// A lethal hit can already have deployed the next squad member.
+	for index := range member.binding.Creatures {
+		if zonehero.ObjectID(member.binding.Slot, uint32(index)) != plan.TargetObjectID {
+			continue
+		}
+		creature := e.registry.projectPassiveCreature(*member, uint32(index), e.now())
+		for slot, damage := range damages {
+			projected, err := zoneability.ProjectDamage(creature, definition, damage, damage)
+			if err != nil {
+				e.logger.Printf("Thorns projection failed hero=%d: %v", plan.TargetObjectID, err)
+				return
+			}
+			damages[slot] = projected.Minimum
+		}
+		e.scheduleHeroReactionLocked(member, plan, timestamp, damages, definition, 0, reactionCriticalProfile(creature))
+		return
+	}
+}
+
+func reactionCriticalProfile(creature game.GameplayCreature) sim.CriticalProfile {
+	return sim.CriticalProfile{Rating: creature.CriticalRating, AutoCrit: creature.AutoCrit, DamageIncrease: creature.CriticalDamageIncrease}
 }
 
 func (e campaignNPCActionRuntime) scheduleHeroReactionLocked(
 	member *gameplayPeerSession, plan zonenpc.AttackPlan, timestamp uint64,
-	damages []float32, definition sim.AbilityDefinition, lifeStealBonus float32,
+	damages []float32, definition sim.AbilityDefinition, lifeStealBonus float32, critical sim.CriticalProfile,
 ) {
 	sessionKey, isFound := e.registry.memberEndpoints[gameplaySessionMemberKey(*member)]
 	if !isFound {
@@ -59,6 +81,7 @@ func (e campaignNPCActionRuntime) scheduleHeroReactionLocked(
 	packet.SourceTime = timestamp
 	identity := gameplayProducerIdentityFromSession(sessionKey, *member, true)
 	reaction := heroDamageReaction{
+		critical:   critical,
 		definition: definition, lifeStealBonus: lifeStealBonus,
 		runtime: e, identity: identity, packet: packet, timestamp: timestamp,
 		heroObjectID: plan.TargetObjectID, heroPosition: plan.TargetPosition,
@@ -98,9 +121,14 @@ func (e heroDamageReaction) produce() ([][]byte, error) {
 		if !isAttackerFound || attacker.IsDefeated || attacker.HitPoint <= 0 {
 			break
 		}
+		critical, err := sim.ResolveCriticalDamage(member.zone.NPCRandom(), damage, binding.Difficulty, e.critical, e.runtime.program.Critical)
+		if err != nil {
+			e.runtime.logger.Printf("Hero reaction critical roll failed hero=%d: %v", e.heroObjectID, err)
+			break
+		}
 		result, err := member.zone.NPCs().Hit(zonenpc.HitRequest{
 			SourceObjectID: e.heroObjectID, TargetObjectID: e.attackObjectID,
-			SourcePosition: &e.heroPosition, Damage: damage,
+			SourcePosition: &e.heroPosition, Damage: critical.Damage, IsCritical: critical.IsCritical,
 			Metadata: zonenpc.DamageMetadata{
 				DamageType: e.definition.DamageType, DamageSource: e.definition.DamageSource,
 				IsDamageTypeKnown: e.definition.IsDamageTypeFound, DescriptorMask: e.definition.DescriptorMask,
@@ -121,7 +149,7 @@ func (e heroDamageReaction) produce() ([][]byte, error) {
 			transition.experience = attacker.Plan.Experience
 		}
 		results = append(results, zoneability.AreaResult{
-			Snapshot: attacker, Damage: result,
+			Snapshot: attacker, Damage: result, IsCritical: critical.IsCritical,
 			Definition: e.definition,
 		})
 		transitions = append(transitions, transition)

@@ -6,13 +6,18 @@ import (
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
+	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/zone"
 	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	zonecompanion "github.com/darkspinnet/darkspin/server/zone/companion"
 	companionraknet "github.com/darkspinnet/darkspin/server/zone/companion/raknet103"
 )
 
-const companionOwnerFollowInterval = 100 * time.Millisecond
+const (
+	companionOwnerFollowInterval = 100 * time.Millisecond
+	// Build 103 FollowAsPet adds the owner's radius to behavior 70's two-unit gap.
+	companionOwnerFollowDistance = 2
+)
 
 // One accepted owner movement owns this observer. Sampling retained motion
 // leaves command-driven encounter intervals untouched. The old one-shot arrival
@@ -20,6 +25,8 @@ const companionOwnerFollowInterval = 100 * time.Millisecond
 // on, leaving the pet stopped until another input arrived.
 type campaignCompanionOwnerFollow struct {
 	runtime             campaignMovementCommandRuntime
+	packet              raknet.Packet
+	startedAt           time.Time
 	sessionKey          string
 	zone                *zone.Zone
 	userID              uint64
@@ -31,6 +38,7 @@ type campaignCompanionOwnerFollow struct {
 	cancel              func()
 	isArmed             bool
 	lastOwnerPosition   game.Vec3
+	lastStopDistance    float32
 	isOwnerSampled      bool
 }
 
@@ -38,6 +46,7 @@ type campaignCompanionOwnerFollow struct {
 // accepted command. Replacements fence pending callbacks before publication.
 func (e campaignMovementCommandRuntime) prepareCompanionOwnerFollowLocked(
 	sessionKey string, member *gameplayPeerSession, plans []zonecompanion.Follow,
+	packet raknet.Packet, at time.Time,
 ) *campaignCompanionOwnerFollow {
 	if member.zone == nil || member.zone.Companion() == nil || member.playerMotion == nil {
 		return nil
@@ -59,6 +68,7 @@ func (e campaignMovementCommandRuntime) prepareCompanionOwnerFollowLocked(
 		return nil
 	}
 	follow := &campaignCompanionOwnerFollow{
+		packet: packet.Autonomous(), startedAt: at,
 		runtime: e, sessionKey: sessionKey, zone: member.zone, userID: member.binding.UserID,
 		generation: member.generation, transportGeneration: member.transportGeneration,
 		ownerObjectID: member.deployedObjectID, motion: member.playerMotion,
@@ -217,7 +227,8 @@ func (e *campaignCompanionOwnerFollow) advanceLocked(member *gameplayPeerSession
 		return fmt.Errorf("followOwnerSample: %w", err)
 	}
 	position := game.Vec3(movement.Position)
-	isOwnerChanged := !e.isOwnerSampled || position != e.lastOwnerPosition
+	stopDistance := companionOwnerFollowDistance + member.deployedCampaignActorFootprintRadius()
+	isOwnerChanged := !e.isOwnerSampled || position != e.lastOwnerPosition || stopDistance != e.lastStopDistance
 	for objectID, plan := range e.plans {
 		actor, isFound := e.zone.Companion().Snapshot(objectID)
 		if !isFound || actor.UserID != e.userID || actor.PeerGeneration != e.generation ||
@@ -228,8 +239,21 @@ func (e *campaignCompanionOwnerFollow) advanceLocked(member *gameplayPeerSession
 	}
 	packets := make([][]byte, 0)
 	if isOwnerChanged {
+		if member.beastPetObjectID != 0 {
+			timestamp := advanceHeroArrivalTimestamp(e.packet.SourceTime, e.startedAt, at)
+			recallPackets, recallErr := e.runtime.damage.recallStrandedBeastLocked(
+				e.packet, e.sessionKey, member, position, at, timestamp,
+			)
+			if recallErr != nil && e.runtime.logger != nil {
+				e.runtime.logger.Printf("RakNet beast recall omitted owner=%d: %v", e.ownerObjectID, recallErr)
+			}
+			if len(recallPackets) > 0 {
+				delete(e.plans, member.beastPetObjectID)
+				packets = append(packets, recallPackets...)
+			}
+		}
 		plans, followErr := e.zone.Companion().FollowOwner(e.userID, e.generation, e.ownerObjectID,
-			position, e.zone.NPCs().Snapshots(), e.runtime.program.SupportHealerPassive.SpawnRadius*0.5,
+			position, e.zone.NPCs().Snapshots(), stopDistance,
 			zonecompanion.CompatibilityMovementSpeed, at)
 		if followErr != nil {
 			return fmt.Errorf("followOwnerRefresh: %w", followErr)
@@ -254,6 +278,7 @@ func (e *campaignCompanionOwnerFollow) advanceLocked(member *gameplayPeerSession
 			}
 		}
 		e.lastOwnerPosition, e.isOwnerSampled = position, true
+		e.lastStopDistance = stopDistance
 	}
 	if !movement.IsMoving {
 		for objectID, plan := range e.plans {

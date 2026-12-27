@@ -102,6 +102,19 @@ func (s *Sequence) SetHeld(isHeld bool) uint64 {
 	return s.heldGeneration
 }
 
+// ResetCombo restarts animation prediction without shortening a paid cooldown.
+func (s *Sequence) ResetCombo() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.index, s.starterIndex = 0, 0
+	s.isStarted, s.isFullSequenceComplete = false, false
+	s.continueEnd = time.Time{}
+	s.revision++
+}
+
 func (s *Sequence) ReleaseHeld() {
 	s.SetHeld(false)
 }
@@ -215,7 +228,11 @@ func (s *Sequence) Accept(
 	if now.Before(s.cooldownEnd) {
 		return Selection{}, fmt.Errorf("cooldown: %s", s.cooldownEnd.Sub(now))
 	}
-	if now.After(s.continueEnd) {
+	if definition.IsOrderedAnimationSequence {
+		s.starterIndex = 0
+		s.isStarted = true
+		s.isFullSequenceComplete = false
+	} else if now.After(s.continueEnd) {
 		if !s.isStarted || s.isFullSequenceComplete {
 			s.starterIndex = 0
 		} else {

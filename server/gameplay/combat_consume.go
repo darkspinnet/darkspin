@@ -84,15 +84,10 @@ func (e campaignConsumeSchedule) approach() ([][]byte, error) {
 	}
 	stopRange := campaignConsumeNearRange + source.Plan.NPCProfile.FootprintRadius +
 		corpse.Plan.NPCProfile.FootprintRadius
-	movementSpeed := graspingDeadMovementSpeed(
-		peerSession, source.Plan.Position, e.profile.MovementSpeed,
-	)
-	slowMovementScale := peerSession.zone.NPCs().SlowMovementScale(
-		e.sourceObjectID, e.runtime.now(),
-	)
+	movementSpeed := e.profile.MovementSpeed * e.runtime.registry.movementScaleLocked(peerSession, source, e.runtime.now())
 	step, err := peerSession.zone.NPCs().AdvancePursuit(
 		peerSession.zone.Navigation(), e.sourceObjectID, corpse.Plan.Position,
-		stopRange, movementSpeed*slowMovementScale,
+		stopRange, movementSpeed,
 		source.Plan.NPCProfile.FootprintRadius, campaignPursuitFallbackTick,
 	)
 	if err != nil {
@@ -178,7 +173,7 @@ func (e campaignConsumeSchedule) hit() ([][]byte, error) {
 		e.releaseClaim()
 		return nil, nil
 	}
-	projected, err := e.runtime.projectNPCHealing(peerSession, e.profile)
+	projected, err := e.runtime.projectNPCHealing(peerSession, e.sourceObjectID, e.profile)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		e.releaseClaim()
@@ -218,11 +213,13 @@ func (e campaignConsumeSchedule) hit() ([][]byte, error) {
 		}
 		peerSession.campaignNPCMunches[e.sourceObjectID] = run
 	}
+	isExpiryNeeded := run.expiresAt != result.ExpiresAt
 	run.expiresAt = result.ExpiresAt
+	remaining := result.ExpiresAt.Sub(at)
 	run.modifier.record = zoneeffect.Modifier{
 		InstanceID: run.modifier.instanceID, GUID: util.HashID(e.profile.ModifierName),
 		SourceObjectID: e.sourceObjectID, TargetObjectID: e.sourceObjectID,
-		Rank: 1, Duration: e.profile.ModifierDuration,
+		Rank: 1, Duration: remaining, ExpiresAt: result.ExpiresAt,
 		Kind: zoneeffect.ModifierKindBuff, InitiatorObject: e.sourceObjectID,
 		StackCount: result.ModifierStack,
 		DamageBuff: e.profile.ModifierDamageBuff * float32(result.ModifierStack),
@@ -250,22 +247,22 @@ func (e campaignConsumeSchedule) hit() ([][]byte, error) {
 		SourceObjectID: e.sourceObjectID, TargetObjectID: e.sourceObjectID,
 		ModifierID: util.HashID(e.profile.ModifierName),
 		InstanceID: run.modifier.instanceID, StackCount: result.ModifierStack,
-		Duration:  e.profile.ModifierDuration,
+		Duration:  remaining,
 		Timestamp: e.timestamp + uint64(e.profile.HitDelay/time.Millisecond),
 	})
 	if err != nil {
 		return e.fail("consumeModifierMarshal", err)
 	}
 	run.modifier.create()
-	expiry := campaignMunchExpiryStep{
-		runtime: e.runtime, sessionKey: e.sessionKey, generation: e.generation,
-		objectID: e.sourceObjectID, run: run, expiresAt: result.ExpiresAt,
-	}
-	_, err = scheduleNPCProducers(e.runtime.registry, e.packet, []raknet.ScheduledPacketProducer{{
-		Delay: e.profile.ModifierDuration, Produce: expiry.produce,
-	}})
-	if err != nil {
-		return e.fail("consumeExpirySchedule", err)
+	if isExpiryNeeded {
+		expiry := campaignMunchExpiryStep{
+			runtime: e.runtime, sessionKey: e.sessionKey, generation: e.generation,
+			objectID: e.sourceObjectID, run: run, expiresAt: result.ExpiresAt,
+		}
+		err = scheduleNPCProducer(e.runtime.registry, e.packet, remaining, expiry.produce)
+		if err != nil {
+			return e.fail("consumeExpirySchedule", err)
+		}
 	}
 	packets := [][]byte{modifierPacket}
 	bodyScalePacket, bodyScaleErr := raknet.MarshalApplication(

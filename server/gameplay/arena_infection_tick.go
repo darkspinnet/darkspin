@@ -14,7 +14,7 @@ import (
 func (e *arenaInfectionRun) admitEntryLocked(objectID uint32, isPrimary bool, now time.Time, timestamp uint64) error {
 	targets := arenaAbilityTargets{runtime: e.runtime, source: e.source}
 	key, member, isFound := targets.member(objectID)
-	if !isFound || member.isHeroDebuffImmune(objectID) || member.isOverdriveActiveAt(now) {
+	if !isFound || member.isHeroDebuffImmune(objectID) {
 		return nil
 	}
 	if !isPrimary && (e.world.entries[objectID] != nil || now.Before(e.world.immunities[objectID])) {

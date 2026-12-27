@@ -194,7 +194,7 @@ func (m *Mesh) terrainPath(start Vec3, goal Vec3, options PathOptions) (Path, er
 	selected := m.layers[options.PlanLayer]
 	startIndex := selected.polygonIndexesByOffset[startProjection.PolygonID]
 	goalIndex := selected.polygonIndexesByOffset[goalProjection.PolygonID]
-	previous, err := shortestCorridor(selected, startIndex, goalIndex, options.MaxVisitedPolygon)
+	previous, err := shortestCorridor(selected, startIndex, goalIndex, startProjection.Position, goalProjection.Position, options.MaxVisitedPolygon)
 	if err != nil {
 		return Path{}, fmt.Errorf("pathCorridor: %w", err)
 	}
@@ -216,7 +216,11 @@ func (m *Mesh) terrainPath(start Vec3, goal Vec3, options PathOptions) (Path, er
 				continue
 			}
 			nextVertex := current.Edges[(edgeIndex+1)%len(current.Edges)].Vertex
-			portals = append(portals, pathPortal{start: edge.Vertex, end: nextVertex})
+			portal := pathPortal{start: edge.Vertex, end: nextVertex}
+			if portalTurn(portal.start, portal.end, current.Center) > 0 {
+				portal.start, portal.end = portal.end, portal.start
+			}
+			portals = append(portals, portal)
 			points = append(points, scale(add(edge.Vertex, nextVertex), 0.5))
 			break
 		}
@@ -264,7 +268,7 @@ func (q *pathQueue) Pop() any {
 	return last
 }
 
-func shortestCorridor(selected layer, startIndex int, goalIndex int, maximumVisited int) ([]int, error) {
+func shortestCorridor(selected layer, startIndex int, goalIndex int, start, goal Vec3, maximumVisited int) ([]int, error) {
 	distanceByIndex := make([]uint64, len(selected.polygons))
 	previousByIndex := make([]int, len(selected.polygons))
 	for index := range distanceByIndex {
@@ -289,7 +293,21 @@ func shortestCorridor(selected layer, startIndex int, goalIndex int, maximumVisi
 				continue
 			}
 			neighborIndex := selected.polygonIndexesByOffset[edge.NeighborOffset]
-			candidate := entry.cost + uint64(edge.TraversalCost)
+			cost := uint64(edge.TraversalCost)
+			if selected.buildScale > 0 && (entry.index == startIndex || neighborIndex == goalIndex) {
+				// Build 103 A50160 recalculates endpoint edges without changing interior costs.
+				from, to := selected.polygons[entry.index], selected.polygons[neighborIndex]
+				if entry.index == startIndex {
+					from.Center = start
+				}
+				if neighborIndex == goalIndex {
+					to.Center = goal
+				}
+				penalty := ((from.Meta1 >> 20) & 15) + ((to.Meta1 >> 20) & 15)
+				distance := math.Sqrt(float64(squaredDistance(from.Center, to.Center)))
+				cost = uint64(500*distance*float64(penalty)/float64(selected.buildScale) + 1)
+			}
+			candidate := entry.cost + cost
 			if candidate >= distanceByIndex[neighborIndex] {
 				continue
 			}

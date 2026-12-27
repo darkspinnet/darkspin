@@ -78,6 +78,7 @@ func purgeInvincitronDebuffs(actor *Snapshot) {
 	}
 	status.banishExpiresAt = time.Time{}
 	status.banishModifiers = nil
+	status.afflictionExpiresAt = time.Time{}
 	status.curseExpiresAt = time.Time{}
 	status.curseDamage = CurseDamageProfile{}
 	status.damageTakenIncrease = 0
@@ -92,9 +93,11 @@ func purgeInvincitronDebuffs(actor *Snapshot) {
 	status.healingReduction = 0
 	status.healingReductionEnd = time.Time{}
 	status.fearExpiresAt = time.Time{}
+	status.fearSpeedExpiresAt = time.Time{}
 	status.areaShiftExpiresAt = time.Time{}
 	status.rootExpiresAt = time.Time{}
 	status.rootModifiers = nil
+	status.terrifyFreezes = nil
 	status.bioEntangleExpiresAt = time.Time{}
 	status.bioEntangleInstanceID = 0
 	status.supportHealerRootExpiresAt = time.Time{}
@@ -111,6 +114,7 @@ func purgeInvincitronDebuffs(actor *Snapshot) {
 	status.slowModifiers = nil
 	status.stunExpiresAt = time.Time{}
 	status.stunModifiers = nil
+	status.gravityStorms = nil
 	status.timeStopModifiers = nil
 	status.tauntExpiresAt = time.Time{}
 	status.tauntTargetObjectID = 0

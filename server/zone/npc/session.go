@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"slices"
 	"strings"
@@ -30,6 +31,7 @@ type Session struct {
 	objectIDLimit           uint32
 	aggroRadius             float32
 	defenseConversion       float32
+	criticalTuning          sim.CriticalTuning
 	affixDifficulty         uint32
 	affixPlayerCount        uint32
 	passiveHealthMultiplier float32
@@ -701,10 +703,11 @@ func (s *Session) acquireTargets(
 			continue
 		}
 		if npc.IsDefeated || !npc.IsPublished || npc.IsBirthPending || npc.birthOwner.UserID != 0 || !npc.IsScenarioAIEnabled() ||
-			npc.Plan.IsFixture || npc.IsActionStarted {
+			npc.Plan.IsFixture {
 			continue
 		}
-		if npc.TargetObjectID != 0 && !isCurrentTargetIncluded {
+		npc = s.recordAggroContactsLocked(npc, targets, 0)
+		if npc.IsActionStarted || npc.TargetObjectID != 0 && !isCurrentTargetIncluded {
 			continue
 		}
 		if npc.TargetObjectID != 0 && now.Before(npc.status.tauntExpiresAt) {
@@ -1111,6 +1114,7 @@ func (s *Session) ReplaceTarget(
 			npc.TargetObjectID != targetObjectID {
 			continue
 		}
+		npc = s.recordAggroContactsLocked(npc, targets, targetObjectID)
 		selected := s.selectAcquisitionTarget(npc, targets, targetObjectID, false)
 		if selected.ObjectID != 0 {
 			npc.TargetObjectID = selected.ObjectID
@@ -1311,9 +1315,9 @@ func (s *Session) damage(
 	}
 	// Build 103 spawns the Invincitron drone with SetIsTargetable(false).
 	// Its owner can still retire it through the forced-defeat lifecycle.
-	if !meta.isForcedDefeat && npc.Plan.OwnerObjectID != 0 &&
-		strings.EqualFold(npc.Plan.NounName, "NomadDrone.Noun") &&
-		!npc.Plan.NPCProfile.IsTargetable {
+	if !meta.isForcedDefeat && (npc.Plan.NPCProfile.IsNonCombatant ||
+		npc.Plan.OwnerObjectID != 0 && strings.EqualFold(npc.Plan.NounName, "NomadDrone.Noun") &&
+			!npc.Plan.NPCProfile.IsTargetable) {
 		return DamageResult{
 			ObjectID: targetObjectID, LocusID: npc.Plan.LocusID,
 			MarkerSetName: npc.Plan.MarkerSetName, PreviousHealth: npc.HitPoint,
@@ -1322,10 +1326,17 @@ func (s *Session) damage(
 	}
 	isAreaAttack = isAreaAttack || meta.DescriptorMask&8 != 0
 	isDamageOverTime = isDamageOverTime || meta.DescriptorMask&4 != 0
+	isKnockback := meta.DescriptorMask&0x400 != 0
+	now := time.Now()
+	landing := npc.Plan.Position
+	npc = npc.sampleJump(now)
+	var hitDirection game.Vec3
+	if isKnockback && sourcePosition != nil {
+		hitDirection = directionTo(*sourcePosition, npc.Plan.Position)
+	}
 	// Multi-target selection alone does not turn a melee/projectile strike
 	// into a field. Preserve their frontal interception even in area plans.
 	isFieldDamage := isAreaAttack && meta.DescriptorMask&(1<<1|1<<7) == 0
-	now := time.Now()
 	if !meta.isForcedDefeat && (npc.Plan.IsIntroductionHidden || now.Before(npc.status.intangibleExpiresAt) || now.Before(npc.status.damageImmunityEnd) || now.Before(npc.cinematic.intangibleUntil) ||
 		now.Before(npc.status.banishEnd()) || now.Before(npc.status.chargeProtectionEnd) ||
 		(npc.IsTurtleActive && (len(damageSource) == 0 || damageSource[0] == 0)) ||
@@ -1347,25 +1358,30 @@ func (s *Session) damage(
 	if !meta.isForcedDefeat {
 		damage = s.reduceDamage(npc, actionProfile, damage, sourcePosition,
 			isPhysicalDamage, isEnergyDamage, isAreaAttack, now)
-		damage *= 1 + npc.status.damageTakenIncrease
+		// Build 103 0x9e26ef sums additive modifiers on each damage attribute.
+		increase := npc.status.damageTakenIncrease
 		if npc.Plan.OwnerObjectID != 0 && (isPhysicalDamage || isEnergyDamage) {
 			rank := shadowBossRank(npc.Plan.NounName)
 			if rank != 0 {
-				// Build 103 ShadowBossPassive applies ranked increases of 3, 2, 1.
-				damage *= float32(5 - rank)
+				increase += float32(4 - rank)
 			}
 		}
 		if isPhysicalDamage {
-			increase := npc.status.beastVulnerability.DamageIncrease(now)
-			damage *= 1 + increase
-			if damage > 0 && now.Before(npc.status.physicalVulnerabilityEnd) {
-				damage += npc.status.physicalTakenFlat
+			increase += npc.status.beastVulnerability.DamageIncrease(now)
+			if now.Before(npc.status.curseExpiresAt) {
+				increase += npc.status.curseDamage.PhysicalIncrease
 			}
 		}
 		if isEnergyDamage {
-			increase := npc.status.basicEnergyIncrease(now)
+			increase += npc.status.basicEnergyIncrease(now)
 			increase += npc.status.energyVulnerabilityIncrease(now)
-			damage *= 1 + increase
+			if now.Before(npc.status.curseExpiresAt) {
+				increase += npc.status.curseDamage.EnergyIncrease
+			}
+		}
+		damage *= 1 + increase
+		if isPhysicalDamage && damage > 0 && now.Before(npc.status.physicalVulnerabilityEnd) {
+			damage += npc.status.physicalTakenFlat
 		}
 	}
 	absorbedDamage := float32(0)
@@ -1402,10 +1418,6 @@ func (s *Session) damage(
 	}
 	npc.IsDefeated = npc.HitPoint == 0
 	markScenarioSelfDeath(&npc, sourceObjectID, targetObjectID, meta.isForcedDefeat)
-	if appliedDamage > 0 && !npc.IsDefeated &&
-		species == "cryoselementalspecialthree" {
-		npc.status.isDamageFleePending = true
-	}
 	isSelfResurrectionStarted := npc.IsDefeated && npc.stalkerResurrection.defeat(now, meta.isForcedDefeat)
 	if isSelfResurrectionStarted {
 		npc.IsSelfResurrectionTriggered = true
@@ -1485,13 +1497,14 @@ func (s *Session) damage(
 			deletedOwnedObjectIDs = append(deletedOwnedObjectIDs, objectID)
 		}
 	}
-	_, isNomadWithDrone := NomadWithDroneShieldDuration(npc.Plan.NounName)
+	shieldDuration, isNomadWithDrone := NomadWithDroneShieldDurationForPlan(npc.Plan)
 	isShieldStarted := !npc.IsDefeated && !npc.IsShieldTriggered && isNomadWithDrone &&
 		npc.Plan.NPCProfile.HitPoint > 0 &&
 		npc.HitPoint/npc.Plan.NPCProfile.HitPoint < 0.5
 	if isShieldStarted {
 		npc.IsShieldTriggered = true
 		npc.IsShieldActive = true
+		npc.invincitronShieldEnd = now.Add(shieldDuration)
 		purgeInvincitronDebuffs(&npc)
 	}
 	isTurtleStarted := !npc.IsDefeated && !npc.IsTurtleTriggered &&
@@ -1502,8 +1515,14 @@ func (s *Session) damage(
 		npc.IsTurtleTriggered = true
 		npc.IsTurtleActive = true
 	}
-	s.npcs[targetObjectID] = npc
-	passiveHeals := s.applyNearbyLeechHeals(npc, appliedDamage)
+	stored := npc
+	if npc.IsDefeated {
+		stored.forcedTravel = nil
+	} else {
+		stored.Plan.Position = landing
+	}
+	s.npcs[targetObjectID] = stored
+	passiveHeals := s.applyNearbyLeechHeals(npc, appliedDamage, now)
 	enragedObjectIDs := s.applyNearbyRagetuskEnrages(npc, now)
 	remainingLocusActorCount := 0
 	remainingMarkerSetCount := 0
@@ -1525,7 +1544,8 @@ func (s *Session) damage(
 	isTerminalDefeat := npc.IsDefeated && !isSelfResurrectionStarted &&
 		!isCorruptorStageTwoStarted
 	return DamageResult{
-		Thorns:                    thornsDamage(npc, sourceObjectID, appliedDamage, meta, s.affixDifficulty),
+		Thorns:     thornsDamage(npc, sourceObjectID, appliedDamage, meta, s.affixDifficulty),
+		IsPeriodic: isDamageOverTime, IsKnockback: isKnockback, HitDirection: hitDirection,
 		AffixResurrectionFraction: affixResurrectionFraction,
 		ObjectID:                  targetObjectID, DeletedOwnedObjectIDs: deletedOwnedObjectIDs,
 		CorruptorTauntMask: corruptorTauntMask,
@@ -1533,6 +1553,7 @@ func (s *Session) damage(
 		PreviousHealth: previousHealth, HitPoint: npc.HitPoint,
 		Damage:                   appliedDamage + absorbedDamage,
 		ResolvedDamage:           damage + absorbedDamage,
+		IsAreaAttack:             isAreaAttack,
 		AbsorbedDamage:           absorbedDamage,
 		RemainingLocusActorCount: remainingLocusActorCount, RemainingActorCount: remainingActorCount,
 		RemainingMarkerSetCount:    remainingMarkerSetCount,
@@ -1554,7 +1575,7 @@ func (s *Session) damage(
 }
 
 func (s *Session) applyNearbyLeechHeals(
-	damaged Snapshot, appliedDamage float32,
+	damaged Snapshot, appliedDamage float32, now time.Time,
 ) []PassiveHeal {
 	if appliedDamage <= 0 || damaged.Plan.IsFixture {
 		return nil
@@ -1571,10 +1592,29 @@ func (s *Session) applyNearbyLeechHeals(
 			NativePassiveAura(candidate.Plan) != "NocturnaSpecialLeech_HealAura" {
 			continue
 		}
-		amount := min(
-			candidate.Plan.NPCProfile.HitPoint-candidate.HitPoint,
-			appliedDamage*0.5,
-		)
+		// Chunk 910 passes half the hit through HealDamage. The projected
+		// NPC multiplier already includes party size and difficulty.
+		multiplier := candidate.Plan.NPCProfile.DifficultyDamageMultiplier
+		if multiplier <= 0 {
+			multiplier = 1
+		}
+		amount := appliedDamage * 0.5 * multiplier
+		isCritical := false
+		if s.startupRandom != nil && s.criticalTuning.DamageBonus > 0 {
+			// 0x9e5d8f samples even a fixed healing range before rolling critical.
+			s.startupRandom.Float64()
+			critical, err := sim.ResolveNonPlayerCriticalDamage(s.startupRandom, amount,
+				sim.CriticalProfile{Rating: candidate.EffectiveCriticalRating()}, s.criticalTuning)
+			if err != nil {
+				log.Printf("Leech critical roll failed for NPC %d: %v", candidate.Plan.ObjectID, err)
+			} else {
+				amount, isCritical = critical.Damage, critical.IsCritical
+			}
+		}
+		if now.Before(candidate.status.healingReductionEnd) {
+			amount *= 1 - candidate.status.healingReduction
+		}
+		amount = min(candidate.Plan.NPCProfile.HitPoint-candidate.HitPoint, amount)
 		if amount <= 0 {
 			continue
 		}
@@ -1583,6 +1623,7 @@ func (s *Session) applyNearbyLeechHeals(
 		heals = append(heals, PassiveHeal{
 			SourceObjectID: damaged.Plan.ObjectID,
 			Target:         candidate,
+			IsCritical:     isCritical,
 			Amount:         amount,
 		})
 	}
@@ -1595,7 +1636,7 @@ func isNomadSpecialThreeNoun(nounName string) bool {
 }
 
 func isShieldDamageImmune(npc Snapshot, sourcePosition *game.Vec3, isFieldDamage, isPeriodic bool) bool {
-	_, isDirectional := NomadShielderDirectionalShieldProfile(npc.Plan.NounName)
+	_, isDirectional := NomadShielderDirectionalShieldProfile(npc.Plan)
 	if !isDirectional {
 		return true
 	}
@@ -1645,22 +1686,6 @@ func (s *Session) Heal(objectID uint32, amount float32) (Snapshot, float32, erro
 	healedAmount := npc.HitPoint - previousHitPoint
 	s.npcs[objectID] = npc
 	return npc, healedAmount, nil
-}
-
-func (s *Session) ConsumeDamageFlee(objectID uint32) bool {
-	if s == nil || objectID == 0 {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	npc, isFound := s.npcs[objectID]
-	if !isFound || npc.IsDefeated || !npc.IsPublished ||
-		!npc.status.isDamageFleePending {
-		return false
-	}
-	npc.status.isDamageFleePending = false
-	s.npcs[objectID] = npc
-	return true
 }
 
 func (s *Session) IncreaseMana(
@@ -1744,7 +1769,18 @@ func (s *Session) resurrect(
 	if npc.ActionGeneration == 0 {
 		npc.ActionGeneration = 1
 	}
-	npc.status = status{persistentResurrectReadyAt: npc.status.persistentResurrectReadyAt}
+	// Build 103 modifiers 407 and 896 persist until the object is destroyed.
+	previous := npc.status
+	npc.status = status{
+		persistentResurrectReadyAt: previous.persistentResurrectReadyAt,
+		carapaceDamageMaximum:      previous.carapaceDamageMaximum,
+	}
+	if npc.Plan.HasAffixModifier(ShieldedModifierName) && !previous.isDynosphereShield {
+		npc.status.absorptionShieldAmount = previous.absorptionShieldAmount
+		npc.status.absorptionShieldMaximum = previous.absorptionShieldMaximum
+		npc.status.absorptionShieldReadyAt = previous.absorptionShieldReadyAt
+		npc.status.absorptionShieldRecharge = previous.absorptionShieldRecharge
+	}
 	now := time.Now()
 	npc.stalkerResurrection.revive(now)
 	if isAffixResurrection {
@@ -1790,13 +1826,9 @@ func (s *Session) resurrect(
 	npc.BarracudaShotReadyAt = time.Time{}
 	npc.BarracudaBlinkReadyAt = time.Time{}
 	if npc.IsCorruptorStageTwo {
-		npc.corruptorCombat.stageTwoHitPointFraction = 0
-		profile, isProfileFound := scaldronBossChainLightningProfile(npc.Plan.NounName)
-		if !isProfileFound {
-			return Snapshot{}, fmt.Errorf("npcResurrectionCorruptorProfile: %d", objectID)
-		}
-		npc.Plan.ActionProfile = profile
+		npc.Plan.ActionProfile = corruptorPoseProfile(0.5)
 		npc.Plan.IsActionKnown = true
+		npc.corruptorCombat = corruptorCombat{specialProfile: npc.Plan.ActionProfile.Clone()}
 	}
 	npc.Plan.IsLootSuppressed = npc.Plan.IsLootSuppressed || isLootSuppressed
 	markScenarioResurrection(&npc)
@@ -1804,8 +1836,9 @@ func (s *Session) resurrect(
 	return npc, nil
 }
 
-func (s *Session) SetActionProfile(
-	objectID uint32, profile ActionProfile,
+// SetCorruptorPhase changes the next special without retiring an ongoing cast.
+func (s *Session) SetCorruptorPhase(
+	objectID uint32, profile ActionProfile, isPhaseChange bool,
 ) (Snapshot, error) {
 	if s == nil || objectID == 0 || profile.Family == ActionUnknown ||
 		profile.AbilityName == "" {
@@ -1817,12 +1850,16 @@ func (s *Session) SetActionProfile(
 	if !isFound || !npc.IsPublished || npc.IsDefeated || npc.Plan.IsFixture {
 		return Snapshot{}, fmt.Errorf("npcActionProfileUnavailable: %d", objectID)
 	}
+	if !IsCorruptorNoun(npc.Plan.NounName) {
+		return Snapshot{}, fmt.Errorf("corruptorUnavailable: %d", objectID)
+	}
+	npc.corruptorCombat.specialProfile = profile.Clone()
+	if isPhaseChange && npc.IsActionStarted {
+		s.npcs[objectID] = npc
+		return npc, nil
+	}
 	npc.Plan.ActionProfile = profile.Clone()
 	npc.Plan.IsActionKnown = true
-	if IsCorruptorNoun(npc.Plan.NounName) {
-		npc.corruptorCombat.specialProfile = profile.Clone()
-		npc.corruptorCombat.specialReadyTimestamp = 0
-	}
 	npc.IsActionStarted = false
 	npc.ActionOwner = ActionOwner{}
 	npc.ActionGeneration++
@@ -1830,17 +1867,22 @@ func (s *Session) SetActionProfile(
 	return npc, nil
 }
 
-func (s *Session) SetNounName(objectID uint32, nounName string) (Snapshot, error) {
-	if s == nil || objectID == 0 || strings.TrimSpace(nounName) == "" {
+// EnterCorruptorStageTwo keeps the encounter identity while adopting the new form from build 103 chunk 991.
+func (s *Session) EnterCorruptorStageTwo(objectID uint32, nounName string, profile game.CampaignNPCProfile) (Snapshot, error) {
+	if s == nil || objectID == 0 || !IsCorruptorStageTwoNoun(nounName) {
 		return Snapshot{}, errors.New("invalid npc noun replacement")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	npc, isFound := s.npcs[objectID]
-	if !isFound || !npc.IsPublished || npc.IsDefeated || npc.Plan.IsFixture {
+	if !isFound || !npc.IsPublished || npc.IsDefeated || npc.Plan.IsFixture || !npc.IsCorruptorStageTwo {
 		return Snapshot{}, fmt.Errorf("npcNounReplacementUnavailable: %d", objectID)
 	}
 	npc.Plan.NounName = nounName
+	if profile.IsKnown && profile.HitPoint > 0 {
+		npc.Plan.NPCProfile = profile
+		npc.HitPoint = profile.HitPoint
+	}
 	s.npcs[objectID] = npc
 	return npc, nil
 }
@@ -1858,7 +1900,7 @@ func (s *Session) DefeatedCandidates(
 	for _, objectID := range s.objectIDs {
 		npc := s.npcs[objectID]
 		if !npc.IsDefeated || !npc.IsPublished || npc.Plan.IsFixture || IsResurrectionBlocked(npc.Plan) ||
-			zonegeometry.Distance(source, npc.Plan.Position) > maximumRange {
+			!zonegeometry.ContainsSphereStrict(source, npc.Plan.Position, maximumRange+npc.Plan.SpatialRadius()) {
 			continue
 		}
 		candidate = append(candidate, npc)
@@ -1894,7 +1936,7 @@ func (s *Session) FirstLowHealthAlly(
 			npc.Faction != source.Faction || npc.IsIntangibleAt(at) ||
 			npc.HitPoint <= 0 || maximumHitPoint <= 0 ||
 			npc.HitPoint/maximumHitPoint >= healthFraction ||
-			zonegeometry.Distance(source.Plan.Position, npc.Plan.Position) > maximumRange {
+			!zonegeometry.ContainsSphereStrict(source.Plan.Position, npc.Plan.Position, maximumRange+npc.Plan.SpatialRadius()) {
 			continue
 		}
 		return npc, true
@@ -1922,8 +1964,7 @@ func (s *Session) HasSameSpeciesAlly(
 		if objectID == sourceObjectID || candidate.IsDefeated ||
 			!candidate.IsPublished || candidate.Faction != source.Faction ||
 			nounSpecies(candidate.Plan.NounName) != sourceSpecies ||
-			zonegeometry.Distance(source.Plan.Position, candidate.Plan.Position) >
-				maximumRange {
+			!zonegeometry.ContainsSphereStrict(source.Plan.Position, candidate.Plan.Position, maximumRange+candidate.Plan.SpatialRadius()) {
 			continue
 		}
 		return true
@@ -1946,9 +1987,7 @@ func (s *Session) HasLivingAlly(sourceObjectID uint32, maximumRange float32) boo
 		candidate := s.npcs[objectID]
 		if objectID == sourceObjectID || candidate.Faction != source.Faction ||
 			candidate.IsDefeated || !candidate.IsPublished || candidate.Plan.IsFixture ||
-			candidate.HitPoint <= 0 || zonegeometry.Distance(
-			source.Plan.Position, candidate.Plan.Position,
-		) > maximumRange {
+			candidate.HitPoint <= 0 || !zonegeometry.ContainsSphereStrict(source.Plan.Position, candidate.Plan.Position, maximumRange+candidate.Plan.SpatialRadius()) {
 			continue
 		}
 		return true
@@ -1983,9 +2022,7 @@ func (s *Session) firstLivingAlly(sourceObjectID uint32, maximumRange float32, a
 		if objectID == sourceObjectID || candidate.Faction != source.Faction ||
 			candidate.IsDefeated || !candidate.IsPublished || candidate.Plan.IsFixture ||
 			!at.IsZero() && candidate.IsZelemHasted(at) ||
-			candidate.HitPoint <= 0 || zonegeometry.Distance(
-			source.Plan.Position, candidate.Plan.Position,
-		) > maximumRange {
+			candidate.HitPoint <= 0 || !zonegeometry.ContainsSphereStrict(source.Plan.Position, candidate.Plan.Position, maximumRange+candidate.Plan.SpatialRadius()) {
 			continue
 		}
 		allies = append(allies, candidate)
@@ -2167,11 +2204,12 @@ func (s *Session) liveSnapshots(isPendingBirthIncluded bool) []Snapshot {
 	defer s.mu.Unlock()
 	s.refreshAttributeMirrorsLocked()
 	snapshots := make([]Snapshot, 0, len(s.objectIDs))
+	now := time.Now()
 	for _, objectID := range s.objectIDs {
 		if s.npcs[objectID].IsDefeated || (s.npcs[objectID].IsBirthPending && !isPendingBirthIncluded) {
 			continue
 		}
-		snapshots = append(snapshots, s.npcs[objectID])
+		snapshots = append(snapshots, s.npcs[objectID].sampleJump(now))
 	}
 	return snapshots
 }
@@ -2238,8 +2276,9 @@ func (s *Session) Snapshots() []Snapshot {
 	defer s.mu.Unlock()
 	s.refreshAttributeMirrorsLocked()
 	snapshots := make([]Snapshot, 0, len(s.objectIDs))
+	now := time.Now()
 	for _, objectID := range s.objectIDs {
-		snapshots = append(snapshots, s.npcs[objectID])
+		snapshots = append(snapshots, s.npcs[objectID].sampleJump(now))
 	}
 	return snapshots
 }
@@ -2252,7 +2291,7 @@ func (s *Session) NPC(objectID uint32) (Snapshot, bool) {
 	defer s.mu.Unlock()
 	s.refreshAttributeMirrorsLocked()
 	npc, isFound := s.npcs[objectID]
-	return npc, isFound
+	return npc.sampleJump(time.Now()), isFound
 }
 
 func (s *Session) LiveNPC(objectID uint32) (Snapshot, bool) {
@@ -2280,6 +2319,7 @@ func (s *Session) SetPosition(objectID uint32, position game.Vec3) error {
 		return fmt.Errorf("npcPositionMissing: %d", objectID)
 	}
 	// Teleports and forced corrections preserve heading.
+	npc.forcedTravel = nil
 	npc.Plan.Position = position
 	npc.PositionRevision++
 	s.npcs[objectID] = npc

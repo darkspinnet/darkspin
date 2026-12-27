@@ -14,6 +14,7 @@ const criticalDeathDeleteDelay = 3 * time.Second
 // DeathBehaviorInput binds the recovered shared death behavior to stable roles
 // and descriptor-selected presentation assets.
 type DeathBehaviorInput struct {
+	LandingDelay         time.Duration
 	ActorRole            Role
 	TargetRole           Role
 	Damage               float32
@@ -75,7 +76,11 @@ func StartDeathBehavior(
 	if err != nil {
 		return nil, fmt.Errorf("entryEmit: %w", err)
 	}
-	err = behavior.scheduleBranch()
+	if input.LandingDelay > 0 {
+		err = behavior.schedule(input.LandingDelay, behavior.land)
+	} else {
+		err = behavior.land()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("branchSchedule: %w", err)
 	}
@@ -90,6 +95,19 @@ func (b *DeathBehavior) emitEntry() error {
 			IsKilling: true, IsCritical: b.input.IsCritical,
 		},
 		HitPointIntent{Role: b.input.TargetRole, HitPoints: 0},
+	}
+	for index, intent := range intents {
+		err := b.simulator.EmitScoped(intent, b.input.DamageProvenance, b.scope)
+		if err != nil {
+			return fmt.Errorf("damageEmit[%d]: %w", index, err)
+		}
+	}
+	return nil
+}
+
+func (b *DeathBehavior) land() error {
+	b.input.LandingDelay = 0
+	intents := []Intent{
 		DeathStateIntent{Role: b.input.TargetRole, Action: DeathTargetCleared},
 		AnimationIntent{Role: b.input.TargetRole, AnimationName: b.input.AnimationName},
 		AttributeModifierIntent{
@@ -116,14 +134,14 @@ func (b *DeathBehavior) emitEntry() error {
 		})
 	}
 	for index, intent := range intents {
-		provenance := b.input.BehaviorProvenance
-		if index < 2 {
-			provenance = b.input.DamageProvenance
-		}
-		err := b.simulator.EmitScoped(intent, provenance, b.scope)
+		err := b.simulator.EmitScoped(intent, b.input.BehaviorProvenance, b.scope)
 		if err != nil {
 			return fmt.Errorf("intentEmit[%d]: %w", index, err)
 		}
+	}
+	err := b.scheduleBranch()
+	if err != nil {
+		return fmt.Errorf("deathBranch: %w", err)
 	}
 	return nil
 }
@@ -254,7 +272,7 @@ func (e *DeathBehavior) ResetTimer(delay time.Duration) (bool, error) {
 	if e == nil || e.simulator == nil || delay <= 0 {
 		return false, errors.New("invalid death timer")
 	}
-	if !e.isActive || e.isMarkedDelete || e.isCorpseFading {
+	if !e.isActive || e.isMarkedDelete || e.isCorpseFading || e.input.LandingDelay > 0 {
 		return false, nil
 	}
 	e.simulator.Cancel(e.pendingTask)
@@ -272,7 +290,7 @@ func (b *DeathBehavior) Revive() (bool, error) {
 	if b == nil || b.simulator == nil {
 		return false, errors.New("nil death behavior")
 	}
-	if !b.isActive || b.isMarkedDelete {
+	if !b.isActive || b.isMarkedDelete || b.input.LandingDelay > 0 {
 		return false, nil
 	}
 	b.simulator.Cancel(b.pendingTask)

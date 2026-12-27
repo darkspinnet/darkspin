@@ -34,7 +34,7 @@ func (e heroStatusAreaSchedule) applyArenaBanishLocked(source gameplayPeerSessio
 	targets := e.runtime.registry.abilityTargetsLocked(e.runtime, source, e.definition, timestamp).(*arenaAbilityTargets)
 	objectIDs := make([]uint32, 0)
 	for _, target := range targets.LiveSnapshots() {
-		if zonegeometry.Distance(game.Vec3(e.center), target.Plan.Position) <= e.definition.Radius {
+		if zonegeometry.Distance(game.Vec3(e.center), target.Plan.Position) < e.definition.Radius+target.Plan.SpatialRadius() {
 			objectIDs = append(objectIDs, target.Plan.ObjectID)
 		}
 	}
@@ -68,7 +68,7 @@ func (e heroStatusAreaSchedule) applyArenaVoodooLocked(source gameplayPeerSessio
 	targets := e.runtime.registry.abilityTargetsLocked(e.runtime, source, e.definition, timestamp).(*arenaAbilityTargets)
 	objectIDs := make([]uint32, 0)
 	for _, target := range targets.LiveSnapshots() {
-		if zonegeometry.Distance(game.Vec3(e.center), target.Plan.Position) <= e.definition.Radius {
+		if zonegeometry.Distance(game.Vec3(e.center), target.Plan.Position) < e.definition.Radius+target.Plan.SpatialRadius() {
 			objectIDs = append(objectIDs, target.Plan.ObjectID)
 		}
 	}

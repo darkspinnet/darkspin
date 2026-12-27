@@ -10,6 +10,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/sim"
 	zoneeffect "github.com/darkspinnet/darkspin/server/zone/effect"
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
+	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
 const fireTempestSupportName = "FireTempestSupport"
@@ -162,6 +163,12 @@ func (e campaignDamageRuntime) applyHeroHealingReduction(
 		e.registry.mutex.Unlock()
 		return nil, nil
 	}
+	target, isTargetFound := peerSession.zone.NPCs().NPC(targetObjectID)
+	if !isTargetFound {
+		e.registry.mutex.Unlock()
+		return nil, nil
+	}
+	duration = zonenpc.CrowdControlDuration(target.Plan, duration)
 	if peerSession.heroHealingReductions == nil {
 		peerSession.heroHealingReductions = make(
 			map[heroHealingReductionKey]*heroHealingReductionRun,

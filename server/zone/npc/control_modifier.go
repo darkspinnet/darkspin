@@ -62,9 +62,9 @@ func (e *Session) AdmitExhaustionModifier(objectID, instanceID uint32, at, expir
 	if !isFound || actor.IsDefeated || actor.ControlImmunity(at).Sleep > 0 {
 		return false
 	}
-	actor.status.sleepModifiers = updateExhaustionContribution(actor.status.sleepModifiers, instanceID, expiresAt)
-	actor.status.rootModifiers = updateExhaustionContribution(actor.status.rootModifiers, instanceID, expiresAt)
-	actor.status.silenceModifiers = updateExhaustionContribution(actor.status.silenceModifiers, instanceID, expiresAt)
+	actor.status.sleepModifiers = updateControlContribution(actor.status.sleepModifiers, instanceID, expiresAt)
+	actor.status.rootModifiers = updateControlContribution(actor.status.rootModifiers, instanceID, expiresAt)
+	actor.status.silenceModifiers = updateControlContribution(actor.status.silenceModifiers, instanceID, expiresAt)
 	endDirectionalShield(&actor)
 	e.npcs[objectID] = actor
 	return true
@@ -77,13 +77,13 @@ func (e *Session) ClearExhaustionModifier(objectID, instanceID uint32) {
 	if !isFound {
 		return
 	}
-	actor.status.sleepModifiers = updateExhaustionContribution(actor.status.sleepModifiers, instanceID, time.Time{})
-	actor.status.rootModifiers = updateExhaustionContribution(actor.status.rootModifiers, instanceID, time.Time{})
-	actor.status.silenceModifiers = updateExhaustionContribution(actor.status.silenceModifiers, instanceID, time.Time{})
+	actor.status.sleepModifiers = updateControlContribution(actor.status.sleepModifiers, instanceID, time.Time{})
+	actor.status.rootModifiers = updateControlContribution(actor.status.rootModifiers, instanceID, time.Time{})
+	actor.status.silenceModifiers = updateControlContribution(actor.status.silenceModifiers, instanceID, time.Time{})
 	e.npcs[objectID] = actor
 }
 
-func updateExhaustionContribution(contributions map[uint32]time.Time, instanceID uint32, expiresAt time.Time) map[uint32]time.Time {
+func updateControlContribution(contributions map[uint32]time.Time, instanceID uint32, expiresAt time.Time) map[uint32]time.Time {
 	if expiresAt.IsZero() {
 		if _, isFound := contributions[instanceID]; !isFound {
 			return contributions
@@ -98,6 +98,15 @@ func updateExhaustionContribution(contributions map[uint32]time.Time, instanceID
 	}
 	contributions[instanceID] = expiresAt
 	return contributions
+}
+
+// Chunk 418 tags the freeze as curse and fear without making the target flee.
+func (e *Session) AdmitTerrifyFreezeModifier(objectID, instanceID uint32, at, expiresAt time.Time) (bool, error) {
+	isAdmitted, err := e.admitControlModifier(objectID, instanceID, at, expiresAt, "terrifyFreeze")
+	if err != nil {
+		return false, fmt.Errorf("terrifyFreeze: %w", err)
+	}
+	return isAdmitted, nil
 }
 
 func (e *Session) AdmitRootModifier(objectID, instanceID uint32, at, expiresAt time.Time) (bool, error) {
@@ -124,13 +133,20 @@ func (e *Session) admitControlModifier(objectID, instanceID uint32, at, expiresA
 			banishEnd = contributionEnd
 		}
 	}
+	isFreeze := kind == "terrifyFreeze"
+	if isFreeze {
+		kind = "root"
+	}
 	if actor.BlocksControlModifier(kind, at) || kind == "banish" &&
 		(at.Before(banishEnd) || at.Before(actor.status.intangibleExpiresAt)) {
 		return false, nil
 	}
 	var contributions *map[uint32]time.Time
 	switch kind {
-	case "stun", "gravityStorm":
+	case "gravityStorm":
+		contributions = &actor.status.gravityStorms
+	case "stun":
+		actor.status.stunGeneration++
 		contributions = &actor.status.stunModifiers
 	case "silence":
 		contributions = &actor.status.silenceModifiers
@@ -150,11 +166,18 @@ func (e *Session) admitControlModifier(objectID, instanceID uint32, at, expiresA
 		*contributions = make(map[uint32]time.Time)
 	}
 	(*contributions)[instanceID] = expiresAt
+	if isFreeze {
+		actor.status.terrifyFreezes = updateControlContribution(actor.status.terrifyFreezes, instanceID, expiresAt)
+	}
 	if kind == "stun" || kind == "gravityStorm" || kind == "silence" || kind == "banish" {
 		endDirectionalShield(&actor)
 	}
 	e.npcs[objectID] = actor
 	return true, nil
+}
+
+func (e *Session) ClearGravityStormModifier(objectID, instanceID uint32) {
+	e.clearControlModifier(objectID, instanceID, "gravityStorm")
 }
 
 func (e *Session) ClearStunModifier(objectID, instanceID uint32) {
@@ -189,6 +212,8 @@ func (e *Session) clearControlModifier(objectID, instanceID uint32, kind string)
 	}
 	var contributions *map[uint32]time.Time
 	switch kind {
+	case "gravityStorm":
+		contributions = &actor.status.gravityStorms
 	case "stun":
 		contributions = &actor.status.stunModifiers
 	case "silence":
@@ -207,6 +232,9 @@ func (e *Session) clearControlModifier(objectID, instanceID uint32, kind string)
 	}
 	*contributions = maps.Clone(*contributions)
 	delete(*contributions, instanceID)
+	if kind == "root" {
+		actor.status.terrifyFreezes = updateControlContribution(actor.status.terrifyFreezes, instanceID, time.Time{})
+	}
 	e.npcs[objectID] = actor
 }
 
@@ -221,6 +249,7 @@ func controlEnd(expiresAt time.Time, contributions map[uint32]time.Time) time.Ti
 
 func (e status) stunEnd() time.Time {
 	expiresAt := controlEnd(e.stunExpiresAt, e.stunModifiers)
+	expiresAt = controlEnd(expiresAt, e.gravityStorms)
 	if expiresAt.Before(e.forcedJumpExpiresAt) {
 		expiresAt = e.forcedJumpExpiresAt
 	}
@@ -263,6 +292,7 @@ func (e *Session) AdmitTimeStopModifier(objectID, instanceID uint32, at, expires
 	if actor.status.silenceModifiers == nil {
 		actor.status.silenceModifiers = make(map[uint32]time.Time)
 	}
+	actor.status.stunGeneration++
 	actor.status.stunModifiers[instanceID] = expiresAt
 	actor.status.silenceModifiers[instanceID] = expiresAt
 	actor.status.timeStopModifiers = maps.Clone(actor.status.timeStopModifiers)

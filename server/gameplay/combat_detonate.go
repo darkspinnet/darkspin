@@ -107,7 +107,7 @@ func (e campaignExploderScarabSchedule) hit() ([][]byte, error) {
 		}
 	}
 	targets := campaignPlungeTargets(
-		peerSession.zone.LiveNPCTargets(), source.Plan.Position, profile.Radius,
+		peerSession.zone, source.Plan.Position, profile.Radius,
 	)
 	modifierPlans := make([]zonenpc.AttackPlan, 0, len(targets))
 	statDelta := sporenet.PlayerStatDelta{}
@@ -305,20 +305,14 @@ func (r campaignNPCActionRuntime) produceExploderScarab(
 		}
 		request.timestamp = timestamp + uint64(profile.EmergeDelay/time.Millisecond)
 		schedule := campaignExploderScarabSchedule{request: request, plan: plan}
-		_, scheduleErr := scheduleNPCProducers(r.registry, packet,
-			[]raknet.ScheduledPacketProducer{{
-				Delay: profile.EmergeDelay, Produce: schedule.explode,
-			}},
-		)
-		if scheduleErr != nil {
+		at := r.now()
+		step := campaignFuseChaseStep{schedule: schedule, movedAt: at, endsAt: at.Add(profile.EmergeDelay)}
+		packets, chaseErr := step.produce()
+		if chaseErr != nil {
 			alertEffect.stop()
-			r.releaseAction(sessionKey, generation, objectID)
-			r.logger.Printf(
-				"RakNet campaign Nova Firebomb alert not scheduled object=%d: %v",
-				objectID, scheduleErr,
-			)
+			return nil, fmt.Errorf("firebombChase: %w", chaseErr)
 		}
-		return nil, nil
+		return packets, nil
 	}
 	startPackets, err := r.startNPCAttack(sessionKey, generation, plan, timestamp)
 	if err != nil {

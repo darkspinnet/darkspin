@@ -43,6 +43,11 @@ func (e heroHealingTicksSchedule) startArenaSporogenesis(deadline time.Duration)
 	if err != nil {
 		return nil, fmt.Errorf("arenaSporoCloud: %w", err)
 	}
+	err = source.advancePlayerPosition(e.runtime.now(), raknet.Vector3{})
+	if err != nil {
+		return nil, fmt.Errorf("sporoCenter: %w", err)
+	}
+	e.runtime.registry.sessions[e.sessionKey] = source
 	e.runtime.registry.queueArenaForcePulsePacketsLocked(source.binding.GameID, [][]byte{cloudPacket})
 	center := game.Vec3(source.playerPosition)
 	for key, member := range e.runtime.registry.sessions {
@@ -59,31 +64,36 @@ func (e heroHealingTicksSchedule) startArenaSporogenesis(deadline time.Duration)
 			continue
 		}
 		e.runtime.registry.sessions[key] = member
-		if game.Vec3(member.playerPosition).Sub(center).Length() > e.definition.Radius {
+		plan := member.arenaAuraPlan(&e.runtime.program)
+		if game.Vec3(member.playerPosition).Sub(center).Length() >= e.definition.Radius+plan.SpatialRadius() {
 			continue
 		}
-		applyErr := e.applyArenaSporogenesisLocked(key, member, timestamp)
+		status := &arenaHitStatus{
+			targetKey: key, objectID: member.deployedObjectID, index: member.deployedCreatureIndex,
+			noun:       member.binding.Creatures[member.deployedCreatureIndex].Noun,
+			generation: member.generation, transportGeneration: member.transportGeneration, squad: member.squad,
+		}
+		applyErr := e.applyArenaSporogenesisLocked(status, timestamp)
 		if applyErr != nil && e.runtime.logger != nil {
 			e.runtime.logger.Printf("Arena Sporogenesis recipient failed target=%d: %v", member.deployedObjectID, applyErr)
+		}
+	}
+	for _, actor := range e.runtime.registry.arenaFriendlyCompanionsLocked(source, e.runtime.program, center, e.definition.Radius, e.runtime.now()) {
+		status := &arenaHitStatus{companionWorld: match.abilityWorld, objectID: actor.ObjectID}
+		applyErr := e.applyArenaSporogenesisLocked(status, timestamp)
+		if applyErr != nil && e.runtime.logger != nil {
+			e.runtime.logger.Printf("Arena Sporogenesis companion failed target=%d: %v", actor.ObjectID, applyErr)
 		}
 	}
 	return nil, nil
 }
 
-func (e heroHealingTicksSchedule) applyArenaSporogenesisLocked(
-	key string, member gameplayPeerSession, timestamp uint64,
-) error {
-	duration := time.Second + time.Duration(e.definition.NumberOfTicks-1)*e.definition.TickDuration
-	status := &arenaHitStatus{
-		runtime: e.runtime, targetKey: key, gameID: member.binding.GameID,
-		objectID: member.deployedObjectID, index: member.deployedCreatureIndex,
-		noun:       member.binding.Creatures[member.deployedCreatureIndex].Noun,
-		generation: member.generation, transportGeneration: member.transportGeneration,
-		squad: member.squad, sourceObjectID: e.sourceObjectID,
-		modifierID: e.definition.RootModifierID, kind: arenaSporogenesisHot,
-		isCasterUnique: true, rank: 1, stackCount: 1,
-		duration: duration, expiresAt: e.runtime.now().Add(duration), revision: 1,
-	}
+func (e heroHealingTicksSchedule) applyArenaSporogenesisLocked(status *arenaHitStatus, timestamp uint64) error {
+	duration := sporogenesisDuration(e.definition)
+	status.runtime, status.gameID, status.sourceObjectID = e.runtime, e.binding.GameID, e.sourceObjectID
+	status.modifierID, status.kind = e.definition.RootModifierID, arenaSporogenesisHot
+	status.isCasterUnique, status.rank, status.stackCount = true, 1, 1
+	status.duration, status.expiresAt, status.revision = duration, e.runtime.now().Add(duration), 1
 	instanceID, err := e.runtime.modifierPool.Allocate()
 	if err != nil {
 		return fmt.Errorf("arenaSporoAllocate: %w", err)
@@ -133,6 +143,12 @@ func (e heroHealingTicksSchedule) applyArenaSporogenesisLocked(
 		}
 		tickCancels = append(tickCancels, cancel)
 	}
+	if status.companionWorld != nil {
+		status.attachCompanionLocked([][]byte{impactPacket, createPacket})
+		return e.healArenaSporogenesisLocked(status)
+	}
+	key := status.targetKey
+	member := e.runtime.registry.sessions[key]
 	for _, old := range member.arenaHitStatuses {
 		if old != nil && old.kind != arenaBasicHaste && old.kind != arenaSporogenesisHot {
 			old.retire(&member)
@@ -165,9 +181,15 @@ func (e arenaSporogenesisStep) execute() {
 func (e heroHealingTicksSchedule) healArenaSporogenesisLocked(status *arenaHitStatus) error {
 	member, isFound := e.runtime.registry.sessions[status.targetKey]
 	match := e.runtime.registry.arenaMatches[status.gameID]
-	if !isFound || !status.matches(member) || status.isRetired ||
-		member.arenaHitStatuses[status.key()] != status || member.deployedHitPoint() <= 0 ||
-		match == nil || !match.isCombatActive || match.random == nil {
+	if match == nil || !match.isCombatActive || match.random == nil {
+		return nil
+	}
+	if status.companionWorld != nil {
+		if !status.isCurrentCompanionLocked(match) {
+			return nil
+		}
+	} else if !isFound || !status.matches(member) ||
+		member.arenaHitStatuses[status.key()] != status || member.deployedHitPoint() <= 0 {
 		return nil
 	}
 	roll := heroHealingRoll{random: match.random, creature: e.creature, definition: e.definition,
@@ -176,6 +198,26 @@ func (e heroHealingTicksSchedule) healArenaSporogenesisLocked(status *arenaHitSt
 	critical, err := roll.resolve()
 	if err != nil {
 		return fmt.Errorf("arenaSporoRoll: %w", err)
+	}
+	if world := status.companionWorld; world != nil {
+		actor, isPresent := world.companion.Snapshot(status.objectID)
+		if !isPresent || actor.HitPoint <= 0 || actor.HitPoint >= actor.MaximumHitPoint {
+			return nil
+		}
+		before, after, commitErr := world.companion.SetHitPoint(status.objectID, min(actor.MaximumHitPoint, actor.HitPoint+critical.Damage))
+		if commitErr != nil {
+			return fmt.Errorf("sporoCompanion: %w", commitErr)
+		}
+		heal := arenaCompanionHealing{zoneSquadHealing: zoneSquadHealing{
+			objectID: status.objectID, hitPoint: after.HitPoint, amount: after.HitPoint - before.HitPoint,
+			requestedAmount: critical.Damage, isCompanion: true, isCritical: critical.IsCritical,
+		}, previousHitPoint: before.HitPoint}
+		packets, packetErr := arenaCompanionHealingPackets(e.sourceObjectID, []arenaCompanionHealing{heal})
+		if packetErr != nil {
+			return fmt.Errorf("sporoPackets: %w", packetErr)
+		}
+		e.runtime.registry.queueArenaForcePulsePacketsLocked(status.gameID, packets)
+		return nil
 	}
 	healing, err := game.ApplyTargetHealingReduction(critical.Damage, member.healingTargetProfile(status.index))
 	if err != nil {

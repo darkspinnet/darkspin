@@ -21,15 +21,15 @@ type arenaFirePetAttackStep struct {
 	plan           zonecompanion.Attack
 	projectile     *abilityraknet.ProjectileRun
 	ability        sim.AbilityDefinition
-	geometry       zonenpc.ProjectileGeometry
+	flight         *sim.ProjectileFlight
+	ghostContacts  ghostFormProjectileContacts
 	launchPosition game.Vec3
-	targetPosition game.Vec3
-	distance       float32
 	damage         float32
+	critical       sim.CriticalProfile
+	projectileID   uint32
 	sourceTime     uint64
 	launchDelay    time.Duration
 	impactDelay    time.Duration
-	revision       uint64
 }
 
 func (r campaignDamageRuntime) startArenaFireTempestPetAttack(
@@ -56,8 +56,9 @@ func (r campaignDamageRuntime) startArenaFireTempestPetAttack(
 		ability.ReleaseDelay = ability.HitDelay
 	}
 	targets := r.registry.abilityTargetsLocked(run.runtime, member, ability, sourceTime).(*arenaAbilityTargets)
+	startedAt := r.npc.now()
 	plan, isPlanFound, err := r.registry.reserveCompanionAttackWithAuraLocked(
-		member, run.arenaWorld.companion, pet.objectID, targets.LiveSnapshots(), ability.Range, r.npc.now(), ability.Cooldown)
+		member, run.arenaWorld.companion, pet.objectID, targets.visibleSnapshots(), ability.Range, startedAt, ability.Cooldown)
 	if err != nil {
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("arenaFireReserve: %w", err)
@@ -108,24 +109,36 @@ func (r campaignDamageRuntime) startArenaFireTempestPetAttack(
 		target.Plan.NPCProfile.FootprintRadius, geometry)
 	launchPosition := campaignProjectileLaunchPosition(plan.Position,
 		targetPosition, fireTempestFallbackFootprint)
-	distance := launchPosition.Sub(targetPosition).Length()
-	if ability.Speed <= 0 {
-		run.arenaWorld.companion.ReleaseAttack(plan.ObjectID, plan.TargetObjectID)
-		r.registry.mutex.Unlock()
-		return nil, errors.New("Arena Fire projectile speed unavailable")
-	}
-	travelDuration := time.Duration(float64(distance/ability.Speed) * float64(time.Second))
-	impactDelay := ability.HitDelay + travelDuration
 	facing := targetPosition.Sub(plan.Position)
 	if facing.Length() > 0 {
 		facing = facing.Scale(1 / facing.Length())
 	}
+	flight, err := sim.NewProjectileFlight(sim.ProjectileFlightInput{
+		Position: sim.Position(launchPosition), Direction: sim.Position(facing),
+		Volume: geometry.ProjectileVolume, Speed: ability.Speed, Acceleration: ability.Acceleration,
+		MaximumDistance: ability.Distance,
+	})
+	if err != nil {
+		run.arenaWorld.companion.ReleaseAttack(plan.ObjectID, plan.TargetObjectID)
+		r.registry.mutex.Unlock()
+		return nil, fmt.Errorf("arenaFireFlight: %w", err)
+	}
+	travelDuration := flight.Duration()
+	impactDelay := ability.HitDelay + min(abilityraknet.ProjectileCollisionTick, travelDuration)
+	endPosition := launchPosition.Add(facing.Scale(ability.Distance))
+	actor, isActorFound := run.arenaWorld.companion.Snapshot(pet.objectID)
+	if !isActorFound {
+		run.arenaWorld.companion.ReleaseAttack(plan.ObjectID, plan.TargetObjectID)
+		r.registry.mutex.Unlock()
+		return nil, nil
+	}
 	projectile, packets, err := abilityraknet.NewProjectileRun(abilityraknet.ProjectileInput{
 		Ability: ability, ActorObjectID: pet.objectID, TargetObjectID: plan.TargetObjectID,
 		ProjectileObjectID: projectileObjectID, ActorPosition: sim.Position(plan.Position),
-		TargetPosition: sim.Position(targetPosition), ActorFacing: sim.Position(facing),
-		ImpactPosition: sim.Position(targetPosition), FootprintRadius: fireTempestFallbackFootprint,
+		TargetPosition: sim.Position(endPosition), ActorFacing: sim.Position(facing),
+		ImpactPosition: sim.Position(endPosition), FootprintRadius: fireTempestFallbackFootprint,
 		CollisionDelay: travelDuration, IsDirectHit: true, IsCollisionExternallyDriven: true,
+		IsCollisionSampled: true, StartedAt: startedAt,
 		Damage: damage, TargetHitPoint: plan.TargetHitPoint,
 		ActorTeam: uint8(member.binding.Team), SourceTime: sourceTime,
 		IsCooldownSuppressed: true, IsReleaseSuppressed: true,
@@ -136,7 +149,7 @@ func (r campaignDamageRuntime) startArenaFireTempestPetAttack(
 		return nil, fmt.Errorf("arenaFireProjectile: %w", err)
 	}
 	isReleaseSet := run.arenaWorld.companion.SetAttackReleaseEnd(plan.ObjectID, plan.TargetObjectID,
-		r.npc.now().Add(impactDelay))
+		startedAt.Add(ability.ReleaseDelay))
 	if !isReleaseSet {
 		projectile.Stop()
 		run.arenaWorld.companion.ReleaseAttack(plan.ObjectID, plan.TargetObjectID)
@@ -150,13 +163,20 @@ func (r campaignDamageRuntime) startArenaFireTempestPetAttack(
 	revision := pet.attackRevision
 	r.registry.mutex.Unlock()
 	step := arenaFirePetAttackStep{run: run, pet: pet, plan: plan, projectile: projectile,
-		ability: ability, geometry: geometry, launchPosition: launchPosition,
-		targetPosition: targetPosition, distance: distance, damage: damage,
-		sourceTime: sourceTime, launchDelay: ability.HitDelay,
-		impactDelay: impactDelay, revision: revision}
+		ability: ability, flight: flight, launchPosition: launchPosition,
+		damage: damage, critical: sim.CriticalProfile{Rating: actor.MirroredAttributes.CriticalRating},
+		projectileID: projectileObjectID,
+		sourceTime:   sourceTime, launchDelay: ability.HitDelay,
+		impactDelay: impactDelay}
+	repeatDelay := max(ability.ReleaseDelay, plan.CooldownEnd.Sub(startedAt))
+	repeat := arenaFirePetPollStep{runtime: r, packet: packet, sessionKey: sessionKey,
+		generation: generation, sourceTime: sourceTime + uint64(repeatDelay/time.Millisecond),
+		pet: pet, revision: revision}
 	producers := r.registry.producerGuard.scheduledProducers(sessionKey,
 		[]raknet.ScheduledPacketProducer{{Delay: step.launchDelay, Produce: step.launch},
-			{Delay: step.impactDelay, Produce: step.impact}})
+			{Delay: step.impactDelay, Produce: step.impact},
+			{Delay: ability.ReleaseDelay, Produce: step.release},
+			{Delay: repeatDelay, Produce: repeat.produce}})
 	var cancel raknet.CancelSchedule
 	if packet.ScheduleGroupResult != nil {
 		cancel, err = packet.ScheduleGroupResult(producers, step.fail)
@@ -170,7 +190,16 @@ func (r campaignDamageRuntime) startArenaFireTempestPetAttack(
 		step.fail(err)
 		return nil, fmt.Errorf("arenaFireSchedule: %w", err)
 	}
-	projectile.SetCancel(cancel)
+	r.registry.mutex.Lock()
+	isAttackCurrent := step.currentLocked() && (run.attack == projectile || run.fireballs[projectileObjectID] == projectile)
+	if isAttackCurrent {
+		projectile.SetCancel(cancel)
+	}
+	r.registry.mutex.Unlock()
+	if !isAttackCurrent {
+		cancel()
+		return nil, nil
+	}
 	return packets, nil
 }
 
@@ -217,19 +246,22 @@ func (e arenaFirePetAttackStep) currentLocked() bool {
 		member.binding.Mode == game.ModeArena && member.binding.GameID == e.run.arenaGameID &&
 		member.deployedObjectID == e.run.ownerObjectID && member.deployedHitPoint() > 0 &&
 		match != nil && match.isCombatActive && match.abilityWorld == e.run.arenaWorld &&
-		e.run.arenaWorld.combatPets[e.pet.objectID] == e.pet && e.pet.isPublished &&
-		e.run.attack == e.projectile
+		e.run.arenaWorld.combatPets[e.pet.objectID] == e.pet && e.pet.isPublished
 }
 
 func (e arenaFirePetAttackStep) launch() ([][]byte, error) {
 	e.run.runtime.registry.mutex.Lock()
-	if !e.currentLocked() {
+	if !e.currentLocked() || e.run.attack != e.projectile {
 		e.run.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
 	packets, err := e.projectile.Advance(context.Background(), e.launchDelay)
 	if err == nil {
 		e.run.isAttackLaunched = true
+		if e.run.fireballs == nil {
+			e.run.fireballs = make(map[uint32]*abilityraknet.ProjectileRun)
+		}
+		e.run.fireballs[e.projectileID] = e.projectile
 	}
 	e.run.runtime.registry.mutex.Unlock()
 	if err != nil {
@@ -238,82 +270,119 @@ func (e arenaFirePetAttackStep) launch() ([][]byte, error) {
 	return packets, nil
 }
 
-func (e arenaFirePetAttackStep) impact() ([][]byte, error) {
+func (e arenaFirePetAttackStep) release() ([][]byte, error) {
 	e.run.runtime.registry.mutex.Lock()
-	if !e.currentLocked() || !e.run.isAttackLaunched {
-		e.run.runtime.registry.mutex.Unlock()
+	defer e.run.runtime.registry.mutex.Unlock()
+	if !e.currentLocked() || e.run.attack != e.projectile {
 		return nil, nil
 	}
-	remaining := e.projectile.RemainingFlightDelay(e.run.runtime.now())
-	if remaining > abilityraknet.ProjectileCollisionTick {
+	e.run.attack = nil
+	e.run.attackTargetObjectID = 0
+	e.run.isAttackLaunched = false
+	e.run.arenaWorld.companion.ReleaseAttack(e.plan.ObjectID, e.plan.TargetObjectID)
+	return nil, nil
+}
+
+func (e arenaFirePetAttackStep) impact() ([][]byte, error) {
+	e.run.runtime.registry.mutex.Lock()
+	if !e.currentLocked() || e.run.fireballs[e.projectileID] != e.projectile {
 		e.run.runtime.registry.mutex.Unlock()
-		err := scheduleNPCProducer(e.run.runtime.registry, e.run.packet,
-			min(remaining, campaignProjectileMotionPollInterval), e.impact)
-		if err != nil {
-			return nil, fmt.Errorf("arenaFireSlowResume: %w", err)
-		}
 		return nil, nil
 	}
 	member := e.run.runtime.registry.sessions[e.run.sessionKey]
+	match := e.run.runtime.registry.arenaMatches[e.run.arenaGameID]
 	targets := e.run.runtime.registry.abilityTargetsLocked(e.run.runtime, member, e.ability,
 		e.sourceTime+uint64(e.impactDelay/time.Millisecond)).(*arenaAbilityTargets)
-	target, isFound := targets.NPC(e.plan.TargetObjectID)
-	isTargetValid := isFound && !target.IsDefeated && target.HitPoint > 0
-	collision := sim.ProjectileBoxCollision{Position: sim.Position(e.targetPosition)}
-	var err error
-	if isTargetValid {
-		collision, err = zonenpc.ResolveProjectileCollision(e.launchPosition,
-			e.targetPosition, target.Plan.Position, e.distance, e.geometry)
+	program := e.run.runtime.program
+	snapshot, segments := e.projectile.SampleCollisionMotion(e.run.runtime.now())
+	projectile := program.ProjectileDefinition(e.ability.ProjectileNoun, 0)
+	segments, err := clipProjectileObstacles(match.navigation, segments, projectile.OtherVolume)
+	if err != nil {
+		e.run.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("arenaFireObstacles: %w", err)
+	}
+	var collisionTargets []sim.ProjectileCollisionTarget
+	var ghostIDs []uint32
+	now := e.run.runtime.now()
+	for _, candidate := range targets.LiveSnapshots() {
+		if !zoneability.IsDamageableTarget(candidate) || targets.isIntangible(candidate.Plan.ObjectID, now) {
+			continue
+		}
+		geometry, isFallback, err := abilityTargetProjectileGeometryLocked(e.run.runtime, member, candidate)
 		if err != nil {
 			e.run.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("arenaFireCollision: %w", err)
+			return nil, fmt.Errorf("arenaFireBounds: %w", err)
 		}
+		if isFallback && geometry.TargetMinimum == geometry.TargetMaximum {
+			continue
+		}
+		if targets.isGhostFormTarget(candidate.Plan.ObjectID) {
+			ghostIDs = append(ghostIDs, candidate.Plan.ObjectID)
+		}
+		collisionTargets = append(collisionTargets, sim.ProjectileCollisionTarget{
+			ObjectID: candidate.Plan.ObjectID, Position: sim.Position(candidate.Plan.Position),
+			Minimum: geometry.TargetMinimum, Maximum: geometry.TargetMaximum,
+		})
 	}
-	isHit := isTargetValid && collision.IsDirectHit
-	var passthroughPacket []byte
-	if isHit && targets.isGhostFormTarget(target.Plan.ObjectID) {
-		passthroughPacket, err = ghostFormPassthroughPacket(target.Plan.ObjectID)
+	collision, ghostPackets, err := e.ghostContacts.advance(e.flight, e.impactDelay-e.launchDelay, segments,
+		snapshot.IsActive && snapshot.RemainingDistance <= 0, collisionTargets, ghostIDs)
+	if err != nil {
+		e.run.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("arenaFireContact: %w", err)
+	}
+	for _, objectID := range e.ghostContacts.newContactIDs {
+		ghostPackets = append(ghostPackets, targets.ghostSpeedPacketsLocked(objectID)...)
+	}
+	if !collision.IsResolved {
+		e.run.runtime.registry.mutex.Unlock()
+		e.impactDelay += abilityraknet.ProjectileCollisionTick
+		err = scheduleNPCProducer(e.run.runtime.registry, e.run.packet, abilityraknet.ProjectileCollisionTick, e.impact)
 		if err != nil {
-			e.run.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("arenaFirePassthrough: %w", err)
+			e.fail(err)
+			return nil, fmt.Errorf("arenaFireResume: %w", err)
 		}
-		isHit = false
+		return ghostPackets, nil
 	}
+	target, isFound := targets.NPC(collision.TargetObjectID)
+	isHit := collision.TargetObjectID != 0 && isFound
+	critical := sim.CriticalDamageResult{Damage: e.damage}
 	results := make([]zoneability.AreaResult, 0, 1)
 	if isHit {
+		err = e.projectile.SetImpactTarget(target.Plan.ObjectID, sim.Position(target.Plan.Position))
+		if err != nil {
+			e.run.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("arenaFireTarget: %w", err)
+		}
+		critical, err = sim.ResolveCriticalDamage(match.random, e.damage, member.binding.Difficulty, e.critical, program.Critical)
+		if err != nil {
+			e.run.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("arenaFireCritical: %w", err)
+		}
 		result, hitErr := targets.Hit(zonenpc.HitRequest{
 			SourceObjectID: e.pet.objectID, TargetObjectID: target.Plan.ObjectID,
-			Damage: e.damage, SourcePosition: &e.launchPosition,
+			Damage: critical.Damage, IsCritical: critical.IsCritical, SourcePosition: &e.launchPosition,
 			Metadata: zoneability.NPCDamageMetadata(e.ability)})
 		if hitErr != nil {
 			e.run.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("arenaFireHit: %w", hitErr)
 		}
 		results = append(results, zoneability.AreaResult{Snapshot: target, Damage: result,
-			Definition: e.ability})
+			Definition: e.ability, IsCritical: critical.IsCritical})
 	}
-	impactPosition := game.Vec3(collision.Position)
 	targetHitPoint := e.plan.TargetHitPoint
 	if isFound {
 		targetHitPoint = target.HitPoint
 	}
-	facing := impactPosition.Sub(e.plan.Position)
-	if facing.Length() > 0 {
-		facing = facing.Scale(1 / facing.Length())
+	var projectilePackets [][]byte
+	if isHit {
+		projectilePackets, err = e.projectile.ResolveCollision(context.Background(), e.impactDelay,
+			true, true, targetHitPoint, critical.Damage, critical.IsCritical,
+			collision.Position, snapshot.Direction)
+	} else {
+		projectilePackets, err = e.projectile.ResolveWorldCollision(context.Background(), e.impactDelay,
+			collision.IsBlocked, collision.Position, snapshot.Direction)
 	}
-	projectilePackets, err := e.projectile.ResolveCollision(context.Background(), e.impactDelay,
-		isHit, isHit, targetHitPoint, e.damage, false,
-		sim.Position(impactPosition), sim.Position(facing))
-	e.run.attack = nil
-	e.run.attackTargetObjectID = 0
-	e.run.isAttackLaunched = false
-	e.run.arenaWorld.companion.ReleaseAttack(e.plan.ObjectID, e.plan.TargetObjectID)
-	now := e.run.runtime.now()
-	actor, isActorFound := e.run.arenaWorld.companion.RefreshMovement(e.plan.ObjectID, now)
-	repeatDelay := time.Millisecond
-	if isActorFound {
-		repeatDelay = max(repeatDelay, actor.CooldownEnd.Sub(now))
-	}
+	delete(e.run.fireballs, e.projectileID)
 	damagePackets, packetErr := targets.packets(results)
 	e.run.runtime.registry.mutex.Unlock()
 	targets.finish()
@@ -324,26 +393,15 @@ func (e arenaFirePetAttackStep) impact() ([][]byte, error) {
 		return nil, fmt.Errorf("arenaFireDamagePacket: %w", packetErr)
 	}
 	packets := append(filterProjectileCombatPackets(projectilePackets), damagePackets...)
-	if passthroughPacket != nil {
-		packets = append(packets, passthroughPacket)
-	}
-	repeat := arenaFirePetPollStep{runtime: e.run.runtime.damage, packet: e.run.packet,
-		sessionKey: e.run.sessionKey, generation: e.run.generation,
-		sourceTime: e.sourceTime + uint64((e.impactDelay+repeatDelay)/time.Millisecond),
-		pet:        e.pet, revision: e.revision}
-	producer := raknet.ScheduledPacketProducer{Delay: repeatDelay, Produce: repeat.produce}
-	producers := e.run.runtime.registry.producerGuard.scheduledProducers(e.run.sessionKey,
-		[]raknet.ScheduledPacketProducer{producer})
-	_, err = e.run.packet.Autonomous().ScheduleProducers(producers)
-	if err != nil {
-		return nil, fmt.Errorf("arenaFireRepeat: %w", err)
-	}
-	return packets, nil
+	return append(ghostPackets, packets...), nil
 }
 
 func (e arenaFirePetAttackStep) fail(cause error) {
 	e.run.runtime.registry.mutex.Lock()
-	if e.currentLocked() {
+	if e.run.fireballs[e.projectileID] == e.projectile {
+		delete(e.run.fireballs, e.projectileID)
+	}
+	if e.currentLocked() && e.run.attack == e.projectile {
 		e.run.attack = nil
 		e.run.attackTargetObjectID = 0
 		e.run.isAttackLaunched = false

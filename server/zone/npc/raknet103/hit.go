@@ -9,6 +9,7 @@ import (
 )
 
 type HitRequest struct {
+	IsPeriodic     bool
 	SourceObjectID uint32
 	TargetObjectID uint32
 	Damage         float32
@@ -23,6 +24,9 @@ func Hit(req HitRequest) ([][]byte, error) {
 		return nil, errors.New("npc hit invalid")
 	}
 	flags := uint16(0x0001)
+	if req.IsPeriodic {
+		flags |= 0x200
+	}
 	if req.HitPoint == 0 {
 		flags |= 0x0004
 	}

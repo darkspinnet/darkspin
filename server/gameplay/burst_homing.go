@@ -12,9 +12,9 @@ import (
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
 )
 
-// Called with the registry held. Native homing presentation and authoritative
-// collision follow the same moving target, retaining each traveled segment.
-func (e heroBurstStep) produceHomingImpactLocked(peerSession gameplayPeerSession) ([][]byte, error) {
+// Build 103 chunk 243 uses the projectile template's first contact even
+// when the cursor provided the direction without selecting a victim.
+func (e heroBurstStep) produceSweptImpactLocked(peerSession gameplayPeerSession) ([][]byte, error) {
 	schedule := e.schedule
 	e.deadline = max(e.deadline, schedule.run.Now())
 	now := schedule.runtime.now()
@@ -23,20 +23,29 @@ func (e heroBurstStep) produceHomingImpactLocked(peerSession gameplayPeerSession
 	}
 	enemies := schedule.runtime.registry.abilityTargetsLocked(schedule.runtime, peerSession,
 		schedule.definition, schedule.packet.SourceTime+uint64(e.deadline.Milliseconds()))
-	motion := schedule.run.HomingShotSnapshot(e.index, now)
-	if !motion.IsActive {
-		schedule.runtime.registry.mutex.Unlock()
-		return nil, nil
+	var snapshot abilityraknet.ProjectileSnapshot
+	var segments []sim.ProjectileMotionSegment
+	var targetObjectID uint32
+	var aim sim.Position
+	var err error
+	if schedule.definition.IsHoming {
+		motion := schedule.run.HomingShotSnapshot(e.index, now)
+		if !motion.IsActive {
+			schedule.runtime.registry.mutex.Unlock()
+			return nil, nil
+		}
+		if !motion.IsGravityDeflected {
+			targetObjectID, aim, err = e.homingShotAim(peerSession, enemies, motion, now)
+			if err != nil {
+				schedule.runtime.registry.mutex.Unlock()
+				return nil, fmt.Errorf("burstHomingAim: %w", err)
+			}
+		}
 	}
-	targetObjectID, aim, err := e.homingShotAim(peerSession, enemies, motion, now)
+	snapshot, segments, err = schedule.run.SampleSweptShot(e.index, now, aim, targetObjectID != 0)
 	if err != nil {
 		schedule.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("burstHomingAim: %w", err)
-	}
-	snapshot, segments, err := schedule.run.SampleHomingShot(e.index, now, aim, targetObjectID != 0)
-	if err != nil {
-		schedule.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("burstHomingSample: %w", err)
+		return nil, fmt.Errorf("burstSample: %w", err)
 	}
 	if !snapshot.IsActive {
 		schedule.runtime.registry.mutex.Unlock()
@@ -60,9 +69,20 @@ func (e heroBurstStep) produceHomingImpactLocked(peerSession gameplayPeerSession
 		schedule.homingFlights[e.index] = flight
 	}
 	targets := make([]sim.ProjectileCollisionTarget, 0)
+	arena, isArena := enemies.(*arenaAbilityTargets)
+	var ghostIDs []uint32
 	for _, candidate := range enemies.LiveSnapshots() {
-		if !zoneability.IsHostileTarget(candidate) || candidate.IsIntangibleAt(now) {
+		if !zoneability.IsHostileTarget(candidate) || candidate.IsIntangibleAt(now) ||
+			!schedule.definition.IsHoming && candidate.Plan.IsFixture {
 			continue
+		}
+		if isArena {
+			if arena.isIntangible(candidate.Plan.ObjectID, now) {
+				continue
+			}
+			if arena.isGhostFormTarget(candidate.Plan.ObjectID) {
+				ghostIDs = append(ghostIDs, candidate.Plan.ObjectID)
+			}
 		}
 		geometry, isFallback, geometryErr := abilityTargetProjectileGeometryLocked(schedule.runtime, peerSession, candidate)
 		if geometryErr != nil {
@@ -84,14 +104,17 @@ func (e heroBurstStep) produceHomingImpactLocked(peerSession gameplayPeerSession
 		schedule.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("burstHomingObstacles: %w", err)
 	}
-	result, err := flight.AdvanceMotion(now.Sub(schedule.startedAt)-schedule.definition.HitDelays[e.index],
-		segments, snapshot.RemainingDistance <= 0, targets)
+	result, ghostPackets, err := schedule.ghostContacts[e.index].advance(flight, now.Sub(schedule.startedAt)-schedule.definition.HitDelays[e.index],
+		segments, snapshot.RemainingDistance <= 0, targets, ghostIDs)
 	if err != nil {
 		schedule.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("burstHomingCollision: %w", err)
 	}
+	for _, objectID := range schedule.ghostContacts[e.index].newContactIDs {
+		ghostPackets = append(ghostPackets, arena.ghostSpeedPacketsLocked(objectID)...)
+	}
 	if !result.IsResolved {
-		var packets [][]byte
+		packets := ghostPackets
 		if schedule.definition.Name == "SoulRavagerSupport" {
 			homingPacket, homingErr := schedule.run.SetDeferredHomingShotTarget(e.index, targetObjectID, aim)
 			if homingErr != nil {
@@ -111,6 +134,15 @@ func (e heroBurstStep) produceHomingImpactLocked(peerSession gameplayPeerSession
 		}
 		return packets, nil
 	}
+	// A collision poll must not launch the next shot before its aim is prepared.
+	if !schedule.definition.IsHoming {
+		if next := e.index + 1; next < len(schedule.definition.HitDelays) && !schedule.run.IsShotLaunched(next) {
+			e.deadline = min(e.deadline, schedule.definition.HitDelays[next]-time.Nanosecond)
+		}
+		if schedule.run.Now() < schedule.definition.ReleaseDelay {
+			e.deadline = min(e.deadline, schedule.definition.ReleaseDelay-time.Nanosecond)
+		}
+	}
 	delete(schedule.homingFlights, e.index)
 	if result.TargetObjectID == 0 {
 		packets, resolveErr := schedule.run.ResolveCollision(context.Background(), e.index,
@@ -120,7 +152,7 @@ func (e heroBurstStep) produceHomingImpactLocked(peerSession gameplayPeerSession
 		if resolveErr != nil {
 			return nil, fmt.Errorf("burstHomingExpire: %w", resolveErr)
 		}
-		return packets, nil
+		return append(ghostPackets, packets...), nil
 	}
 	liveNPC, isFound := enemies.NPC(result.TargetObjectID)
 	if !isFound {
@@ -140,9 +172,16 @@ func (e heroBurstStep) produceHomingImpactLocked(peerSession gameplayPeerSession
 	plan := schedule.plan
 	plan.TargetObjectID = result.TargetObjectID
 	plan.SourcePosition = schedule.shotSourcePositions[e.index]
-	return e.finishTargetedImpactLocked(peerSession, enemies, plan, liveNPC, random,
+	if !schedule.definition.IsHoming {
+		plan.SourcePosition = schedule.sourcePosition
+	}
+	packets, err := e.finishTargetedImpactLocked(peerSession, enemies, plan, liveNPC, random,
 		sim.ProjectileBoxCollision{Position: result.Position, TravelDistance: result.Distance, IsDirectHit: true},
 		game.Vec3(result.Position).Sub(game.Vec3(snapshot.Direction)), raknet.Vector3(result.Position))
+	if err != nil {
+		return nil, fmt.Errorf("burstSweepHit: %w", err)
+	}
+	return append(ghostPackets, packets...), nil
 }
 
 func (e heroBurstStep) homingShotAim(member gameplayPeerSession, enemies zoneability.TargetReader,

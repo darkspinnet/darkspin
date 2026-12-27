@@ -35,9 +35,24 @@ func ResolveMovementGoal(
 	}
 	options.ComponentID = startProjection.ComponentID
 	options.IsComponentConstrained = true
-	// Move clicks can carry the actor's current Z rather than the clicked
-	// stair/ramp height. Keep the three-unit XY tolerance and recover Z from
-	// the same connected walkable surface; placement/teleport checks stay 3D.
+	// Build 103 9E82C0 probes the next 15 units first. Keep the full
+	// destination for longer orders because Motion owns the entire route.
+	delta := goal.Sub(game.Vec3(startProjection.Position))
+	distance := delta.Length()
+	if distance <= 15 {
+		planar := float32(math.Hypot(float64(delta.X), float64(delta.Y)))
+		if planar > 0 {
+			probe, probeErr := mesh.Probe(startProjection.Position, basenavigation.Vec3(delta), planar, planLayer)
+			if probeErr != nil && !errors.Is(probeErr, basenavigation.ErrProjectionUnavailable) {
+				return game.Vec3{}, fmt.Errorf("movementProbe: %w", probeErr)
+			}
+			if probeErr == nil && !probe.IsBlocked && mesh.IsSegmentClear(startProjection.Position, probe.Position, planLayer) {
+				return game.Vec3(probe.Position), nil
+			}
+		}
+		options.MaxDistance = 1 + 0.3*distance
+	}
+	// Ramp clicks can carry the current height. Recover Z on the connected surface.
 	options.IsPlanar = true
 	goalProjection, err := mesh.Project(basenavigation.Vec3(goal), options)
 	if errors.Is(err, basenavigation.ErrProjectionObstructed) {
@@ -66,6 +81,23 @@ func ResolveMovementGoal(
 	}
 	if !mesh.IsReachable(startProjection, goalProjection, planLayer) {
 		return game.Vec3{}, errors.New("navigation goal unreachable")
+	}
+	// The authored component can span a closed gate. Keep valid detours and
+	// traversal links before falling back to build 103's partial approach.
+	if !mesh.IsSegmentClear(startProjection.Position, goalProjection.Position, planLayer) {
+		pathOptions := basenavigation.PathOptions{
+			ProjectionOptions: basenavigation.ProjectionOptions{PlanLayer: planLayer, MaxDistance: ProjectionDistance},
+			MaxVisitedPolygon: 2048, IsTraversalAllowed: true, IsPlayerTraversalAllowed: true,
+		}
+		route, routeErr := mesh.CreatePath(startProjection.Position, goalProjection.Position, pathOptions)
+		if routeErr == nil {
+			return game.Vec3(route.Goal.Position), nil
+		}
+		approach, partialErr := partialMovementGoal(mesh, startProjection, goalProjection.Position, options)
+		if partialErr != nil {
+			return game.Vec3{}, fmt.Errorf("blockedApproach: %w", partialErr)
+		}
+		return game.Vec3(approach), nil
 	}
 	return game.Vec3(goalProjection.Position), nil
 }

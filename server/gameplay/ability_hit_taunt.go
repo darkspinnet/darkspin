@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
@@ -109,11 +110,19 @@ func (e heroTauntExpiry) produce() ([][]byte, error) {
 func (e campaignDamageRuntime) applyAcceptedHitTaunts(
 	packet raknet.Packet, sessionKey string, generation uint64,
 	sourceObjectID uint32, timestamp uint64, definition sim.AbilityDefinition,
-	results []zoneability.AreaResult,
+	creature game.GameplayCreature, results []zoneability.AreaResult,
 ) ([][]byte, error) {
 	if definition.StatusKind != sim.AbilityStatusKindTaunt ||
 		definition.RootModifierID == 0 || definition.StatusDuration <= 0 {
 		return nil, nil
+	}
+	if isAuthoredHeroTaunt(definition) {
+		duration, err := projectRecipientModifierDuration(definition.StatusDuration, 1<<5, game.GameplayCreature{},
+			creature.PartAttribute[equipmentDebuffDurationIncrease])
+		if err != nil {
+			return nil, fmt.Errorf("tauntDuration: %w", err)
+		}
+		definition.StatusDuration = duration
 	}
 	packets := make([][]byte, 0)
 	for _, result := range results {

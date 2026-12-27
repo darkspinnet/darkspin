@@ -70,10 +70,8 @@ func (e heroAuraWorld) ObjectsInRadius(req sim.LuaRadiusQuery) ([]sim.LuaObjectI
 	objects := make([]sim.LuaObjectInput, 0)
 	at := e.schedule.runtime.now()
 	for _, actor := range e.run.npc.LiveSnapshots() {
-		// Keep the production aura's center-distance policy. Native trigger
-		// collider overlap has not been recovered for this family.
 		if (actor.Faction != zonenpc.FactionNonPlayerAligned && actor.Faction != zonenpc.FactionPlayerAligned) ||
-			zonegeometry.Distance(game.Vec3(req.Center), actor.Plan.Position) > req.Radius {
+			actor.Plan.AuraDistance(game.Vec3(req.Center)) > req.Radius {
 			continue
 		}
 		objects = append(objects, sim.LuaObjectInput{

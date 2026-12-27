@@ -205,9 +205,7 @@ func NewMelee(req MeleeInput) (MeleeStart, error) {
 		TargetID:    req.TargetID,
 		Run:         run,
 		Packet:      packets,
-		CooldownEnd: req.StartedAt.Add(
-			req.Ability.HitDelay + req.Ability.Cooldown,
-		),
+		CooldownEnd: req.StartedAt.Add(req.Ability.Cooldown),
 	}, nil
 }
 

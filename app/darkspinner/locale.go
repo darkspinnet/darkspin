@@ -82,6 +82,10 @@ func resolveClientLocale(configuredLocale string, locales []ClientLocale) (strin
 		}
 		return "", fmt.Errorf("configured locale %q is not installed", configuredLocale)
 	}
+	installedLocale := normalizeClientLocale(installedClientLocaleName())
+	if hasClientLocale(locales, installedLocale) {
+		return installedLocale, nil
+	}
 	systemLocale := normalizeClientLocale(systemLocaleName())
 	if hasClientLocale(locales, systemLocale) {
 		return systemLocale, nil

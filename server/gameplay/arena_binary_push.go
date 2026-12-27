@@ -53,7 +53,7 @@ func (e *arenaAbilityTargets) applyBinaryPushesLocked(plan zoneability.AreaPlan,
 			TargetPosition: targetPosition,
 			Profile: zonenpc.ActionProfile{ForcedMovementSpeed: binarySentinelPushSpeed,
 				ForcedMovementDistance: binarySentinelPushDistance, ForcedMovementReactionName: "react_knockback"}}
-		jumpPackets, err := npcraknet.ForcedJump(jump, destination, e.timestamp, [3]float32{2, 2, 4})
+		jumpPackets, err := npcraknet.ForcedJump(jump, destination, e.timestamp, [3]float32{2, 4, 4})
 		if err != nil {
 			return packets, fmt.Errorf("arenaBinaryJump: %w", err)
 		}
@@ -96,7 +96,7 @@ func (e *arenaAbilityTargets) applyBinaryPushesLocked(plan zoneability.AreaPlan,
 			run.release(nil)
 			return packets, fmt.Errorf("arenaBinaryOutro: %w", err)
 		}
-		err = victim.placeTeleportedPlayer(now, raknet.Vector3(destination))
+		err = victim.placeArenaJump(now, jump.TargetPosition, destination, travel)
 		if err != nil {
 			run.release(nil)
 			return packets, fmt.Errorf("arenaBinaryPlacement: %w", err)
@@ -116,6 +116,7 @@ func (e *arenaAbilityTargets) applyBinaryPushesLocked(plan zoneability.AreaPlan,
 		}
 		victim.arenaHitPushes[run.modifierID] = run
 		e.runtime.registry.sessions[key] = victim
+		e.runtime.registry.interruptArenaGravityLocked(victim)
 		err = e.runtime.registry.publishChannelEffectsLocked(effects, [][]byte{effectPacket})
 		if err != nil {
 			packets = append(packets, run.release(&victim)...)

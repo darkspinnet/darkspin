@@ -60,6 +60,7 @@ func (e *fieldMedicActiveSchedule) transferArenaDebuffsLocked(source gameplayPee
 	slices.SortFunc(opponents, compareArenaFieldMedicHeroes)
 	chosen := make(map[uint32]*arenaHitStatus)
 	for _, hero := range allies {
+		transferErr = errors.Join(transferErr, e.queueArenaTransferEffect(source.binding.GameID, hero.objectID, e.definition.AllyEffectName))
 		member := registry.sessions[hero.key]
 		var originals []*arenaHitStatus
 		for _, status := range member.arenaHitStatuses {
@@ -81,7 +82,6 @@ func (e *fieldMedicActiveSchedule) transferArenaDebuffsLocked(source gameplayPee
 			status.retire(&member)
 		}
 		registry.sessions[hero.key] = member
-		transferErr = errors.Join(transferErr, e.queueArenaTransferEffect(source.binding.GameID, hero.objectID, e.definition.AllyEffectName))
 	}
 	var captured []*arenaHitStatus
 	for _, status := range chosen {
@@ -89,13 +89,7 @@ func (e *fieldMedicActiveSchedule) transferArenaDebuffsLocked(source gameplayPee
 	}
 	slices.SortFunc(captured, compareArenaFieldMedicStatuses)
 	for _, hero := range opponents {
-		isTransferred := false
 		for _, status := range captured {
-			key := arenaHitStatusKey{modifierID: status.modifierID}
-			if status.isCasterUnique {
-				key.sourceObjectID = e.sourceObjectID
-			}
-			previous := registry.sessions[hero.key].arenaHitStatuses[key]
 			plan := status.fieldMedicTransferPlan(e.sourceObjectID)
 			packets, err := e.runtime.applyArenaTargetStatusLocked(e.sessionKey, e.generation,
 				e.sourceObjectID, timestamp, plan, []uint32{hero.objectID})
@@ -104,12 +98,8 @@ func (e *fieldMedicActiveSchedule) transferArenaDebuffsLocked(source gameplayPee
 				continue
 			}
 			registry.queueArenaForcePulsePacketsLocked(source.binding.GameID, packets)
-			current := registry.sessions[hero.key].arenaHitStatuses[key]
-			isTransferred = isTransferred || (current != nil && current != previous)
 		}
-		if isTransferred {
-			transferErr = errors.Join(transferErr, e.queueArenaTransferEffect(source.binding.GameID, hero.objectID, e.definition.EnemyEffectName))
-		}
+		transferErr = errors.Join(transferErr, e.queueArenaTransferEffect(source.binding.GameID, hero.objectID, e.definition.EnemyEffectName))
 	}
 	if transferErr != nil {
 		return fmt.Errorf("arenaTransfer: %w", transferErr)

@@ -3,6 +3,7 @@ package gameplay
 import (
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
@@ -42,21 +43,6 @@ func (e *gameplaySessionRegistry) laserHoldUntilLocked(member gameplayPeerSessio
 		}
 	}
 	return holdUntil
-}
-
-func (e campaignConeSchedule) retryLaserGambit() ([][]byte, error) {
-	e.runtime.registry.mutex.RLock()
-	member, isFound := e.runtime.registry.sessions[e.sessionKey]
-	isCurrent := isFound && member.isCampaignNPCSourceGenerationActive(e.generation, e.objectID, e.actionGeneration)
-	e.runtime.registry.mutex.RUnlock()
-	if !isCurrent {
-		return nil, nil
-	}
-	packets, err := e.resume(e.timestamp)
-	if err != nil {
-		return nil, fmt.Errorf("laserHoldRetry: %w", err)
-	}
-	return packets, nil
 }
 
 func (e *campaignLaserController) finish() ([][]byte, error) {
@@ -227,7 +213,7 @@ func (e campaignConeSchedule) startPersistentLaserZone() ([][]byte, error) {
 type campaignLaserPulse struct {
 	cast       campaignConeSchedule
 	controller *campaignLaserController
-	readyAt    time.Time
+	occupants  []uint32
 }
 
 func (e campaignLaserPulse) produce() ([][]byte, error) {
@@ -244,8 +230,7 @@ func (e campaignLaserPulse) produce() ([][]byte, error) {
 	source, isSourceFound := member.zone.NPCs().LiveNPC(cast.objectID)
 	if !isSourceFound || source.Plan.Position.Sub(e.controller.origin).Length() > 0.5 ||
 		member.zone.NPCs().StunRemaining(cast.objectID, now) > 0 ||
-		member.zone.NPCs().BanishRemaining(cast.objectID, now) > 0 ||
-		member.zone.NPCs().SilenceRemaining(cast.objectID, now) > 0 {
+		member.zone.NPCs().BanishRemaining(cast.objectID, now) > 0 {
 		packets, err := e.controller.finish()
 		delete(member.campaignNPCLaserZones, cast.objectID)
 		registry.sessions[cast.sessionKey] = member
@@ -256,60 +241,63 @@ func (e campaignLaserPulse) produce() ([][]byte, error) {
 		return packets, nil
 	}
 	packets := make([][]byte, 0)
-	if !now.Before(e.readyAt) {
-		// Retained laser volumes query the live path sample, not the last
-		// command-start pose, without consuming command-driven movement.
-		targets, sampleErr := registry.sampleNPCTargetsLocked(member.zone, member.zone.LiveNPCTargets(), now)
-		if sampleErr != nil {
-			registry.mutex.Unlock()
-			return nil, fmt.Errorf("laserTargetsSample: %w", sampleErr)
-		}
-		for _, target := range targets {
-			if !isCampaignLaserZoneTarget(cast.plan.SourcePosition, cast.laserEndpoints[0], target) ||
-				cast.runtime.isGhostFormTarget(&member, target) {
-				continue
-			}
-			profile := cast.plan.Profile
-			profile.IsRetainedVolumeDamage = true
-			plan, err := zonenpc.PlanAreaAttackWithProfile(source, target.ObjectID, target.Position, profile)
-			if err != nil {
-				registry.mutex.Unlock()
-				return nil, fmt.Errorf("laserDamagePlan: %w", err)
-			}
-			result, err := zonenpc.CommitAttack(member.zone.NPCRandom(), plan,
-				source.EffectiveCriticalRating(), cast.runtime.program.Critical)
-			if err != nil {
-				registry.mutex.Unlock()
-				return nil, fmt.Errorf("laserDamageRoll: %w", err)
-			}
-			hits, delta, isApplied, err := cast.runtime.applyEnemyDamage(&member,
-				cast.generation, plan, result, cast.timestamp+uint64(cast.hitDelay/time.Millisecond), false, true, false)
-			if err != nil {
-				registry.mutex.Unlock()
-				return nil, fmt.Errorf("laserDamageApply: %w", err)
-			}
-			// The Lua updates this zone after attempting damage, including a
-			// mitigated hit, but skips Incorporeal targets before the attempt.
-			cast.laserZone.lastDamageAt = now
-			packets = append(packets, hits...)
-			if isApplied {
-				member.queueStatDelta(delta)
-				impactPacket, impactErr := npcraknet.AttackImpact(plan)
-				if impactErr != nil {
-					registry.mutex.Unlock()
-					return nil, fmt.Errorf("laserImpact: %w", impactErr)
-				}
-				packets = append(packets, impactPacket)
-			}
-		}
-		e.readyAt = now.Add(time.Second)
+	// Build 103 chunk 310 checks entry per volume. Periodic hits use the
+	// caster ID, which chunk 1003 resolves to the first retained zone.
+	sharedZone := e.controller.zones[0]
+	targets, sampleErr := registry.sampleNPCTargetsLocked(member.zone, member.zone.LiveNPCTargets(), now)
+	if sampleErr != nil {
+		registry.mutex.Unlock()
+		return nil, fmt.Errorf("laserTargetsSample: %w", sampleErr)
 	}
+	var occupants []uint32
+	for _, target := range targets {
+		if !isCampaignLaserZoneTarget(cast.plan.SourcePosition, cast.laserEndpoints[0], target) {
+			continue
+		}
+		occupants = append(occupants, target.ObjectID)
+		if slices.Contains(e.occupants, target.ObjectID) && now.Sub(sharedZone.lastDamageAt) <= time.Second {
+			continue
+		}
+		if cast.runtime.isGhostFormTarget(&member, target) {
+			continue
+		}
+		profile := cast.plan.Profile
+		profile.IsRetainedVolumeDamage = true
+		plan, err := zonenpc.PlanAreaAttackWithProfile(source, target.ObjectID, target.Position, profile)
+		if err != nil {
+			registry.mutex.Unlock()
+			return nil, fmt.Errorf("laserDamagePlan: %w", err)
+		}
+		result, err := zonenpc.CommitAttack(member.zone.NPCRandom(), plan,
+			source.EffectiveCriticalRating(), cast.runtime.program.Critical)
+		if err != nil {
+			registry.mutex.Unlock()
+			return nil, fmt.Errorf("laserDamageRoll: %w", err)
+		}
+		hits, delta, isApplied, err := cast.runtime.applyEnemyDamage(&member,
+			cast.generation, plan, result, cast.timestamp+uint64(cast.hitDelay/time.Millisecond), false, true, false)
+		if err != nil {
+			registry.mutex.Unlock()
+			return nil, fmt.Errorf("laserDamageApply: %w", err)
+		}
+		// The Lua updates this zone after attempting damage, including a
+		// mitigated hit, but skips Incorporeal targets before the attempt.
+		sharedZone.lastDamageAt = now
+		packets = append(packets, hits...)
+		if isApplied {
+			member.queueStatDelta(delta)
+			impactPacket, impactErr := npcraknet.AttackImpact(plan)
+			if impactErr != nil {
+				registry.mutex.Unlock()
+				return nil, fmt.Errorf("laserImpact: %w", impactErr)
+			}
+			packets = append(packets, impactPacket)
+		}
+	}
+	e.occupants = occupants
 	registry.sessions[cast.sessionKey] = member
 	registry.mutex.Unlock()
-	delay := min(300*time.Millisecond, e.readyAt.Sub(now))
-	if delay <= 0 {
-		delay = 300 * time.Millisecond
-	}
+	const delay = 50 * time.Millisecond
 	e.cast.hitDelay += delay
 	err := scheduleNPCProducer(registry, cast.packet, delay, e.produce)
 	if err != nil {

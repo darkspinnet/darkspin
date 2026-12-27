@@ -126,11 +126,7 @@ func (e campaignAbilityCommandRuntime) handleArenaHeroCharge(
 			return nil, fmt.Errorf("arenaChargeDamageProject: %w", err)
 		}
 	}
-	cooldown, err := zoneability.ProjectCooldown(creature, projected)
-	if err != nil {
-		e.registry.mutex.Unlock()
-		return nil, fmt.Errorf("arenaChargeCooldown: %w", err)
-	}
+	cooldown := projected.Cooldown
 	manaCost, err := game.ResolveAbilityManaCost(projected.ManaCost, creature.DamageProfile.PrimaryAttribute,
 		projected.ManaCoefficient, source.isOverdriveActiveAt(startedAt))
 	if err != nil {
@@ -144,14 +140,24 @@ func (e campaignAbilityCommandRuntime) handleArenaHeroCharge(
 	chargeSpeed := source.chargeTravelSpeed(e.registry, projected)
 	travel := time.Duration(float64(chargeDistance(source.playerPosition, destination)) /
 		float64(chargeSpeed) * float64(time.Second))
+	relaxDelay, isPredicted := preparePredictedCharge(&projected, definition.ReleaseDelay, travel)
 	impactDelay := projected.HitDelay + max(travel, 50*time.Millisecond)
 	releaseDelay := impactDelay + projected.ReleaseDelay
+	cooldownKey := zoneability.HeroAbilityCooldown(abilityID)
+	cooldownEnd := packet.SourceTime + uint64(cooldown/time.Millisecond)
+	var payment *targetedAreaPayment
+	if isPhantom && projected.HitDelay > 0 {
+		// Build 103 chunks 964 and 574 pay immediately before the slide.
+		projected.GlobalCooldown.IsManual = true
+		payment = newTargetedAreaPayment(projected, abilityID, cooldownKey, manaCost, startedAt, packet.SourceTime)
+		cooldownEnd = packet.SourceTime
+	}
 	ackPacket, err := abilityraknet.Acknowledge(abilityraknet.AcknowledgeRequest{
 		SyncStamp: command.Common.Unknown[0], ResponseType: raknet.ActionResponseAccepted,
 		ObjectID: abilityID, AbilityIndex: command.Ability.Index,
 		SourceStartMilliseconds:  packet.SourceTime,
 		SourceCommitMilliseconds: packet.SourceTime + uint64(releaseDelay/time.Millisecond),
-		SourceEndMilliseconds:    packet.SourceTime + uint64(cooldown/time.Millisecond),
+		SourceEndMilliseconds:    cooldownEnd,
 	})
 	if err != nil {
 		e.registry.mutex.Unlock()
@@ -164,8 +170,15 @@ func (e campaignAbilityCommandRuntime) handleArenaHeroCharge(
 		return nil, fmt.Errorf("arenaChargeRelease: %w", err)
 	}
 	remainingMana := source.deployedManaPoint() - manaCost
-	startPackets, err := abilityraknet.StartSpendPresentation(command.Common.ObjectID, abilityID,
-		projected.AnimationName, cooldown, packet.SourceTime, remainingMana)
+	var startPackets [][]byte
+	if payment != nil {
+		var animation []byte
+		animation, err = abilityraknet.Animation(command.Common.ObjectID, projected.AnimationName, packet.SourceTime)
+		startPackets = [][]byte{animation}
+	} else {
+		startPackets, err = abilityraknet.StartSpendPresentation(command.Common.ObjectID, abilityID,
+			projected.AnimationName, cooldown, packet.SourceTime, remainingMana)
+	}
 	if err != nil {
 		e.registry.mutex.Unlock()
 		return nil, fmt.Errorf("arenaChargeStart: %w", err)
@@ -219,8 +232,11 @@ func (e campaignAbilityCommandRuntime) handleArenaHeroCharge(
 		e.registry.mutex.Unlock()
 		return e.rejectArenaCharacter(command, "Arena charge already active")
 	}
-	cooldownReservation, isReserved := source.abilityCooldownSession().Reserve(
-		zoneability.HeroAbilityCooldown(abilityID), startedAt, cooldown)
+	var cooldownReservation zoneability.CooldownReservation
+	isReserved := source.abilityCooldownSession().IsReady(cooldownKey, startedAt)
+	if payment == nil {
+		cooldownReservation, isReserved = source.abilityCooldownSession().Reserve(cooldownKey, startedAt, cooldown)
+	}
 	if !isReserved {
 		if isPhantom {
 			e.effectPool.Release(command.Common.ObjectID, effectSlot)
@@ -239,7 +255,7 @@ func (e campaignAbilityCommandRuntime) handleArenaHeroCharge(
 	}
 	previousMana := source.deployedManaPoint()
 	err = source.stopPlayerMovement(startedAt)
-	if err == nil {
+	if err == nil && payment == nil {
 		err = source.setDeployedManaPoints(remainingMana)
 	}
 	if err != nil {
@@ -252,14 +268,20 @@ func (e campaignAbilityCommandRuntime) handleArenaHeroCharge(
 		return nil, fmt.Errorf("arenaChargeCommit: %w", err)
 	}
 	run := &arenaHeroChargeRun{runtime: e, packet: packet, world: world,
+		payment: payment, creatureIndex: source.deployedCreatureIndex, releaseReservation: releaseReservation,
 		sessionKey: sessionKey, gameID: source.binding.GameID, generation: source.generation,
 		objectID: command.Common.ObjectID, abilityID: abilityID, start: source.playerPosition, destination: destination,
 		targetPosition: position, targetObjectID: targetObjectID,
 		creature: creature, definition: projected, damage: damage, impactDelay: impactDelay, chargeSpeed: chargeSpeed,
 		releaseDelay: releaseDelay, releasePacket: releasePacket,
+		relaxDelay: relaxDelay, isPredicted: isPredicted,
 		effectSlot: effectSlot, startedAt: startedAt, movement: source.chargeMovement}
 	if isPhantom {
 		run.removePacket = removePackets[0]
+		run.phantomSweep = newPhantomChargeSweep(run.start)
+	}
+	if isBeast {
+		run.beastSweep = newBeastChargeSweep(game.Vec3(run.start))
 	}
 	if world.charges == nil {
 		world.charges = make(map[uint32]*arenaHeroChargeRun)
@@ -274,6 +296,21 @@ func (e campaignAbilityCommandRuntime) handleArenaHeroCharge(
 	if projected.HitDelay > 0 {
 		producers = append(producers, raknet.ScheduledPacketProducer{Delay: projected.HitDelay, Produce: run.slide})
 	}
+	if isPhantom {
+		step := phantomChargeStep{arena: run}
+		producers = step.appendSteps(producers, run.start, run.destination, projected.HitDelay, impactDelay)
+	}
+	if isBeast {
+		producers = run.appendBeastSteps(producers)
+		if source.beastPetObjectID != 0 {
+			step := arenaBeastLaunch{charge: run, petID: source.beastPetObjectID}
+			producers = append(producers, raknet.ScheduledPacketProducer{Delay: arenaBeastWindup, Produce: step.launch})
+		}
+	}
+	if isPredicted {
+		producers = append(producers, raknet.ScheduledPacketProducer{Delay: relaxDelay, Produce: run.predictRelax})
+	}
+	sortScheduledPacketProducersByDelay(producers)
 	producers = e.registry.producerGuard.scheduledProducers(sessionKey, producers)
 	var cancel raknet.CancelSchedule
 	if packet.ScheduleGroupResult != nil {
@@ -295,9 +332,11 @@ func (e campaignAbilityCommandRuntime) handleArenaHeroCharge(
 			delete(world.charges, run.objectID)
 			latest.abilityCooldownSession().Rollback(cooldownReservation)
 			latest.abilityReleaseSession().Rollback(releaseReservation)
-			manaErr := latest.setDeployedManaPoints(previousMana)
-			if manaErr != nil && e.logger != nil {
-				e.logger.Printf("Arena hero charge payment rollback failed: %v", manaErr)
+			if payment == nil {
+				manaErr := latest.setDeployedManaPoints(previousMana)
+				if manaErr != nil && e.logger != nil {
+					e.logger.Printf("Arena hero charge payment rollback failed: %v", manaErr)
+				}
 			}
 			e.registry.sessions[sessionKey] = latest
 		}
@@ -309,7 +348,7 @@ func (e campaignAbilityCommandRuntime) handleArenaHeroCharge(
 	}
 	run.cancel = cancel
 	response := append([][]byte{ackPacket}, startPackets...)
-	response = append(response, speedPacket)
+	response = append(response, speedPacket, chargeRepulsionPacket(command.Common.ObjectID, true))
 	response = append(response, startMovementPackets...)
 	if len(effectPacket) != 0 {
 		response = append(response, effectPacket)

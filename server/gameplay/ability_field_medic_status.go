@@ -133,11 +133,13 @@ func fieldMedicAllyInRange(
 	center game.Vec3, radius float32,
 ) bool {
 	if actor, isFound := peerSession.zone.Hero().SnapshotByObjectID(objectID); isFound {
-		return actor.HitPoint > 0 && zonegeometry.Distance(center, actor.Position) <= radius
+		bodyRadius := peerSession.zone.NPCTargetSpatialRadius(zone.NPCTarget{ObjectID: objectID, IsHero: true})
+		return actor.HitPoint > 0 && zonegeometry.Distance(center, actor.Position) < radius+bodyRadius
 	}
 	actor, isFound := peerSession.zone.Companion().Snapshot(objectID)
 	return isFound && actor.HitPoint > 0 && actor.IsTargetable &&
-		zonegeometry.Distance(center, actor.Position) <= radius
+		zonegeometry.Distance(center, actor.Position) < radius+peerSession.zone.NPCTargetSpatialRadius(
+			zone.NPCTarget{ObjectID: objectID, FootprintRadius: actor.FootprintRadius})
 }
 
 func clearFieldMedicHeroStatus(
@@ -151,7 +153,7 @@ func clearFieldMedicHeroStatus(
 
 func isFieldMedicStatusSupported(guid uint32) bool {
 	return guid == util.HashID("SleepModifier") ||
-		guid == util.HashID("StalkerShock") ||
+		guid == util.HashID("StalkerShock") || guid == util.HashID("CryosBossShock") ||
 		guid == util.HashID("CitadelSpecialTwo_StunModifier") ||
 		guid == util.HashID("SilenceModifier") ||
 		guid == util.HashID("CitadelSpecialTwo_SilenceModifier") ||
@@ -165,7 +167,8 @@ func isFieldMedicSpeedTemplateStatus(guid uint32) bool {
 }
 
 func isFieldMedicSlowStatus(guid uint32) bool {
-	return isFieldMedicSpeedTemplateStatus(guid) || guid == util.HashID("NomadSnipe_SlowDebuff") ||
+	return isFieldMedicSpeedTemplateStatus(guid) || guid == util.HashID("VerdanthMeleeSlow") ||
+		guid == util.HashID("NomadSnipe_SlowDebuff") ||
 		guid == util.HashID("CitadelSpecialTwo_Snare")
 }
 
@@ -173,6 +176,10 @@ func applyFieldMedicNPCStatus(
 	npc *zonenpc.Session, objectID, instanceID uint32, modifier zoneeffect.Modifier, at, expiresAt time.Time,
 ) (bool, error) {
 	if isFieldMedicSlowStatus(modifier.GUID) {
+		target, isFound := npc.NPC(objectID)
+		if !isFound || target.BlocksControlModifier("slow", at) {
+			return false, nil
+		}
 		err := npc.ApplySlowModifier(objectID, instanceID, expiresAt,
 			max(float32(0.05), 1+modifier.MovementSpeedBuff),
 			max(float32(0.05), 1+modifier.AttackSpeed))
@@ -212,7 +219,7 @@ func clearFieldMedicNPCStatus(
 	switch guid {
 	case util.HashID("SleepModifier"):
 		npc.ClearSleepModifier(objectID, instanceID)
-	case util.HashID("StalkerShock"), util.HashID("CitadelSpecialTwo_StunModifier"):
+	case util.HashID("StalkerShock"), util.HashID("CryosBossShock"), util.HashID("CitadelSpecialTwo_StunModifier"):
 		npc.ClearStunModifier(objectID, instanceID)
 	case util.HashID("SilenceModifier"), util.HashID("CitadelSpecialTwo_SilenceModifier"):
 		npc.ClearSilenceModifier(objectID, instanceID)
@@ -225,8 +232,14 @@ func fieldMedicSlowAttributes(peerSession gameplayPeerSession, modifier zoneeffe
 	if !isFieldMedicSlowStatus(modifier.GUID) {
 		return nil, nil
 	}
-	movementScale, attackScale := peerSession.zone.NPCs().SlowProfile(modifier.TargetObjectID, at)
-	packet, err := marshalCampaignNPCSlowAttributes(modifier.TargetObjectID, attackScale-1, movementScale-1)
+	target, isFound := peerSession.zone.NPCs().NPC(modifier.TargetObjectID)
+	if !isFound || target.IsDefeated {
+		return nil, nil
+	}
+	scales := target.SlowScalesAt(at, 0)
+	attack := (1+zonenpc.EffectiveAttackSpeedBonus(target.Plan))*scales.Attack - 1
+	movement := (1+zonenpc.EffectiveMovementSpeedBuffAt(target.Plan, at))*scales.Movement - 1
+	packet, err := marshalCampaignNPCSlowAttributes(modifier.TargetObjectID, attack, movement)
 	if err != nil {
 		return nil, fmt.Errorf("fieldMedicSlowAttributes: %w", err)
 	}

@@ -18,7 +18,7 @@ type NounPhysics struct {
 	OrdinaryDeathAnimation    string
 	// Critical entries are physical, technology, spacetime, life, elements,
 	// and supernatural, resolved from this noun's installed animation rig.
-	CriticalDeathAnimations [6]string
+	CriticalDeathAnimations [12]string
 	DanceAnimation          string
 	Lifetime                time.Duration
 	PickupTriggerHalfExtent sim.Position

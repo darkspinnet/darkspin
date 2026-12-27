@@ -61,6 +61,7 @@ type CampaignNPCProfile struct {
 	CreatureType                uint32
 	DropTypes                   []uint32
 	IsTargetable                bool
+	IsNonCombatant              bool
 	IsPlayerPet                 bool
 	PlayerCountHealthScale      float32
 	AggroRange                  float32
@@ -306,6 +307,7 @@ type CampaignDirector struct {
 	DNADropTuning                 DNADropTuning
 	Level                         string
 	LevelCatalogAsset             CampaignAssetIdentity
+	ObjectiveIDs                  []uint32
 	PlanetConfigName              string
 	PrimaryType                   uint32
 	SecondaryType                 uint32
@@ -335,6 +337,7 @@ type CampaignDirector struct {
 	CameraYawOverride              float32
 	MapVariantSeed                 uint32
 	EntryPositions                 []Vec3
+	EntryRotations                 []Vec3
 	Pools                          []CampaignDirectorPool
 	ExternalPools                  []CampaignDirectorPool
 	SectionBuckets                 []CampaignSectionBucket

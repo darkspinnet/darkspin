@@ -70,7 +70,7 @@ func (e gameplayPendingRuntime) pollSilenceFieldsLocked(member *gameplayPeerSess
 		}
 		sources[source.Plan.ObjectID] = source
 		for _, target := range targets {
-			if source.Plan.Position.Sub(target.Position).Length() <= 11 {
+			if e.registry.targetAuraDistanceLocked(world, target, source.Plan.Position) <= 11 {
 				insideTargets[silenceFieldPair{source.Plan.ObjectID, target.ObjectID}] = target
 			}
 		}

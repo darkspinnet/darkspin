@@ -14,6 +14,12 @@ func (e gameplayPendingRuntime) syncHeroPassiveAttachmentsLocked(observerKey str
 	if observer.zone == nil && observer.binding.Mode != game.ModeArena {
 		return nil
 	}
+	if e.isHeroPassivePresentationActive(*observer) {
+		err := observer.observeTargetLockArrival(now)
+		if err != nil {
+			return fmt.Errorf("targetLockArrival: %w", err)
+		}
+	}
 	e.registry.sessions[observerKey] = *observer
 	for sessionKey, source := range e.registry.sessions {
 		if !samePassivePresentationRealm(source, *observer) {
@@ -30,12 +36,12 @@ func (e gameplayPendingRuntime) syncHeroPassiveAttachmentsLocked(observerKey str
 			return fmt.Errorf("targetLockCasterGlow: %w", err)
 		}
 		source = e.registry.sessions[sessionKey]
-		err = e.syncBorrowedTargetLockScannerLocked(sessionKey, source, now, isActive)
+		err = e.syncTargetLockScannerLocked(sessionKey, source, now, isActive)
 		if err != nil {
 			return fmt.Errorf("targetLockScanner: %w", err)
 		}
 		source = e.registry.sessions[sessionKey]
-		err = e.syncFireRavagerGlowLocked(sessionKey, source, isActive)
+		err = e.syncFireRavagerGlowLocked(sessionKey, source, now, isActive)
 		if err != nil {
 			return fmt.Errorf("fireRavagerCasterGlow: %w", err)
 		}
@@ -65,7 +71,7 @@ func (e gameplayPendingRuntime) syncGraspingDeadAuraLocked(sessionKey string, so
 ) error {
 	passiveID := util.HashID("GraspingDead")
 	isAuraActive := isActive && source.deployedCreatureIndex < uint32(len(source.binding.Creatures)) &&
-		(source.binding.Creatures[source.deployedCreatureIndex].PassiveAbility == passiveID || source.hasSoulLinkPassive(passiveID, now))
+		(source.binding.Creatures[source.deployedCreatureIndex].PassiveAbility == passiveID || source.hasBorrowedPassive(passiveID, now))
 	if !isAuraActive {
 		if source.graspingDeadAura != nil {
 			source.graspingDeadAura.Retire()
@@ -111,8 +117,13 @@ func (e gameplayPendingRuntime) syncThornBarkAuraLocked(sessionKey string, sourc
 	return nil
 }
 
-func (e gameplayPendingRuntime) syncFireRavagerGlowLocked(sessionKey string, source gameplayPeerSession, isActive bool) error {
-	isCharged := isActive && source.hasFireRavagerCounterPresentation() && source.fireRavagerPassive.isChargeLit
+func (e gameplayPendingRuntime) syncFireRavagerGlowLocked(sessionKey string, source gameplayPeerSession, now time.Time, isActive bool) error {
+	isCurrent := source.isFireRavagerCounterActive(now)
+	if !isCurrent && source.fireRavagerPassive.grant != (fireRavagerGrant{}) {
+		source.fireRavagerPassive = fireRavagerPassiveState{}
+		e.registry.sessions[sessionKey] = source
+	}
+	isCharged := isActive && isCurrent && source.fireRavagerPassive.isChargeLit
 	if !isCharged {
 		if source.fireRavagerGlow != nil {
 			source.retireFireRavagerGlow()
@@ -136,7 +147,7 @@ func (e gameplayPendingRuntime) syncFireRavagerGlowLocked(sessionKey string, sou
 func (e gameplayPendingRuntime) syncRampantGrowthAuraLocked(sessionKey string, source gameplayPeerSession, now time.Time, isActive bool) error {
 	passiveID := util.HashID("RampantGrowth")
 	isRampantGrowthActive := isActive && source.deployedCreatureIndex < uint32(len(source.binding.Creatures)) &&
-		(source.binding.Creatures[source.deployedCreatureIndex].PassiveAbility == passiveID || source.hasSoulLinkPassive(passiveID, now))
+		(source.binding.Creatures[source.deployedCreatureIndex].PassiveAbility == passiveID || source.hasBorrowedPassive(passiveID, now))
 	if source.rampantGrowthAura != nil {
 		slots := source.rampantGrowthAura.Slots()
 		if isRampantGrowthActive && len(slots) == 1 && slots[0].objectID == source.deployedObjectID {
@@ -182,29 +193,29 @@ func (e gameplayPendingRuntime) syncTargetLockGlowLocked(sessionKey string, sour
 	return nil
 }
 
-func (e gameplayPendingRuntime) syncBorrowedTargetLockScannerLocked(sessionKey string, source gameplayPeerSession,
+func (e gameplayPendingRuntime) syncTargetLockScannerLocked(sessionKey string, source gameplayPeerSession,
 	now time.Time, isActive bool,
 ) error {
 	// The installed passive adds the scanner when its first lock stack arrives.
-	isScannerActive := isActive && source.hasSoulLinkPassive(util.HashID("MissileTempestPassive"), now) &&
+	isScannerActive := isActive &&
 		source.missileTargetingStacks(source.deployedCreatureIndex, now) > 0
 	if !isScannerActive {
-		if source.borrowedTargetLockScanner != nil {
-			source.borrowedTargetLockScanner.Retire()
-			source.borrowedTargetLockScanner = nil
+		if source.targetLockScanner != nil {
+			source.targetLockScanner.Retire()
+			source.targetLockScanner = nil
 			e.registry.sessions[sessionKey] = source
 		}
 		return nil
 	}
-	if source.borrowedTargetLockScanner != nil {
+	if source.targetLockScanner != nil {
 		return nil
 	}
 	effects, err := e.publishHeroPassiveAttachmentsLocked(source, missileTargetingEffectName)
 	if err != nil {
-		return fmt.Errorf("borrowedScannerAttachment: %w", err)
+		return fmt.Errorf("scannerAttachment: %w", err)
 	}
 	source = e.registry.sessions[sessionKey]
-	source.borrowedTargetLockScanner = effects
+	source.targetLockScanner = effects
 	e.registry.sessions[sessionKey] = source
 	return nil
 }

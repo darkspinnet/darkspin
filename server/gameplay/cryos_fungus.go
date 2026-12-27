@@ -9,7 +9,7 @@ import (
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
-// Chunk724 installs a living3.5-radius hostile trigger. Each connection owns
+// Chunk724 installs a living 3.5-radius hostile trigger. Each connection owns
 // its hero/companions, so two co-op polls cannot admit duplicate poison runs.
 func (e gameplayPendingRuntime) pollMushroomAuras(packet raknet.Packet) ([][]byte, error) {
 	e.registry.mutex.RLock()
@@ -20,7 +20,8 @@ func (e gameplayPendingRuntime) pollMushroomAuras(packet raknet.Packet) ([][]byt
 		return nil, nil
 	}
 	plans := make([]zonenpc.AttackPlan, 0)
-	targets, sampleErr := e.registry.sampleNPCTargetsLocked(member.zone, member.zone.LiveNPCTargets(), e.damage.npc.now())
+	now := e.damage.npc.now()
+	targets, sampleErr := e.registry.sampleNPCTargetsLocked(member.zone, member.zone.LiveNPCContactTargets(), now)
 	if sampleErr != nil {
 		e.registry.mutex.RUnlock()
 		return nil, fmt.Errorf("mushroomTargets: %w", sampleErr)
@@ -30,7 +31,9 @@ func (e gameplayPendingRuntime) pollMushroomAuras(packet raknet.Packet) ([][]byt
 			continue
 		}
 		for _, target := range targets {
-			if target.UserID != member.binding.UserID || target.PeerGeneration != member.generation || source.Plan.Position.Sub(target.Position).Length() > 3.5 {
+			if target.UserID != member.binding.UserID || target.PeerGeneration != member.generation ||
+				e.damage.npc.isNPCTargetIntangibleLocked(&member, target, now) ||
+				e.registry.targetAuraDistanceLocked(member.zone, target, source.Plan.Position) > 3.5 {
 				continue
 			}
 			plans = append(plans, zonenpc.AttackPlan{SourceObjectID: source.Plan.ObjectID, TargetObjectID: target.ObjectID, SourcePosition: source.Plan.Position, TargetPosition: target.Position, Profile: zonenpc.MushroomPoisonProfile()})
@@ -53,7 +56,7 @@ func (e gameplayPendingRuntime) pollMushroomAuras(packet raknet.Packet) ([][]byt
 }
 
 func isCadencedNPCPoison(name string) bool {
-	return name == "CryosBossAddFire" || name == "MushroomCryosPoison" ||
+	return name == "NoctFlyerPoison" || name == "CryosBossAddFire" || name == "MushroomCryosPoison" ||
 		name == "CryosBasicFieryBurn" || name == "ScaldronBasicFirebomb_FirebombDot"
 }
 
@@ -73,21 +76,11 @@ func (e campaignNPCActionRuntime) refreshMushroomPoisonLocked(packet raknet.Pack
 }
 
 func (e campaignNPCActionRuntime) attachMushroomPoisonLocked(member gameplayPeerSession, run *campaignNPCModifierRun) error {
-	effects, err := e.registry.allocateChannelEffectsLocked(member.zone, e.effectPool, []uint32{run.record.TargetObjectID})
+	err := e.attachModifierEffectLocked(member, run, raknet.AttachedEffectMessage{
+		ObjectID: run.record.TargetObjectID, Asset: util.HashID("status_poisoned.ServerEventDef"),
+	})
 	if err != nil {
-		return fmt.Errorf("mushroomEffectAllocate: %w", err)
-	}
-	slot := effects.Slots()[0]
-	packet, err := raknet.MarshalApplication(raknet.AttachedEffectMessage{ObjectID: run.record.TargetObjectID, Slot: slot.slot + 1, IsForceAttached: true, Asset: util.HashID("status_poisoned.ServerEventDef")})
-	if err != nil {
-		effects.Retire()
-		return fmt.Errorf("mushroomEffectMarshal: %w", err)
-	}
-	run.mushroomEffects = effects
-	err = e.registry.publishChannelEffectsLocked(effects, [][]byte{packet})
-	if err != nil {
-		effects.Retire()
-		return fmt.Errorf("mushroomEffectPublish: %w", err)
+		return fmt.Errorf("mushroomEffect: %w", err)
 	}
 	return nil
 }

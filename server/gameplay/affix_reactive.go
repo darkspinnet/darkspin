@@ -53,7 +53,7 @@ func (r campaignDamageRuntime) applyAffixThorns(
 	}
 	packets, statDelta, isApplied, err := r.npc.applyEnemyReflectedDamage(
 		&peerSession, generation, plan,
-		zonenpc.AttackResult{Damage: reflection.Damage}, timestamp,
+		source, reflection.Damage, timestamp,
 	)
 	if err == nil {
 		r.registry.sessions[sessionKey] = peerSession

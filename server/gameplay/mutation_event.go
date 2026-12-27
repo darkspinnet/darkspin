@@ -31,7 +31,6 @@ type mutationVisualSnapshot struct {
 	startedAt         time.Time
 	targetID          uint32
 	isActive          bool
-	isFiring          bool
 	position          game.Vec3
 	facing            game.Vec3
 	waypoint          game.Vec3
@@ -96,10 +95,6 @@ func mutationVisual(frame mutationPendingEvent, npc zonenpc.Snapshot, at time.Ti
 	switch frame.group {
 	case mutationSourceFrame, mutationModelFrame:
 		snapshot.isActive = npc.IsPublished && !npc.IsDefeated && npc.HitPoint > 0 && npc.Mutation.IsPassiveActive
-		if frame.group == mutationModelFrame {
-			beam := npc.Mutation.Beam
-			snapshot.isFiring = snapshot.isActive && beam.IsActive && beam.IsModelActive && at.Before(beam.ReleaseAt)
-		}
 	case mutationBeamFrame:
 		beam := npc.Mutation.Beam
 		snapshot.isActive = npc.IsPublished && !npc.IsDefeated && npc.HitPoint > 0 && beam.IsActive && beam.IsChannelActive && at.Before(beam.ReleaseAt)
@@ -131,12 +126,9 @@ func marshalMutationVisual(frame mutationPendingEvent, snapshot mutationVisualSn
 			IsForceAttached: snapshot.isActive, IsRemovalRequested: !snapshot.isActive, IsHardStop: !snapshot.isActive,
 		})
 	case mutationModelFrame:
-		asset := "effect_environment_mutant_agent_smoke_model.ServerEventDef"
-		if snapshot.isFiring {
-			asset = "mutant_agent_infect_smoke_muzzle_model.ServerEventDef"
-		}
-		// Both models share one slot, including during rejoin and repair.
-		messages = appendMutationEffect(messages, objectID, 0, mutationModelEffectSlot, asset, snapshot.isActive)
+		// Build 103 MutationBeam only adds channel effects over the passive model.
+		messages = appendMutationEffect(messages, objectID, 0, mutationModelEffectSlot,
+			"effect_environment_mutant_agent_smoke_model.ServerEventDef", snapshot.isActive)
 	case mutationBeamFrame:
 		messages = appendMutationEffect(messages, objectID, snapshot.targetID, mutationBeamEffectSlot,
 			"mutation_beam.ServerEventDef", snapshot.isActive)

@@ -62,7 +62,7 @@ func ResolveProjectileSpeed(speed float32, profile TimingProfile) (float32, erro
 	return projected, nil
 }
 
-// ResolveAbilityDuration implements the build-103 sub_438F00 timing branch.
+// ResolveAbilityDuration projects build 103 cooldowns at 0x9dfd28.
 // Basic attacks use attack speed with the native -0.9 floor; other abilities
 // use cooldown reduction. Missing descriptor evidence is an identity operation.
 func ResolveAbilityDuration(ability AbilityTiming, profile TimingProfile) (time.Duration, error) {

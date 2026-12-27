@@ -403,9 +403,7 @@ func (r campaignNPCActionRuntime) produceCitadelSpecificOne(
 			candidate.Faction != source.Faction ||
 			campaignDifficultyNounFamily(candidate.Plan.NounName) !=
 				"citadelspecificone" ||
-			zonegeometry.Distance(
-				source.Plan.Position, candidate.Plan.Position,
-			) > campaignVoltroidAllyRadius {
+			!zonegeometry.ContainsSphereStrict(source.Plan.Position, candidate.Plan.Position, campaignVoltroidAllyRadius+candidate.Plan.SpatialRadius()) {
 			continue
 		}
 		isAllyNearby = true

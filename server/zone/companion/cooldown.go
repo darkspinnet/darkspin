@@ -9,6 +9,9 @@ import (
 )
 
 func (e Actor) PositionAt(at time.Time) game.Vec3 {
+	if e.forcedTravel != nil && at.Before(e.forcedTravel.StartedAt.Add(e.forcedTravel.Duration)) {
+		return e.forcedTravel.PositionAt(at)
+	}
 	if e.PursuitObjectID != 0 && !e.pursuitStartedAt.IsZero() && !e.pursuitDeadline.IsZero() {
 		if !at.After(e.pursuitStartedAt) {
 			return e.pursuitSource

@@ -158,7 +158,14 @@ func ambientTuning(director game.CampaignDirector, plan zonenpc.SpawnPlan) (floa
 			isMinion = isMinion || strings.EqualFold(pool.ConfigKind, "minion")
 		}
 	}
-	if (!isSpecial && !isMinion) || (isSpecial && director.Difficulty < director.EliteSpecialMinimumStage) || (!isSpecial && director.Difficulty < director.EliteMinionMinimumStage) {
+	if !isSpecial && !isMinion {
+		return 0, 0, 0
+	}
+	// Build 103 9FEAB2 uses NPC class type zero even for members of a special roster.
+	if plan.NPCProfile.IsClassKnown && plan.NPCProfile.NPCType == 0 {
+		isSpecial = false
+	}
+	if (isSpecial && director.Difficulty < director.EliteSpecialMinimumStage) || (!isSpecial && director.Difficulty < director.EliteMinionMinimumStage) {
 		return 0, 0, 0
 	}
 	for _, tuning := range director.EliteTunings {

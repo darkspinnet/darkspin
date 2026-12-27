@@ -1,6 +1,8 @@
 package gameplay
 
 import (
+	"time"
+
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/zone"
@@ -79,15 +81,20 @@ func (e campaignNPCActionRuntime) equipmentModifierBlockLocked(
 		recipient.rollsSurefooted(session.zone.NPCRandom()), false
 }
 
-func (e *gameplayPeerSession) isEquipmentForcedMovementBlocked(profile zonenpc.ActionProfile) bool {
+func (e *gameplayPeerSession) isForcedMovementBlocked(profile zonenpc.ActionProfile, at time.Time) bool {
+	if e.binding.Mode != game.ModeChain {
+		return false
+	}
+	// Build 103 Overdrive grants both displacement immunities.
+	isOverdrive := e.isOverdriveActiveAt(at)
 	if profile.ModifierName == "PullModifier" || profile.AbilityName == "ZelemSpecialTwo_Pull" {
-		return e.hasChainEquipmentImmunity(equipmentPullImmunity)
+		return isOverdrive || e.deployedEquipmentAttribute(equipmentPullImmunity) > 0
 	}
 	switch profile.AbilityName {
-	case "ZelemSpecialTwo_Push", "ZelemChargeupDischargeAttack", "NomadShielderBash",
+	case "ZelemBossPush", "ZelemSpecialTwo_Push", "ZelemChargeupDischargeAttack", "NomadShielderBash",
 		"CryosBossMelee", "CitadelBossLaunch", "GroundSlam", "NomadSpecialOneChargeChargingAttack",
 		"GravityOrbExplode", "ScaldronBoss_ShadowCharge":
-		return e.hasChainEquipmentImmunity(equipmentKnockbackImmunity)
+		return isOverdrive || e.deployedEquipmentAttribute(equipmentKnockbackImmunity) > 0
 	}
 	return false
 }

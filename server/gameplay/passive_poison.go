@@ -86,12 +86,17 @@ func (e heroPassivePoisonStep) produce() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("passivePoisonDamage: %w", err)
 	}
+	critical, err := e.runtime.periodicCritical(peerSession.zone.NPCRandom(), e.run.creature, e.run.binding.Difficulty, damage.Minimum)
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("passivePoisonCritical: %w", err)
+	}
 	damageResult, err := peerSession.zone.NPCs().Hit(zonenpc.HitRequest{
 		SourceObjectID: e.run.sourceObjectID,
 		TargetObjectID: e.run.targetObjectID,
-		Damage:         damage.Minimum,
-		IsPeriodic:     true,
-		Metadata:       zoneability.NPCDamageMetadata(definition),
+		Damage:         critical.Damage, IsCritical: critical.IsCritical,
+		IsPeriodic: true,
+		Metadata:   zoneability.NPCDamageMetadata(definition),
 	})
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
@@ -115,7 +120,7 @@ func (e heroPassivePoisonStep) produce() ([][]byte, error) {
 		e.packet, e.sessionKey, e.generation, e.run.sourceObjectID,
 		e.timestamp, e.run.binding,
 		[]zoneability.AreaResult{{
-			Snapshot: target, Damage: damageResult, Definition: definition,
+			Snapshot: target, Damage: damageResult, Definition: definition, IsCritical: critical.IsCritical,
 		}}, []campaignDamageTransition{transition}, nil, false,
 	)
 	if err != nil {
@@ -177,8 +182,9 @@ func (r campaignDamageRuntime) applyPoisonRavagerPassive(
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
-	creature := peerSession.binding.Creatures[peerSession.deployedCreatureIndex]
-	if creature.PassiveAbility != util.HashID(poisonRavagerPassiveName) {
+	now := r.npc.now()
+	passiveID := util.HashID(poisonRavagerPassiveName)
+	if peerSession.binding.Creatures[peerSession.deployedCreatureIndex].PassiveAbility != passiveID && !peerSession.hasBorrowedPassive(passiveID, now) {
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -215,10 +221,9 @@ func (r campaignDamageRuntime) applyPoisonRavagerPassive(
 	previousStackCount := run.stackCount
 	previousCompletedTick := run.completedTick
 	previousCancel := run.cancel
-	now := r.npc.now()
 	if isNew {
 		run.binding = peerSession.binding
-		run.creature = creature
+		run.creature = r.registry.projectPassiveCreature(peerSession, peerSession.deployedCreatureIndex, now)
 		run.sourceObjectID = sourceObjectID
 		run.nextTickAt = now.Add(time.Second)
 	}

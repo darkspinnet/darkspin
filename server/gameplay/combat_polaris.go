@@ -28,7 +28,6 @@ type campaignNPCPolarisBlinkSchedule struct {
 	objectID   uint32
 	timestamp  uint64
 	plan       zonenpc.AttackPlan
-	isReleased bool
 }
 
 func (e campaignNPCPolarisBlinkSchedule) fail(
@@ -190,8 +189,8 @@ func (e *campaignNPCPolarisBlinkSchedule) hit() ([][]byte, error) {
 	if isTargetFound {
 		center = target.Position
 	}
-	destination, isDestinationFound, err := zonenavigation.RandomTeleportDestination(
-		peerSession.zone.Navigation(), peerSession.zone.NPCRandom(),
+	destination, isDestinationFound, err := zonenavigation.RandomTargetTeleportDestination(
+		peerSession.zone.Navigation(), peerSession.zone.NPCRandom(), npc.Plan.Position,
 		zonenavigation.RandomTeleportRequest{
 			SourcePosition:  center,
 			FootprintRadius: npc.Plan.NPCProfile.FootprintRadius,
@@ -221,7 +220,6 @@ func (e *campaignNPCPolarisBlinkSchedule) hit() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return e.fail("enemyPolarisBlinkPosition", err)
 	}
-	e.isReleased = true
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
 	return packets, nil
@@ -233,7 +231,7 @@ func (e *campaignNPCPolarisBlinkSchedule) next() ([][]byte, error) {
 	isCurrent := isFound && current.isCampaignNPCSourceGenerationActive(
 		e.generation, e.objectID, e.plan.ActionGeneration,
 	)
-	if isCurrent && e.isReleased {
+	if isCurrent {
 		current.zone.NPCs().CompletePolarisBlink(e.objectID, e.plan.ActionGeneration)
 	}
 	e.runtime.registry.mutex.RUnlock()

@@ -91,7 +91,7 @@ func (e campaignCorruptorPortalGroup) produce() ([][]byte, error) {
 	if isCurrent {
 		boss, isBossFound := session.zone.NPCs().NPC(first.bossObjectID)
 		isCurrent = isBossFound && !boss.IsDefeated &&
-			(!boss.IsCorruptorStageTwo || boss.IsSecondAggroCinematic(first.sceneGeneration))
+			(first.sceneGeneration == 0 || boss.IsSecondAggroCinematic(first.sceneGeneration))
 	}
 	if isCurrent {
 		steps := make([]campaignCorruptorPortalStep, 0, len(e.steps))
@@ -202,7 +202,7 @@ func (e campaignCorruptorPortalStep) produce() ([][]byte, error) {
 	boss, isBossFound := peerSession.zone.NPCs().NPC(e.bossObjectID)
 	portal, isPortalFound := peerSession.zone.NPCs().NPC(e.portalObjectID)
 	if !isStateFound || !isPortalStateFound || !isBossFound || boss.IsDefeated ||
-		(boss.IsCorruptorStageTwo && !boss.IsSecondAggroCinematic(e.sceneGeneration)) ||
+		(e.sceneGeneration != 0 && !boss.IsSecondAggroCinematic(e.sceneGeneration)) ||
 		!isPortalFound || portal.IsDefeated || portal.Plan.OwnerObjectID != e.bossObjectID {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
@@ -273,6 +273,7 @@ func (e campaignCorruptorPortalStep) produce() ([][]byte, error) {
 			return nil, fmt.Errorf("portalMinionPlan: %w", planErr)
 		}
 		// EnemyPortalPassive passes true to ActivateMinionSpawn in build 103.
+		plan.IsIntroductionComplete = true
 		plans = append(plans, campaignCorruptorSpawnPlan{Plan: plan, isDirectorAggro: true})
 		portalState.spawnObjectIDs = append(portalState.spawnObjectIDs, plan.ObjectID)
 	}

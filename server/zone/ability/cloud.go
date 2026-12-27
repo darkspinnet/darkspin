@@ -52,7 +52,7 @@ func PlanCloudLob(
 	}
 	if targetObjectID == 0 {
 		targetObjectID = NearestTarget(enemies, sourceObjectID, sourcePosition,
-			game.AbilityAdmissionRange(definition.Range, creature.RangeIncrease,
+			creature.AbilityAdmissionRange(definition.Range,
 				definition.DescriptorMask, definition.IsDescriptorFound))
 	}
 	target, isFound := enemies.NPC(targetObjectID)
@@ -106,8 +106,8 @@ func PlanCloudLobAt(req CloudLobRequest) (CloudLobPlan, error) {
 		cloud.TickCount == 0 {
 		return CloudLobPlan{}, errors.New("invalid cloud lob definition")
 	}
-	admissionRange := game.AbilityAdmissionRange(
-		definition.Range, creature.RangeIncrease, definition.DescriptorMask,
+	admissionRange := creature.AbilityAdmissionRange(
+		definition.Range, definition.DescriptorMask,
 		definition.IsDescriptorFound,
 	)
 	if invalidNumber(req.SourceFootprint) || req.SourceFootprint < 0 ||

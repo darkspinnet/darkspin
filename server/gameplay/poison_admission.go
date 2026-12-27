@@ -5,10 +5,10 @@ import zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 func nativeNPCPoisonKey(plan zonenpc.AttackPlan) campaignNPCPoisonKey {
 	key := campaignNPCPoisonKey{targetObjectID: plan.TargetObjectID, modifierName: plan.Profile.ModifierName}
 	switch plan.Profile.ModifierName {
-	case "Poison", "RuptionBurn", "PoisonNovaModifier":
+	case "Poison", "RuptionBurn", "PoisonNovaModifier", "OnFire", "TurtlePoison":
 		// Build-103 modifiers620/809 inherit CasterUnique from DOT149 and
-		// never replace that activation type. Distinct initiators therefore
-		// own independent handles, damage snapshots, expiry and cancellation.
+		// never replace that activation type, as with OnFire926 and Turtle647.
+		// Distinct initiators own independent handles, snapshots and expiry.
 		key.sourceObjectID = plan.SourceObjectID
 	}
 	// Stacks, Unique and unverified families retain their existing target
@@ -22,7 +22,8 @@ func hasNativeNPCPoisonDuration(modifierName string) bool {
 	switch modifierName {
 	case "RuptionBurn", "NoctFlyerPoison", "OnFire", "CryosBasicFieryBurn", "CryosBossAddFire",
 		"ScaldronBasicFirebomb_FirebombDot", "MushroomCryosPoison", "PoisonNovaModifier",
-		"Poison", "NomadSpecialFour_Poison", "ShadowCurse", "TurtlePoison":
+		"Poison", "NomadSpecialFour_Poison", "ShadowCurse", "TurtlePoison",
+		"PrimaryPlague", "SecondaryPlague", "VerdanthBossPrimaryPlague", "VerdanthBossSecondaryPlague":
 		return true
 	default:
 		return false

@@ -8,6 +8,7 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/util"
 	zone "github.com/darkspinnet/darkspin/server/zone"
 	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	zonedifficulty "github.com/darkspinnet/darkspin/server/zone/difficulty"
@@ -145,7 +146,7 @@ func (e campaignOrcusConsumeSchedule) hit() ([][]byte, error) {
 			continue
 		}
 		objectIDs = append(objectIDs, candidate.Plan.ObjectID)
-		selectedHealing, err := e.request.runtime.projectNPCHealing(peerSession, e.profile)
+		selectedHealing, err := e.request.runtime.projectNPCHealing(peerSession, e.request.objectID, e.profile)
 		if err != nil {
 			e.request.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("orcusConsumeHealProject: %w", err)
@@ -234,9 +235,7 @@ func (e campaignOrcusServantStep) spawn() ([][]byte, error) {
 		X: e.definition.ServantDistance * float32(math.Cos(angle)),
 		Y: e.definition.ServantDistance * float32(math.Sin(angle)),
 	})
-	// The authored BallRoll starts at the hidden child's birth pose. Use the
-	// available direct ground route and retain the birth pose on a failed probe.
-	position, isPlaced, err := zoneaction.NPCDirectMovementDestination(
+	position, isPlaced, err := zoneaction.NPCSpawnDestination(
 		peerSession.zone.Navigation(), plan.Position, desired, plan.ActorFootprintRadius(),
 	)
 	if err != nil {
@@ -381,6 +380,25 @@ func (r campaignNPCActionRuntime) produceOrcusSpawn(
 	return startPackets, true, nil
 }
 
+// Build 103 phase 4528 uses condition 733 for Ground Slam and melee.
+func (e campaignNPCActionRuntime) closestOrcusTargetLocked(world *zone.Zone, actor zonenpc.Snapshot, radius float32) (zone.NPCTarget, error) {
+	at := e.now()
+	var closest zone.NPCTarget
+	limit := radius * radius
+	for _, candidate := range world.LiveNPCTargetsForNPC(actor.Plan.ObjectID) {
+		target, err := e.registry.sampleNPCTargetLocked(world, candidate, at)
+		if err != nil {
+			return zone.NPCTarget{}, fmt.Errorf("orcusSample: %w", err)
+		}
+		distance := target.Position.Sub(actor.Plan.Position).LengthSquared()
+		if distance > limit || (distance == limit && closest.ObjectID != 0) {
+			continue
+		}
+		closest, limit = target, distance
+	}
+	return closest, nil
+}
+
 func (r campaignNPCActionRuntime) produceOrcusAbility(
 	packet raknet.Packet, sessionKey string, generation uint64,
 	objectID uint32, timestamp uint64,
@@ -422,10 +440,7 @@ func (r campaignNPCActionRuntime) produceOrcusAbility(
 		return nil, true, nil
 	}
 	orcus, isOrcusFound = peerSession.zone.NPCs().NPC(objectID)
-	target, isTargetFound := peerSession.campaignNPCTarget(
-		generation, orcus.TargetObjectID,
-	)
-	if !isOrcusFound || orcus.IsDefeated || !isTargetFound {
+	if !isOrcusFound || orcus.IsDefeated {
 		r.registry.mutex.Unlock()
 		r.releaseAction(sessionKey, generation, objectID)
 		return nil, true, nil
@@ -434,17 +449,33 @@ func (r campaignNPCActionRuntime) produceOrcusAbility(
 		peerSession.campaignNPCOrcusStates = make(map[uint32]campaignOrcusState)
 	}
 	state := peerSession.campaignNPCOrcusStates[objectID]
-	profile := zonenpc.ActionProfile{}
-	isGroundSlam := false
+	var target zone.NPCTarget
 	if timestamp >= state.nextGroundSlamTimestamp {
-		profile, _ = zonenpc.OrcusGroundSlamProfile(orcus.Plan.NounName)
-		isGroundSlam = true
-	} else if timestamp >= state.nextDiseaseTimestamp {
-		profile, _ = zonenpc.OrcusDiseaseConeProfile(orcus.Plan.NounName)
-	} else {
+		target, err = r.closestOrcusTargetLocked(peerSession.zone, orcus, 5)
+		if err != nil {
+			r.registry.mutex.Unlock()
+			return nil, true, fmt.Errorf("slamTarget: %w", err)
+		}
+	}
+	isGroundSlam := target.ObjectID != 0
+	profile, isProfileFound := zonenpc.OrcusGroundSlamProfile(orcus.Plan.NounName)
+	if !isGroundSlam {
+		if timestamp < state.nextDiseaseTimestamp {
+			r.registry.mutex.Unlock()
+			return nil, false, nil
+		}
+		target, isFound = peerSession.campaignNPCAttackTarget(generation, objectID, orcus.TargetObjectID)
+		if !isFound {
+			r.registry.mutex.Unlock()
+			return nil, false, nil
+		}
+		profile, isProfileFound = zonenpc.OrcusDiseaseConeProfile(orcus.Plan.NounName)
+	}
+	if !isProfileFound {
 		r.registry.mutex.Unlock()
 		return nil, false, nil
 	}
+	orcus.TargetObjectID = target.ObjectID
 	profile = zonenpc.RankedActionProfile(profile, orcus.Plan)
 	plan, planErr := r.planOrcusAbility(orcus, target, profile, isGroundSlam)
 	if planErr != nil {
@@ -564,9 +595,9 @@ func (r campaignNPCActionRuntime) startOrcusAbility(
 			r.clearOrcusDamageReduction(request, reductionExpiresAt)
 			return nil, fmt.Errorf("orcusGroundSlamShield: %w", shieldErr)
 		}
-		castPacket, castErr := npcraknet.PositionedEffect(
-			"verdanth_bosspit_effect.ServerEventDef", plan.SourcePosition,
-		)
+		castPacket, castErr := raknet.MarshalApplication(raknet.ObjectPresentationMessage{
+			Asset: util.HashID("verdanth_bosspit_effect.ServerEventDef"), ObjectID: plan.SourceObjectID,
+		})
 		if castErr != nil {
 			r.clearOrcusDamageReduction(request, reductionExpiresAt)
 			return nil, fmt.Errorf("orcusGroundSlamCast: %w", castErr)

@@ -199,7 +199,22 @@ func insertLevelNavigation(
 		entry   dbpf.Entry
 	}
 	entriesByKey := make(map[navigationAssetKey]navigationEntry)
+	physicsEntries := make(map[navigationAssetKey]dbpf.Entry)
+	placements := make(map[uint32][]dbpf.Entry)
+	hulls := make(map[navigationAssetKey]dbpf.Entry)
 	for ordinal, entry := range pkg.Entries {
+		if entry.Type == placementType {
+			placements[entry.Group] = append(placements[entry.Group], entry)
+			continue
+		}
+		if entry.Type == convexType {
+			hulls[navigationAssetKey{instanceID: entry.Instance, groupID: entry.Group}] = entry
+			continue
+		}
+		if entry.Type == levelPhysicsType {
+			physicsEntries[navigationAssetKey{instanceID: entry.Instance, groupID: entry.Group}] = entry
+			continue
+		}
 		if entry.Type != bfxNavigationType {
 			continue
 		}
@@ -212,8 +227,8 @@ func insertLevelNavigation(
 	statement, err := transaction.PrepareContext(ctx, `
 		INSERT INTO level_navigation
 			(level_id, content_ordinal, type_id, group_id, instance_id, decoded_size,
-			 decoded_sha256, decoded_compression, decoded_payload)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+			 decoded_sha256, decoded_compression, decoded_payload, physics_payload, scenery_payload)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return fmt.Errorf("navigationPrepare: %w", err)
 	}
@@ -240,10 +255,27 @@ func insertLevelNavigation(
 		if compressErr != nil {
 			return fmt.Errorf("navigationCompress[%s]: %w", level.name, compressErr)
 		}
+		var physicsPayload, sceneryPayload []byte
+		physicsKey, isPhysicsKeyFound := levelPhysicsKey(level.payload)
+		physicsEntry, isPhysicsFound := physicsEntries[physicsKey]
+		if isPhysicsKeyFound && isPhysicsFound {
+			terrain, terrainErr := readDecodedResource(ctx, pkg, physicsEntry)
+			if terrainErr != nil {
+				return fmt.Errorf("terrainRead[%s]: %w", level.name, terrainErr)
+			}
+			physicsPayload, err = compressContent(terrain)
+			if err != nil {
+				return fmt.Errorf("terrainCompress[%s]: %w", level.name, err)
+			}
+			sceneryPayload, err = encodeScenery(ctx, pkg, placements[physicsKey.groupID], hulls)
+			if err != nil {
+				return fmt.Errorf("sceneryEncode[%s]: %w", level.name, err)
+			}
+		}
 		digest := sha256.Sum256(decoded)
 		_, err = statement.ExecContext(
 			ctx, levelIndex+1, resource.ordinal, resource.entry.Type, resource.entry.Group,
-			resource.entry.Instance, len(decoded), fmt.Sprintf("%x", digest), "zlib", compressed,
+			resource.entry.Instance, len(decoded), fmt.Sprintf("%x", digest), "zlib", compressed, physicsPayload, sceneryPayload,
 		)
 		if err != nil {
 			return fmt.Errorf("navigationInsert[%s]: %w", level.name, err)

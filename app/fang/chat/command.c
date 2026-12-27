@@ -44,7 +44,7 @@ static const char* fang_warp_locations[] = {
     "cryos_2_PVP",
     "cryos_3",
     "cryos_4",
-    "Game_Tutorial_cryos_1",
+    "Darkspore_Tutorial_cryos_1",
     "front_end_ship",
     "infinity_1",
     "infinity_1_PVP",
@@ -103,7 +103,7 @@ static const char* fang_warp_locations[] = {
    level catalog. Keep this order aligned with the compact server chat listing;
    named matching still uses the complete location list above. */
 static const char* fang_warp_aliases[] = {
-    "Game_Tutorial_cryos_1",
+    "Darkspore_Tutorial_cryos_1",
     "CreatureEditor_EL",
     "Creature_Vid_Capture",
     "cryos_1_SM",

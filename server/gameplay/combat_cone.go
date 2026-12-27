@@ -8,16 +8,18 @@ import (
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
-	basenavigation "github.com/darkspinnet/darkspin/server/navigation"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sporenet"
+	"github.com/darkspinnet/darkspin/server/util"
 	zone "github.com/darkspinnet/darkspin/server/zone"
-	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
+	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
+	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
 type campaignConeSchedule struct {
+	startedAt           time.Time
 	runtime             campaignNPCActionRuntime
 	packet              raknet.Packet
 	sessionKey          string
@@ -41,12 +43,27 @@ type campaignConeSchedule struct {
 func (e campaignConeSchedule) diseasePulses() []raknet.ScheduledPacketProducer {
 	const interval = 500 * time.Millisecond
 	pulses := make([]raknet.ScheduledPacketProducer, 0, 6)
-	for delay := e.plan.Profile.HitDelay; delay == e.plan.Profile.HitDelay || delay+interval < e.plan.Profile.ReleaseDelay; delay += interval {
+	for delay := e.plan.Profile.HitDelay; delay < e.plan.Profile.ReleaseDelay; delay += interval {
 		pulse := e
 		pulse.hitDelay = delay
 		pulses = append(pulses, raknet.ScheduledPacketProducer{Delay: delay, Produce: pulse.hit})
 	}
 	return pulses
+}
+
+func (e campaignConeSchedule) retryCone() ([][]byte, error) {
+	e.runtime.registry.mutex.RLock()
+	member, isFound := e.runtime.registry.sessions[e.sessionKey]
+	isCurrent := isFound && member.isCampaignNPCSourceGenerationActive(e.generation, e.objectID, e.actionGeneration)
+	e.runtime.registry.mutex.RUnlock()
+	if !isCurrent {
+		return nil, nil
+	}
+	packets, err := e.resume(e.timestamp)
+	if err != nil {
+		return nil, fmt.Errorf("coneRetry: %w", err)
+	}
+	return packets, nil
 }
 
 func (e campaignConeSchedule) resume(timestamp uint64) ([][]byte, error) {
@@ -80,39 +97,8 @@ func isCampaignConeTarget(
 	return dot >= minimumDot
 }
 
-func isCampaignLineTarget(
-	source game.Vec3, endpoint game.Vec3, target zone.NPCTarget,
-) bool {
-	segment := endpoint.Sub(source)
-	lengthSquared := segment.X*segment.X + segment.Y*segment.Y + segment.Z*segment.Z
-	if lengthSquared <= 0 || target.ActorFootprintRadius < 0 {
-		return false
-	}
-	toTarget := target.Position.Sub(source)
-	projection := (toTarget.X*segment.X + toTarget.Y*segment.Y +
-		toTarget.Z*segment.Z) / lengthSquared
-	if projection < 0 || projection > 1 {
-		return false
-	}
-	closest := source.Add(segment.Scale(projection))
-	distance := target.Position.Sub(closest).Length()
-	return distance <= target.ActorFootprintRadius
-}
-
-func isCampaignLaserPathClear(
-	campaignZone *zone.Zone, source game.Vec3, target game.Vec3,
-	footprintRadius float32, actors ...basenavigation.ActorNavigation,
-) (bool, error) {
-	if campaignZone == nil || campaignZone.Navigation() == nil {
-		return true, nil
-	}
-	isDirect, err := zoneaction.NPCPathClear(
-		campaignZone.Navigation(), source, target, footprintRadius, actors...,
-	)
-	if err != nil {
-		return false, fmt.Errorf("laserPath: %w", err)
-	}
-	return isDirect, nil
+func isCampaignLineTarget(campaignZone *zone.Zone, source, endpoint game.Vec3, target zone.NPCTarget) bool {
+	return zonegeometry.SegmentIntersectsSphere(source, endpoint, target.Position, campaignZone.NPCTargetSpatialRadius(target))
 }
 
 func campaignConeDamagePercent(
@@ -158,86 +144,43 @@ func (e campaignConeSchedule) hit() ([][]byte, error) {
 			e.timestamp, e.plan.Profile.Cooldown)
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 	}
-	primary, isPrimaryFound := peerSession.campaignNPCAttackTarget(
-		e.generation, e.plan.SourceObjectID, e.plan.TargetObjectID,
-	)
-	if !isSourceFound || !isOrcusGroundSlam && !isOrcusDisease && !isPolarisPush && (!isPrimaryFound || primary.HitPoint <= 0) {
+	// Build 103 chunks 565 and 106 lock the beam position before the windup.
+	isTwinLaser := e.plan.Profile.AbilityName == "TwinLaser"
+	primary := zone.NPCTarget{ObjectID: e.plan.TargetObjectID, Position: e.plan.TargetPosition}
+	if !isTwinLaser {
+		var isPrimaryFound bool
+		primary, isPrimaryFound = peerSession.campaignNPCAttackTarget(
+			e.generation, e.plan.SourceObjectID, e.plan.TargetObjectID,
+		)
+		if !isOrcusGroundSlam && !isOrcusDisease && !isPolarisPush && (!isPrimaryFound || primary.HitPoint <= 0) {
+			e.runtime.registry.mutex.Unlock()
+			return nil, nil
+		}
+	}
+	if !isSourceFound {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
-	}
-	isTwinLaser := e.plan.Profile.AbilityName == "TwinLaser"
-	if isTwinLaser && e.hitDelay == e.plan.Profile.HitDelay {
-		maximumDistance := e.plan.Profile.Range + source.Plan.NPCProfile.FootprintRadius +
-			primary.FootprintRadius
-		isInRange := primary.Position.Sub(source.Plan.Position).Length() <= maximumDistance
-		isPathClear, pathErr := isCampaignLaserPathClear(
-			peerSession.zone, source.Plan.Position, primary.Position,
-			source.NavigationRadius(), source.Navigation,
-		)
-		if pathErr != nil {
-			e.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("enemyConeLaserPath: %w", pathErr)
-		}
-		if !isInRange || !isPathClear {
-			cleanupPackets, cleanupErr := e.laserZone.finish()
-			e.runtime.registry.mutex.Unlock()
-			if cleanupErr != nil {
-				return nil, fmt.Errorf("laserCancel: %w", cleanupErr)
-			}
-			e.runtime.releaseActionGeneration(
-				e.sessionKey, e.generation, e.objectID, e.actionGeneration,
-			)
-			hitDelay := e.plan.Profile.HitDelay
-			if e.hitDelay > 0 {
-				hitDelay = e.hitDelay
-			}
-			if e.isCorruptor {
-				// Retire the dodged beam and resume the boss's cooldown-aware
-				// selector. Re-entering the cone producer after releasing its
-				// action owner leaves the boss permanently inactive.
-				nextPackets, nextErr := e.runtime.restartCorruptorAction(
-					e.packet, e.sessionKey, e.generation, source,
-					e.timestamp+uint64(hitDelay/time.Millisecond), source.SecondAggroGeneration(), peerSession.zone,
-				)
-				if nextErr != nil {
-					return nil, fmt.Errorf("laserRestart: %w", nextErr)
-				}
-				return append(cleanupPackets, nextPackets...), nil
-			}
-			if zonenpc.ArcturusRank(source.Plan.NounName) > 0 {
-				// The cancelled cast released its owner. Start a new generation so
-				// the next attack runs and the old laser callbacks remain retired.
-				nextPackets, nextErr := e.runtime.scheduleFirstActions(
-					e.packet, e.sessionKey, e.generation, []zonenpc.SpawnPlan{source.Plan},
-					e.timestamp+uint64(hitDelay/time.Millisecond),
-				)
-				if nextErr != nil {
-					return nil, fmt.Errorf("bossLaserRestart: %w", nextErr)
-				}
-				return append(cleanupPackets, nextPackets...), nil
-			}
-			resumePackets, err := e.resume(
-				e.timestamp + uint64(hitDelay/time.Millisecond),
-			)
-			if err != nil {
-				return cleanupPackets, fmt.Errorf("enemyConeLaserResume: %w", err)
-			}
-			if !isTwinLaser || e.hitDelay <= e.plan.Profile.HitDelay {
-				return append(cleanupPackets, resumePackets...), nil
-			}
-			endPackets, err := npcraknet.TwinLaserEnd(
-				e.plan, e.twinLaserEndpointID,
-				e.timestamp+uint64(hitDelay/time.Millisecond),
-			)
-			if err != nil {
-				return nil, fmt.Errorf("enemyConeTwinLaserCancel: %w", err)
-			}
-			return append(endPackets, resumePackets...), nil
-		}
 	}
 	if peerSession.zone.NPCRandom() == nil {
 		e.runtime.registry.mutex.Unlock()
 		return nil, errors.New("enemy cone random unavailable")
+	}
+	at := e.runtime.now()
+	targets, sampleErr := e.runtime.registry.sampleNPCTargetsLocked(peerSession.zone, peerSession.zone.LiveNPCTargets(), at)
+	if sampleErr != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("coneTargetSample: %w", sampleErr)
+	}
+	for index, target := range targets {
+		if !target.IsHero {
+			companion, isCompanionFound := peerSession.zone.Companion().Snapshot(target.ObjectID)
+			if isCompanionFound {
+				targets[index].Position = companion.PositionAt(at)
+			}
+		}
+		if !isTwinLaser && target.ObjectID == primary.ObjectID {
+			primary.Position = targets[index].Position
+		}
 	}
 	facing := game.Vec3{
 		X: primary.Position.X - source.Plan.Position.X,
@@ -250,10 +193,9 @@ func (e campaignConeSchedule) hit() ([][]byte, error) {
 		facing = source.Facing
 	}
 	if isOrcusGroundSlam {
-		areaPacket, err := npcraknet.PositionedEffect(
-			"ver_boss_thorn_barrage_physical_spikes.ServerEventDef",
-			source.Plan.Position,
-		)
+		areaPacket, err := raknet.MarshalApplication(raknet.ObjectPresentationMessage{
+			Asset: util.HashID("ver_boss_thorn_barrage_physical_spikes.ServerEventDef"), ObjectID: source.Plan.ObjectID,
+		})
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("enemyConeOrcusArea: %w", err)
@@ -309,26 +251,9 @@ func (e campaignConeSchedule) hit() ([][]byte, error) {
 	poisonPlans := make([]zonenpc.AttackPlan, 0)
 	timedModifierPlans := make([]zonenpc.AttackPlan, 0)
 	statDelta := sporenet.PlayerStatDelta{}
-	targets := peerSession.zone.LiveNPCTargets()
 	var pushArc polarisPushArc
 	if isPolarisPush {
 		pushArc = newPolarisPushArc(source, e.plan.Profile)
-		at := e.runtime.now()
-		var sampleErr error
-		targets, sampleErr = e.runtime.registry.sampleNPCTargetsLocked(peerSession.zone, targets, at)
-		if sampleErr != nil {
-			e.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("polarisPushTargetSample: %w", sampleErr)
-		}
-		for index, target := range targets {
-			if target.IsHero {
-				continue
-			}
-			companion, isCompanionFound := peerSession.zone.Companion().Snapshot(target.ObjectID)
-			if isCompanionFound {
-				targets[index].Position = companion.PositionAt(at)
-			}
-		}
 	}
 	if e.plan.Profile.MaximumTargetCount > 0 {
 		for index, target := range targets {
@@ -340,6 +265,19 @@ func (e campaignConeSchedule) hit() ([][]byte, error) {
 		}
 	}
 	selectedTargetCount := uint32(0)
+	if isTwinLaser {
+		// Each beam performs its own line query and can hit the same target.
+		var beamTargets []zone.NPCTarget
+		for index, endpoint := range e.laserEndpoints {
+			origin := e.twinLaserOrigin(source, index)
+			for _, target := range targets {
+				if isCampaignLineTarget(peerSession.zone, origin, endpoint, target) {
+					beamTargets = append(beamTargets, target)
+				}
+			}
+		}
+		targets = beamTargets
+	}
 	areaOrigin := source.Plan.Position
 	if isOrcusGroundSlam {
 		// The point-blank template samples its damage origin at cast time.
@@ -359,12 +297,17 @@ func (e campaignConeSchedule) hit() ([][]byte, error) {
 				e.plan.Profile.Radius, e.plan.Profile.Angle,
 			)
 		}
-		if (e.plan.Profile.AbilityName == "NomadBioSpecialTwoSwipe" ||
-			e.plan.Profile.AbilityName == "NocturnaSpecialMunchMelee") &&
-			target.ObjectID == primary.ObjectID {
-			// Build 103 chunks 702 and 167 inherit the primary melee hit;
-			// their secondary arc must not shorten the primary attack range.
-			// Reuse melee range validation, including both actor footprints.
+		if e.plan.Profile.AbilityName == "NomadBioSpecialTwoSwipe" && target.ObjectID == primary.ObjectID {
+			// Build 103 chunk 702 inherits template 832's 90-degree primary swing.
+			arc, arcErr := zoneability.NewMeleeArc(source.Plan.Position, source.Facing,
+				e.plan.Profile.Radius+source.Plan.ActorFootprintRadius(), 90)
+			if arcErr != nil {
+				e.runtime.registry.mutex.Unlock()
+				return nil, fmt.Errorf("swipeArc: %w", arcErr)
+			}
+			isTargeted = arc.Contains(target.Position, target.ActorFootprintRadius)
+		}
+		if e.plan.Profile.AbilityName == "NocturnaSpecialMunchMelee" && target.ObjectID == primary.ObjectID {
 			primaryPlan, controlErr := zonenpc.PlanControlWithProfile(
 				source, target.ObjectID, target.Position, e.plan.Profile,
 				target.ActorFootprintRadius,
@@ -376,28 +319,14 @@ func (e campaignConeSchedule) hit() ([][]byte, error) {
 			isTargeted = controlErr == nil && primaryPlan.TargetObjectID == target.ObjectID
 		}
 		if isTwinLaser {
-			isTargeted = false
-			for index, endpoint := range e.laserEndpoints {
-				if isCampaignLineTarget(e.twinLaserOrigin(source, index), endpoint, target) {
-					isClear, pathErr := isCampaignLaserPathClear(peerSession.zone, source.Plan.Position, target.Position, max(source.NavigationRadius(), float32(0.1)), source.Navigation)
-					if pathErr != nil {
-						e.runtime.registry.mutex.Unlock()
-						return packets, fmt.Errorf("twinLaserHitPath: %w", pathErr)
-					}
-					if !isClear {
-						continue
-					}
-					isTargeted = true
-					break
-				}
-			}
+			isTargeted = true
 		} else if isLightningBeam {
 			isTargeted = isCampaignLineTarget(
-				source.Plan.Position, primary.Position, target,
+				peerSession.zone, source.Plan.Position, primary.Position, target,
 			)
 		} else if isMaserBeam {
 			isTargeted = isCampaignLineTarget(
-				source.Plan.Position, maserEndpoint, target,
+				peerSession.zone, source.Plan.Position, maserEndpoint, target,
 			)
 		}
 		if !isTargeted {
@@ -435,12 +364,18 @@ func (e campaignConeSchedule) hit() ([][]byte, error) {
 		plan.Profile.MinimumDamage *= damagePercent
 		plan.Profile.MaximumDamage *= damagePercent
 		if plan.Profile.ImpactEffectName != "" {
-			impactPackets, marshalErr := npcraknet.AttackImpact(plan)
+			var impactPacket []byte
+			var marshalErr error
+			if isTwinLaser {
+				impactPacket, marshalErr = npcraknet.PositionedEffect(plan.Profile.ImpactEffectName, target.Position)
+			} else {
+				impactPacket, marshalErr = npcraknet.AttackImpact(plan)
+			}
 			if marshalErr != nil {
 				e.runtime.registry.mutex.Unlock()
 				return nil, fmt.Errorf("enemyConeImpact: %w", marshalErr)
 			}
-			packets = append(packets, impactPackets)
+			packets = append(packets, impactPacket)
 		}
 		result, err := zonenpc.CommitAttack(
 			peerSession.zone.NPCRandom(), plan,
@@ -454,11 +389,12 @@ func (e campaignConeSchedule) hit() ([][]byte, error) {
 		if e.hitDelay > 0 {
 			hitDelay = e.hitDelay
 		}
-		hitPackets, targetStatDelta, isApplied, err :=
-			e.runtime.applyEnemyAreaAttackDamage(
-				&peerSession, e.generation, plan, result,
-				e.timestamp+uint64(hitDelay/time.Millisecond),
-			)
+		// Build 103 Munch uses the melee template without additional targets.
+		isAreaAttack := plan.Profile.AbilityName != "NocturnaSpecialMunchMelee"
+		hitPackets, targetStatDelta, isApplied, err := e.runtime.applyEnemyDamage(
+			&peerSession, e.generation, plan, result,
+			e.timestamp+uint64(hitDelay/time.Millisecond), false, isAreaAttack, false,
+		)
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("enemyConeDamage: %w", err)
@@ -744,10 +680,15 @@ func (r campaignNPCActionRuntime) produceEnemyConeAttack(
 	if profile.AbilityName == "StagnantNova" {
 		nextDelay = max(nextDelay, profile.ReleaseDelay)
 	}
-	laserHold := time.Duration(0)
+	retryDelay := time.Duration(0)
 	if profile.AbilityName == "CitadelSpecialThree_LaserZone" && isEnemyFound && isTargetFound &&
-		target.Position.Sub(enemy.Plan.Position).Length() > campaignLaserHoldRange {
-		laserHold = r.registry.laserHoldUntilLocked(peerSession, objectID).Sub(r.now())
+		campaignNPCSurfaceDistance(enemy.Plan, target.Position, target.ActorFootprintRadius) > campaignLaserHoldRange {
+		retryDelay = min(r.registry.laserHoldUntilLocked(peerSession, objectID).Sub(r.now()), 300*time.Millisecond)
+	}
+	var electronStartedAt time.Time
+	if profile.AbilityName == "CryosBasicLightningRanged" {
+		electronStartedAt = r.now()
+		retryDelay = enemy.ElectronBursterReadyAt.Sub(electronStartedAt)
 	}
 	r.registry.mutex.RUnlock()
 	if !isEnemyFound || !isTargetFound || !isProfileFound {
@@ -758,13 +699,12 @@ func (r campaignNPCActionRuntime) produceEnemyConeAttack(
 		return r.producePolarisPhaseTransition(packet, sessionKey, generation, objectID, enemy.ActionGeneration, timestamp)
 	}
 	resume.actionGeneration = enemy.ActionGeneration
-	if laserHold > 0 {
-		delay := min(laserHold, 300*time.Millisecond)
-		resume.timestamp += uint64(delay / time.Millisecond)
-		err := scheduleNPCProducer(r.registry, packet, delay, resume.retryLaserGambit)
+	if retryDelay > 0 {
+		resume.timestamp += uint64(retryDelay / time.Millisecond)
+		err := scheduleNPCProducer(r.registry, packet, retryDelay, resume.retryCone)
 		if err != nil {
 			r.releaseActionGeneration(sessionKey, generation, objectID, enemy.ActionGeneration)
-			return nil, fmt.Errorf("laserHoldSchedule: %w", err)
+			return nil, fmt.Errorf("coneRetrySchedule: %w", err)
 		}
 		return nil, nil
 	}
@@ -775,7 +715,7 @@ func (r campaignNPCActionRuntime) produceEnemyConeAttack(
 		nextDelay = max(profile.HitDelay, profile.ReleaseDelay)
 	}
 	if profile.AbilityName == "CryosBasicLightningRanged" &&
-		target.Position.Sub(enemy.Plan.Position).Length() < profile.MinimumRange {
+		campaignNPCSurfaceDistance(enemy.Plan, target.Position, target.ActorFootprintRadius) < profile.MinimumRange {
 		fizzlePacket, fizzleErr := npcraknet.AnimationState(
 			objectID, profile.EndAnimationName, timestamp,
 		)
@@ -786,7 +726,8 @@ func (r campaignNPCActionRuntime) produceEnemyConeAttack(
 		step := campaignElectronBursterFleeStep{
 			runtime: r, packet: packet, sessionKey: sessionKey,
 			generation: generation, objectID: objectID,
-			timestamp: timestamp + uint64(fizzleDelay/time.Millisecond),
+			actionGeneration: enemy.ActionGeneration,
+			timestamp:        timestamp + uint64(fizzleDelay/time.Millisecond),
 		}
 		cancel, scheduleErr := scheduleNPCProducers(r.registry, packet, []raknet.ScheduledPacketProducer{{
 			Delay: fizzleDelay, Produce: step.produce,
@@ -795,7 +736,14 @@ func (r campaignNPCActionRuntime) produceEnemyConeAttack(
 			scheduleErr = errors.New("nil cancellation")
 		}
 		if scheduleErr != nil {
+			r.releaseActionGeneration(sessionKey, generation, objectID, enemy.ActionGeneration)
 			return nil, fmt.Errorf("enemyConeFizzleSchedule: %w", scheduleErr)
+		}
+		// Build 103 chunk 107 uses the default cast-start cooldown even
+		// when the cast branches into a fizzle and retreat.
+		if !peerSession.zone.NPCs().PayElectronBursterCooldown(objectID, enemy.ActionGeneration, electronStartedAt, profile.Cooldown) {
+			cancel()
+			return nil, nil
 		}
 		return [][]byte{fizzlePacket}, nil
 	}
@@ -818,17 +766,14 @@ func (r campaignNPCActionRuntime) produceEnemyConeAttack(
 		return nil, nil
 	}
 	isLaserZone := profile.AbilityName == "CitadelSpecialThree_LaserZone"
-	if isLaserZone {
-		isPathClear, pathErr := isCampaignLaserPathClear(
-			peerSession.zone, enemy.Plan.Position, target.Position,
-			enemy.NavigationRadius(), enemy.Navigation,
-		)
-		if pathErr != nil {
-			return nil, fmt.Errorf("enemyConeLaserAdmission: %w", pathErr)
+	if isNPCShotObstructed(peerSession.zone, enemy, target, profile) {
+		packets, sightErr := r.pursuit.approachForSight(packet, sessionKey, generation, timestamp,
+			peerSession.zone, enemy, target, profile, resume.resume)
+		if sightErr != nil {
+			r.releaseActionGeneration(sessionKey, generation, objectID, enemy.ActionGeneration)
+			return nil, fmt.Errorf("coneSight: %w", sightErr)
 		}
-		if !isPathClear {
-			profile.Range = 1
-		}
+		return packets, nil
 	}
 	if profile.AbilityName == "TwinLaser" && zonenpc.ArcturusRank(enemy.Plan.NounName) > 0 {
 		// Chunk 565: one-second wind-up, 0.1 seconds of hold per metre,
@@ -914,8 +859,8 @@ func (r campaignNPCActionRuntime) produceEnemyConeAttack(
 		)
 		channelDuration := holdDuration + sweepDuration
 		phaseDurations := []time.Duration{channelDuration}
-		if resume.isCorruptor && holdDuration > 0 {
-			// The Corruptor starts a fresh damage timer for the inward sweep.
+		if holdDuration > 0 {
+			// Both build-103 laser scripts start a fresh damage timer for the inward sweep.
 			phaseDurations = []time.Duration{holdDuration, sweepDuration}
 		}
 		phaseStart := profile.HitDelay
@@ -967,6 +912,11 @@ func (r campaignNPCActionRuntime) produceEnemyConeAttack(
 			r.releaseActionGeneration(sessionKey, generation, objectID, enemy.ActionGeneration)
 		}
 		return nil, fmt.Errorf("enemyConeSchedule: %w", err)
+	}
+	if profile.AbilityName == "CryosBasicLightningRanged" &&
+		!peerSession.zone.NPCs().PayElectronBursterCooldown(objectID, enemy.ActionGeneration, electronStartedAt, profile.Cooldown) {
+		cancel()
+		return nil, nil
 	}
 	return startPackets, nil
 }

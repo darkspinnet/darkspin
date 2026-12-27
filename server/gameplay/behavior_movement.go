@@ -3,12 +3,12 @@ package gameplay
 import (
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
@@ -48,8 +48,12 @@ func (e *campaignNPCBehaviorRun) moveLocked(member *gameplayPeerSession,
 		targetObjectID = e.strafeTargetID
 	}
 	target, isTargetFound := member.campaignNPCTarget(e.generation, targetObjectID)
-	if (isStrafe || isFlee) && !isTargetFound && behavior != "nbehavior_strafe" && behavior != "nbehavior_smallstrafe" {
+	if isFlee && !isTargetFound {
 		return nil, true, nil
+	}
+	if isFlee {
+		// Build 103 GetObjectDistance excludes both footprints at each flee check.
+		safeDistance += source.Plan.ActorFootprintRadius() + target.ActorFootprintRadius
 	}
 	if member.zone.NPCRandom() == nil {
 		return nil, true, nil
@@ -84,13 +88,18 @@ func (e *campaignNPCBehaviorRun) moveLocked(member *gameplayPeerSession,
 		// Build-103 chunks 400 and 451 both define StrafeOrIdle, with
 		// different probabilities (.8 and .5). Preserve Dark Spin's existing
 		// .5 policy until the native global registration winner is established.
-		if isStrafeOrIdle && member.zone.NPCRandom().Float64() >= 0.5 {
-			e.pauseUntil = now.Add(flavorPause)
-			idlePackets, err := e.strafeIdleLocked(member, source, target.ObjectID, target.Position)
-			if err != nil {
-				return nil, false, fmt.Errorf("behaviorStrafeIdle: %w", err)
+		if isStrafeOrIdle {
+			if member.zone.NPCRandom().Float64() >= 0.5 {
+				e.pauseUntil = now.Add(flavorPause)
+				idlePackets, err := e.strafeIdleLocked(member, source, target.ObjectID, target.Position)
+				if err != nil {
+					return nil, false, fmt.Errorf("behaviorStrafeIdle: %w", err)
+				}
+				return idlePackets, false, nil
 			}
-			return idlePackets, false, nil
+			if !isTargetFound {
+				return nil, false, nil
+			}
 		}
 		if isFlee {
 			if e.flee == nil {
@@ -131,7 +140,7 @@ func (e *campaignNPCBehaviorRun) moveLocked(member *gameplayPeerSession,
 		stopDistance = e.strafePlan.NearGoalDistance
 	}
 	baseSpeed := source.Plan.NPCProfile.BaseCombatSpeed
-	if isWander || isStroll {
+	if (isWander || isStroll) && e.run.ActionGeneration == 0 {
 		baseSpeed = source.Plan.NPCProfile.IdleMovementSpeed
 	}
 	movementScale := max(float32(0), 1+zonenpc.EffectiveMovementSpeedBuff(source.Plan)) *
@@ -266,6 +275,14 @@ func (e *campaignNPCBehaviorRun) moveLocked(member *gameplayPeerSession,
 	return append(packets, moves...), false, nil
 }
 
+// Build 103 0xa0de57 samples each axis independently for the false flag.
+func behaviorSquareOffset(random *sim.SimulatorRandom, radius float32) game.Vec3 {
+	return game.Vec3{
+		X: float32(2*random.Float64()-1) * radius,
+		Y: float32(2*random.Float64()-1) * radius,
+	}
+}
+
 func (e *campaignNPCBehaviorRun) movementDestinationLocked(member *gameplayPeerSession,
 	source zonenpc.Snapshot, target game.Vec3,
 ) (game.Vec3, bool, error) {
@@ -286,9 +303,7 @@ func (e *campaignNPCBehaviorRun) movementDestinationLocked(member *gameplayPeerS
 		if isFound {
 			return destination, true, nil
 		}
-		destination, isProjected, projectErr := zoneaction.NPCProjectPosition(member.zone.Navigation(),
-			source.Plan.Position.Add(target.Sub(source.Plan.Position).Scale(0.25)),
-			source.NavigationRadius(), source.Navigation)
+		destination, isProjected, projectErr := npcCornerEscapeDestination(*member, source, target)
 		if projectErr != nil {
 			return game.Vec3{}, false, fmt.Errorf("behaviorFallbackProject: %w", projectErr)
 		}
@@ -321,14 +336,7 @@ func (e *campaignNPCBehaviorRun) movementDestinationLocked(member *gameplayPeerS
 		radius, attempts = 7, 4
 	}
 	for range attempts {
-		// The imported behavior owns the radius and attempt count. These draws
-		// use the shared radial placement policy; native query internals remain
-		// separate from the authored Lua behavior and navigation projection.
-		angle := random.Float64() * 2 * math.Pi
-		distance := float32(random.Float64()) * radius
-		desired := source.Plan.Position.Add(game.Vec3{
-			X: float32(math.Cos(angle)) * distance, Y: float32(math.Sin(angle)) * distance,
-		})
+		desired := source.Plan.Position.Add(behaviorSquareOffset(random, radius))
 		destination, isFound, err := zoneaction.NPCProjectPosition(member.zone.Navigation(), desired,
 			source.NavigationRadius(), source.Navigation)
 		if err != nil {
@@ -359,9 +367,12 @@ func (e *campaignNPCBehaviorRun) strafeIdleLocked(member *gameplayPeerSession,
 	if err != nil {
 		return nil, fmt.Errorf("strafeIdleStop: %w", err)
 	}
-	turns, err := e.faceMovementTargetLocked(member, source, targetObjectID, targetPosition)
-	if err != nil {
-		return nil, fmt.Errorf("strafeIdleFace: %w", err)
+	if targetObjectID != 0 {
+		turns, err := e.faceMovementTargetLocked(member, source, targetObjectID, targetPosition)
+		if err != nil {
+			return nil, fmt.Errorf("strafeIdleFace: %w", err)
+		}
+		packets = append(packets, turns...)
 	}
 	animationPacket, err := raknet.MarshalApplication(raknet.SetAnimationStateMessage{
 		ObjectID: source.Plan.ObjectID, State: util.HashID("wander_flavor"), Timestamp: e.timestamp, Scale: 1,
@@ -369,7 +380,6 @@ func (e *campaignNPCBehaviorRun) strafeIdleLocked(member *gameplayPeerSession,
 	if err != nil {
 		return nil, fmt.Errorf("strafeIdleAnimation: %w", err)
 	}
-	packets = append(packets, turns...)
 	return append(packets, animationPacket), nil
 }
 

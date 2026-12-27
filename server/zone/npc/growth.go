@@ -29,6 +29,7 @@ func (e *Session) CommitOozeGrowthAction(source Snapshot, timestamp uint64) bool
 	if !isProfileFound {
 		return false
 	}
+	profile = ApplyAffixTiming(profile, npc.Plan)
 	npc.status.oozeGrowthReadyTimestamp = timestamp + uint64(profile.Cooldown/time.Millisecond)
 	e.npcs[source.Plan.ObjectID] = npc
 	return true

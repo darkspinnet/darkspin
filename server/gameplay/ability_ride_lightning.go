@@ -46,8 +46,8 @@ type rideLightningSchedule struct {
 	cooldownReservation zoneability.CooldownReservation
 	releaseReservation  zoneaction.ReleaseReservation
 	destination         raknet.Vector3
-	arrivalPackets      [][]byte
-	strikeRange         float32
+	orientation         game.Quaternion
+	arrivalAnimation    []byte
 	releaseResponse     []byte
 }
 
@@ -62,8 +62,32 @@ func (e rideLightningSchedule) produceArrival() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
+	// Chunk 129 looks up the selected target after the wind-up.
+	if e.plan.TargetObjectID != 0 && peerSession.zone != nil && peerSession.zone.NPCs() != nil {
+		target, isLive := peerSession.zone.NPCs().LiveNPC(e.plan.TargetObjectID)
+		if isLive && zoneability.IsHostileTarget(target) && target.Plan.NPCProfile.IsTargetable {
+			landing, isReachable, err := zonenavigation.RideLanding(peerSession.zone.Navigation(),
+				game.Vec3(peerSession.playerPosition), target.Plan.Position, peerSession.deployedCampaignNavigationRadius(),
+				peerSession.deployedCampaignActorFootprintRadius()+target.Plan.ActorFootprintRadius())
+			if err != nil {
+				e.runtime.registry.mutex.Unlock()
+				return nil, fmt.Errorf("rideContact: %w", err)
+			}
+			if isReachable {
+				e.destination = raknet.Vector3(landing)
+			}
+		}
+		e.plan.SourcePosition = game.Vec3(e.destination)
+	}
+	packets, err := actionraknet.Teleport(actionraknet.TeleportRequest{
+		ObjectID: e.sourceObjectID, Position: game.Vec3(e.destination), Orientation: e.orientation,
+	})
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("rideTeleport: %w", err)
+	}
 	previousMotion := peerSession.playerMotionSnapshot()
-	err := peerSession.teleportPlayer(e.runtime.now(), e.destination)
+	err = peerSession.teleportPlayer(e.runtime.now(), e.destination)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		e.runtime.failScenarioRide(e.sessionKey, e.scenarioCast, "arrival teleport: "+err.Error())
@@ -79,7 +103,7 @@ func (e rideLightningSchedule) produceArrival() ([][]byte, error) {
 	peerSession.arriveScenarioRide(e.scenarioCast, e.runtime.now())
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
-	packets := clonePendingPackets(e.arrivalPackets)
+	packets = append(packets, e.arrivalAnimation)
 	if e.plan.TargetObjectID == 0 {
 		e.runtime.completeScenarioRideArrival(e.sessionKey, e.scenarioCast, e.runtime.now())
 		return packets, nil
@@ -109,8 +133,7 @@ func (e rideLightningSchedule) produceImpact() ([][]byte, error) {
 		return nil, nil
 	}
 	liveNPC, isTargetFound := peerSession.zone.NPCs().NPC(e.plan.TargetObjectID)
-	if !isTargetFound || liveNPC.IsDefeated || liveNPC.HitPoint <= 0 ||
-		liveNPC.Plan.Position.Sub(game.Vec3(e.destination)).Length() > e.strikeRange {
+	if !isTargetFound || !zoneability.IsHostileTarget(liveNPC) || !liveNPC.Plan.NPCProfile.IsTargetable {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -152,10 +175,15 @@ func (e rideLightningSchedule) produceImpact() ([][]byte, error) {
 		return nil, fmt.Errorf("campaignRidePublish: %w", err)
 	}
 	if !result.Damage.IsDefeated {
+		duration, durationErr := projectRecipientModifierDuration(e.plan.Definition.StatusDuration, 1<<5,
+			game.GameplayCreature{}, e.creature.PartAttribute[equipmentDebuffDurationIncrease])
+		if durationErr != nil {
+			return nil, fmt.Errorf("rideShockDuration: %w", durationErr)
+		}
 		shockPackets, shockErr := e.runtime.damage.publishNPCStuns(
 			e.packet, e.sessionKey, e.generation, e.sourceObjectID, timestamp,
 			[]zoneability.AreaResult{areaResult}, util.HashID("ShockModifier"),
-			e.plan.Definition.StatusDuration,
+			duration,
 		)
 		if shockErr != nil {
 			return nil, fmt.Errorf("campaignRideShock: %w", shockErr)
@@ -240,6 +268,7 @@ func (e rideLightningSchedule) bindCancel(cancel raknet.CancelSchedule) {
 		peerSession.deployedObjectID == e.sourceObjectID
 	if isCurrent {
 		peerSession.rideCancel = cancel
+		e.runtime.breakCastRootLocked(&peerSession)
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 	}
 	e.runtime.registry.mutex.Unlock()
@@ -276,8 +305,7 @@ func (r campaignAbilityCommandRuntime) handleRideLightning(
 	creature := r.registry.projectPassiveCreature(
 		peerSession, creatureIndex, abilityStartTime,
 	)
-	strikeRange := peerSession.deployedCampaignActorFootprintRadius() +
-		zonenavigation.ProjectionDistance
+	separation := peerSession.deployedCampaignActorFootprintRadius()
 	var strikeTarget zonenpc.Snapshot
 	isStrikeTargetFound := false
 	if targetObjectID != 0 && peerSession.zone != nil && peerSession.zone.NPCs() != nil {
@@ -287,9 +315,10 @@ func (r campaignAbilityCommandRuntime) handleRideLightning(
 			strikeTarget.Plan.NPCProfile.IsTargetable &&
 			!strikeTarget.Plan.IsIntroductionHidden
 		if isStrikeTargetFound {
-			strikeRange += strikeTarget.Plan.ActorFootprintRadius()
+			separation += strikeTarget.Plan.ActorFootprintRadius()
 		}
 	}
+	strikeRange := separation + zonenavigation.ProjectionDistance
 	destination := command.Ability.CursorPosition
 	if !isReportedZonePosition(destination) {
 		destination = command.Ability.TargetPosition
@@ -302,6 +331,11 @@ func (r campaignAbilityCommandRuntime) handleRideLightning(
 		r.registry.mutex.Unlock()
 		return req.rejectScenarioAbility("cursor or navigation unavailable")
 	}
+	err = peerSession.advancePlayerPosition(abilityStartTime, command.Common.Position)
+	if err != nil {
+		r.registry.mutex.Unlock()
+		return nil, fmt.Errorf("campaignRidePosition: %w", err)
+	}
 	// LightningRogueActive uses FindGoodMeleePosition/GetPosition for a
 	// validated hostile target. Only ground casts use GetTargetPosition.
 	// A selected destructible can carry an unrelated, stale-height cursor.
@@ -309,14 +343,14 @@ func (r campaignAbilityCommandRuntime) handleRideLightning(
 	var isLandingFound bool
 	var projectionErr error
 	if isStrikeTargetFound {
-		landing, isLandingFound, projectionErr = zonenavigation.MeleeTeleportDestination(
+		landing, isLandingFound, projectionErr = zonenavigation.RideLanding(
 			peerSession.zone.Navigation(), game.Vec3(peerSession.playerPosition),
 			strikeTarget.Plan.Position, peerSession.deployedCampaignNavigationRadius(),
-			strikeRange,
+			separation,
 		)
 	} else {
-		landing, isLandingFound, projectionErr = zonenavigation.ProjectPosition(
-			peerSession.zone.Navigation(), game.Vec3(destination),
+		landing, isLandingFound, projectionErr = zonenavigation.ReachableBlinkDestination(
+			peerSession.zone.Navigation(), game.Vec3(peerSession.playerPosition), game.Vec3(destination),
 			peerSession.deployedCampaignNavigationRadius(),
 		)
 	}
@@ -329,12 +363,11 @@ func (r campaignAbilityCommandRuntime) handleRideLightning(
 		return req.rejectScenarioAbility("cursor destination is not walkable")
 	}
 	destination = raknet.Vector3(landing)
-	err = peerSession.advancePlayerPosition(abilityStartTime, command.Common.Position)
-	if err != nil {
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("campaignRidePosition: %w", err)
-	}
 	definition := projectHeroAbilityRank(specialTwoAbility.Definition, command.Ability.Rank)
+	if !isStrikeTargetFound {
+		// Build 103 chunk 129 returns after the ground blink's out animation.
+		definition.ReleaseDelay = definition.HitDelay
+	}
 	cooldownKey := zoneability.HeroAbilityCooldown(specialTwoAbility.ID)
 	isCooldownReady := peerSession.abilityCooldownSession().IsReady(
 		cooldownKey, abilityStartTime,
@@ -388,18 +421,6 @@ func (r campaignAbilityCommandRuntime) handleRideLightning(
 	if marshalErr != nil {
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("campaignRideReleaseResponse: %w", marshalErr)
-	}
-	teleportPackets, marshalErr := actionraknet.Teleport(actionraknet.TeleportRequest{
-		ObjectID: command.Common.ObjectID,
-		Position: game.Vec3{X: destination.X, Y: destination.Y, Z: destination.Z},
-		Orientation: game.Quaternion{
-			X: command.Common.Orientation.X, Y: command.Common.Orientation.Y,
-			Z: command.Common.Orientation.Z, W: command.Common.Orientation.W,
-		},
-	})
-	if marshalErr != nil {
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("campaignRideTeleport: %w", marshalErr)
 	}
 	startPackets, marshalErr := abilityraknet.StartSpendPresentation(
 		command.Common.ObjectID, abilityID, definition.AnimationName, cooldown,
@@ -484,9 +505,12 @@ func (r campaignAbilityCommandRuntime) handleRideLightning(
 		cooldownReservation: cooldownReservation,
 		releaseReservation:  releaseReservation,
 		destination:         destination,
-		arrivalPackets:      append(teleportPackets, arrivalAnimationPacket),
-		strikeRange:         strikeRange,
-		releaseResponse:     releaseResponsePacket,
+		arrivalAnimation:    arrivalAnimationPacket,
+		orientation: game.Quaternion{
+			X: command.Common.Orientation.X, Y: command.Common.Orientation.Y,
+			Z: command.Common.Orientation.Z, W: command.Common.Orientation.W,
+		},
+		releaseResponse: releaseResponsePacket,
 	}
 	var cancel raknet.CancelSchedule
 	producers := []raknet.ScheduledPacketProducer{

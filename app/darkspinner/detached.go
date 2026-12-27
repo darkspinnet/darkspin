@@ -209,6 +209,7 @@ func ensureWindowedClientPreference(rootPath string) error {
 		"AudioSFXVolume 0.8\r\n" +
 		"AudioAmbiencevolume 0.5\r\n" +
 		"AudioVOXVolume 0.9\r\n" +
+		"AudioSpeakerMode 2\r\n" +
 		"AudioMuteAll false\r\n"
 	preferencePath := filepath.Join(
 		rootPath, "AppData", "Roaming", "DarksporeData", "Preferences", "Preferences.prop",
@@ -231,6 +232,7 @@ func ensureWindowedClientPreference(rootPath string) error {
 			{"AudioSFXVolume", "AudioSFXVolume 0.8\r\n"},
 			{"AudioAmbiencevolume", "AudioAmbiencevolume 0.5\r\n"},
 			{"AudioVOXVolume", "AudioVOXVolume 0.9\r\n"},
+			{"AudioSpeakerMode", "AudioSpeakerMode 2\r\n"},
 			{"AudioMuteAll", "AudioMuteAll false\r\n"},
 		} {
 			if !strings.Contains("\n"+string(currentPreference), "\n"+audioSetting.key+" ") {

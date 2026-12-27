@@ -1,6 +1,8 @@
 package game
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"html"
 	"sort"
@@ -52,11 +54,27 @@ func (e *API) accountFeedNode(view sporenet.UserView, isPublic bool, friendViews
 			displayName = html.EscapeString(displayName)
 		case sporenet.UserEventMessageCreature:
 			metadata = e.creatureFeedMetadata(metadata)
+			if isPublic || entry.accountID != view.Account.ID {
+				fields := strings.SplitN(metadata, ";", 4)
+				if len(fields) != 4 {
+					continue
+				}
+				id, err := strconv.ParseUint(fields[1], 10, 32)
+				if err != nil || id == 0 {
+					continue
+				}
+				fields[1] = profileCreatureLink(uint32(id), entry.accountID)
+				metadata = strings.Join(fields, ";")
+			}
 		case sporenet.UserEventMessageUpgrade:
 			displayName = html.EscapeString(displayName)
 		}
+		accountID := strconv.FormatInt(entry.accountID, 10)
+		// The native feed expects a numeric ID. Keep the durable event key private.
+		digest := sha256.Sum256([]byte(accountID + "/" + entry.event.Key))
+		itemID := binary.LittleEndian.Uint64(digest[:8])
 		items = append(items, xmlNode("item",
-			xmlText("account_id", strconv.FormatInt(entry.accountID, 10)),
+			xmlText("account_id", accountID), xmlText("id", strconv.FormatUint(itemID, 10)),
 			xmlText("message_id", number(entry.event.MessageID)),
 			xmlText("metadata", metadata),
 			xmlText("name", displayName),
@@ -66,7 +84,7 @@ func (e *API) accountFeedNode(view sporenet.UserView, isPublic bool, friendViews
 			break
 		}
 	}
-	return xmlNode("feed", items...)
+	return xmlNode("feed", xmlNode("items", items...))
 }
 
 func (e *API) creatureFeedMetadata(metadata string) string {

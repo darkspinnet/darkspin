@@ -39,7 +39,9 @@ func (e campaignNPCActionRuntime) beginCompanionForcedJump(world *zone.Zone,
 	if cancel == nil {
 		return errors.New("companion jump cancellation unavailable")
 	}
-	landing.revision, err = world.Companion().BeginForcedJump(plan.TargetObjectID, destination, now.Add(travel+jump.Outro))
+	landing.revision, err = world.Companion().BeginForcedJump(plan.TargetObjectID, game.ForcedTravel{
+		Origin: plan.TargetPosition, Destination: destination, StartedAt: now, Duration: travel,
+	}, jump.Outro)
 	if err != nil {
 		cancel()
 		return fmt.Errorf("companionJumpBegin: %w", err)

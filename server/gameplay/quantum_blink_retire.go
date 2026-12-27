@@ -62,7 +62,7 @@ func (e *gameplayPeerSession) returnQuantumBlinkPosition(run *heroQuantumBlinkRu
 
 // Pose packets enter each recipient's FIFO while the registry still owns the
 // pose mutation. A concurrent cancel therefore queues its reset afterward.
-func (e *gameplaySessionRegistry) queueQuantumBlinkPoseLocked(source *gameplayPeerSession, packets [][]byte) error {
+func (e *gameplaySessionRegistry) queueHeroPoseLocked(source *gameplayPeerSession, packets [][]byte) error {
 	if len(packets) == 0 {
 		return nil
 	}
@@ -94,12 +94,12 @@ func (e *gameplaySessionRegistry) queueQuantumBlinkPoseLocked(source *gameplayPe
 		}
 		err := candidate.queueCampaignPresentation(packets)
 		if err != nil {
-			queueErr = errors.Join(queueErr, fmt.Errorf("blinkPeerQueue: %w", err))
+			queueErr = errors.Join(queueErr, fmt.Errorf("posePeerQueue: %w", err))
 		}
 		e.sessions[sessionKey] = candidate
 	}
 	if queueErr != nil {
-		return fmt.Errorf("blinkQueue: %w", queueErr)
+		return fmt.Errorf("poseQueue: %w", queueErr)
 	}
 	return nil
 }
@@ -117,7 +117,7 @@ func (e *gameplayPeerSession) retireQuantumBlinkLocked(now time.Time) error {
 		}
 		return nil
 	}
-	queueErr := run.registry.queueQuantumBlinkPoseLocked(e, packets)
+	queueErr := run.registry.queueHeroPoseLocked(e, packets)
 	if cleanupErr != nil || queueErr != nil {
 		return fmt.Errorf("blinkRetire: %w", errors.Join(cleanupErr, queueErr))
 	}

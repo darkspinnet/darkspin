@@ -60,6 +60,17 @@ func (e *gameplaySessionRegistry) finishArenaRoundLocked(gameID uint32, winnerTe
 	e.retireArenaChargesLocked(gameID)
 	e.retireArenaRidesLocked(gameID)
 	e.retireArenaQuantumBlinksLocked(gameID)
+	if world := match.abilityWorld; world != nil {
+		for sourceID := range world.droneGroups {
+			e.retireArenaDronesLocked(match, gameID, sourceID)
+		}
+		for sourceID := range world.sentinelMarks {
+			world.retireMarksLocked(sourceID)
+		}
+		for sourceID := range world.fireCharges {
+			e.retireArenaFireChargeLocked(match, gameID, sourceID)
+		}
+	}
 	for key, member := range e.sessions {
 		if member.binding.GameID != gameID || member.binding.Mode != game.ModeArena {
 			continue
@@ -78,11 +89,19 @@ func (e *gameplaySessionRegistry) finishArenaRoundLocked(gameID uint32, winnerTe
 		if len(flakPacket) != 0 {
 			member.queuePackets([][]byte{flakPacket})
 		}
+		stealthPackets, stealthErr := member.stopTrapperStealth()
+		if stealthErr != nil && e.logger != nil {
+			e.logger.Printf("Arena round stealth cleanup failed: %v", stealthErr)
+		}
+		member.resetFireRavagerBasic(member.deployedCreatureIndex)
 		member.isArenaCombatActive = false
 		member.isArenaSquadAccepted = false
 		member.arenaWinningTeam = winnerTeam
 		e.clearActionLeasesLocked(key, member.transportGeneration)
 		e.sessions[key] = member
+		if len(stealthPackets) != 0 {
+			e.queueArenaForcePulsePacketsLocked(gameID, stealthPackets)
+		}
 	}
 	endDelay := arenaRoundOverlayDuration
 	if match.result.isCompleted {
@@ -132,7 +151,7 @@ func (e arenaRoundEndJob) execute() {
 	e.registry.mutex.Lock()
 	defer e.registry.mutex.Unlock()
 	match := e.registry.arenaMatches[e.gameID]
-	if e.registry.isClosed || match != e.match || !match.result.isRoundComplete || match.result.roundIndex != e.roundIndex {
+	if e.registry.isClosed || match != e.match || match.result.isFinalBranchSent || !match.result.isRoundComplete || match.result.roundIndex != e.roundIndex {
 		return
 	}
 	branchPacket, err := raknet.MarshalApplication(raknet.ArenaGameBranchMessage{IsAlternate: match.result.isCompleted})
@@ -181,6 +200,7 @@ func (e arenaRoundEndJob) execute() {
 		member.queuePackets([][]byte{branchPacket})
 		e.registry.sessions[key] = member
 	}
+	match.result.isFinalBranchSent = match.result.isCompleted
 	match.cancel = nil
 	if e.registry.logger != nil {
 		e.registry.logger.Printf("Arena round transition game=%d round=%d score=%d-%d final=%t", e.gameID, e.roundIndex+1, match.result.body.CountA, match.result.body.CountB, match.result.isCompleted)

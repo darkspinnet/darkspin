@@ -32,12 +32,13 @@ const claymoreTriggerInterval = 250 * time.Millisecond
 const claymoreTriggerRange = float32(3.5)
 
 type heroTrapRun struct {
-	assetName     string
-	objectID      uint32
-	ownerObjectID uint32
-	isTriggered   bool
-	isPlaced      bool
-	cancel        raknet.CancelSchedule
+	assetName            string
+	objectID             uint32
+	turretReadyTimestamp uint64
+	ownerObjectID        uint32
+	isTriggered          bool
+	isPlaced             bool
+	cancel               raknet.CancelSchedule
 }
 
 func (e *heroTrapRun) Stop() {
@@ -201,7 +202,7 @@ func (e heroTrapSchedule) tauntPipeBomb() ([][]byte, error) {
 	for _, npc := range peerSession.zone.NPCs().LiveSnapshots() {
 		if npc.Faction != zonenpc.FactionNonPlayerAligned || npc.IsDefeated ||
 			npc.HitPoint <= 0 || npc.Plan.IsFixture ||
-			center.Sub(npc.Plan.Position).Length() > e.definition.Radius {
+			center.Sub(npc.Plan.Position).Length() >= e.definition.Radius+npc.Plan.SpatialRadius() {
 			continue
 		}
 		targetObjectIDs = append(targetObjectIDs, npc.Plan.ObjectID)
@@ -436,6 +437,10 @@ func (e *heroTrapSchedule) fireTurret() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
+	if e.packet.SourceTime < e.run.turretReadyTimestamp {
+		e.runtime.registry.mutex.Unlock()
+		return nil, nil
+	}
 	turret, isTurretFound := peerSession.zone.Companion().Snapshot(e.objectID)
 	if !isTurretFound || turret.HitPoint <= 0 {
 		peerSession.zone.Companion().Remove(e.objectID)
@@ -530,6 +535,7 @@ func (e *heroTrapSchedule) fireTurret() ([][]byte, error) {
 	}
 	binding := peerSession.binding
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
+	e.run.turretReadyTimestamp = e.packet.SourceTime + uint64(time.Second/time.Millisecond)
 	e.isLaserFired = true
 	e.runtime.registry.mutex.Unlock()
 	presentationPackets, err := abilityraknet.TurretLaser(
@@ -815,6 +821,8 @@ func (r campaignAbilityCommandRuntime) handleHeroTrap(
 		// The passive modifier starts on the spawned mine, arms for 0.4s,
 		// then waits its 15s timeout before requesting the 0.2s detonation.
 		schedule.detonationDelay += projected.HitDelay + claymoreArmDelay
+	} else if projected.Name == "TurretTrap" {
+		schedule.detonationDelay = projected.HitDelay + projected.Duration
 	}
 	producers := []raknet.ScheduledPacketProducer{
 		{Delay: projected.HitDelay, Produce: schedule.spawn},
@@ -822,7 +830,7 @@ func (r campaignAbilityCommandRuntime) handleHeroTrap(
 		{Delay: schedule.detonationDelay, Produce: schedule.detonate},
 	}
 	if projected.Name == "TurretTrap" {
-		for tick := time.Second; tick < projected.Duration; tick += time.Second {
+		for tick := time.Duration(0); tick < projected.Duration; tick += campaignNPCBehaviorTick {
 			fire := schedule
 			fire.packet.SourceTime += uint64(
 				(projected.HitDelay + tick) / time.Millisecond,

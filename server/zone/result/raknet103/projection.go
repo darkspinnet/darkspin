@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/sporenet"
 	"github.com/darkspinnet/darkspin/server/util"
 	zonepreview "github.com/darkspinnet/darkspin/server/zone/preview"
 	zoneresult "github.com/darkspinnet/darkspin/server/zone/result"
@@ -24,6 +25,7 @@ type CashOutReceiptRequest struct {
 	CompletedIndex     uint32
 	PlanetsCompleted   uint8
 	MedalCounts        [4]zoneresult.MedalCount
+	DNAAwards          [4]uint32
 	StartingExperience uint32
 	FinalExperience    uint32
 	PartyMembers       [4]CashOutParticipant
@@ -179,6 +181,7 @@ func CashOutReceipt(req CashOutReceiptRequest) ([]byte, error) {
 	members := req.PartyMembers
 	members[req.PlayerSlot] = recipient
 	for playerIndex, medalCount := range req.MedalCounts {
+		message.DNAAwards[playerIndex] = int32(min(req.DNAAwards[playerIndex], math.MaxInt32))
 		if medalCount.Gold > math.MaxInt32 || medalCount.Silver > math.MaxInt32 ||
 			medalCount.Bronze > math.MaxInt32 {
 			return nil, fmt.Errorf("cashOutMedals[%d]: overflow", playerIndex)
@@ -189,8 +192,8 @@ func CashOutReceipt(req CashOutReceiptRequest) ([]byte, error) {
 		member := members[playerIndex]
 		isDailyBonusGranted := false
 		if member.Receipt.ResultID == req.Receipt.ResultID && isValidCashOutParticipant(member) {
-			message.StartingExperiences[playerIndex] = int32(member.StartingExperience)
-			message.FinalExperiences[playerIndex] = int32(member.FinalExperience)
+			message.StartingExperiences[playerIndex] = int32(min(member.StartingExperience, sporenet.MaximumClientExperience))
+			message.FinalExperiences[playerIndex] = int32(min(member.FinalExperience, sporenet.MaximumClientExperience))
 			isDailyBonusGranted = member.Receipt.IsDailyBonusGranted
 			for index, part := range member.Receipt.Parts {
 				roll := int32(zoneresult.CashOutRewardRoll(member.Receipt.ResultID, index))
@@ -220,8 +223,7 @@ func isValidCashOutParticipant(member CashOutParticipant) bool {
 	receipt := member.Receipt
 	if !receipt.IsCommitted || receipt.ResultID == 0 || receipt.ChainProgression == 0 ||
 		len(receipt.Parts) == 0 || len(receipt.Parts) > maximumCashOutRewards ||
-		receipt.AccountExperience > math.MaxInt32 || member.StartingExperience > math.MaxInt32 ||
-		member.FinalExperience > math.MaxInt32 || member.FinalExperience < member.StartingExperience {
+		member.FinalExperience < member.StartingExperience {
 		return false
 	}
 	for _, part := range receipt.Parts {

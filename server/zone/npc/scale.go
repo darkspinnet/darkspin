@@ -6,6 +6,14 @@ import (
 	"github.com/darkspinnet/darkspin/server/game"
 )
 
+// AuraDistance uses the same scaled body as projectile contact.
+func (e SpawnPlan) AuraDistance(center game.Vec3) float32 {
+	if e.IsFixture {
+		return center.Sub(e.Position).Length()
+	}
+	return e.NPCProfile.ActorFootprint.AuraDistance(center, e.Position, e.InitialObjectScale())
+}
+
 // InitialObjectScale keeps actor creation and navigation on the authored footprint.
 func (e SpawnPlan) InitialObjectScale() float32 {
 	if e.PlacementScale == 0 {
@@ -15,19 +23,13 @@ func (e SpawnPlan) InitialObjectScale() float32 {
 }
 
 func (e SpawnPlan) SpawnObjectScale() float32 {
-	objectScale := e.InitialObjectScale()
-	if e.IsCaptain {
-		objectScale *= 1.4
-	} else if e.IsElite && !e.IsBoss {
-		objectScale *= 1.3
-	}
-	return objectScale
+	return e.InitialObjectScale()
 }
 
 // EliteModifier grants the permanent scale bonus. Build 103 CaptainModifier
 // (BB81DBBE) sets scaleBonus to zero.
 func (e SpawnPlan) PermanentBodyScale() float32 {
-	if e.IsCaptain || e.IsElite || e.IsBoss || e.BossIdentity.HasModifier(EliteModifierName) {
+	if e.IsElite || e.IsBoss || e.BossIdentity.HasModifier(EliteModifierName) {
 		return EliteBonusForType(e.NPCProfile.NPCType).BodyScale
 	}
 	return 0

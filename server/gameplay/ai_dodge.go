@@ -40,7 +40,9 @@ func (e gameplayPendingRuntime) playerAIDodgeGoalLocked(
 			projectiles = append(projectiles, attack.Snapshot(now))
 		}
 		if candidate.fireTempestActive != nil {
-			projectiles = append(projectiles, candidate.fireTempestActive.attack.Snapshot(now))
+			for _, flight := range candidate.fireTempestActive.fireballs {
+				projectiles = append(projectiles, flight.Snapshot(now))
+			}
 		}
 	}
 	goal := member.playerPosition

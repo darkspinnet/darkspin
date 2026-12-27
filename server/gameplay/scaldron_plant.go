@@ -34,16 +34,14 @@ func scaldronPustuleProfile(nounName string) (zonenpc.ActionProfile, bool) {
 // the plant immediately. Both large variants bind ScalDiseasePlant
 // (Abilities/0x6FABF146.lua), which emits its own burst and retains state dead.
 func scaldronPlantDeathPresentation(nounName string) scaldronPlantDeath {
-	switch strings.ToLower(nounName) {
-	case "dest_prefab_scaldron_plant_small_3.noun":
+	if strings.EqualFold(nounName, "dest_prefab_scaldron_plant_small_3.noun") {
 		return scaldronPlantDeath{effectName: "scaldron_sink_plant_explosion.ServerEventDef"}
-	case "dest_prefab_scaldron_plant_large_1.noun",
-		"dest_prefab_scaldron_plant_large_1b.noun":
+	}
+	if zonenpc.IsContagionPustule(nounName) {
 		return scaldronPlantDeath{
 			effectName:        "scaldron_suction_pod_plant_explosion_effect.ServerEventDef",
 			isRemnantRetained: true,
 		}
-	default:
-		return scaldronPlantDeath{}
 	}
+	return scaldronPlantDeath{}
 }

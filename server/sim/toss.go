@@ -60,9 +60,7 @@ func ResolveTossCast(definition AbilityDefinition, targetDistance float32) (Toss
 	}
 	cast.IsClose = true
 	cast.AnimationName = definition.Toss.NearAnimationName
-	if definition.Toss.CloseHeight > 0 {
-		cast.Height = definition.Toss.CloseHeight
-	}
+	cast.Height = definition.Toss.CloseHeight
 	if definition.Toss.CloseSpeed > 0 {
 		cast.Speed = definition.Toss.CloseSpeed
 	}

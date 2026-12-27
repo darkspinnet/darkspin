@@ -63,21 +63,51 @@ func (e *arenaHitPushRun) matches(member gameplayPeerSession) bool {
 // Called with the registry locked, after damage has committed. All returned
 // packets join the same realm FIFO as that damage before callbacks can publish.
 func (e *arenaAbilityTargets) applyCometPushesLocked(plan zoneability.AreaPlan, results []zoneability.AreaResult) ([][]byte, error) {
-	packets := make([][]byte, 0)
+	targetIDs := make([]uint32, 0, len(results))
 	for _, result := range results {
-		// Zero HP loss can still be accepted, for example a fully absorbed hit.
-		if result.Damage.IsDamageImmune || result.Damage.IsDefeated {
-			continue
+		if !result.Damage.IsDamageImmune && !result.Damage.IsDefeated {
+			targetIDs = append(targetIDs, result.Damage.ObjectID)
 		}
-		targetKey, victim, isFound := e.member(result.Damage.ObjectID)
+	}
+	packets, err := e.applyArenaPushesLocked(plan.SourceObjectID, plan.Center, targetIDs, "CometKnockback")
+	if err != nil {
+		return packets, fmt.Errorf("cometPush: %w", err)
+	}
+	return packets, nil
+}
+
+func (e *arenaAbilityTargets) applyArenaPushesLocked(sourceID uint32, center game.Vec3, targetIDs []uint32, modifierName string) ([][]byte, error) {
+	packets := make([][]byte, 0)
+	for _, targetID := range targetIDs {
+		targetKey, victim, isFound := e.member(targetID)
 		if !isFound || victim.isEnemyRootActive(e.runtime.now()) {
 			continue
 		}
 		// Template 921 rejects attribute 61 only in IsChainGame. Arena is
 		// not ChainGame, so it must not gain an extra immunity exclusion.
-		jump, desired := cometKnockbackPlan(plan.SourceObjectID, victim.deployedObjectID,
-			plan.Center, game.Vec3(victim.playerPosition))
-		jumpPackets, err := npcraknet.ForcedJump(jump, desired, e.timestamp, [3]float32{2, 4, 4})
+		jump, desired := cometKnockbackPlan(sourceID, victim.deployedObjectID,
+			center, game.Vec3(victim.playerPosition))
+		arc := [3]float32{2, 4, 4}
+		outro := 500 * time.Millisecond
+		if modifierName == "BeastChargeKnockup" {
+			// Build 103 chunks 692 and 921 use a short hop with a one-second recovery.
+			jump.Profile.ForcedMovementSpeed = 0.75
+			jump.Profile.ForcedMovementDistance = 0.2
+			jump.Profile.ForcedMovementReactionName = "react_knockup"
+			delta := jump.TargetPosition.Sub(center)
+			desired = jump.TargetPosition.Add(delta.Scale(0.2 / max(delta.Length(), 0.0001)))
+			arc, outro = [3]float32{2, 4, 0.1}, time.Second
+		}
+		destination, isReachable, err := navigationClippedMovementDestination(
+			e.runtime.registry.abilityNavigationLocked(victim), jump.TargetPosition, desired,
+			max(victim.deployedCampaignNavigationRadius(), float32(.25)))
+		if err != nil {
+			return packets, fmt.Errorf("cometDestination: %w", err)
+		}
+		if !isReachable {
+			continue
+		}
+		jumpPackets, err := npcraknet.ForcedJump(jump, destination, e.timestamp, arc)
 		if err != nil {
 			return packets, fmt.Errorf("cometJump: %w", err)
 		}
@@ -86,17 +116,17 @@ func (e *arenaAbilityTargets) applyCometPushesLocked(plan zoneability.AreaPlan, 
 			return packets, fmt.Errorf("cometAllocate: %w", err)
 		}
 		now := e.runtime.now()
-		travel := basicKnockbackTravel(jump, desired)
+		travel := basicKnockbackTravel(jump, destination)
 		run := &arenaHitPushRun{runtime: e.runtime, targetKey: targetKey, gameID: victim.binding.GameID,
 			generation: victim.generation, transportGeneration: victim.transportGeneration,
 			squad: victim.squad, noun: victim.binding.Creatures[victim.deployedCreatureIndex].Noun,
 			index: victim.deployedCreatureIndex, objectID: victim.deployedObjectID,
-			modifierID: util.HashID("CometKnockback"), instanceID: instanceID,
-			landingAt: now.Add(travel), holdUntil: now.Add(travel + 500*time.Millisecond),
+			modifierID: util.HashID(modifierName), instanceID: instanceID,
+			landingAt: now.Add(travel), holdUntil: now.Add(travel + outro),
 			landingTime: e.timestamp + uint64(travel/time.Millisecond)}
 		created, err := raknet.MarshalApplication(raknet.ModifierCreatedMessage{
 			TargetID: run.objectID, ModifierGUID: run.modifierID, InstanceID: instanceID,
-			StackCount: 1, StartMilliseconds: e.timestamp,
+			StackCount: 1, StartMilliseconds: e.timestamp, IsBound: true,
 		})
 		if err != nil {
 			return packets, run.discard("cometCreate", err)
@@ -111,14 +141,14 @@ func (e *arenaAbilityTargets) applyCometPushesLocked(plan zoneability.AreaPlan, 
 		if err != nil {
 			return packets, run.discard("cometLanding", err)
 		}
-		run.expiryCancel, err = e.runtime.registry.timer.Schedule(travel+500*time.Millisecond, run.expire)
+		run.expiryCancel, err = e.runtime.registry.timer.Schedule(travel+outro, run.expire)
 		if err == nil && run.expiryCancel == nil {
 			err = errors.New("outro cancellation unavailable")
 		}
 		if err != nil {
 			return packets, run.discard("cometOutro", err)
 		}
-		err = victim.placeTeleportedPlayer(now, raknet.Vector3(desired))
+		err = victim.placeArenaJump(now, jump.TargetPosition, destination, travel)
 		if err != nil {
 			return packets, run.discard("cometPlacement", err)
 		}
@@ -140,6 +170,7 @@ func (e *arenaAbilityTargets) applyCometPushesLocked(plan zoneability.AreaPlan, 
 		}
 		victim.arenaHitPushes[run.modifierID] = run
 		e.runtime.registry.sessions[targetKey] = victim
+		e.runtime.registry.interruptArenaGravityLocked(victim)
 		packets = append(packets, created)
 		packets = append(packets, jumpPackets...)
 	}
@@ -180,6 +211,7 @@ func (e *arenaHitPushRun) land() {
 	if !isFound || !e.matches(member) || member.arenaHitPushes[e.modifierID] != e || !e.ownsLanding(member) || member.deployedHitPoint() <= 0 {
 		return
 	}
+	member.advanceJump(e.landingAt)
 	member.heroKnockbackLanding.isLanded = true
 	packet, err := npcraknet.ResetAnimation(e.objectID, e.landingTime)
 	if err != nil {

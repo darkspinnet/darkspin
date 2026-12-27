@@ -8,6 +8,7 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/util"
 	"github.com/darkspinnet/darkspin/server/zone"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
@@ -39,7 +40,8 @@ type channelEffects struct {
 	packflyBoostAsset   string
 	affixPresentation   zonenpc.AffixPresentation
 	nashiraSplitToken   uint32
-	isShadowEntrance    bool
+	isIntroAttachment   bool
+	isDrifterAura       bool
 }
 
 func (e *gameplaySessionRegistry) allocateNPCPresentationLocked(
@@ -57,7 +59,29 @@ func (e *gameplaySessionRegistry) allocateNPCPresentationLocked(
 
 func (e *channelEffects) isPresentationObsolete() bool {
 	return e.isDrainerWarningObsolete() || e.isPackflyBoostObsolete() ||
-		e.isAffixPresentationObsolete() || e.isNashiraSplitShaderObsolete() || e.isShadowEntranceObsolete()
+		e.isAffixPresentationObsolete() || e.isNashiraSplitShaderObsolete() || e.isIntroductionEffectObsolete() ||
+		e.isDrifterAuraObsolete()
+}
+
+func (e *gameplaySessionRegistry) publishNPCAttachmentLocked(world *zone.Zone, pool *attachedEffectPool,
+	objectID uint32, asset string,
+) (*channelEffects, error) {
+	effects, err := e.allocateNPCPresentationLocked(world, pool, objectID)
+	if err != nil {
+		return nil, fmt.Errorf("npcAttachmentSlot: %w", err)
+	}
+	packet, err := raknet.MarshalApplication(raknet.AttachedEffectMessage{
+		Slot: effects.slots[0].slot + 1, ObjectID: objectID,
+		Asset: util.HashID(asset), IsForceAttached: true,
+	})
+	if err == nil {
+		err = e.publishChannelEffectsLocked(effects, [][]byte{packet})
+	}
+	if err != nil {
+		effects.Retire()
+		return nil, fmt.Errorf("npcAttachmentPublish: %w", err)
+	}
+	return effects, nil
 }
 
 func (e *channelEffects) Retire() {

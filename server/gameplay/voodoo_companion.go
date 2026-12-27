@@ -24,7 +24,7 @@ func voodooCompanionActors(member gameplayPeerSession, now time.Time) []voodooAc
 		actors = append(actors, voodooActor{
 			key: key, position: companion.PositionAt(now), member: member,
 			hitPoint: companion.HitPoint, deathRevision: companion.DeathRevision,
-			isCompanion: true,
+			isCompanion: true, footprint: companion.ActorFootprint,
 		})
 	}
 	return actors
@@ -53,9 +53,6 @@ func (e campaignDamageRuntime) applyVoodooCompanionKillLocked(
 	}
 	healing := companion.MaximumHitPoint * charm.healthRatio
 	hitPoint := min(companion.MaximumHitPoint, companion.HitPoint+healing)
-	if hitPoint <= companion.HitPoint {
-		return nil, nil
-	}
 	integerChange := int32(hitPoint) - int32(companion.HitPoint)
 	healingPacket, err := raknet.MarshalApplication(raknet.DamageCombatEventMessage{
 		// Native HealDamage reports its requested heal before the HP cap;
@@ -65,6 +62,9 @@ func (e campaignDamageRuntime) applyVoodooCompanionKillLocked(
 	})
 	if err != nil {
 		return nil, fmt.Errorf("charmHealing: %w", err)
+	}
+	if hitPoint == companion.HitPoint {
+		return [][]byte{healingPacket}, nil
 	}
 	resourcePacket, err := raknet.MarshalApplication(raknet.CombatantDataDeltaMessage{
 		ObjectID: companion.ObjectID, HitPoints: hitPoint, IsHitPointChanged: true,

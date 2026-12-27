@@ -306,8 +306,9 @@ func (m *UserManager) UpdateCreature(ctx context.Context, user *User, command Cr
 		selected[itemID] = struct{}{}
 	}
 	functionalItemCount := 0
-	flairNames := make(map[[4]uint16]struct{})
-	maximumFlairItemCount := max(
+	flairCounts := make(map[FlairDesign]int)
+	var flairSlotCount uint32
+	maximumFlairSlotCount := max(
 		defaultEditorFlairSlotCount, user.Account.UnlockEditorFlairSlots,
 	)
 	for index := range user.Parts {
@@ -317,10 +318,16 @@ func (m *UserManager) UpdateCreature(ctx context.Context, user *User, command Cr
 			continue
 		}
 		if part.IsFlair {
-			name := [4]uint16{part.RigblockAssetID, part.PrefixAssetID,
-				part.PrefixSecondaryAssetID, part.SuffixAssetID}
-			flairNames[name] = struct{}{}
-			if uint32(len(flairNames)) > maximumFlairItemCount {
+			design := FlairDesign{FallbackRigblockID: part.RigblockAssetID}
+			if partScorer != nil {
+				design = partScorer.FlairDesign(part.RigblockAssetID)
+			}
+			// Build 103 0x4CD560 accepts ten copies per matching Detail slot.
+			if flairCounts[design]%10 == 0 {
+				flairSlotCount++
+			}
+			flairCounts[design]++
+			if flairSlotCount > maximumFlairSlotCount {
 				user.mu.Unlock()
 				return nil, ErrPartFlairLoadoutLimit
 			}
@@ -345,7 +352,14 @@ func (m *UserManager) UpdateCreature(ctx context.Context, user *User, command Cr
 	gearScore := command.GearScore
 	itemPoints := command.ItemPoints
 	if partScorer != nil {
-		gearScore, itemPoints = user.equipmentScoreLocked(partScorer, command.CreatureID)
+		equippedParts := make([]Part, 0, functionalItemCount)
+		for _, partID := range command.EquippedPartID {
+			part := partsByID[partID]
+			if !part.IsFlair {
+				equippedParts = append(equippedParts, part)
+			}
+		}
+		gearScore, itemPoints = partScorer.EquipmentScore(equippedParts)
 	}
 	creature.Update(gearScore, itemPoints, command.Stats, command.AbilityStats)
 	user.Account.DNA = uint32(remainingDNA)
@@ -376,6 +390,41 @@ func (m *UserManager) UpdateCreature(ctx context.Context, user *User, command Cr
 	diagnostic.dnaAfter = uint32(remainingDNA)
 	diagnostic.savedVersion = result.Version
 	return &result, nil
+}
+
+// ResetCreatureAppearance falls back to the shipped portrait for a rejected
+// saved image while retaining the hero's revision and equipment.
+func (e *UserManager) ResetCreatureAppearance(ctx context.Context, user *User, creatureID, expectedVersion uint32) error {
+	if user == nil {
+		return fmt.Errorf("appearanceUser: %w", ErrInvalidUser)
+	}
+	user.mutation.Lock()
+	defer user.mutation.Unlock()
+	user.mu.Lock()
+	for index, creature := range user.Creatures {
+		if creature == nil || creature.ID != creatureID {
+			continue
+		}
+		if creature.Version != expectedVersion || (creature.ThumbImageURL == "" && creature.LargeImageURL == "") {
+			user.mu.Unlock()
+			return nil
+		}
+		presentation := *creature
+		presentation.ThumbImageURL = ""
+		presentation.LargeImageURL = ""
+		user.Creatures[index] = &presentation
+		user.mu.Unlock()
+		err := e.repository.Save(ctx, user.Record())
+		if err != nil {
+			user.mu.Lock()
+			user.Creatures[index] = creature
+			user.mu.Unlock()
+			return fmt.Errorf("appearanceSave: %w", err)
+		}
+		return nil
+	}
+	user.mu.Unlock()
+	return fmt.Errorf("appearanceCreature: %w", ErrCreatureNotFound)
 }
 
 // CreatureByID finds a user's creature.
@@ -1780,6 +1829,9 @@ func minimumExperienceForLevel(level uint32) (uint32, bool) {
 	return accountExperienceUpperBound[level-2] + 1, true
 }
 
+// MaximumClientExperience is the final bound in build 103's XP lookup.
+const MaximumClientExperience = 2410500
+
 // accountExperienceUpperBound is build 103's complete client-loaded tuning
 // vector (property 0xC0B32F0F). The client advances while XP is strictly
 // greater than the preceding entry, so level N starts at bound[N-2] + 1.
@@ -1793,7 +1845,7 @@ var accountExperienceUpperBound = [...]uint32{
 	653500, 678500, 704500, 731500, 759500, 788500, 818500, 849500, 881500, 914500,
 	948500, 983500, 1019500, 1056500, 1094500, 1133500, 1173500, 1214500, 1256500, 1299500,
 	1343500, 1388500, 1434500, 1481500, 1529500, 1578500, 1628500, 1679500, 1731500, 1784500,
-	1839500, 1896500, 1955500, 2016500, 2080500, 2149500, 2225500, 2310500, 2410500,
+	1839500, 1896500, 1955500, 2016500, 2080500, 2149500, 2225500, 2310500, MaximumClientExperience,
 }
 
 var upgradeCosts = [...]uint32{

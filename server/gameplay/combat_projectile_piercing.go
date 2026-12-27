@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
+	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/sporenet"
+	"github.com/darkspinnet/darkspin/server/util"
 	zone "github.com/darkspinnet/darkspin/server/zone"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
@@ -22,6 +24,7 @@ type campaignNPCPiercingContact struct {
 	target         zone.NPCTarget
 	entryPosition  game.Vec3
 	exitPosition   game.Vec3
+	facing         game.Vec3
 	travelDistance float32
 }
 
@@ -48,8 +51,8 @@ func (e campaignNPCProjectileStep) samplePiercingFlightLocked(
 	}
 	var terminalPackets [][]byte
 	if travel.IsResolved {
-		terminalPackets, err = schedule.run.ResolveCollision(context.Background(), e.deadline,
-			false, false, 0, schedule.result.Damage, schedule.result.IsCritical, travel.Position, snapshot.Direction)
+		terminalPackets, err = schedule.run.ResolveWorldCollision(context.Background(), e.deadline,
+			travel.IsBlocked, travel.Position, snapshot.Direction)
 		if err != nil {
 			return nil, statDelta, fmt.Errorf("piercingExpire: %w", err)
 		}
@@ -81,7 +84,8 @@ func (e campaignNPCProjectileStep) samplePiercingFlightLocked(
 			if isFound {
 				contacts = append(contacts, campaignNPCPiercingContact{
 					target: current, entryPosition: game.Vec3(collision.Position),
-					exitPosition: game.Vec3(collision.ExitPosition), travelDistance: collision.TravelDistance,
+					exitPosition: game.Vec3(collision.ExitPosition), facing: game.Vec3(segment.Direction),
+					travelDistance: collision.TravelDistance,
 				})
 			}
 		}
@@ -158,6 +162,7 @@ func campaignNPCPiercingContacts(
 		hitTarget[target.ObjectID] = struct{}{}
 		contacts = append(contacts, campaignNPCPiercingContact{
 			target: target,
+			facing: endpoint.Sub(launch).Scale(1 / travelDistance),
 			entryPosition: game.Vec3{
 				X: collision.Position.X,
 				Y: collision.Position.Y,
@@ -188,9 +193,8 @@ func campaignNPCPiercingDamageMultiplier(
 		return 1
 	}
 	if isGrowing {
-		travelPercent := min(max(travelDistance/projectileDistance, 0), 1)
-		return minimumDamagePercent +
-			(1-minimumDamagePercent)*travelPercent
+		// Build 103 chunk 367 floors the traveled fraction at 25%.
+		return max(minimumDamagePercent, min(travelDistance/projectileDistance, 1))
 	}
 	damageMultiplier := (projectileDistance - travelDistance) /
 		projectileDistance
@@ -204,28 +208,37 @@ func (e campaignNPCProjectileSchedule) producePiercingImpact(
 	if peerSession == nil || peerSession.zone == nil || e.run == nil {
 		return nil, sporenet.PlayerStatDelta{}, errors.New("piercing projectile runtime unavailable")
 	}
+	// Fire Wave resolves the whole path at impact, after its launch-time aim was chosen.
+	if e.plan.Profile.AbilityName == "CryosBasicFireWave" && isLaunchAimedShot(e.plan.Profile) {
+		shot := e.run.Snapshot(e.runtime.now())
+		if shot.IsActive {
+			e.projectileTargetPosition = game.Vec3(shot.TargetPosition)
+			e.facing = raknet.Vector3(shot.Direction)
+		}
+	}
 	launchPosition := campaignProjectileLaunchPosition(
 		e.projectileSourcePosition, e.projectileTargetPosition,
-		e.source.Plan.NPCProfile.FootprintRadius,
+		e.source.Plan.ActorFootprintRadius(),
 	)
-	contacts, err := campaignNPCPiercingContacts(
-		launchPosition, e.projectileTargetPosition, e.geometry,
-		peerSession.zone.LiveNPCTargets(),
-	)
+	definition := e.runtime.program.ProjectileDefinition(e.plan.Profile.ProjectileNoun, 0)
+	end, isBlocked, err := campaignWorldContact(*peerSession, launchPosition, sim.Position(e.projectileTargetPosition), definition.OtherVolume)
 	if err != nil {
-		return nil, sporenet.PlayerStatDelta{}, fmt.Errorf("contactsResolve: %w", err)
+		return nil, sporenet.PlayerStatDelta{}, fmt.Errorf("piercingWorld: %w", err)
+	}
+	var contacts []campaignNPCPiercingContact
+	travel := game.Vec3(end).Sub(launchPosition).Length()
+	if travel > 0 {
+		contacts, err = campaignNPCPiercingContacts(launchPosition, game.Vec3(end), e.geometry, peerSession.zone.LiveNPCTargets())
+		if err != nil {
+			return nil, sporenet.PlayerStatDelta{}, fmt.Errorf("contactsResolve: %w", err)
+		}
 	}
 	// Complete projectile simulation before committing contacts. A lethal hero
 	// hit cancels the owner's projectile runs; resolving afterward would fail
 	// with a stopped simulator and discard the committed death publication.
-	terminalPackets, err := e.run.ResolveCollision(
-		context.Background(), deadline, false, false, 0,
-		e.result.Damage, e.result.IsCritical,
-		sim.Position{
-			X: e.projectileTargetPosition.X,
-			Y: e.projectileTargetPosition.Y,
-			Z: e.projectileTargetPosition.Z,
-		},
+	terminalPackets, err := e.run.ResolveWorldCollision(
+		context.Background(), deadline, isBlocked,
+		end,
 		sim.Position{X: e.facing.X, Y: e.facing.Y, Z: e.facing.Z},
 	)
 	if err != nil {
@@ -234,6 +247,9 @@ func (e campaignNPCProjectileSchedule) producePiercingImpact(
 	packets := make([][]byte, 0, len(contacts)*3+len(terminalPackets))
 	statDelta := sporenet.PlayerStatDelta{}
 	for _, contact := range contacts {
+		if isBlocked && contact.travelDistance >= travel {
+			break
+		}
 		hitPackets, targetStatDelta, contactErr := e.piercingContact(peerSession, contact, deadline)
 		if contactErr != nil {
 			return nil, statDelta, fmt.Errorf("impactContact: %w", contactErr)
@@ -253,7 +269,8 @@ func (e campaignNPCProjectileSchedule) piercingContact(
 		if err != nil {
 			return nil, sporenet.PlayerStatDelta{}, fmt.Errorf("piercingPassthrough: %w", err)
 		}
-		return [][]byte{packet}, sporenet.PlayerStatDelta{}, nil
+		packets := append([][]byte{packet}, e.runtime.ghostSpeedPacketsLocked(member, contact.target.ObjectID)...)
+		return packets, sporenet.PlayerStatDelta{}, nil
 	}
 	plan := e.plan
 	plan.TargetObjectID = contact.target.ObjectID
@@ -263,17 +280,21 @@ func (e campaignNPCProjectileSchedule) piercingContact(
 		contact.travelDistance, plan.Profile.ProjectileDistance, plan.Profile.MinimumDamagePercent,
 		plan.Profile.AbilityName == "CryosBasicFireWave",
 	)
-	impactPacket, err := npcraknet.PositionedEffect(plan.Profile.ImpactEffectName, contact.entryPosition)
-	if err != nil {
-		return nil, sporenet.PlayerStatDelta{}, fmt.Errorf("impactMarshal[%d]: %w", contact.target.ObjectID, err)
+	packets := make([][]byte, 0, 3)
+	if plan.Profile.ImpactEffectName != "" {
+		impactPacket, err := npcraknet.DirectedPositionedEffect(plan.Profile.ImpactEffectName, contact.entryPosition, contact.facing)
+		if err != nil {
+			return nil, sporenet.PlayerStatDelta{}, fmt.Errorf("impactMarshal[%d]: %w", contact.target.ObjectID, err)
+		}
+		packets = append(packets, impactPacket)
 	}
-	packets := [][]byte{impactPacket}
 	var exitPacket []byte
-	if plan.Profile.ProjectileExitEffectName != "" {
-		exitPacket, err = npcraknet.PositionedEffect(plan.Profile.ProjectileExitEffectName, contact.exitPosition)
+	if plan.Profile.ImpactEffectName != "" && plan.Profile.ProjectileExitEffectName != "" {
+		packet, err := npcraknet.DirectedPositionedEffect(plan.Profile.ProjectileExitEffectName, contact.exitPosition, contact.facing)
 		if err != nil {
 			return nil, sporenet.PlayerStatDelta{}, fmt.Errorf("exitMarshal[%d]: %w", contact.target.ObjectID, err)
 		}
+		exitPacket = packet
 	}
 	timestamp := e.timestamp + uint64(deadline/time.Millisecond)
 	hitPackets, statDelta, isStatusEligible, err := e.runtime.applyEnemyAreaAttackDamage(member, e.generation, plan, result, timestamp)
@@ -283,6 +304,15 @@ func (e campaignNPCProjectileSchedule) piercingContact(
 	// Piercing profiles on this path have no on-hit status to schedule.
 	_ = isStatusEligible
 	packets = append(packets, hitPackets...)
+	if plan.Profile.ProjectileHitEffectName != "" {
+		hitEffectPacket, marshalErr := raknet.MarshalApplication(raknet.ObjectPresentationMessage{
+			Asset: util.HashID(plan.Profile.ProjectileHitEffectName), ObjectID: plan.TargetObjectID,
+		})
+		if marshalErr != nil {
+			return nil, sporenet.PlayerStatDelta{}, fmt.Errorf("hitEffectMarshal[%d]: %w", contact.target.ObjectID, marshalErr)
+		}
+		packets = append(packets, hitEffectPacket)
+	}
 	if exitPacket != nil {
 		packets = append(packets, exitPacket)
 	}

@@ -11,17 +11,14 @@ import (
 	"github.com/darkspinnet/darkspin/server/util"
 	zonecompanion "github.com/darkspinnet/darkspin/server/zone/companion"
 	companionraknet "github.com/darkspinnet/darkspin/server/zone/companion/raknet103"
-	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
 )
-
-const fieldMedicDroneSpawnRadius = float32(1)
 
 func (e *gameplayPeerSession) spawnFieldMedicDrone(
 	program Programs, objectID uint32,
 ) ([][]byte, error) {
 	if e == nil || e.zone == nil || e.zone.Companion() == nil || objectID == 0 ||
 		e.deployedObjectID == 0 || e.deployedCreatureIndex >= uint32(len(e.binding.Creatures)) ||
-		e.binding.Creatures[e.deployedCreatureIndex].PassiveAbility != util.HashID("FieldMedicPassive") {
+		!e.hasActivePassive(util.HashID("FieldMedicPassive"), time.Now()) {
 		return nil, errors.New("field medic drone owner unavailable")
 	}
 	stalePackets, err := e.stopFieldMedicDrone()
@@ -40,10 +37,11 @@ func (e *gameplayPeerSession) spawnFieldMedicDrone(
 				return nil, e.rollbackFieldMedicDroneSpawn(fmt.Errorf("fieldMedicExtraID: %w", err))
 			}
 		}
-		actorPackets, spawnErr := e.spawnFieldMedicDroneActor(program, objectID, index, count)
+		actorPackets, spawnErr := e.spawnFieldMedicDroneActor(program, e.zone.Companion(), objectID, index, count)
 		if spawnErr != nil {
 			return nil, e.rollbackFieldMedicDroneSpawn(fmt.Errorf("fieldMedicDroneActor: %w", spawnErr))
 		}
+		e.fieldMedicDroneObjectIDs = append(e.fieldMedicDroneObjectIDs, objectID)
 		packets = append(packets, actorPackets...)
 	}
 	return packets, nil
@@ -63,7 +61,7 @@ func (e *gameplayPeerSession) rollbackFieldMedicDroneSpawn(spawnErr error) error
 
 func (e *gameplayPeerSession) syncFieldMedicDrones(program Programs, now time.Time) ([][]byte, error) {
 	if e == nil || e.deployedCreatureIndex >= uint32(len(e.binding.Creatures)) ||
-		e.binding.Creatures[e.deployedCreatureIndex].PassiveAbility != util.HashID("FieldMedicPassive") ||
+		!e.hasActivePassive(util.HashID("FieldMedicPassive"), now) ||
 		e.deployedHitPoint() <= 0 {
 		return nil, nil
 	}
@@ -82,16 +80,12 @@ func (e *gameplayPeerSession) syncFieldMedicDrones(program Programs, now time.Ti
 }
 
 func (e *gameplayPeerSession) spawnFieldMedicDroneActor(
-	program Programs, objectID uint32, index, count int,
+	program Programs, companions *zonecompanion.Session, objectID uint32, index, count int,
 ) ([][]byte, error) {
-	if e == nil || e.zone == nil || e.zone.Companion() == nil ||
+	if e == nil || companions == nil ||
 		objectID == 0 || e.deployedObjectID == 0 ||
 		e.deployedCreatureIndex >= uint32(len(e.binding.Creatures)) {
 		return nil, errors.New("field medic drone spawn unavailable")
-	}
-	creature := e.binding.Creatures[e.deployedCreatureIndex]
-	if creature.PassiveAbility != util.HashID("FieldMedicPassive") {
-		return nil, errors.New("field medic passive unavailable")
 	}
 	hitPoint := program.NonPlayerHitPoint[util.HashID("SentryDrone")]
 	if hitPoint <= 0 {
@@ -105,20 +99,15 @@ func (e *gameplayPeerSession) spawnFieldMedicDroneActor(
 	}
 	ownerPosition := game.Vec3(e.playerPosition)
 	angle := 2 * math.Pi * float64(index) / float64(count)
-	desiredPosition := ownerPosition.Add(game.Vec3{
-		X: fieldMedicDroneSpawnRadius * float32(math.Cos(angle)),
-		Y: fieldMedicDroneSpawnRadius * float32(math.Sin(angle)),
-	})
-	position, isProjected, err := zonenavigation.DirectMovementDestination(
-		e.zone.Navigation(), ownerPosition, desiredPosition, footprintRadius,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("fieldMedicDronePosition: %w", err)
+	// Build 103 noun resource 6741 supplies the fallback for older content stores.
+	orbit := zonecompanion.Orbit{Height: 3, Radius: 2, Speed: 3.5, UpdatedAt: time.Now(),
+		Direction: game.Vec3{X: float32(math.Cos(angle)), Y: float32(math.Sin(angle))}}
+	if definition, isFound := program.NounOrbitDefinition("SentryDrone.Noun"); isFound && definition.Radius > 0 {
+		orbit.Height, orbit.Radius, orbit.Speed = definition.Height, definition.Radius, definition.Speed
 	}
-	if !isProjected && e.zone.Navigation() == nil {
-		position = desiredPosition
-	}
-	err = e.zone.Companion().Put(zonecompanion.Actor{
+	position := ownerPosition.Add(orbit.Direction.Scale(orbit.Radius))
+	position.Z += orbit.Height
+	err = companions.Put(zonecompanion.Actor{
 		UserID: e.binding.UserID, PeerGeneration: e.generation,
 		ObjectID: objectID, OwnerObjectID: e.deployedObjectID,
 		Noun:     util.HashID("SentryDrone.Noun"),
@@ -126,19 +115,20 @@ func (e *gameplayPeerSession) spawnFieldMedicDroneActor(
 		HitPoint: hitPoint, MaximumHitPoint: hitPoint,
 		MirroredAttributes: mirror,
 		MovementSpeedBuff:  mirror.MovementSpeedBuff,
-		IsTargetable:       false, IsCombatant: true,
+		Orbit:              orbit, IsFollowManaged: true,
+		IsTargetable: false, IsCombatant: true, IsAbilityCooldown: true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("fieldMedicDronePut: %w", err)
 	}
-	createPackets, err := companionraknet.Create(raknet.ObjectCreateMessage{
+	createPackets, err := companionraknet.CreateOrbit(raknet.ObjectCreateMessage{
 		ObjectID: objectID, Noun: util.HashID("SentryDrone.Noun"),
 		PositionX: position.X, PositionY: position.Y, PositionZ: position.Z,
-		Scale: 1, Team: 1, OwnerID: e.deployedObjectID,
+		Scale: 1, Team: abilityActorTeam(*e), OwnerID: e.deployedObjectID,
 		IsCollisionEnabled: true,
-	})
+	}, orbit.Direction)
 	if err != nil {
-		e.zone.Companion().Remove(objectID)
+		companions.Remove(objectID)
 		return nil, fmt.Errorf("fieldMedicDroneCreate: %w", err)
 	}
 	attributePacket, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
@@ -150,13 +140,23 @@ func (e *gameplayPeerSession) spawnFieldMedicDroneActor(
 		}, mirror),
 	})
 	if err != nil {
-		e.zone.Companion().Remove(objectID)
+		companions.Remove(objectID)
 		return nil, fmt.Errorf("fieldMedicDroneAttribute: %w", err)
 	}
-	e.fieldMedicDroneObjectIDs = append(e.fieldMedicDroneObjectIDs, objectID)
 	packets := createPackets
 	packets = append(packets, attributePacket)
 	return packets, nil
+}
+
+func (e gameplayPeerSession) fieldMedicOwnerPosition(at time.Time) (game.Vec3, error) {
+	if e.playerMotion == nil {
+		return game.Vec3(e.playerPosition), nil
+	}
+	position, err := e.playerMotion.SamplePosition(at)
+	if err != nil {
+		return game.Vec3{}, fmt.Errorf("orbitOwner: %w", err)
+	}
+	return game.Vec3(position), nil
 }
 
 func (e *gameplayPeerSession) stopFieldMedicDrone() ([][]byte, error) {

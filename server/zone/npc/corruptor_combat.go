@@ -10,7 +10,7 @@ import (
 // actions. Keep the selected profile stable through pursuit and cast recovery.
 type corruptorCombat struct {
 	specialProfile           ActionProfile
-	specialReadyTimestamp    uint64
+	specialReadyTimestamps   [CorruptorPhaseTech + 1]uint64
 	poseReadyTimestamp       uint64
 	stageTwoHitPointFraction float64
 }
@@ -68,11 +68,9 @@ func (e *Session) SelectCorruptorAction(req CorruptorActionRequest) (Snapshot, b
 		}
 		combat.specialProfile = profile.Clone()
 	}
-	if combat.poseReadyTimestamp == 0 {
-		combat.poseReadyTimestamp = req.Timestamp + 12000
-	}
 	profile := combat.specialProfile.Clone()
-	if req.Timestamp < combat.specialReadyTimestamp {
+	phase := corruptorSpecialPhase(profile.AbilityName)
+	if req.Timestamp < combat.specialReadyTimestamps[phase] {
 		var isMeleeFound bool
 		profile, isMeleeFound = ScaldronBossMeleeProfile(npc.Plan.NounName, combat.specialProfile)
 		if !isMeleeFound {
@@ -124,8 +122,9 @@ func (e *Session) CommitCorruptorAction(plan AttackPlan, timestamp uint64) bool 
 	if plan.Profile.AbilityName != npc.Plan.ActionProfile.AbilityName {
 		return false
 	}
-	if plan.Profile.AbilityName == npc.corruptorCombat.specialProfile.AbilityName {
-		npc.corruptorCombat.specialReadyTimestamp = timestamp + uint64(plan.Profile.Cooldown/time.Millisecond)
+	phase := corruptorSpecialPhase(plan.Profile.AbilityName)
+	if phase != CorruptorPhaseUnknown {
+		npc.corruptorCombat.specialReadyTimestamps[phase] = timestamp + uint64(plan.Profile.Cooldown/time.Millisecond)
 	}
 	if plan.Profile.AbilityName == "ScaldronBoss_Pose" {
 		npc.corruptorCombat.poseReadyTimestamp = timestamp + uint64(plan.Profile.Cooldown/time.Millisecond)

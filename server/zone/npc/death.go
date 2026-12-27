@@ -14,6 +14,7 @@ type DeathPresentation struct {
 type DeathAbility struct {
 	AnimationName string
 	DeleteDelay   time.Duration
+	EffectName    string
 }
 
 // DeathAbilityForPlan projects reviewed build-103 death callbacks that delete
@@ -36,6 +37,8 @@ func DeathAbilityForPlan(plan SpawnPlan) (DeathAbility, bool) {
 		return DeathAbility{AnimationName: "shadowboss_dead", DeleteDelay: 7566667080 * time.Nanosecond}, true
 	case "scaldronbasicmines_ondeath":
 		return DeathAbility{AnimationName: "sca_minn_el_01_death", DeleteDelay: 300 * time.Millisecond}, true
+	case "stalagmitedeath": // Build 103 chunk 45.
+		return DeathAbility{EffectName: "cryos_stalagmite_destruction_effect.ServerEventDef", DeleteDelay: 200 * time.Millisecond}, true
 	default:
 		return DeathAbility{}, false
 	}

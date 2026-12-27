@@ -159,7 +159,7 @@ func (e heroDrainSchedule) tickWebTransfusion(deadline time.Duration) ([][]byte,
 	targets := make([]zonenpc.Snapshot, 0)
 	for _, target := range peerSession.zone.NPCs().LiveSnapshots() {
 		if target.Faction == zonenpc.FactionNonPlayerAligned &&
-			zonegeometry.Distance(game.Vec3(peerSession.playerPosition), target.Plan.Position) <= radius {
+			zonegeometry.Distance(game.Vec3(peerSession.playerPosition), target.Plan.Position) < radius+target.Plan.SpatialRadius() {
 			targets = append(targets, target)
 		}
 	}

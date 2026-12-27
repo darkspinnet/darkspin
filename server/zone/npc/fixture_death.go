@@ -2,6 +2,17 @@ package npc
 
 import "strings"
 
+const NightmareVineNounName = "DEST_nocturna_herotree_yellow_1.Noun"
+
+func IsContagionPustule(nounName string) bool {
+	switch strings.ToLower(nounName) {
+	case "dest_prefab_scaldron_plant_large_1.noun", "dest_prefab_scaldron_plant_large_1b.noun":
+		return true
+	default:
+		return false
+	}
+}
+
 func IsFactoryLight(nounName string) bool {
 	return strings.EqualFold(nounName, "DEST_prefab_citadel_factorylight.Noun")
 }

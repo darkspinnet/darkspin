@@ -26,6 +26,7 @@ type TreeOfLifePresentation struct {
 	SourceObjectID uint32
 	NounName       string
 	Position       game.Vec3
+	Rotation       game.Vec3
 	Radius         float32
 	Team           uint8
 	Phase          TreeOfLifePhase

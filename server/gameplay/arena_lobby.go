@@ -7,6 +7,9 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 )
 
+// Build 103's ArenaLobby.PlayerReady reads status bit 0x80 at 0x403173.
+const arenaLobbyReadyStatus = 0x80
+
 func (e gameplayArenaRuntime) acceptSquad(
 	sessionKey string, peerSession gameplayPeerSession, req raknet.ArenaPlayerCommand,
 ) ([][]byte, error) {
@@ -38,7 +41,17 @@ func (e gameplayArenaRuntime) acceptSquad(
 		e.recordSquadDecision(sessionKey, peerSession, req, "ignored", "lobby changed during squad selection")
 		return nil, nil
 	}
-	var scorePackets [][]byte
+	var lobbyPackets [][]byte
+	if !current.isArenaSquadAccepted {
+		readyPacket, marshalErr := raknet.MarshalApplication(raknet.LabsPlayerStatusMessage{
+			Slot: uint8(binding.Slot), Status: arenaLobbyReadyStatus,
+		})
+		if marshalErr != nil {
+			e.registry.mutex.Unlock()
+			return nil, fmt.Errorf("arenaReady: %w", marshalErr)
+		}
+		lobbyPackets = append(lobbyPackets, readyPacket)
+	}
 	if current.binding.DeckScore != binding.DeckScore {
 		scorePacket, marshalErr := raknet.MarshalApplication(raknet.LabsPlayerDeckScoreMessage{
 			PlayerSlot: uint8(binding.Slot), DeckScore: binding.DeckScore,
@@ -47,13 +60,15 @@ func (e gameplayArenaRuntime) acceptSquad(
 			e.registry.mutex.Unlock()
 			return nil, fmt.Errorf("arenaDeckScore: %w", marshalErr)
 		}
-		scorePackets = append(scorePackets, scorePacket)
+		lobbyPackets = append(lobbyPackets, scorePacket)
+	}
+	if len(lobbyPackets) != 0 {
 		for candidateKey, candidate := range e.registry.sessions {
 			if candidateKey == sessionKey || candidate.binding.GameID != binding.GameID ||
 				candidate.binding.Mode != binding.Mode || !candidate.isArenaLobbyEntered {
 				continue
 			}
-			candidate.queuePackets(scorePackets)
+			candidate.queuePackets(lobbyPackets)
 			e.registry.sessions[candidateKey] = candidate
 		}
 	}
@@ -73,7 +88,7 @@ func (e gameplayArenaRuntime) acceptSquad(
 	if err != nil {
 		return nil, fmt.Errorf("arenaPrepare: %w", err)
 	}
-	return append(scorePackets, packets...), nil
+	return append(lobbyPackets, packets...), nil
 }
 
 // Retain the admission reason in sync snapshots even if the ordinary log tail

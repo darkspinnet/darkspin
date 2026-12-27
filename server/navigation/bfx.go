@@ -77,6 +77,7 @@ type Polygon struct {
 }
 
 type layer struct {
+	buildScale             float32
 	info                   LayerInfo
 	polygons               []Polygon
 	polygonIndexesByOffset map[uint32]int
@@ -84,6 +85,8 @@ type layer struct {
 }
 
 type Mesh struct {
+	terrain          *terrainNode
+	scenery          *terrainNode
 	layers           []layer
 	tunings          []LayerTuning
 	obstacles        []Obstacle
@@ -201,6 +204,7 @@ func parseLayer(data []byte, offset uint64, layerIndex uint32) (layer, uint64, e
 		return layer{}, 0, errors.New("spatial image invalid")
 	}
 	return layer{
+		buildScale: buildScale,
 		info: LayerInfo{
 			PlanLayer: uint8(layerIndex), Radius: radius, StepHeight: stepHeight, Height: height,
 			BoundsMin: boundsMin, BoundsMax: boundsMax, PolygonCount: len(polygons),

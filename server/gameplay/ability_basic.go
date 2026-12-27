@@ -599,7 +599,11 @@ func (r campaignAbilityCommandRuntime) handleBasic(
 		r.registry.mutex.Unlock()
 		return request.reject(reason)
 	}
-	if !isActiveRequest && definition.Kind == sim.AbilityKindProjectile && !isFistTaunt {
+	// Build 103 sends cursor attacks again only after entering repeat mode
+	// (0x44d740). A short Shift click has no matching cancel. Keep the
+	// point target so a nearby enemy cannot start pursuit or server repeats.
+	isGroundBasic := isBasicHeldInput && peerSession.binding.Mode == game.ModeChain
+	if !isActiveRequest && definition.Kind == sim.AbilityKindProjectile && !isFistTaunt && !isGroundBasic {
 		targetObjectID = zoneability.CursorTarget(
 			enemies, command.Common.ObjectID,
 			game.Vec3(command.Ability.CursorPosition),
@@ -639,7 +643,7 @@ func (r campaignAbilityCommandRuntime) handleBasic(
 	if isPursuitRetry {
 		targetObjectID = peerSession.campaignPlayerPursuitSession().Snapshot().TargetObjectID
 	}
-	if isBasicHeldInput && definition.Kind == sim.AbilityKindMelee &&
+	if isBasicHeldInput && !isGroundBasic && definition.Kind == sim.AbilityKindMelee &&
 		!isPursuitRetry {
 		// Cursor coordinates select among authoritative NPC positions; they must
 		// never relocate an idle enemy when a held attack retains a stale target.
@@ -982,6 +986,11 @@ func (r campaignAbilityCommandRuntime) handleCharacter(
 ) ([][]byte, error) {
 	r.damage.activationID = nextDamageActivationID()
 	abilityStartTime := r.now()
+	if commandSession.binding.Mode == game.ModeArena && command.Ability.Index != 0 &&
+		commandSession.hasActivePassive(util.HashID("FireRavagerPassive"), abilityStartTime) {
+		autonomous := packet.Autonomous()
+		r.fireRavagerPacket = &autonomous
+	}
 	targetObjectID := command.Ability.TargetID
 	deployedCreature := game.GameplayCreature{}
 	if commandSession.deployedCreatureIndex <
@@ -1055,17 +1064,18 @@ func (r campaignAbilityCommandRuntime) handleCharacter(
 }
 
 type campaignAbilityCommandRuntime struct {
-	actionRuntime *gameplayActionRuntime
-	registry      *gameplaySessionRegistry
-	action        campaignActionAuthority
-	program       Programs
-	modifierPool  *modifierPool
-	effectPool    *attachedEffectPool
-	npc           campaignNPCActionRuntime
-	damage        campaignDamageRuntime
-	stats         *playerstat.Recorder
-	now           func() time.Time
-	logger        *log.Logger
+	fireRavagerPacket *raknet.Packet
+	actionRuntime     *gameplayActionRuntime
+	registry          *gameplaySessionRegistry
+	action            campaignActionAuthority
+	program           Programs
+	modifierPool      *modifierPool
+	effectPool        *attachedEffectPool
+	npc               campaignNPCActionRuntime
+	damage            campaignDamageRuntime
+	stats             *playerstat.Recorder
+	now               func() time.Time
+	logger            *log.Logger
 }
 
 type campaignCharacterAbilityRequest struct {
@@ -1302,11 +1312,12 @@ type campaignTeleportAreaStep struct {
 	generation     uint64
 	areaGeneration uint64
 	sourceObjectID uint32
+	targetObjectID uint32
 	center         game.Vec3
 	effectName     string
 }
 
-func (e campaignTeleportAreaStep) produce() ([][]byte, error) {
+func (e *campaignTeleportAreaStep) produce() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	current, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := isFound && current.generation == e.generation &&
@@ -1317,9 +1328,16 @@ func (e campaignTeleportAreaStep) produce() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	destination := raknet.Vector3{
-		X: e.center.X, Y: e.center.Y, Z: e.center.Z,
+	if e.targetObjectID != 0 {
+		landing, err := current.wormholeLanding(e.targetObjectID, e.center)
+		if err != nil {
+			e.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("wormholeTarget: %w", err)
+		}
+		e.center = landing
 	}
+	orientation := current.deployedOrientation()
+	destination := raknet.Vector3(e.center)
 	err := current.teleportPlayer(e.runtime.now(), destination)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
@@ -1332,7 +1350,7 @@ func (e campaignTeleportAreaStep) produce() ([][]byte, error) {
 	// Its native path (A09A90 -> A20110) sends the teleport snapshot, which
 	// moves the client mover as well as updating the reflected object pose.
 	packets, err := actionraknet.Teleport(actionraknet.TeleportRequest{
-		ObjectID: e.sourceObjectID, Position: e.center,
+		ObjectID: e.sourceObjectID, Position: e.center, Orientation: game.Quaternion(orientation),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("teleportAreaPosition: %w", err)
@@ -1403,6 +1421,7 @@ type campaignAreaHitStep struct {
 	hitTimestamp        uint64
 	sourcePosition      game.Vec3
 	center              game.Vec3
+	teleport            *campaignTeleportAreaStep
 	creature            game.GameplayCreature
 	definition          sim.AbilityDefinition
 	binding             game.GameplayBinding
@@ -1440,6 +1459,11 @@ func (e campaignAreaHitStep) produce() ([][]byte, error) {
 			e.runtime.registry.mutex.Unlock()
 			return nil, nil
 		}
+	}
+	if e.teleport != nil {
+		// The cast was range-checked before windup. The pulse originates at the landing.
+		e.center = e.teleport.center
+		e.sourcePosition = e.center
 	}
 	enemies := e.runtime.registry.abilityTargetsLocked(e.runtime, current, e.definition, e.hitTimestamp)
 	random, randomErr := e.runtime.registry.abilityRandomLocked(current)
@@ -1557,6 +1581,22 @@ func (e campaignAreaHitStep) produce() ([][]byte, error) {
 		return nil, fmt.Errorf("campaignAreaBasicDamage: %w", err)
 	}
 	if arenaTargets, isArena := enemies.(*arenaAbilityTargets); isArena {
+		var arenaCooldownPackets [][]byte
+		if plan.Definition.Name == poisonNovaName {
+			member, isMemberFound := e.runtime.registry.sessions[e.sessionKey]
+			if isMemberFound && member.generation == e.generation && member.deployedObjectID == e.command.Common.ObjectID {
+				var resetErr error
+				arenaCooldownPackets, resetErr = e.runtime.applyPoisonNovaCooldownResetLocked(
+					e.packet, &member, e.sessionKey, e.generation,
+					e.activeAbilityID, e.abilityRank, e.cooldownReservation,
+					plan.Definition.Cooldown, e.hitTimestamp,
+				)
+				if resetErr != nil && e.runtime.logger != nil {
+					e.runtime.logger.Printf("Arena Thornado cooldown reset failed source=%d: %v", member.deployedObjectID, resetErr)
+				}
+				e.runtime.registry.sessions[e.sessionKey] = member
+			}
+		}
 		if plan.Definition.Name == "SpacetimeRandom3" {
 			publishErr := arenaTargets.publishCometLocked(plan, results)
 			e.runtime.registry.mutex.Unlock()
@@ -1582,7 +1622,7 @@ func (e campaignAreaHitStep) produce() ([][]byte, error) {
 			return nil, nil
 		}
 		arenaTargets.finish()
-		return append(append(paymentPackets, arenaFlakPackets...), packets...), nil
+		return append(append(append(paymentPackets, arenaFlakPackets...), arenaCooldownPackets...), packets...), nil
 	}
 	transitions := make([]campaignDamageTransition, 0, len(results))
 	for index, result := range results {
@@ -1635,9 +1675,13 @@ func (e campaignAreaHitStep) produce() ([][]byte, error) {
 			if result.Damage.IsDamageImmune || result.Damage.IsDefeated {
 				continue
 			}
-			duration := zonenpc.CrowdControlDuration(
-				result.Snapshot.Plan, e.definition.StatusDuration,
-			)
+			// Build 103 chunk 962 marks Wormhole's time stop as a stun.
+			control, isAllowed := current.planHeroHardControl(e.command.Common.ObjectID, result.Damage.ObjectID, now, e.definition.StatusDuration)
+			if !isAllowed {
+				e.runtime.registry.queueControlImmunityLocked(&current, e.command.Common.ObjectID, result.Damage.ObjectID)
+				continue
+			}
+			duration := zonenpc.CrowdControlDuration(result.Snapshot.Plan, control.Duration)
 			controlPackets, isAdmitted, controlErr := e.admitTeleportControlLocked(
 				&current, result.Damage.ObjectID, now, duration)
 			if controlErr != nil {
@@ -1647,6 +1691,7 @@ func (e campaignAreaHitStep) produce() ([][]byte, error) {
 			if !isAdmitted {
 				continue
 			}
+			current.zone.NPCs().RecordPlayerControl(control)
 			projectilePackets = append(projectilePackets, controlPackets...)
 			if e.definition.Name == "TimeRavagerSupport" {
 				e.runtime.registry.sessions[e.sessionKey] = current
@@ -1731,7 +1776,7 @@ func (e campaignAreaHitStep) produce() ([][]byte, error) {
 	}
 	tauntPackets, err := e.runtime.damage.applyAcceptedHitTaunts(
 		e.packet, e.sessionKey, e.generation, e.command.Common.ObjectID,
-		e.hitTimestamp, plan.Definition, results,
+		e.hitTimestamp, plan.Definition, e.creature, results,
 	)
 	if err != nil {
 		e.runtime.logger.Printf(
@@ -1859,6 +1904,15 @@ func (r campaignAbilityCommandRuntime) handleAreaBasic(
 	if command.Ability.Rank > 0 {
 		abilityRank = command.Ability.Rank
 	}
+	if (definition.Name == "PlasmaRandom" || definition.Name == "TimeRavagerSupport") &&
+		peerSession.binding.Mode == game.ModeChain && definition.StatusDuration > 0 {
+		definition.StatusDuration, err = projectRecipientModifierDuration(definition.StatusDuration, 1<<5,
+			game.GameplayCreature{}, creature.PartAttribute[equipmentDebuffDurationIncrease])
+		if err != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("areaDebuffDuration: %w", err)
+		}
+	}
 	if definition.Name == "MissileTempestSupport" && abilityRank%2 == 0 {
 		definition.StatusDuration = 4 * time.Second
 	}
@@ -1880,6 +1934,7 @@ func (r campaignAbilityCommandRuntime) handleAreaBasic(
 	enemies := r.registry.abilityTargetsLocked(r, peerSession, definition, packet.SourceTime)
 	var areaPlan zoneability.AreaPlan
 	var planErr error
+	var blinkTargetID uint32
 	if definition.Name == "TechRandom" {
 		areaPlan, planErr = zoneability.PlanZetawattBeam(
 			enemies, command.Common.ObjectID, targetObjectID, sourcePosition,
@@ -1899,6 +1954,14 @@ func (r campaignAbilityCommandRuntime) handleAreaBasic(
 		)
 	} else if definition.Kind == sim.AbilityKindCursorArea ||
 		definition.Kind == sim.AbilityKindTeleportArea {
+		if definition.Name == "TimeRavagerSupport" && peerSession.binding.Mode == game.ModeChain && targetObjectID != 0 {
+			target, isFound := peerSession.wormholeTarget(targetObjectID)
+			if isFound {
+				blinkTargetID = targetObjectID
+				center = raknet.Vector3(target.Plan.Position)
+				admissionRange += peerSession.deployedCampaignActorFootprintRadius() + target.Plan.ActorFootprintRadius()
+			}
+		}
 		if definition.Name == "FireTempestBasic" && targetObjectID != 0 {
 			target, isTargetFound := enemies.NPC(targetObjectID)
 			if isTargetFound && !target.IsDefeated && target.HitPoint > 0 {
@@ -1932,13 +1995,15 @@ func (r campaignAbilityCommandRuntime) handleAreaBasic(
 					r.registry.mutex.Unlock()
 					return request.reject("Arena teleport destination unavailable")
 				}
-				projected, isProjected, projectionErr = zonenavigation.ReachableTeleportDestination(
+				projected, isProjected, projectionErr = zonenavigation.ReachableBlinkDestination(
 					match.navigation, sourcePosition,
 					game.Vec3{X: center.X, Y: center.Y, Z: center.Z},
 					peerSession.deployedCampaignNavigationRadius(),
 				)
+			} else if blinkTargetID != 0 {
+				projected, isProjected = game.Vec3(center), true
 			} else {
-				projected, isProjected, projectionErr = zonenavigation.ReachableTeleportDestination(
+				projected, isProjected, projectionErr = zonenavigation.ReachableBlinkDestination(
 					peerSession.zone.Navigation(), sourcePosition,
 					game.Vec3{X: center.X, Y: center.Y, Z: center.Z},
 					peerSession.deployedCampaignNavigationRadius(),
@@ -2022,6 +2087,10 @@ func (r campaignAbilityCommandRuntime) handleAreaBasic(
 		remainingManaPoint -= manaCost
 		switch definition.Name {
 		case binarySentinelSupportName, binarySentinelActiveName, "TechRandom", "TCShieldedSentinelSupport", "PlasmaRandom", "TimeRavagerActive":
+			if definition.Name == "TechRandom" {
+				// Build 103 chunk 172 pays at the beam hit.
+				areaPlan.Definition.GlobalCooldown.IsManual = true
+			}
 			payment = newTargetedAreaPayment(areaPlan.Definition, activeAbilityID,
 				zoneability.HeroAbilityCooldown(activeAbilityID), manaCost, abilityStartTime, packet.SourceTime)
 		}
@@ -2094,16 +2163,28 @@ func (r campaignAbilityCommandRuntime) handleAreaBasic(
 	}
 	muzzleEffectName := areaPlan.Definition.MuzzleEffectName
 	if definition.Name == "TCShieldedSentinelSupport" || definition.Name == "MissileTempestSupport" ||
-		definition.Name == "SpacetimeRandom3" || definition.Name == binarySentinelSupportName {
+		definition.Name == "SpacetimeRandom3" || definition.Name == "PlasmaRandom" ||
+		definition.Name == binarySentinelSupportName {
 		// Its Lua emits the object-only muzzle after waiting for the hit.
 		muzzleEffectName = ""
+	}
+	var muzzlePosition *raknet.Vector3
+	var muzzleFacing raknet.Vector3
+	if definition.Name == "TimeRavagerSupport" {
+		position := raknet.Vector3(sourcePosition)
+		muzzlePosition = &position
+		direction := game.Vec3(center).Sub(sourcePosition)
+		if distance := direction.Length(); distance > 0 {
+			muzzleFacing = raknet.Vector3(direction.Scale(1 / distance))
+		}
 	}
 	start, marshalErr := abilityraknet.StartAreaBasic(abilityraknet.AreaBasicStartRequest{
 		SyncStamp: command.Common.Unknown[0], SourceID: command.Common.ObjectID,
 		AbilityID: areaPlan.AbilityID, AbilityIndex: command.Ability.Index,
 		SourceTime: packet.SourceTime, AnimationName: selection.AnimationName,
 		MuzzleEffectName: muzzleEffectName,
-		HitDelay:         selection.HitDelay, ReleaseDelay: selection.ReleaseDelay,
+		MuzzlePosition:   muzzlePosition, MuzzleFacing: muzzleFacing,
+		HitDelay: selection.HitDelay, ReleaseDelay: selection.ReleaseDelay,
 		Cooldown: areaPlan.Definition.Cooldown, IsPaymentDeferred: payment != nil,
 	})
 	if marshalErr != nil {
@@ -2182,8 +2263,9 @@ func (r campaignAbilityCommandRuntime) handleAreaBasic(
 		cursorEffectStep = &campaignCursorAreaEffectStep{
 			registry: r.registry, sessionKey: sessionKey,
 			generation: generation, areaGeneration: areaGeneration,
-			assetName: areaPlan.Definition.HitEffectName,
-			position:  center,
+			assetName:  areaPlan.Definition.HitEffectName,
+			muzzleName: areaPlan.Definition.MuzzleEffectName, objectID: command.Common.ObjectID,
+			position: center,
 		}
 	}
 	repeatDelay := max(areaPlan.Definition.Cooldown, areaPlan.Definition.ReleaseDelay)
@@ -2202,6 +2284,13 @@ func (r campaignAbilityCommandRuntime) handleAreaBasic(
 		registry: r.registry, sessionKey: sessionKey, generation: generation,
 		areaGeneration: areaGeneration, packet: start.Release,
 	}
+	if definition.Kind == sim.AbilityKindTeleportArea && definition.TeleportDelay > 0 {
+		hitStep.teleport = &campaignTeleportAreaStep{
+			runtime: r, sessionKey: sessionKey, generation: generation,
+			areaGeneration: areaGeneration, sourceObjectID: command.Common.ObjectID,
+			targetObjectID: blinkTargetID, center: areaPlan.Center, effectName: definition.ImpactEffectName,
+		}
+	}
 	producers := []raknet.ScheduledPacketProducer{
 		{Delay: hitDelay, Produce: hitStep.produce},
 		{Delay: selection.ReleaseDelay, Produce: releaseStep.produce},
@@ -2215,16 +2304,9 @@ func (r campaignAbilityCommandRuntime) handleAreaBasic(
 			Delay: effectDelay, Produce: cursorEffectStep.produce,
 		})
 	}
-	if definition.Kind == sim.AbilityKindTeleportArea &&
-		definition.TeleportDelay > 0 {
-		teleportStep := campaignTeleportAreaStep{
-			runtime: r, sessionKey: sessionKey, generation: generation,
-			areaGeneration: areaGeneration,
-			sourceObjectID: command.Common.ObjectID,
-			center:         areaPlan.Center, effectName: definition.ImpactEffectName,
-		}
+	if hitStep.teleport != nil {
 		producers = append(producers, raknet.ScheduledPacketProducer{
-			Delay: definition.TeleportDelay, Produce: teleportStep.produce,
+			Delay: definition.TeleportDelay, Produce: hitStep.teleport.produce,
 		})
 	}
 	if definition.Name == "MissileTempestSupport" &&
@@ -2319,6 +2401,8 @@ type campaignBasicScheduleRun struct {
 }
 
 type campaignMeleeSchedule struct {
+	payment           *targetedAreaPayment
+	creatureIndex     uint32
 	squad             *squad.Session
 	hitState          *campaignMeleeHitState
 	runtime           campaignAbilityCommandRuntime
@@ -2349,25 +2433,29 @@ type campaignMeleeHitStep struct {
 // Scheduled value copies share one activation's retained selection state.
 // Access is serialized by the gameplay registry mutex.
 type campaignMeleeHitState struct {
+	expungeTargetID        uint32
 	isTargetInRangeAtStart bool
 	initialTargetPosition  game.Vec3
 	arc                    *zoneability.MeleeArc
 }
 
 type campaignMeleeImpact struct {
-	assetName      string
-	sourceObjectID uint32
-	sourcePosition raknet.Vector3
+	assetName       string
+	sourceObjectID  uint32
+	primaryTargetID uint32
+	sourcePosition  raknet.Vector3
 }
 
 func (e campaignMeleeImpact) marshal(
 	result zoneability.AreaResult,
 ) ([]byte, error) {
+	isAdditional := e.primaryTargetID != 0 && result.Damage.ObjectID != e.primaryTargetID
 	packet, err := raknet.MarshalApplication(raknet.ObjectEffectMessage{
-		IsCritical: result.IsCritical,
-		Asset:      util.HashID(e.assetName),
-		ObjectID:   result.Damage.ObjectID,
-		AttackerID: e.sourceObjectID,
+		IsCritical:        result.IsCritical && !isAdditional,
+		IsAttackerOmitted: isAdditional,
+		Asset:             util.HashID(e.assetName),
+		ObjectID:          result.Damage.ObjectID,
+		AttackerID:        e.sourceObjectID,
 		Facing: geometryraknet.Direction(
 			e.sourcePosition, raknet.Vector3{
 				X: result.Snapshot.Plan.Position.X,
@@ -2387,7 +2475,14 @@ type campaignExpungeStep struct {
 }
 
 func (e campaignExpungeStep) produce() ([][]byte, error) {
-	return e.schedule.expunge()
+	schedule := e.schedule
+	schedule.runtime.registry.mutex.RLock()
+	schedule.targetObjectID = schedule.hitState.expungeTargetID
+	schedule.runtime.registry.mutex.RUnlock()
+	if schedule.targetObjectID == 0 {
+		return nil, nil
+	}
+	return schedule.expunge()
 }
 
 func (e campaignMeleeSchedule) producer(
@@ -2395,6 +2490,16 @@ func (e campaignMeleeSchedule) producer(
 ) raknet.ScheduledPacketProducer {
 	step := campaignMeleeHitStep{schedule: e, index: index, delay: delay}
 	return raknet.ScheduledPacketProducer{Delay: delay, Produce: step.produce}
+}
+
+// Build 103 melee template 751 uses the attacker's attribute snapshot for
+// every hit, even if an aura or cloak ends during the swing.
+func (e campaignMeleeSchedule) meleeAttacker() game.GameplayCreature {
+	creature := e.creature
+	if e.isShadowCloakCrit {
+		creature.AutoCrit = max(float32(1), creature.AutoCrit)
+	}
+	return creature
 }
 
 func (e campaignMeleeHitStep) produce() ([][]byte, error) {
@@ -2417,11 +2522,7 @@ func (e campaignMeleeHitStep) produce() ([][]byte, error) {
 		runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("meleeHitRandom: %w", randomErr)
 	}
-	currentCreature := current.binding.Creatures[current.deployedCreatureIndex]
-	// Use the accepted attack's snapshot if this use removed the cloak.
-	if schedule.isShadowCloakCrit {
-		currentCreature.AutoCrit = max(float32(1), currentCreature.AutoCrit)
-	}
+	currentCreature := schedule.meleeAttacker()
 	livePlan := schedule.plan
 	livePlan.SourcePosition = game.Vec3{
 		X: current.playerPosition.X, Y: current.playerPosition.Y,
@@ -2452,18 +2553,32 @@ func (e campaignMeleeHitStep) produce() ([][]byte, error) {
 	}
 	liveNPC, isLiveNPCFound := enemies.NPC(schedule.targetObjectID)
 	isSelected := isLiveNPCFound && zoneability.IsHostileMeleeTarget(liveNPC)
+	var paymentPackets [][]byte
+	isInterrupted := false
+	if schedule.payment != nil && !schedule.payment.isPaid {
+		// Template 832 checks Targeted casts before payment. Charged Strike
+		// uses CreatureTarget and still pays for a swing that misses.
+		isInterrupted = e.index != 0 || (!isSelected && schedule.selected.Name != "TechRandom3") ||
+			current.isCampaignWindupInterrupted(schedule.sourceObjectID, schedule.creatureIndex, runtime.now())
+		if !isInterrupted {
+			paymentPackets, err = schedule.payment.payAtImpact(runtime, &current, schedule.sourceObjectID, schedule.creatureIndex)
+			if err != nil {
+				runtime.registry.mutex.Unlock()
+				return nil, fmt.Errorf("meleePayment: %w", err)
+			}
+			runtime.registry.sessions[schedule.sessionKey] = current
+		}
+	}
 	if isSelected {
 		movement := zonegeometry.Distance(state.initialTargetPosition, liveNPC.Plan.Position)
 		isSelected = (state.isTargetInRangeAtStart && movement < schedule.selected.MissMovementAmount) ||
 			state.arc.Contains(liveNPC.Plan.Position, liveNPC.Plan.ActorFootprintRadius())
 	}
-	if !isSelected {
+	if !isSelected && !isInterrupted {
 		liveNPC, isSelected = state.arc.BestTarget(enemies, livePlan.SourcePosition,
 			game.Vec3{X: facing.X, Y: facing.Y, Z: facing.Z})
 	}
-	// Revalidate the original primary before grace/arc admission, then try the
-	// authored arc fallback before finishing an empty swing.
-	if !isSelected {
+	if isInterrupted || !isSelected {
 		position := toSimPosition(current.playerPosition)
 		err = schedule.run.PrepareHitAt(
 			e.index, false, 0, schedule.plan.Damage.Maximum, false,
@@ -2488,7 +2603,7 @@ func (e campaignMeleeHitStep) produce() ([][]byte, error) {
 				schedule.selected.Name, e.index, schedule.targetObjectID, livePlan.SourcePosition,
 				state.initialTargetPosition, facing, state.isTargetInRangeAtStart),
 		})
-		return packets, nil
+		return append(paymentPackets, packets...), nil
 	}
 	livePlan.TargetObjectID = liveNPC.Plan.ObjectID
 	if current.binding.Mode == game.ModeArena {
@@ -2502,6 +2617,10 @@ func (e campaignMeleeHitStep) produce() ([][]byte, error) {
 	if err != nil {
 		runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("campaignBasicCommit: %w", err)
+	}
+	// Build 103 melee template 832 passes the successful contact to PostHitTargets.
+	if schedule.selected.Name == "LFPoisonRavager_Expunge" && result.Damage.Damage > 0 {
+		state.expungeTargetID = result.Damage.ObjectID
 	}
 	areaResults := []zoneability.AreaResult{{
 		SourceRank: schedule.plan.SourceRank, SourceCreature: schedule.creature,
@@ -2522,7 +2641,7 @@ func (e campaignMeleeHitStep) produce() ([][]byte, error) {
 				runtime.logger.Printf("Arena chain continuation omitted source=%d: %v", schedule.sourceObjectID, chainErr)
 			}
 		}
-		return packets, nil
+		return append(paymentPackets, packets...), nil
 	}
 	plasmaPlan := zoneability.PlasmaModifierPlan{}
 	isPlasmaApplied := false
@@ -2551,9 +2670,14 @@ func (e campaignMeleeHitStep) produce() ([][]byte, error) {
 		additionalTargetCount = schedule.selected.AnimationAdditionalTargetCounts[schedule.selection.AnimationIndex]
 	}
 	if additionalTargetCount != 0 {
+		// Build 103 TargetUtils.MakeArc offsets secondary swings by the attacker's footprint.
+		origin := livePlan.SourcePosition
+		radius := current.deployedCampaignActorFootprintRadius()
+		origin.X += state.arc.Facing.X * radius
+		origin.Y += state.arc.Facing.Y * radius
 		additionalTargets, targetErr := zoneability.AdditionalMeleeTargets(
 			enemies, livePlan.TargetObjectID,
-			livePlan.SourcePosition, state.arc.Facing,
+			origin, state.arc.Facing,
 			schedule.selected.AdditionalTargetRange,
 			schedule.selected.AdditionalTargetAngle, additionalTargetCount,
 		)
@@ -2617,7 +2741,7 @@ func (e campaignMeleeHitStep) produce() ([][]byte, error) {
 		runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("campaignBasicHit: %w", err)
 	}
-	packets = filterProjectileCombatPackets(packets)
+	packets = append(paymentPackets, filterProjectileCombatPackets(packets)...)
 	runtime.registry.sessions[schedule.sessionKey] = current
 	runtime.registry.mutex.Unlock()
 
@@ -2625,9 +2749,10 @@ func (e campaignMeleeHitStep) produce() ([][]byte, error) {
 	var effect func(zoneability.AreaResult) ([]byte, error)
 	if schedule.selected.HitEffectName != "" && schedule.selected.ChainLightning.MaximumHopCount == 0 {
 		impact := campaignMeleeImpact{
-			assetName:      schedule.selected.HitEffectName,
-			sourceObjectID: schedule.sourceObjectID,
-			sourcePosition: current.playerPosition,
+			assetName:       schedule.selected.HitEffectName,
+			sourceObjectID:  schedule.sourceObjectID,
+			primaryTargetID: livePlan.TargetObjectID,
+			sourcePosition:  current.playerPosition,
 		}
 		effect = impact.marshal
 	}
@@ -2648,7 +2773,7 @@ func (e campaignMeleeHitStep) produce() ([][]byte, error) {
 	}
 	tauntPackets, tauntErr := runtime.damage.applyAcceptedHitTaunts(
 		schedule.packet, schedule.sessionKey, schedule.generation,
-		schedule.sourceObjectID, timestamp, schedule.plan.Definition,
+		schedule.sourceObjectID, timestamp, schedule.plan.Definition, schedule.creature,
 		areaResults,
 	)
 	if tauntErr != nil {
@@ -2788,6 +2913,7 @@ type campaignTossLandingStep struct {
 }
 
 type campaignProjectileScheduleFailure struct {
+	isPaymentDeferred          bool
 	runtime                    campaignAbilityCommandRuntime
 	sessionKey                 string
 	generation                 uint64
@@ -2805,6 +2931,7 @@ type campaignProjectileScheduleFailure struct {
 
 type campaignProjectileReleaseStep struct {
 	releaseReservation zoneaction.ReleaseReservation
+	isAnimationOneShot bool
 	registry           *gameplaySessionRegistry
 	sessionKey         string
 	generation         uint64
@@ -3024,7 +3151,7 @@ func (e campaignProjectileReleaseStep) produce() ([][]byte, error) {
 	if !isCurrent {
 		return nil, nil
 	}
-	if !isReleaseCurrent {
+	if !isReleaseCurrent || e.isAnimationOneShot {
 		return [][]byte{e.packet}, nil
 	}
 	resetPacket, err := abilityraknet.AnimationReset(
@@ -3219,18 +3346,15 @@ func (e campaignProjectileScheduleFailure) rollbackAdmission() {
 		peerSession.basicSequenceSession().Restore(
 			e.previousSequence, e.sequenceRevision,
 		)
-		peerSession.restoreCampaignProjectileID(
-			e.previousProjectileObjectID,
-		)
-		peerSession.abilityCooldownSession().Rollback(
-			e.cooldownReservation,
-		)
-		peerSession.abilityReleaseSession().Rollback(
-			e.releaseReservation,
-		)
-		_ = peerSession.setCampaignCharacterManaPoints(
-			e.creatureIndex, e.previousManaPoint,
-		)
+		peerSession.restoreCampaignProjectileID(e.previousProjectileObjectID)
+		peerSession.abilityReleaseSession().Rollback(e.releaseReservation)
+		if !e.isPaymentDeferred {
+			peerSession.abilityCooldownSession().Rollback(e.cooldownReservation)
+			restoreErr := peerSession.setCampaignCharacterManaPoints(e.creatureIndex, e.previousManaPoint)
+			if restoreErr != nil && e.runtime.logger != nil {
+				e.runtime.logger.Printf("Projectile admission mana restore failed: %v", restoreErr)
+			}
+		}
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 	}
 	e.runtime.registry.mutex.Unlock()
@@ -3292,6 +3416,14 @@ func (e campaignTossLandingStep) produce() ([][]byte, error) {
 		}
 		return nil, nil
 	}
+	if schedule.plan.Definition.Toss.Behavior == sim.TossAbilityBehaviorTrapper && schedule.run.grenade == nil {
+		defer schedule.runtime.registry.mutex.Unlock()
+		packets, err := schedule.startGrenadeBounceLocked(&peerSession)
+		if err != nil {
+			return nil, fmt.Errorf("grenadeContact: %w", err)
+		}
+		return packets, nil
+	}
 	impactPlan := schedule.plan
 	if bounce := schedule.run.grenade; bounce != nil {
 		impactPlan.Destination = bounce.position(schedule.runtime.now())
@@ -3320,15 +3452,8 @@ func (e campaignTossLandingStep) produce() ([][]byte, error) {
 		return nil, fmt.Errorf("campaignTossFuse: %w", err)
 	}
 	if !isDetonated {
-		defer schedule.runtime.registry.mutex.Unlock()
-		if e.elapsed != 0 || impactPlan.Definition.Toss.Behavior != sim.TossAbilityBehaviorTrapper {
-			return nil, nil
-		}
-		packets, err := schedule.startGrenadeBounceLocked(&peerSession)
-		if err != nil {
-			return nil, fmt.Errorf("tossBounce: %w", err)
-		}
-		return packets, nil
+		schedule.runtime.registry.mutex.Unlock()
+		return nil, nil
 	}
 	random, err := schedule.runtime.registry.abilityRandomLocked(peerSession)
 	if err != nil {
@@ -3403,18 +3528,6 @@ func (e campaignTossLandingStep) produce() ([][]byte, error) {
 		liveTarget.Plan.Position.Z, isTargetFound, len(results), isCastReleased,
 	)
 	return landingPackets, nil
-}
-
-func (e campaignTossSchedule) landingProducer(
-	elapsed time.Duration,
-) raknet.ScheduledPacketProducer {
-	deadline := e.plan.Lob.StartTime + e.plan.Lob.Duration + elapsed
-	step := campaignTossLandingStep{
-		schedule: e, elapsed: elapsed, deadline: deadline,
-	}
-	return raknet.ScheduledPacketProducer{
-		Delay: e.plan.Lob.Duration + elapsed, Produce: step.produce,
-	}
 }
 
 func (e campaignTossSchedule) fail(scheduleErr error) {
@@ -3615,6 +3728,7 @@ func (r campaignAbilityCommandRuntime) handleMeleeBasic(
 	previousManaPoint := peerSession.deployedManaPoint()
 	previousFireRavagerBasicCount :=
 		peerSession.fireRavagerBasicCount[peerSession.deployedCreatureIndex]
+	var payment *targetedAreaPayment
 	remainingManaPoint := previousManaPoint
 	if isActiveRequest {
 		manaCost, manaErr := game.ResolveAbilityManaCost(
@@ -3629,6 +3743,11 @@ func (r campaignAbilityCommandRuntime) handleMeleeBasic(
 		if remainingManaPoint < manaCost {
 			r.registry.mutex.Unlock()
 			return request.reject("power unavailable")
+		}
+		if isAttackPaymentDeferred(plan.Definition.Name, peerSession.binding.Mode) {
+			plan.Definition.GlobalCooldown.IsManual = true
+			payment = newTargetedAreaPayment(plan.Definition, activeAbilityID,
+				zoneability.HeroAbilityCooldown(activeAbilityID), manaCost, abilityStartTime, packet.SourceTime)
 		}
 		remainingManaPoint -= manaCost
 	}
@@ -3779,6 +3898,10 @@ func (r campaignAbilityCommandRuntime) handleMeleeBasic(
 		return nil, fmt.Errorf("campaignBasicStopMarshal: %w", marshalErr)
 	}
 	playerMotionRevision := peerSession.playerMotionRevision()
+	cooldownEnd := packet.SourceTime
+	if payment == nil {
+		cooldownEnd += uint64(selectedDefinition.Cooldown / time.Millisecond)
+	}
 	ackPacket, marshalErr := abilityraknet.Acknowledge(
 		abilityraknet.AcknowledgeRequest{
 			SyncStamp:    command.Common.Unknown[0],
@@ -3787,9 +3910,8 @@ func (r campaignAbilityCommandRuntime) handleMeleeBasic(
 			SourceStartMilliseconds: packet.SourceTime,
 			SourceCommitMilliseconds: packet.SourceTime +
 				uint64(selection.ReleaseDelay/time.Millisecond),
-			SourceEndMilliseconds: packet.SourceTime +
-				uint64(selectedDefinition.Cooldown/time.Millisecond),
-			NextAnimationIndex: selection.NextAnimationIndex,
+			SourceEndMilliseconds: cooldownEnd,
+			NextAnimationIndex:    selection.NextAnimationIndex,
 		},
 	)
 	if marshalErr != nil {
@@ -3806,20 +3928,23 @@ func (r campaignAbilityCommandRuntime) handleMeleeBasic(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("campaignBasicReleaseAck: %w", marshalErr)
 	}
-	cooldownPacket, marshalErr := abilityraknet.Cooldown(
-		abilityraknet.CooldownRequest{
-			ObjectID: command.Common.ObjectID, AbilityID: plan.AbilityID,
-			Duration:  selectedDefinition.Cooldown,
-			StartTime: packet.SourceTime,
-		},
-	)
-	if marshalErr != nil {
-		basicRun.Stop()
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("campaignBasicCooldown: %w", marshalErr)
+	var cooldownPacket []byte
+	if payment == nil {
+		cooldownPacket, marshalErr = abilityraknet.Cooldown(
+			abilityraknet.CooldownRequest{
+				ObjectID: command.Common.ObjectID, AbilityID: plan.AbilityID,
+				Duration:  selectedDefinition.Cooldown,
+				StartTime: packet.SourceTime,
+			},
+		)
+		if marshalErr != nil {
+			basicRun.Stop()
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("campaignBasicCooldown: %w", marshalErr)
+		}
 	}
 	var manaPacket []byte
-	if isActiveRequest {
+	if isActiveRequest && payment == nil {
 		manaPacket, marshalErr = abilityraknet.Mana(
 			command.Common.ObjectID, remainingManaPoint,
 		)
@@ -3830,7 +3955,7 @@ func (r campaignAbilityCommandRuntime) handleMeleeBasic(
 		}
 	}
 	cooldownReservation := zoneability.CooldownReservation{}
-	if isActiveRequest {
+	if isActiveRequest && payment == nil {
 		isCooldownReserved := false
 		cooldownReservation, isCooldownReserved =
 			peerSession.abilityCooldownSession().Reserve(
@@ -3866,7 +3991,8 @@ func (r campaignAbilityCommandRuntime) handleMeleeBasic(
 	r.registry.mutex.Unlock()
 
 	meleeSchedule := campaignMeleeSchedule{
-		squad:    peerSession.squad,
+		squad:   peerSession.squad,
+		payment: payment, creatureIndex: peerSession.deployedCreatureIndex,
 		hitState: hitState,
 		runtime:  r, packet: packet, sessionKey: sessionKey, generation: generation,
 		sourceObjectID: command.Common.ObjectID, targetObjectID: targetObjectID,
@@ -3932,7 +4058,7 @@ func (r campaignAbilityCommandRuntime) handleMeleeBasic(
 				)
 			}
 			currentSession.restorePlayerMotion(previousPlayerMotion, playerMotionRevision)
-			if isActiveRequest {
+			if isActiveRequest && payment == nil {
 				_ = currentSession.setCampaignCharacterManaPoints(
 					currentSession.deployedCreatureIndex, previousManaPoint,
 				)
@@ -3947,7 +4073,10 @@ func (r campaignAbilityCommandRuntime) handleMeleeBasic(
 	basicRun.SetCancel(cancel)
 	r.logger.Printf("RakNet campaign basic accepted source=%d target=%d ability=%q",
 		command.Common.ObjectID, targetObjectID, selectedDefinition.Name)
-	startPackets := append(immediatePackets, cooldownPacket)
+	startPackets := immediatePackets
+	if len(cooldownPacket) != 0 {
+		startPackets = append(startPackets, cooldownPacket)
+	}
 	if len(manaPacket) != 0 {
 		startPackets = append(startPackets, manaPacket)
 	}
@@ -3982,12 +4111,7 @@ func (r campaignAbilityCommandRuntime) handleTossBasic(
 	// Toss template 630 applies muzzle offsets to GetCenterPoint, while
 	// the actor's navigation/attack pose remains at its ground origin.
 	sourceCenter := peerSession.playerPosition
-	sourceHeight := peerSession.deployedCampaignFootprintRadius()
-	physics, isPhysicsFound := r.program.NounPhysicsByID[creature.Noun]
-	if isPhysicsFound {
-		sourceHeight = max(sourceHeight, (physics.BoundMinimum.Z+physics.BoundMaximum.Z)*0.5)
-	}
-	sourceCenter.Z += max(float32(0), sourceHeight)
+	sourceCenter.Z += r.heroProjectileHeight(creature.Noun, peerSession.deployedCampaignFootprintRadius())
 	isPursuitRetry := peerSession.campaignPlayerPursuitSession().IsRetry(
 		command.Common.ObjectID, targetObjectID, command.Ability.Index,
 		command.Common.Unknown[0],
@@ -4288,6 +4412,22 @@ func (r campaignAbilityCommandRuntime) handleCloudLobBasic(
 	cloudPlan.Definition.AnimationName = selection.AnimationName
 	cloudPlan.Definition.HitDelay = selection.HitDelay
 	cloudPlan.Definition.ReleaseDelay = selection.ReleaseDelay
+	projectileIndex := selection.AnimationIndex % len(cloudPlan.Lob)
+	// Build 103 chunk 982 places the cloud where the selected spore lands.
+	if mesh := r.registry.abilityNavigationLocked(peerSession); mesh != nil {
+		volume := r.program.ProjectileDefinition(cloudPlan.Definition.CloudLob.ProjectileNoun, 0).OtherVolume
+		flight, clipErr := clipLobObstacles(mesh, zoneability.TossPlan{
+			LaunchPosition: cloudPlan.LaunchPosition[projectileIndex],
+			Destination:    cloudPlan.Destination, Lob: cloudPlan.Lob[projectileIndex],
+		}, volume)
+		if clipErr != nil {
+			peerSession.basicSequenceSession().Restore(previousBasicSequence, basicSequenceRevision)
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("cloudScenery: %w", clipErr)
+		}
+		cloudPlan.Destination = flight.Destination
+		cloudPlan.Lob[projectileIndex] = flight.Lob
+	}
 	projectileObjectID, err := peerSession.reserveCampaignProjectileIDs(2, 1000)
 	if err != nil {
 		r.registry.mutex.Unlock()
@@ -4367,7 +4507,6 @@ func (r campaignAbilityCommandRuntime) handleCloudLobBasic(
 	r.registry.sessions[sessionKey] = peerSession
 	r.registry.mutex.Unlock()
 
-	projectileIndex := selection.AnimationIndex % len(cloudPlan.Lob)
 	landingDelay := selection.HitDelay + cloudPlan.Lob[projectileIndex].Duration
 	schedule := campaignCloudLobSchedule{
 		runtime: r, packet: packet, sessionKey: sessionKey,

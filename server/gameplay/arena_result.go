@@ -22,6 +22,7 @@ type arenaResultState struct {
 	elapsed             time.Duration
 	roundIndex          int
 	isRoundComplete     bool
+	isFinalBranchSent   bool
 	isCompleted         bool
 	players             map[uint64]raknet.ArenaPlayerResult
 	botUserIDs          map[uint64]bool
@@ -182,8 +183,10 @@ func (e *gameplaySessionRegistry) completeArenaResultLocked(gameID uint32, winne
 	if result.roundIndex >= len(result.body.Player[0].Round) {
 		return
 	}
+	var roundElapsed time.Duration
 	if !result.startedAt.IsZero() {
-		result.elapsed += max(time.Duration(0), e.now().Sub(result.startedAt))
+		roundElapsed = max(time.Duration(0), e.now().Sub(result.startedAt))
+		result.elapsed += roundElapsed
 	}
 	if winnerTeam == 1 {
 		result.body.CountA++
@@ -191,7 +194,7 @@ func (e *gameplaySessionRegistry) completeArenaResultLocked(gameID uint32, winne
 		result.body.CountB++
 	}
 	result.body.SelectorA = winnerTeam
-	result.body.RoundTimeSeconds = int32(result.elapsed / time.Second)
+	result.body.RoundTimeSeconds = int32(roundElapsed / time.Second)
 	for _, member := range e.sessions {
 		if member.binding.GameID != gameID || member.binding.Mode != game.ModeArena || member.binding.Slot >= uint16(len(result.body.Player)) {
 			continue
@@ -222,39 +225,61 @@ func (e *gameplaySessionRegistry) completeArenaResultLocked(gameID uint32, winne
 	match.isCombatActive = false
 }
 
-// A match with no human participant left cannot finish through combat. Record
-// the last departing player's team as the loser while its result roster is
-// still available, before session cleanup can retire the match.
-func (e *gameplaySessionRegistry) forfeitEmptyArenaLocked(departed gameplayPeerSession) bool {
+// Preserve the result roster, but let a surviving teammate play on.
+func (e *gameplaySessionRegistry) forfeitEmptyArenaLocked(departed gameplayPeerSession, pool *modifierPool) (*arenaRoundEndJob, bool) {
 	if departed.binding.Mode != game.ModeArena || departed.binding.IsServerBot ||
 		departed.binding.Team < 1 || departed.binding.Team > 2 {
-		return false
+		return nil, false
 	}
 	gameID := departed.binding.GameID
 	match := e.arenaMatches[gameID]
 	if match == nil || match.result.startedAt.IsZero() || match.result.isCompleted {
-		return false
+		return nil, false
 	}
+	isTeammatePresent, isHumanPresent, isTeammateAlive := false, false, false
 	for _, member := range e.sessions {
-		if member.binding.GameID == gameID && member.binding.Mode == game.ModeArena &&
-			!member.binding.IsServerBot {
-			return false
+		if member.binding.GameID != gameID || member.binding.Mode != game.ModeArena {
+			continue
 		}
+		if member.binding.Team == departed.binding.Team {
+			isTeammatePresent = true
+			isTeammateAlive = isTeammateAlive || !member.isZoneGameOver()
+		}
+		isHumanPresent = isHumanPresent || !member.binding.IsServerBot
+	}
+	if isTeammatePresent && isHumanPresent {
+		if !isTeammateAlive && match.isCombatActive && !match.result.isRoundComplete {
+			end := e.finishArenaRoundLocked(gameID, uint32(3-departed.binding.Team), pool)
+			return &end, false
+		}
+		return nil, false
 	}
 	previousScoreA, previousScoreB := match.result.body.CountA, match.result.body.CountB
 	winnerTeam := uint32(3 - departed.binding.Team)
+	var job *arenaRoundEndJob
 	if match.isCombatActive && !match.result.isRoundComplete {
-		e.completeArenaResultLocked(gameID, winnerTeam)
-		if !match.result.isRoundComplete {
-			return false
+		if isHumanPresent {
+			end := e.finishArenaRoundLocked(gameID, winnerTeam, pool)
+			end.endDelay = arenaVictoryOverlayDuration
+			job = &end
+		} else {
+			e.completeArenaResultLocked(gameID, winnerTeam)
 		}
-	} else if !match.result.isRoundComplete {
-		return false
+	} else if match.result.isRoundComplete && isHumanPresent {
+		job = &arenaRoundEndJob{
+			registry: e, modifierPool: pool, effectPool: match.effectPool, match: match,
+			gameID: gameID, roundIndex: match.result.roundIndex, winnerTeam: winnerTeam,
+		}
+	}
+	if !match.result.isRoundComplete {
+		return nil, false
 	}
 	if match.cancel != nil {
 		match.cancel()
 		match.cancel = nil
 	}
+	match.isCountdownScheduled = false
+	match.isTransferActive = false
 	if winnerTeam == 1 {
 		match.result.body.CountA = 2
 	} else {
@@ -270,7 +295,7 @@ func (e *gameplaySessionRegistry) forfeitEmptyArenaLocked(departed gameplayPeerS
 			winnerTeam, previousScoreA, previousScoreB, match.result.body.CountA, match.result.body.CountB,
 		)
 	}
-	return true
+	return job, true
 }
 
 func (e gameplayArenaRuntime) arenaResultBodyLocked(gameID uint32) raknet.ArenaResultsBody {

@@ -9,24 +9,30 @@ import (
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
-// The authored suicide continues its fuse independently of target arrival.
-// It waits .3s, adds MovementSpeedBuff +2, chases for 1.2s, then pops .04s later.
-type campaignScarabChaseStep struct {
+// Chunks 661 and 917 keep chasing until the fuse ends, even after reaching melee range.
+type campaignFuseChaseStep struct {
 	schedule campaignExploderScarabSchedule
 	movedAt  time.Time
 	endsAt   time.Time
 	isMoving bool
 }
 
-func withScarabSelfDetonationDeath(source zonenpc.Snapshot, definition zoneNPCDeathDefinition) zoneNPCDeathDefinition {
+func withNPCSelfDetonationDeath(source zonenpc.Snapshot, definition zoneNPCDeathDefinition) zoneNPCDeathDefinition {
 	profile, isProfileFound := zonenpc.ActionProfileForPlan(source.Plan)
-	if !isProfileFound || profile.AbilityName != "CitadelMinionSuicide_Suicide" {
+	if !isProfileFound {
 		return definition
 	}
-	// Build-103 chunk 661 has npcFadeOut=0, then a 0.1-second fade and
-	// MarkForDelete. The successful ability has already emitted its explosion;
-	// ordinary death would replace that animation and retain the spent bomb
-	// for 15 seconds.
+	switch profile.AbilityName {
+	case "CitadelMinionSuicide_Suicide":
+		// Build 103 chunk 661 waits for its 0.1-second fade before MarkForDelete.
+		definition.deleteDelay = 100 * time.Millisecond
+	case "ScaldronBasicMonk_Firebomb":
+		// Chunk 917 calls MarkForDelete directly after the blast.
+		definition.deleteDelay = 0
+		definition.isImmediateDelete = true
+	default:
+		return definition
+	}
 	definition.isDeathAnimationSuppressed = true
 	definition.ordinaryDeathAnimation = ""
 	definition.corpseFadeDelay = 0
@@ -34,7 +40,6 @@ func withScarabSelfDetonationDeath(source zonenpc.Snapshot, definition zoneNPCDe
 	definition.explosionEffectName = ""
 	definition.isRemnantRetained = false
 	definition.isCollisionRetained = false
-	definition.deleteDelay = 100 * time.Millisecond
 	return definition
 }
 
@@ -87,7 +92,7 @@ func (e campaignExploderScarabSchedule) arm() ([][]byte, error) {
 		return e.fail("scarabSpeed", err)
 	}
 	at := r.now()
-	step := campaignScarabChaseStep{schedule: e, movedAt: at, endsAt: at.Add(1200 * time.Millisecond)}
+	step := campaignFuseChaseStep{schedule: e, movedAt: at, endsAt: at.Add(1200 * time.Millisecond)}
 	packets, err := step.produce()
 	if err != nil {
 		return nil, fmt.Errorf("scarabChase: %w", err)
@@ -95,7 +100,7 @@ func (e campaignExploderScarabSchedule) arm() ([][]byte, error) {
 	return append([][]byte{alert, speed}, packets...), nil
 }
 
-func (e campaignScarabChaseStep) produce() ([][]byte, error) {
+func (e campaignFuseChaseStep) produce() ([][]byte, error) {
 	req := e.schedule.request
 	r := req.runtime
 	at := r.now()
@@ -121,12 +126,15 @@ func (e campaignScarabChaseStep) produce() ([][]byte, error) {
 	}
 	target, isTargetFound := member.campaignNPCTarget(req.generation, enemy.TargetObjectID)
 	profile := e.schedule.plan.Profile
-	profile.Range = 0.5
-	baseSpeed := enemy.Plan.NPCProfile.BaseCombatSpeed
-	if baseSpeed <= 0 {
-		baseSpeed = profile.MovementSpeed / max(float32(0.1), 1+enemy.Plan.MovementSpeedBuff)
+	isFirebomb := profile.AbilityName == "ScaldronBasicMonk_Firebomb"
+	if !isFirebomb {
+		profile.Range = 0.5
+		baseSpeed := enemy.Plan.NPCProfile.BaseCombatSpeed
+		if baseSpeed <= 0 {
+			baseSpeed = profile.MovementSpeed / max(float32(0.1), 1+enemy.Plan.MovementSpeedBuff)
+		}
+		profile.MovementSpeed += 2 * baseSpeed
 	}
-	profile.MovementSpeed += 2 * baseSpeed
 	profile.MovementSpeed *= member.zone.NPCs().SlowMovementScale(req.objectID, at)
 	isPaused := member.zone.NPCs().StunRemaining(req.objectID, at) > 0 ||
 		member.zone.NPCs().SleepRemaining(req.objectID, at) > 0 ||
@@ -161,6 +169,17 @@ func (e campaignScarabChaseStep) produce() ([][]byte, error) {
 		packets, stopErr := npcraknet.StopAtPose(req.objectID, enemy.Plan.Position, enemy.Facing)
 		if stopErr != nil {
 			return e.schedule.fail("scarabStop", stopErr)
+		}
+		if isFirebomb {
+			e.schedule.plan.SourcePosition = enemy.Plan.Position
+			if isTargetFound {
+				e.schedule.plan.TargetPosition = target.Position
+			}
+			explosion, explosionErr := e.schedule.explode()
+			if explosionErr != nil {
+				return packets, fmt.Errorf("firebombExplode: %w", explosionErr)
+			}
+			return append(packets, explosion...), nil
 		}
 		animation, animationErr := npcraknet.AnimationState(req.objectID,
 			profile.AnimationName, req.timestamp+1500)

@@ -8,9 +8,10 @@ import (
 // AffixAura records one supplying source for a UniqueIrreplaceable recipient
 // modifier. Proximity refresh replaces the collection without mutating aliases.
 type AffixAura struct {
-	ModifierName   string
-	SourceObjectID uint32
-	Rank           int32
+	ModifierName     string
+	SourceObjectID   uint32
+	Rank             int32
+	thornsDamageBuff float32
 }
 
 func (e SpawnPlan) HasAffixModifier(name string) bool {
@@ -124,28 +125,34 @@ func (e *Session) RefreshAffixEffects(playerCount uint32) []AffixChange {
 						(target.IsAffixResurrectionTriggered || !canReceiveResurrection(target.Plan))) {
 					continue
 				}
-				previousSourceID := uint32(0)
+				var previousAura AffixAura
 				for _, aura := range previousPlan.AffixAuras {
 					if aura.ModifierName == definition.ModifierName {
-						previousSourceID = aura.SourceObjectID
+						previousAura = aura
 					}
 				}
 				selected := AffixAura{}
 				for _, source := range sourcesByModifier[definition.SourceModifierName] {
 					sourceID := source.Plan.ObjectID
-					if source.Faction != target.Faction {
+					if source.Faction != target.Faction || (sourceID == objectID && definition.ModifierName == "ResurrectModifier") {
 						continue
 					}
 					rank := source.Plan.AffixRank(definition.SourceModifierName)
 					radius := float32(8 + 4*rank)
-					if target.Plan.Position.Sub(source.Plan.Position).Length() > radius {
+					if target.Plan.AuraDistance(source.Plan.Position) > radius {
 						continue
 					}
-					if selected.SourceObjectID == 0 || sourceID == previousSourceID {
-						selected = AffixAura{ModifierName: definition.ModifierName, SourceObjectID: sourceID, Rank: rank}
-					}
-					if sourceID == previousSourceID {
+					if sourceID == previousAura.SourceObjectID {
+						selected = previousAura
+						selected.Rank = rank
 						break
+					}
+					if selected.SourceObjectID == 0 {
+						selected = AffixAura{ModifierName: definition.ModifierName, SourceObjectID: sourceID, Rank: rank}
+						if definition.ModifierName == "Thorns_NPCAffixModifier" {
+							// AuraUtils snapshots the carrier when the child is granted.
+							selected.thornsDamageBuff = DamageProfileAt(source, at).DamageBuff
+						}
 					}
 				}
 				if selected.SourceObjectID != 0 {

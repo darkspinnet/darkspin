@@ -90,6 +90,74 @@ func NPCDirectMovementDestination(
 	return goal, isFound, nil
 }
 
+// NPCSpawnDestination steps inward along the spawn ray as in build 103 FindBallRollPosition.
+func NPCSpawnDestination(mesh *basenavigation.Mesh, source, desired game.Vec3, radius float32) (game.Vec3, bool, error) {
+	delta := desired.Sub(source)
+	length := delta.Length()
+	if !zonegeometry.IsFiniteScalar(length) || length <= 0 || mesh == nil {
+		return source, false, nil
+	}
+	for distance := min(length, 50); distance > 0; distance-- {
+		point := source.Add(delta.Scale(distance / length))
+		goal, isFound, err := NPCDirectMovementDestination(mesh, source, point, radius)
+		if err != nil {
+			return source, false, fmt.Errorf("spawnRay: %w", err)
+		}
+		if isFound && goal != source {
+			return goal, true, nil
+		}
+	}
+	return source, false, nil
+}
+
+// NPCKnockbackDestination follows build 103 0xA15240 along the push ray.
+// Project from the probe limit, stepping back if the landing is obstructed.
+func NPCKnockbackDestination(mesh *basenavigation.Mesh, source, desired game.Vec3,
+	radius float32, actor basenavigation.ActorNavigation,
+) (game.Vec3, bool, error) {
+	if !zonegeometry.IsFinite(source) || !zonegeometry.IsFinite(desired) ||
+		!zonegeometry.IsFiniteScalar(radius) || radius < 0 {
+		return source, false, errors.New("invalid knockback path")
+	}
+	if mesh == nil {
+		return source, false, nil
+	}
+	layer, isFound := mesh.ActorLayer(radius, actor)
+	if !isFound {
+		return source, false, nil
+	}
+	delta := desired.Sub(source)
+	length := float32(math.Hypot(float64(delta.X), float64(delta.Y)))
+	if length <= 0 {
+		return source, false, nil
+	}
+	probe, err := mesh.Probe(basenavigation.Vec3(source), basenavigation.Vec3(delta), length, layer)
+	if err != nil {
+		// Off-mesh spawns lack a probe origin. Skip displacement without
+		// canceling the ability or its other targets.
+		return source, false, nil
+	}
+	end := game.Vec3(probe.Position)
+	span := end.Sub(source)
+	distance := span.Length()
+	options := basenavigation.ProjectionOptions{PlanLayer: layer, MaxDistance: 3}
+	for remaining := distance; remaining > 0.001; remaining -= 0.2 {
+		candidate := source.Add(span.Scale(remaining / distance))
+		projected, projectionErr := mesh.Project(basenavigation.Vec3(candidate), options)
+		if projectionErr != nil {
+			continue
+		}
+		goal := game.Vec3(projected.Position)
+		move := goal.Sub(source)
+		along := move.X*delta.X + move.Y*delta.Y
+		if along <= 0 || along > span.X*delta.X+span.Y*delta.Y+0.001 {
+			continue
+		}
+		return goal, true, nil
+	}
+	return source, false, nil
+}
+
 // NPCFearDestination follows build 103's IsPositionReachable check, allowing turns around obstacles.
 func NPCFearDestination(mesh *basenavigation.Mesh, source, desired game.Vec3,
 	footprintRadius float32, actor basenavigation.ActorNavigation,
@@ -313,6 +381,26 @@ func (e *PursuitRoute) Waypoint(mesh *basenavigation.Mesh, source, target game.V
 	return step.Waypoint, step.Waypoint != source
 }
 
+func traversalStep(mesh *basenavigation.Mesh, planLayer uint8, previous basenavigation.Vec3,
+	traversal basenavigation.Traversal,
+) (PursuitPathStep, error) {
+	if traversal.IsHordeGate {
+		landing, isCapped := zonegeometry.GateDisplacement(game.Vec3(traversal.Source), game.Vec3(traversal.Destination))
+		if isCapped {
+			projection, err := mesh.ProjectNearest(basenavigation.Vec3(landing), planLayer)
+			if errors.Is(err, basenavigation.ErrProjectionUnavailable) || errors.Is(err, basenavigation.ErrProjectionObstructed) {
+				return PursuitPathStep{Position: game.Vec3(previous), Waypoint: game.Vec3(previous)}, nil
+			}
+			if err != nil {
+				return PursuitPathStep{}, fmt.Errorf("gateProjection: %w", err)
+			}
+			traversal.Destination = projection.Position
+		}
+	}
+	position := game.Vec3(traversal.Destination)
+	return PursuitPathStep{Position: position, Waypoint: position, Traversals: []basenavigation.Traversal{traversal}}, nil
+}
+
 func advancePathStep(
 	mesh *basenavigation.Mesh, source game.Vec3, target game.Vec3,
 	footprintRadius float32, travel float32, isTraversalAllowed bool,
@@ -383,8 +471,7 @@ func advancePathStep(
 				if !current.IsEnabled {
 					return PursuitPathStep{Position: game.Vec3(position), Waypoint: game.Vec3(position)}, nil
 				}
-				return PursuitPathStep{Position: game.Vec3(traversal.Destination), Waypoint: game.Vec3(traversal.Destination),
-					Traversals: []basenavigation.Traversal{traversal}}, nil
+				return traversalStep(mesh, planLayer, position, traversal)
 			}
 		}
 		deltaX := point.X - position.X
@@ -409,8 +496,7 @@ func advancePathStep(
 					if !mesh.IsSegmentClear(position, traversal.Source, planLayer) {
 						return PursuitPathStep{Position: game.Vec3(position), Waypoint: game.Vec3(position)}, nil
 					}
-					return PursuitPathStep{Position: game.Vec3(traversal.Destination), Waypoint: game.Vec3(traversal.Destination),
-						Traversals: []basenavigation.Traversal{traversal}}, nil
+					return traversalStep(mesh, planLayer, position, traversal)
 				}
 			}
 			position = point
@@ -432,8 +518,7 @@ func advancePathStep(
 				if !mesh.IsSegmentClear(position, traversal.Source, planLayer) {
 					return PursuitPathStep{Position: game.Vec3(position), Waypoint: game.Vec3(position)}, nil
 				}
-				return PursuitPathStep{Position: game.Vec3(traversal.Destination), Waypoint: game.Vec3(traversal.Destination),
-					Traversals: []basenavigation.Traversal{traversal}}, nil
+				return traversalStep(mesh, planLayer, position, traversal)
 			}
 		}
 		position = next

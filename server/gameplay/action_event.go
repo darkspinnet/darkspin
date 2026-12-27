@@ -14,6 +14,7 @@ type cloudActionReply struct {
 	syncStamp    uint8
 	abilityID    uint32
 	abilityIndex uint32
+	animation    string
 }
 
 type cloudActionCommit struct {
@@ -40,7 +41,7 @@ func (e *gameplaySessionRegistry) sleepingCloudListeners(sessionKey string, gene
 	e.mutex.RLock()
 	defer e.mutex.RUnlock()
 	member, isFound := e.sessions[sessionKey]
-	if !isFound || member.generation != generation || member.zone == nil {
+	if !isFound || member.generation != generation || member.zone == nil && member.binding.Mode != game.ModeArena {
 		return nil
 	}
 	runs := make([]*heroAuraAreaRun, 0)
@@ -60,6 +61,7 @@ func (e *gameplaySessionRegistry) deliverCloudActionLocked(sessionKey string, ge
 	for _, run := range runs {
 		member, isFound := e.sessions[sessionKey]
 		if !isFound || member.generation != generation || member.zone != run.originalZone ||
+			(run.arenaGameID != 0 && (member.binding.Mode != game.ModeArena || member.binding.GameID != run.arenaGameID)) ||
 			member.squad != run.cast.squad || member.deployedCreatureIndex != run.cast.creatureIndex ||
 			run.cast.generation != generation || run.cast.userID != member.binding.UserID ||
 			run.cast.sourceObjectID != member.deployedObjectID || !now.Before(run.expiresAt) || run.cloudAction == nil {
@@ -74,6 +76,13 @@ func (e *gameplaySessionRegistry) deliverCloudActionLocked(sessionKey string, ge
 		if err != nil {
 			return fmt.Errorf("cloudRelease: %w", err)
 		}
+		var animationPacket []byte
+		if run.arenaGameID != 0 && run.cloudReply.animation != "" {
+			animationPacket, err = abilityraknet.Animation(run.cast.sourceObjectID, run.cloudReply.animation, timestamp)
+			if err != nil {
+				return fmt.Errorf("cloudRelax: %w", err)
+			}
+		}
 		for abilityID, current := range member.heroAuraAreas {
 			if current == run {
 				delete(member.heroAuraAreas, abilityID)
@@ -84,7 +93,15 @@ func (e *gameplaySessionRegistry) deliverCloudActionLocked(sessionKey string, ge
 		if !isCompleted {
 			// An accepted replacement owns its own release reservation.
 		}
-		e.queueChannelReleaseLocked(run.originalZone, sessionKey, generation, [][]byte{releasePacket})
+		if run.arenaGameID != 0 {
+			member.queuePackets([][]byte{releasePacket})
+			e.sessions[sessionKey] = member
+			if len(animationPacket) != 0 {
+				e.queueArenaForcePulsePacketsLocked(run.arenaGameID, [][]byte{animationPacket})
+			}
+		} else {
+			e.queueChannelReleaseLocked(run.originalZone, sessionKey, generation, [][]byte{releasePacket})
+		}
 		err = run.retireAuraLocked()
 		if err != nil {
 			auraRetirement{run: run}.schedule(heroAuraAreaScanInterval)
@@ -107,7 +124,7 @@ func (e *gameplaySessionRegistry) startedMovementAction(sessionKey string, gener
 	defer e.mutex.Unlock()
 	member, isFound := e.sessions[sessionKey]
 	if !isFound || member.generation != generation || member.deployedObjectID != sourceObjectID ||
-		member.zone == nil || member.isZoneTerminal() || member.deployedHitPoint() <= 0 ||
+		(member.zone == nil && member.binding.Mode != game.ModeArena) || member.isZoneTerminal() || member.deployedHitPoint() <= 0 ||
 		member.isHeroSelectionPending || member.campaignTunnelTransfer != nil || member.basicAttack != nil ||
 		member.isKnockbackActive(now) || member.isEnemySleepActive(now) || member.isEnemyStunActive(now) ||
 		member.isEnemyRootActive(now) || member.isEnemyFearActive(now) ||
@@ -116,7 +133,7 @@ func (e *gameplaySessionRegistry) startedMovementAction(sessionKey string, gener
 	}
 	runs := make([]*heroAuraAreaRun, 0)
 	for _, run := range member.heroAuraAreas {
-		if run != nil && run.isSleepingCloud && run.cast.release.IsCurrent(run.cast.releaseReservation) {
+		if run != nil && run.isSleepingCloud && (run.cast.isActivated || run.cast.release.IsCurrent(run.cast.releaseReservation)) {
 			runs = append(runs, run)
 		}
 	}

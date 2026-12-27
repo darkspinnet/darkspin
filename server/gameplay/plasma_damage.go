@@ -18,10 +18,18 @@ func (e gameplayPeerSession) plasmaPetDamageRange(ability sim.AbilityDefinition)
 	// The melee template applies the owner's PetDamage to base endpoints
 	// separately, before primary-stat projection.
 	petMultiplier := max(float32(0), 1+creature.PetDamage)
-	damageRange, err := game.ResolveAbilityDamageRange(game.AbilityDamage{
+	damageRange, err := resolveHoundDamage(creature, game.AbilityDamage{
 		Minimum: ability.MinimumDamage * petMultiplier, Maximum: ability.MaximumDamage * petMultiplier,
 		Coefficient: ability.DamageCoefficient,
-	}, game.DamageProfile{
+	})
+	if err != nil {
+		return game.DamageRange{}, fmt.Errorf("houndMelee: %w", err)
+	}
+	return damageRange, nil
+}
+
+func resolveHoundDamage(creature game.GameplayCreature, ability game.AbilityDamage) (game.DamageRange, error) {
+	damageRange, err := game.ResolveAbilityDamageRange(ability, game.DamageProfile{
 		PrimaryAttribute:                creature.DamageProfile.PrimaryAttribute,
 		IsPrimaryAttributeFound:         creature.DamageProfile.IsPrimaryAttributeFound,
 		PrimaryAttributeBaseline:        creature.DamageProfile.PrimaryAttributeBaseline,

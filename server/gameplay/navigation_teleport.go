@@ -23,9 +23,21 @@ func (e *gameplaySessionRegistry) queueNavigationTeleportsLocked(world *zone.Zon
 		if !isFound || actor.IsDefeated {
 			continue
 		}
-		packet, err := marshalNavigationTeleport(traversal.ObjectID, actor.Plan.Position, actor.Facing)
+		position := actor.Plan.Position
+		if traversal.IsHordeGate {
+			position = traversal.Position
+		}
+		packet, err := marshalNavigationTeleport(traversal.ObjectID, position, actor.Facing)
 		if err != nil {
 			return fmt.Errorf("npcTraversal: %w", err)
+		}
+		if traversal.IsHordeGate {
+			gatePackets, gateErr := horderaknet.WithGateBeams(raknet.Vector3(traversal.Source), raknet.Vector3(position), packet)
+			if gateErr != nil {
+				return fmt.Errorf("npcGateTraversal: %w", gateErr)
+			}
+			packets = append(packets, gatePackets...)
+			continue
 		}
 		packets = append(packets, packet)
 	}
@@ -36,7 +48,7 @@ func (e *gameplaySessionRegistry) queueNavigationTeleportsLocked(world *zone.Zon
 		}
 		if traversal.IsHordeGate {
 			gatePackets, err := horderaknet.CompanionGateRepel(traversal.ObjectID,
-				raknet.Vector3(traversal.Source), raknet.Vector3(actor.Position))
+				raknet.Vector3(traversal.Source), raknet.Vector3(actor.Position), npcraknet.FacingOrientation(actor.Facing))
 			if err != nil {
 				return fmt.Errorf("companionGateTraversal: %w", err)
 			}

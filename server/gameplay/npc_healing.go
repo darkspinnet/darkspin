@@ -12,11 +12,15 @@ import (
 // projectNPCHealing is for an authored HealDamage call with its ordinary
 // non-player scaling enabled. Direct resource grants and resurrection use
 // their existing paths. The recipient applies healing reduction after this.
-func (e campaignNPCActionRuntime) projectNPCHealing(member gameplayPeerSession, profile zonenpc.ActionProfile) (float32, error) {
+func (e campaignNPCActionRuntime) projectNPCHealing(member gameplayPeerSession, sourceID uint32, profile zonenpc.ActionProfile) (float32, error) {
 	minimum := float64(profile.MinimumHealing)
 	maximum := float64(max(profile.MinimumHealing, profile.MaximumHealing))
 	if member.zone == nil || minimum <= 0 || math.IsNaN(minimum) || math.IsNaN(maximum) || math.IsInf(maximum, 0) {
 		return 0, errors.New("invalid npc healing inputs")
+	}
+	source, isFound := member.zone.NPCs().NPC(sourceID)
+	if !isFound {
+		return 0, errors.New("npc healer unavailable")
 	}
 	random := member.zone.NPCRandom()
 	if random == nil {
@@ -30,5 +34,11 @@ func (e campaignNPCActionRuntime) projectNPCHealing(member gameplayPeerSession, 
 	if err != nil {
 		return 0, fmt.Errorf("npcHealingScale: %w", err)
 	}
-	return projected, nil
+	// Build 103 0x9e5e18 rolls the initiator's critical after both scaling factors.
+	critical, err := sim.ResolveNonPlayerCriticalDamage(random, projected,
+		sim.CriticalProfile{Rating: source.EffectiveCriticalRating()}, e.program.Critical)
+	if err != nil {
+		return 0, fmt.Errorf("npcHealCritical: %w", err)
+	}
+	return critical.Damage, nil
 }

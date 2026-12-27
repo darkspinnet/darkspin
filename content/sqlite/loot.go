@@ -21,6 +21,8 @@ const build103LootRigblockCount = 2408
 
 // LootRigblock is the immutable profile-facing projection of one base item.
 type LootRigblock struct {
+	ImageGroup      uint32
+	ImageInstance   uint64
 	ID              uint16
 	CatalogOrdinal  *uint32
 	ContentFlags    uint8
@@ -290,6 +292,7 @@ func (s *Store) LootRigblocks(ctx context.Context) ([]LootRigblock, error) {
 	rows, err := s.database.QueryContext(ctx, `
 		SELECT loot_rigblock.id, slot_type, loot_rigblock.class_type, loot_rigblock.science_type,
 		       content_flags, minimum_level, maximum_level, is_unique_family,
+		       loot_rigblock.image_group_id, loot_rigblock.image_instance_id,
 		       CASE WHEN slot_type != 'weapon' THEN ''
 		            WHEN creature_template.is_hand_present=0 THEN 'grasper'
 		            WHEN creature_template.is_foot_present=0 THEN 'foot'
@@ -313,7 +316,7 @@ func (s *Store) LootRigblocks(ctx context.Context) ([]LootRigblock, error) {
 		var catalogOrdinal sql.NullInt64
 		err = rows.Scan(&rigblock.ID, &rigblock.SlotType, &rigblock.ClassType, &rigblock.ScienceType,
 			&rigblock.ContentFlags, &rigblock.MinimumLevel, &rigblock.MaximumLevel,
-			&rigblock.IsUniqueFamily,
+			&rigblock.IsUniqueFamily, &rigblock.ImageGroup, &rigblock.ImageInstance,
 			&rigblock.WeaponSlotType, &rigblock.WeaponOwnerName, &catalogOrdinal)
 		if err != nil {
 			return nil, fmt.Errorf("rigblockScan: %w", err)

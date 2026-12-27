@@ -39,16 +39,17 @@ func forwardPartyInviteStatus(req *Request, actor *sporenet.User, target chat.Ta
 		return &Response{ErrorCode: messagingErrorTargetNotFound}, nil
 	}
 	payload := []tdf.Field{
-		tdf.FieldNamed("TYPE", tdf.IntegerValue(0)),
+		tdf.FieldNamed("ATTR", tdf.MapValue(tdf.Integer, tdf.String,
+			tdf.MapEntry{Key: tdf.IntegerValue(messagingBodyAttribute), Value: tdf.StringValue(body)})),
 		tdf.FieldNamed("TARG", tdf.Value{Type: tdf.ObjectID, ObjectID: [3]uint64{
 			uint64(UserSessionComponentID), userSessionObjectType, target.ID,
 		}}),
-		tdf.FieldNamed("ATTR", tdf.MapValue(tdf.Integer, tdf.String,
-			tdf.MapEntry{Key: tdf.IntegerValue(messagingBodyAttribute), Value: tdf.StringValue(body)})),
+		tdf.FieldNamed("TYPE", tdf.IntegerValue(0)),
 	}
+	messageID := nextSystemMessageID.Add(1)
 	notification := []tdf.Field{
 		tdf.FieldNamed("FLAG", tdf.IntegerValue(0)),
-		tdf.FieldNamed("MGID", tdf.IntegerValue(nextSystemMessageID.Add(1))),
+		tdf.FieldNamed("MGID", tdf.IntegerValue(messageID)),
 		tdf.FieldNamed("NAME", tdf.StringValue(actor.View().DisplayName)),
 		tdf.FieldNamed("PYLD", tdf.StructValue(payload...)),
 		tdf.FieldNamed("SRCE", tdf.Value{Type: tdf.ObjectID, ObjectID: [3]uint64{
@@ -60,9 +61,5 @@ func forwardPartyInviteStatus(req *Request, actor *sporenet.User, target chat.Ta
 	if err != nil {
 		return nil, fmt.Errorf("inviteStatusNotify: %w", err)
 	}
-	messageGroup, messageIDs := messagingAttributeIDs(req.Fields)
-	return &Response{Fields: []tdf.Field{
-		tdf.FieldNamed("MGID", tdf.IntegerValue(messageGroup)),
-		tdf.FieldNamed("MIDS", tdf.ListValue(tdf.Integer, messageIDs...)),
-	}}, nil
+	return messagingSendReceipt(messageID), nil
 }

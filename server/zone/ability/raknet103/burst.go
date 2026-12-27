@@ -10,6 +10,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 	simraknet103 "github.com/darkspinnet/darkspin/server/sim/raknet103"
+	"github.com/darkspinnet/darkspin/server/util"
 )
 
 const projectileBurstPhase sim.Phase = "projectileBurst"
@@ -21,6 +22,10 @@ type BurstInput struct {
 	ActorObjectID          uint32
 	TargetObjectID         uint32
 	ProjectileObjectIDs    []uint32
+	AscentOrigins          []sim.Position
+	AscentDelay            time.Duration
+	AscentDistance         float32
+	FirstAscentObjectID    uint32
 	ActorPosition          sim.Position
 	ProjectileHeight       float32
 	TargetPosition         sim.Position
@@ -34,6 +39,7 @@ type BurstInput struct {
 	StartedAt              time.Time
 	IsImpactFacingOmitted  bool
 	IsHomingTargetDeferred bool
+	IsSwept                bool
 	IsCooldownSuppressed   bool
 }
 
@@ -56,6 +62,7 @@ type BurstRun struct {
 type projectileBurstOutbox struct {
 	*simraknet103.PacketOutbox
 	deferredHomingObjectsByRole map[sim.Role]uint32
+	shadows                     map[sim.Role]simraknet103.Binding
 }
 
 type projectileBurstObjectOutbox struct {
@@ -103,6 +110,22 @@ func NewBurstRun(input BurstInput) (*BurstRun, [][]byte, error) {
 		activeRoles = append(activeRoles, role)
 		resolver[role] = simraknet103.Binding{ObjectID: objectID, Orientation: raknet.Quaternion{W: 1}}
 	}
+	var ascentRoles []sim.Role
+	var shadows map[sim.Role]simraknet103.Binding
+	if input.AscentDelay > 0 {
+		if input.FirstAscentObjectID == 0 {
+			return nil, nil, errors.New("missing ascent ID")
+		}
+		shadows = make(map[sim.Role]simraknet103.Binding, len(projectileRoles))
+		for index, projectile := range projectileRoles {
+			role := sim.Role(fmt.Sprintf("burstAscent%d", index+1))
+			ascentRoles = append(ascentRoles, role)
+			activeRoles = append(activeRoles, role)
+			id := input.FirstAscentObjectID + uint32(index)
+			resolver[role] = simraknet103.Binding{ObjectID: id, Orientation: raknet.Quaternion{W: 1}}
+			shadows[projectile] = simraknet103.Binding{ObjectID: id + uint32(len(projectileRoles))}
+		}
+	}
 	encoder, err := simraknet103.NewEncoder(resolver, input.SourceTime)
 	if err != nil {
 		return nil, nil, fmt.Errorf("encoderCreate: %w", err)
@@ -111,7 +134,7 @@ func NewBurstRun(input BurstInput) (*BurstRun, [][]byte, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("outboxCreate: %w", err)
 	}
-	outbox := &projectileBurstOutbox{PacketOutbox: packetOutbox}
+	outbox := &projectileBurstOutbox{PacketOutbox: packetOutbox, shadows: shadows}
 	var deferredHomingTargetIDs []uint32
 	if input.IsHomingTargetDeferred && input.Ability.IsHoming {
 		outbox.deferredHomingObjectsByRole = make(map[sim.Role]uint32, len(projectileRoles))
@@ -154,6 +177,8 @@ func NewBurstRun(input BurstInput) (*BurstRun, [][]byte, error) {
 	behavior, err := sim.StartProjectileBurst(simulator, scope, sim.ProjectileBurstInput{
 		ActorRole: projectileBurstActorRole, TargetRole: projectileBurstTargetRole,
 		ProjectileRoles: projectileRoles, AbilityName: input.Ability.Name,
+		AscentRoles: ascentRoles, AscentOrigins: input.AscentOrigins,
+		AscentDelay: input.AscentDelay, AscentDistance: input.AscentDistance,
 		AnimationName: input.Ability.AnimationName, ProjectileNoun: input.Ability.ProjectileNoun,
 		MuzzleEffectName: input.Ability.MuzzleEffectName,
 		TrailEffectName:  input.Ability.TrailEffectName,
@@ -163,7 +188,7 @@ func NewBurstRun(input BurstInput) (*BurstRun, [][]byte, error) {
 		ShotDelays: input.Ability.HitDelays, ReleaseDelay: input.Ability.ReleaseDelay,
 		Cooldown: input.Ability.Cooldown, ProjectileSpeed: input.Ability.Speed,
 		ProjectileDistance: input.Ability.Distance, Damage: input.Damage,
-		IsHoming: input.Ability.IsHoming, HomingDelay: input.Ability.HomingDelay,
+		IsSwept: input.IsSwept, IsHoming: input.Ability.IsHoming, HomingDelay: input.Ability.HomingDelay,
 		TargetHitPoint: input.TargetHitPoint, IsTargetValid: true,
 		IsImpactFacingOmitted: input.IsImpactFacingOmitted,
 		IsCooldownSuppressed:  input.IsCooldownSuppressed,
@@ -211,6 +236,12 @@ func (r *BurstRun) PrepareLaunch(
 		return fmt.Errorf("behaviorPrepare[%d]: %w", index, err)
 	}
 	r.targetObjectIDs[index] = targetObjectID
+	if r.outbox.shadows != nil {
+		role := r.projectileRoles[index]
+		shadow := r.outbox.shadows[role]
+		shadow.Position = sim.Position{X: actorPosition.X, Y: actorPosition.Y, Z: targetPosition.Z}
+		r.outbox.shadows[role] = shadow
+	}
 	target := r.resolver[projectileBurstTargetRole]
 	target.ObjectID, target.Position = targetObjectID, targetPosition
 	r.resolver[projectileBurstTargetRole] = target
@@ -324,8 +355,8 @@ func (r *BurstRun) Snapshots(now time.Time) []ProjectileSnapshot {
 			SourceObjectID: r.sourceObjectID, TargetObjectID: targetObjectID,
 			AbilityName: r.ability.Name, ProjectileNoun: r.ability.ProjectileNoun,
 			Position: shot.Position, TargetPosition: shot.TargetPosition,
-			Direction: shot.Direction,
-			Speed:     r.ability.Speed * shot.SpeedScale, RemainingDistance: shot.RemainingDistance,
+			Direction: shot.Direction, IsGravityDeflected: shot.IsGravityDeflected,
+			Speed: r.ability.Speed * shot.SpeedScale, RemainingDistance: shot.RemainingDistance,
 			RemainingFlightDuration: remainingDuration, IsActive: true,
 		})
 	}
@@ -379,6 +410,13 @@ func (o projectileBurstObjectOutbox) Despawn(
 	if o.owner == nil {
 		return errors.New("burst outbox missing")
 	}
+	if shadow, isFound := o.owner.shadows[intent.Role]; isFound {
+		packet, err := raknet.MarshalApplication(raknet.ObjectDeleteMessage{ObjectID: []uint32{shadow.ObjectID}})
+		if err != nil {
+			return fmt.Errorf("shadowDelete: %w", err)
+		}
+		o.owner.Append(packet)
+	}
 	return o.owner.Encode(ctx, meta, intent)
 }
 
@@ -427,6 +465,16 @@ func (o *projectileBurstOutbox) Start(
 func (o *projectileBurstOutbox) Launch(
 	ctx context.Context, meta sim.EventMeta, intent sim.ProjectileLaunchIntent,
 ) error {
+	if shadow, isFound := o.shadows[intent.Role]; isFound {
+		packet, err := raknet.MarshalApplication(raknet.ObjectCreateMessage{
+			ObjectID: shadow.ObjectID, Noun: util.HashID("RocketShadow.Noun"), Scale: 1,
+			PositionX: shadow.Position.X, PositionY: shadow.Position.Y, PositionZ: shadow.Position.Z,
+		})
+		if err != nil {
+			return fmt.Errorf("shadowCreate: %w", err)
+		}
+		o.Append(packet)
+	}
 	if o.deferredHomingObjectsByRole[intent.Role] != 0 {
 		intent.IsHoming = true
 	}

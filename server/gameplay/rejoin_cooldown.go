@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/raknet"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
 	zonecontent "github.com/darkspinnet/darkspin/server/zone/content"
 )
@@ -15,9 +16,26 @@ func marshalGameplayRejoinCooldowns(
 	peerSession gameplayPeerSession, program Programs,
 	now time.Time, sourceTime uint64,
 ) ([][]byte, error) {
-	if peerSession.abilityCooldown == nil || peerSession.deployedObjectID == 0 ||
+	if peerSession.deployedObjectID == 0 ||
 		peerSession.deployedCreatureIndex >= uint32(len(peerSession.binding.Creatures)) {
 		return nil, nil
+	}
+	var packets [][]byte
+	if peerSession.squad != nil {
+		remaining := peerSession.squad.Snapshot().DeployCooldownEnd.Sub(now).Milliseconds()
+		if remaining > 0 {
+			packet, err := raknet.MarshalApplication(raknet.LabsPlayerDeployCooldownMessage{
+				PlayerSlot: uint8(peerSession.binding.Slot), DeployedCreatureIndex: peerSession.deployedCreatureIndex,
+				DeadlineMilliseconds: sourceTime + uint64(remaining),
+			})
+			if err != nil {
+				return nil, fmt.Errorf("rejoinDeploy: %w", err)
+			}
+			packets = append(packets, packet)
+		}
+	}
+	if peerSession.abilityCooldown == nil {
+		return packets, nil
 	}
 	abilityIDs := make(map[uint32]struct{})
 	deployedCreature := peerSession.binding.Creatures[peerSession.deployedCreatureIndex]
@@ -42,7 +60,6 @@ func marshalGameplayRejoinCooldowns(
 	}
 	snapshots := peerSession.abilityCooldown.Snapshots()
 	global := peerSession.globalCooldown(now)
-	packets := make([][]byte, 0, len(snapshots))
 	for _, snapshot := range snapshots {
 		if !snapshot.IsHeroAbility || !snapshot.End.After(now) {
 			continue

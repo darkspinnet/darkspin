@@ -100,7 +100,7 @@ func (s *Session) Join(playerIndex uint8) error {
 		if objective.ObjectiveID == ObeliskID {
 			// The obelisk objective is shared across the zone.
 			for _, medal := range objective.State {
-				if medal == 4 {
+				if medal > CompatibilityInitialStatus {
 					err = s.state.SetMedal(ObeliskID, playerIndex, medal)
 					if err != nil {
 						return fmt.Errorf("obeliskJoin: %w", err)
@@ -508,24 +508,27 @@ func ApplyState(
 		return nil, fmt.Errorf("objectiveProgram: %w", err)
 	}
 	if objectiveID == ObeliskID && event.Kind == sim.LuaObjectiveEventTouchedObelisk && len(updates) != 0 {
-		// TouchAllObelisks is a shared, monotonic count. Once its authored
-		// callback awards gold, publish it with the final token values.
+		// Build 103 chunk 5 awards intermediate medals on this shared count.
 		result, statusErr := objectiveRuntime.EvaluateStatus(sim.LuaObjectiveStatusInput{})
 		if statusErr != nil {
 			return updates, fmt.Errorf("obeliskStatus: %w", statusErr)
 		}
-		if result.Status == sim.LuaObjectiveStatusGold {
-			goldUpdates, goldErr := setObeliskGold(state)
-			if goldErr != nil {
-				return updates, fmt.Errorf("obeliskGold: %w", goldErr)
+		medal, medalErr := objectiveMedal(result.Status)
+		if medalErr != nil {
+			return updates, fmt.Errorf("obeliskRank: %w", medalErr)
+		}
+		if medal > CompatibilityInitialStatus {
+			sharedUpdates, sharedErr := setObeliskMedal(state, medal)
+			if sharedErr != nil {
+				return updates, fmt.Errorf("obeliskShared: %w", sharedErr)
 			}
-			return goldUpdates, nil
+			return sharedUpdates, nil
 		}
 	}
 	return updates, nil
 }
 
-func setObeliskGold(state *sim.ObjectiveState) ([]Update, error) {
+func setObeliskMedal(state *sim.ObjectiveState, medal uint8) ([]Update, error) {
 	intent := sim.ObjectiveDataIntent{ObjectiveID: ObeliskID, PlayerIndex: sim.ObjectiveAllPlayers}
 	updates, err := Updates(state, intent)
 	if err != nil {
@@ -533,11 +536,11 @@ func setObeliskGold(state *sim.ObjectiveState) ([]Update, error) {
 	}
 	for index := range updates {
 		update := &updates[index]
-		err = state.SetMedal(update.ObjectiveID, update.PlayerIndex, 4)
+		err = state.SetMedal(update.ObjectiveID, update.PlayerIndex, medal)
 		if err != nil {
 			return updates, fmt.Errorf("obeliskMedal: %w", err)
 		}
-		update.Medal = 4
+		update.Medal = medal
 	}
 	return updates, nil
 }
@@ -604,7 +607,7 @@ func Updates(
 	isProgressShown := intent.Flags[0] && intent.Flags[1] &&
 		(intent.ObjectiveID == defeatAllMonstersID || intent.ObjectiveID == damageOftenID ||
 			intent.ObjectiveID == hugeDamageID || intent.ObjectiveID == LootCrystalsID ||
-			intent.ObjectiveID == healthObeliskID)
+			intent.ObjectiveID == healthObeliskID || intent.ObjectiveID == destructiblesID)
 	for _, index := range playerIndex {
 		token := [3]uint32{}
 		for tokenIndex, integer := range objective.Token[index] {

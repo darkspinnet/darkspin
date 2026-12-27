@@ -7,6 +7,10 @@ import (
 	"strings"
 )
 
+func installedClientLocaleName() string {
+	return ""
+}
+
 func systemLocaleName() string {
 	for _, name := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
 		locale := strings.TrimSpace(os.Getenv(name))

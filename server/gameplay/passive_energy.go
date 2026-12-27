@@ -188,6 +188,7 @@ func (e energySentinelPassiveSchedule) currentTargets() (energySentinelTargetSel
 	isCurrent := isFound && peerSession.generation == e.generation &&
 		peerSession.deployedObjectID == e.objectID && peerSession.deployedCreatureIndex == e.creatureID &&
 		peerSession.deployedHitPoint() > 0 && peerSession.energySentinelPassive == e.run &&
+		peerSession.hasActivePassive(util.HashID("EnergySentinelPassive"), e.runtime.now()) &&
 		peerSession.zone != nil && peerSession.zone.NPCs() != nil && peerSession.zone.Population() != nil &&
 		peerSession.zone.Population().Random() != nil
 	if !isCurrent {
@@ -204,6 +205,7 @@ func (e energySentinelPassiveSchedule) currentTargets() (energySentinelTargetSel
 	}
 	targets, err := selection.npc.ActorsInSphere(zonenpc.SphereRequest{
 		Center: game.Vec3(peerSession.playerPosition), Radius: energySentinelSearchRadius,
+		IsBodyOverlapAllowed: true,
 	})
 	if err != nil {
 		return energySentinelTargetSelection{}, false, fmt.Errorf("energyPassiveTargets: %w", err)
@@ -335,9 +337,13 @@ func (e energySentinelPassiveSchedule) replaceTargets(selection energySentinelTa
 		if target.objectID != 0 && now.Sub(target.startedAt) < energySentinelTargetSwitchDelay {
 			continue
 		}
+		isSelected := false
 		for _, objectID := range selection.objectIDs {
 			if objectID == target.objectID {
-				continue
+				target.startedAt = now
+				e.run.targets[index] = target
+				isSelected = true
+				break
 			}
 			replacement, packet, err := e.createTarget(objectID, selection.damageIncrease)
 			if err != nil {
@@ -362,7 +368,16 @@ func (e energySentinelPassiveSchedule) replaceTargets(selection energySentinelTa
 			}
 			packets = append(packets, packet)
 			e.run.targets[index] = replacement
+			isSelected = true
 			break
+		}
+		if !isSelected && target.objectID != 0 {
+			packet, err := e.deleteTarget(target)
+			if err != nil {
+				return nil, fmt.Errorf("energyPassiveEmptyDelete: %w", err)
+			}
+			packets = append(packets, packet)
+			e.run.targets[index] = energySentinelPassiveTarget{}
 		}
 	}
 	return packets, nil
@@ -379,8 +394,7 @@ func (e energySentinelPassiveRuntime) start(packet raknet.Packet, sessionKey str
 		e.registry.mutex.Unlock()
 		return nil
 	}
-	creature := peerSession.binding.Creatures[peerSession.deployedCreatureIndex]
-	if creature.PassiveAbility != util.HashID("EnergySentinelPassive") || peerSession.energySentinelPassive != nil {
+	if !peerSession.hasActivePassive(util.HashID("EnergySentinelPassive"), e.now()) || peerSession.energySentinelPassive != nil {
 		e.registry.mutex.Unlock()
 		return nil
 	}

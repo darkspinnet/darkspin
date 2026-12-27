@@ -91,6 +91,33 @@ func retireNPCBehavior(npcSession *zonenpc.Session, actor zonenpc.Snapshot) ([][
 	return append(packets, stopPackets...), nil
 }
 
+func (e campaignNPCAttackRequest) waitForMeleePhase(npcs *zonenpc.Session, actor zonenpc.Snapshot, readyAt time.Time) ([][]byte, error) {
+	now := e.runtime.now()
+	wait := readyAt.Sub(now)
+	if wait <= 0 {
+		npcs.ReleaseBlockedPursuit(e.objectID, actor.ActionOwner, actor.ActionGeneration, readyAt)
+		return nil, nil
+	}
+	packets, isSet, err := prepareNPCIdleWindow(npcs, actor, now, 0, wait)
+	if err != nil {
+		e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.objectID, actor.ActionGeneration)
+		return nil, fmt.Errorf("meleeIdle: %w", err)
+	}
+	if !isSet {
+		return nil, nil
+	}
+	step := campaignNPCFirstActionStep{
+		runtime: e.runtime, packet: e.packet, sessionKey: e.sessionKey, generation: e.generation,
+		objectID: e.objectID, actionGeneration: actor.ActionGeneration, timestamp: e.timestamp + uint64(wait/time.Millisecond),
+	}
+	err = scheduleNPCProducer(e.runtime.registry, e.packet, wait, step.produce)
+	if err != nil {
+		e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.objectID, actor.ActionGeneration)
+		return nil, fmt.Errorf("meleeReady: %w", err)
+	}
+	return packets, nil
+}
+
 func prepareNPCIdleWindow(npcSession *zonenpc.Session, actor zonenpc.Snapshot,
 	now time.Time, releaseDelay time.Duration, cooldown time.Duration,
 ) ([][]byte, bool, error) {
@@ -201,7 +228,7 @@ func (r gameplayPendingRuntime) pollCombatIdleBehaviors(packet raknet.Packet) ([
 			continue
 		}
 		actor, isActorFound := npcSession.NPC(presence.ObjectID)
-		if !isActorFound || actor.ActionOwner != owner || actor.Plan.OwnerObjectID != 0 ||
+		if !isActorFound || actor.ActionOwner != owner || isSummonMovementReserved(actor) ||
 			actor.Plan.NPCProfile.IsPlayerPet || !actor.IsScenarioAIEnabled() || actor.IsScenarioControlled() {
 			continue
 		}

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
@@ -17,7 +16,7 @@ const (
 	// Ability chunk 579 waits until cast time 8s to remove the well; modifier
 	// chunk 17 waits 1s after its creation at the 1s hit point before stabilizing.
 	scaldronSinkholeActiveDuration = 6 * time.Second
-	scaldronSinkholePulseDuration  = 50 * time.Millisecond
+	scaldronSinkholePulseDuration  = projectileGravityInterval
 	scaldronSinkholeChance         = float32(0.02)
 )
 
@@ -26,7 +25,7 @@ type campaignScaldronSinkholePulse struct {
 	sessionKey         string
 	generation         uint64
 	objectID           uint32
-	timestamp          uint64
+	actionGeneration   uint64
 	profile            zonenpc.ActionProfile
 	reductionExpiresAt time.Time
 	effectSlot         uint8
@@ -37,7 +36,7 @@ type campaignScaldronSinkholePulse struct {
 func (e campaignScaldronSinkholePulse) produce() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
-	isCurrent := isFound && peerSession.isCampaignNPCSourceActive(e.generation, e.objectID)
+	isCurrent := isFound && peerSession.isCampaignNPCSourceGenerationActive(e.generation, e.objectID, e.actionGeneration)
 	if !isCurrent {
 		if isFound && peerSession.zone != nil && peerSession.zone.NPCs() != nil {
 			peerSession.zone.NPCs().ClearDamageReduction(
@@ -99,41 +98,13 @@ func (e campaignScaldronSinkholePulse) produce() ([][]byte, error) {
 		}
 		packets = append(packets, stablePacket)
 	}
-	now := e.runtime.now()
-	seenProjectiles := make(map[uint32]struct{})
-	for _, member := range e.runtime.registry.sessions {
-		if member.zone != peerSession.zone {
-			continue
-		}
-		for projectileObjectID, run := range member.campaignNPCProjectiles {
-			if _, isSeen := seenProjectiles[projectileObjectID]; isSeen {
-				continue
-			}
-			seenProjectiles[projectileObjectID] = struct{}{}
-			snapshot := run.Snapshot(now)
-			if !snapshot.IsActive || zonegeometry.Distance(
-				source.Plan.Position,
-				game.Vec3{X: snapshot.Position.X, Y: snapshot.Position.Y, Z: snapshot.Position.Z},
-			) > e.profile.Radius {
-				continue
-			}
-			gravityPackets, err := run.ApplyGravity(
-				now,
-				sim.Position{
-					X: source.Plan.Position.X, Y: source.Plan.Position.Y,
-					Z: source.Plan.Position.Z,
-				},
-				e.profile.ProjectileGravity, scaldronSinkholePulseDuration,
-			)
-			if err != nil {
-				e.runtime.registry.mutex.Unlock()
-				return nil, fmt.Errorf(
-					"sinkholeProjectileGravity[%d]: %w", projectileObjectID, err,
-				)
-			}
-			packets = append(packets, gravityPackets...)
-		}
+	added, err := e.runtime.pullProjectilesLocked(peerSession.zone, source, source.Plan.Position,
+		e.profile.Radius, e.profile.ProjectileGravity, e.runtime.now())
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("sinkholeGravity: %w", err)
 	}
+	packets = append(packets, added...)
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
 	return packets, nil
@@ -198,6 +169,11 @@ type campaignScaldronSinkholeEnd struct {
 	profile          zonenpc.ActionProfile
 }
 
+type campaignScaldronSinkholeStartup struct {
+	end            campaignScaldronSinkholeEnd
+	targetObjectID uint32
+}
+
 func (e campaignScaldronSinkholeEnd) next() ([][]byte, error) {
 	e.runtime.registry.mutex.RLock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
@@ -229,8 +205,8 @@ func (e campaignScaldronSinkholeEnd) next() ([][]byte, error) {
 func (e campaignScaldronSinkholeEnd) produce() ([][]byte, error) {
 	e.runtime.registry.mutex.RLock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
-	isCurrent := isFound && peerSession.isCampaignNPCSourceActive(
-		e.generation, e.objectID,
+	isCurrent := isFound && peerSession.isCampaignNPCSourceGenerationActive(
+		e.generation, e.objectID, e.actionGeneration,
 	)
 	e.runtime.registry.mutex.RUnlock()
 	if !isCurrent {
@@ -310,42 +286,78 @@ func (r campaignNPCActionRuntime) produceScaldronBasicSinkhole(
 	}
 	peerSession.campaignNPCSinkholeReadiness[objectID] = timestamp +
 		uint64(profile.Cooldown/time.Millisecond)
-	effectSlot := uint8(0)
-	isEffectAllocated := false
-	if r.effectPool != nil {
-		effectSlot, isEffectAllocated = r.effectPool.Allocate(objectID)
-	}
 	r.registry.sessions[sessionKey] = peerSession
 	r.registry.mutex.Unlock()
 
 	startPackets, err := r.startNPCAttack(sessionKey, generation, plan, timestamp)
 	if err != nil {
-		if isEffectAllocated && r.effectPool != nil {
-			isEffectReleased := r.effectPool.Release(objectID, effectSlot)
-			if !isEffectReleased {
-				// The slot was concurrently reclaimed with the failed action.
-			}
-		}
-		r.releaseAction(sessionKey, generation, objectID)
+		r.releaseActionGeneration(sessionKey, generation, objectID, source.ActionGeneration)
 		return nil, false, fmt.Errorf("sinkholeStart: %w", err)
 	}
-	reductionExpiresAt := r.now().Add(
-		profile.HitDelay + time.Second + scaldronSinkholeActiveDuration,
-	)
-	producers := make([]raknet.ScheduledPacketProducer, 0, 123)
-	startup := campaignScaldronSinkholePulse{
-		runtime: r, sessionKey: sessionKey, generation: generation,
-		objectID: objectID, effectSlot: effectSlot, isEffectAllocated: isEffectAllocated,
+	startup := campaignScaldronSinkholeStartup{
+		end: campaignScaldronSinkholeEnd{
+			runtime: r, packet: packet, sessionKey: sessionKey, generation: generation,
+			objectID: objectID, actionGeneration: source.ActionGeneration,
+			timestamp: timestamp + uint64((profile.ReleaseDelay-2*time.Second)/time.Millisecond),
+			profile:   profile,
+		},
+		targetObjectID: plan.TargetObjectID,
 	}
-	producers = append(producers, raknet.ScheduledPacketProducer{Delay: profile.HitDelay, Produce: startup.startup})
+	err = scheduleNPCProducer(r.registry, packet, profile.HitDelay, startup.produce)
+	if err != nil {
+		r.releaseActionGeneration(sessionKey, generation, objectID, source.ActionGeneration)
+		return nil, false, fmt.Errorf("sinkholeWindup: %w", err)
+	}
+	return startPackets, true, nil
+}
+
+func (e campaignScaldronSinkholeStartup) produce() ([][]byte, error) {
+	end := e.end
+	r := end.runtime
+	r.registry.mutex.Lock()
+	member, isFound := r.registry.sessions[end.sessionKey]
+	if !isFound || !member.isCampaignNPCSourceGenerationActive(end.generation, end.objectID, end.actionGeneration) {
+		r.registry.mutex.Unlock()
+		return nil, nil
+	}
+	now := r.now()
+	target, isTargetFound := member.campaignNPCAttackTarget(end.generation, end.objectID, e.targetObjectID)
+	// Build 103 chunk 579 checks the retained target after the wind-up.
+	if !isTargetFound || r.isNPCTargetIntangibleLocked(&member, target, now) {
+		r.registry.mutex.Unlock()
+		r.releaseActionGeneration(end.sessionKey, end.generation, end.objectID, end.actionGeneration)
+		return nil, nil
+	}
+	var effectSlot uint8
+	var isEffectAllocated bool
+	var packets [][]byte
+	if r.effectPool != nil {
+		effectSlot, isEffectAllocated = r.effectPool.Allocate(end.objectID)
+	}
+	if isEffectAllocated {
+		packet, err := npcraknet.ForcedMovementEffect(end.objectID, effectSlot,
+			"spacetime_ScaldronBasicSinkhole_well_startup.ServerEventDef", false)
+		if err != nil {
+			isReleased := r.effectPool.Release(end.objectID, effectSlot)
+			if !isReleased && r.logger != nil {
+				r.logger.Printf("Sinkhole effect slot unavailable for release object=%d", end.objectID)
+			}
+			r.registry.mutex.Unlock()
+			r.releaseActionGeneration(end.sessionKey, end.generation, end.objectID, end.actionGeneration)
+			return nil, fmt.Errorf("sinkholeStartup: %w", err)
+		}
+		packets = append(packets, packet)
+	}
+	activeEndDelay := time.Second + scaldronSinkholeActiveDuration
+	reductionExpiresAt := now.Add(activeEndDelay)
 	pulseCount := int(scaldronSinkholeActiveDuration / scaldronSinkholePulseDuration)
+	producers := make([]raknet.ScheduledPacketProducer, 0, pulseCount+2)
 	for pulseIndex := 0; pulseIndex < pulseCount; pulseIndex++ {
-		delay := profile.HitDelay + time.Second +
-			time.Duration(pulseIndex)*scaldronSinkholePulseDuration
+		delay := time.Second + time.Duration(pulseIndex)*scaldronSinkholePulseDuration
 		pulse := campaignScaldronSinkholePulse{
-			runtime: r, sessionKey: sessionKey, generation: generation,
-			objectID: objectID, timestamp: timestamp + uint64(delay/time.Millisecond),
-			profile: profile, reductionExpiresAt: reductionExpiresAt,
+			runtime: r, sessionKey: end.sessionKey, generation: end.generation,
+			objectID: end.objectID, actionGeneration: end.actionGeneration,
+			profile: end.profile, reductionExpiresAt: reductionExpiresAt,
 			effectSlot: effectSlot, isEffectAllocated: isEffectAllocated,
 			isFirst: pulseIndex == 0,
 		}
@@ -354,55 +366,38 @@ func (r campaignNPCActionRuntime) produceScaldronBasicSinkhole(
 		})
 	}
 	fizzle := campaignScaldronSinkholeFizzle{
-		runtime: r, sessionKey: sessionKey, generation: generation,
-		objectID: objectID, reductionExpiresAt: reductionExpiresAt,
+		runtime: r, sessionKey: end.sessionKey, generation: end.generation,
+		objectID: end.objectID, reductionExpiresAt: reductionExpiresAt,
 		effectSlot: effectSlot, isEffectAllocated: isEffectAllocated,
 	}
 	producers = append(producers, raknet.ScheduledPacketProducer{
-		Delay:   profile.HitDelay + time.Second + scaldronSinkholeActiveDuration,
+		Delay:   activeEndDelay,
 		Produce: fizzle.produce,
 	})
-	end := campaignScaldronSinkholeEnd{
-		runtime: r, packet: packet, sessionKey: sessionKey,
-		generation: generation, objectID: objectID,
-		actionGeneration: source.ActionGeneration,
-		timestamp:        timestamp + uint64((profile.ReleaseDelay-2*time.Second)/time.Millisecond),
-		profile:          profile,
-	}
 	producers = append(producers, raknet.ScheduledPacketProducer{
-		Delay: profile.ReleaseDelay - 2*time.Second, Produce: end.produce,
+		Delay: end.profile.ReleaseDelay - 2*time.Second - end.profile.HitDelay, Produce: end.produce,
 	})
-	_, scheduleErr := scheduleNPCProducers(r.registry, packet, producers)
+	_, scheduleErr := scheduleNPCProducers(r.registry, end.packet, producers)
 	if scheduleErr != nil {
-		if isEffectAllocated && r.effectPool != nil {
-			isEffectReleased := r.effectPool.Release(objectID, effectSlot)
-			if !isEffectReleased {
-				// The slot was concurrently reclaimed with the failed schedule.
+		if isEffectAllocated {
+			isReleased := r.effectPool.Release(end.objectID, effectSlot)
+			if !isReleased && r.logger != nil {
+				r.logger.Printf("Sinkhole effect slot unavailable for release object=%d", end.objectID)
 			}
-		}
-		r.releaseAction(sessionKey, generation, objectID)
-		return nil, false, fmt.Errorf("sinkholeSchedule: %w", scheduleErr)
-	}
-	if isEffectAllocated {
-		r.registry.mutex.Lock()
-		latestSession, isLatestFound := r.registry.sessions[sessionKey]
-		isLatest := isLatestFound && latestSession.generation == generation
-		if isLatest {
-			if latestSession.campaignNPCSinkholeEffectSlots == nil {
-				latestSession.campaignNPCSinkholeEffectSlots = make(map[uint32]uint8)
-			}
-			latestSession.campaignNPCSinkholeEffectSlots[objectID] = effectSlot
-			r.registry.sessions[sessionKey] = latestSession
 		}
 		r.registry.mutex.Unlock()
-		if !isLatest && r.effectPool != nil {
-			isEffectReleased := r.effectPool.Release(objectID, effectSlot)
-			if !isEffectReleased {
-				// The replacement session already reclaimed this unused slot.
-			}
-		}
+		r.releaseActionGeneration(end.sessionKey, end.generation, end.objectID, end.actionGeneration)
+		return nil, fmt.Errorf("sinkholeSchedule: %w", scheduleErr)
 	}
-	return startPackets, true, nil
+	if isEffectAllocated {
+		if member.campaignNPCSinkholeEffectSlots == nil {
+			member.campaignNPCSinkholeEffectSlots = make(map[uint32]uint8)
+		}
+		member.campaignNPCSinkholeEffectSlots[end.objectID] = effectSlot
+		r.registry.sessions[end.sessionKey] = member
+	}
+	r.registry.mutex.Unlock()
+	return packets, nil
 }
 
 func (s *gameplayPeerSession) stopCampaignSinkholeEffect(
@@ -425,20 +420,4 @@ func (s *gameplayPeerSession) stopCampaignSinkholeEffect(
 		return nil, fmt.Errorf("sinkholeDeathRemove: %w", err)
 	}
 	return packet, nil
-}
-
-func (e campaignScaldronSinkholePulse) startup() ([][]byte, error) {
-	e.runtime.registry.mutex.RLock()
-	member, isFound := e.runtime.registry.sessions[e.sessionKey]
-	isCurrent := isFound && member.isCampaignNPCSourceActive(e.generation, e.objectID)
-	e.runtime.registry.mutex.RUnlock()
-	if !isCurrent || !e.isEffectAllocated {
-		return nil, nil
-	}
-	packet, err := npcraknet.ForcedMovementEffect(e.objectID, e.effectSlot,
-		"spacetime_ScaldronBasicSinkhole_well_startup.ServerEventDef", false)
-	if err != nil {
-		return nil, fmt.Errorf("sinkholeStartup: %w", err)
-	}
-	return [][]byte{packet}, nil
 }

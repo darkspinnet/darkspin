@@ -12,12 +12,9 @@ type slowModifier struct {
 	expiresAt     time.Time
 	movementScale float32
 	attackScale   float32
-	order         uint64
 }
 
-// ApplySlowModifier retains each exact modifier even while another slow owns
-// the effective profile. Latest-expiry precedence remains unchanged; removing
-// that owner exposes the next live contribution instead of clearing all slows.
+// ApplySlowModifier keeps each instance independent so dispels remove only its contribution.
 func (e *Session) ApplySlowModifier(objectID, instanceID uint32, expiresAt time.Time, movementScale, attackScale float32) error {
 	if e == nil || objectID == 0 || instanceID == 0 || expiresAt.IsZero() ||
 		movementScale <= 0 || movementScale > 1 || attackScale <= 0 || attackScale > 1 ||
@@ -44,8 +41,6 @@ func (e *Session) ApplySlowModifier(objectID, instanceID uint32, expiresAt time.
 				delete(actor.status.slowModifiers, previousID)
 			}
 		}
-		actor.status.slowNextOrder++
-		contribution.order = actor.status.slowNextOrder
 	}
 	contribution.expiresAt = expiresAt
 	contribution.movementScale = movementScale
@@ -83,28 +78,25 @@ func (e status) slowEnd() time.Time {
 	return expiresAt
 }
 
-func (e status) slowProfile(at time.Time) SlowScales {
-	selected := slowModifier{}
-	if at.Before(e.slowExpiresAt) {
-		selected = slowModifier{
-			expiresAt: e.slowExpiresAt, movementScale: e.slowMovementScale,
-			attackScale: e.slowAttackScale, order: e.slowOrder,
+// Build 103 9E2680 adds modifiers to attributes 48 and 23. Profiles already
+// include affixes, so return the ratio between the final and original speeds.
+func (e Snapshot) SlowScalesAt(at time.Time, auraSlow float32) SlowScales {
+	movementPenalty, attackPenalty := float64(auraSlow), float64(0)
+	if at.Before(e.status.slowExpiresAt) {
+		movementPenalty += 1 - float64(e.status.slowMovementScale)
+		attackPenalty += 1 - float64(e.status.slowAttackScale)
+	}
+	for _, contribution := range e.status.slowModifiers {
+		if at.Before(contribution.expiresAt) {
+			movementPenalty += 1 - float64(contribution.movementScale)
+			attackPenalty += 1 - float64(contribution.attackScale)
 		}
 	}
-	for _, contribution := range e.slowModifiers {
-		if !at.Before(contribution.expiresAt) {
-			continue
-		}
-		if selected.expiresAt.Before(contribution.expiresAt) ||
-			selected.expiresAt.Equal(contribution.expiresAt) && contribution.order < selected.order {
-			selected = contribution
-		}
-	}
-	if selected.expiresAt.IsZero() {
-		return SlowScales{Movement: 1, Attack: 1}
-	}
+	movement := max(float32(0.05), 1+EffectiveMovementSpeedBuffAt(e.Plan, at))
+	attack := max(float32(0.1), 1+EffectiveAttackSpeedBonus(e.Plan))
+	// Keep the simulation's positive floor for movement and timing divisions.
 	return SlowScales{
-		Movement: max(float32(.05), selected.movementScale),
-		Attack:   max(float32(.05), selected.attackScale),
+		Movement: max(float32(0.05), movement*areaShiftMovementScale(e, at)-float32(movementPenalty)) / movement,
+		Attack:   max(float32(0.1), attack-float32(attackPenalty)) / attack,
 	}
 }

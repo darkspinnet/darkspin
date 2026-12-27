@@ -15,6 +15,7 @@ type CampaignSceneryObstacle struct {
 	Minimum                     Vec3
 	Maximum                     Vec3
 	Yaw                         float32
+	Rotation                    Vec3
 	IsBoundaryProjectionEnabled bool
 	IsStaticProjectileBlocker   bool
 	IsNavigationOnly            bool
@@ -99,12 +100,12 @@ func (e NavigationFootprint) PlacedSceneryObstacle(markerID uint32, position, ro
 		minimum, maximum = e.Extents.Scale(-0.5), e.Extents.Scale(0.5)
 	}
 	// Build 103 9D88A0 adds the scaled bounds center in world space. The
-	// obstacle uses only the planar rotation of the object's quaternion.
+	// navigation obstacle uses only the planar rotation of the object's quaternion.
 	center := minimum.Add(maximum).Scale(0.5)
 	halfSize := maximum.Sub(minimum).Scale(0.5)
 	return CampaignSceneryObstacle{
 		MarkerID: markerID, Position: position.Add(center),
-		Minimum: halfSize.Scale(-1), Maximum: halfSize, Yaw: campaignSceneryYaw(rotation),
+		Minimum: halfSize.Scale(-1), Maximum: halfSize, Yaw: campaignSceneryYaw(rotation), Rotation: rotation,
 	}
 }
 

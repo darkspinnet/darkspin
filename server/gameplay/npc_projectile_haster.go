@@ -147,8 +147,11 @@ func (r campaignNPCActionRuntime) produceHasterProjectile(
 	sourcePosition, targetPosition := campaignNPCProjectileEndpoints(
 		enemy, target, aimGeometry, r.program.NounPhysics[enemy.Plan.NounName],
 	)
+	sourcePosition = campaignNPCProjectileSourceOffset(sourcePosition, targetPosition, plan.Profile.ProjectileOffset)
+	sourcePosition.Z += plan.Profile.ProjectileOffset.Z
+	sourceFootprint := enemy.Plan.ActorFootprintRadius()
 	launchPosition := campaignProjectileLaunchPosition(
-		sourcePosition, targetPosition, enemy.Plan.NPCProfile.FootprintRadius,
+		sourcePosition, targetPosition, sourceFootprint,
 	)
 	distance := zoneability.Distance(launchPosition, targetPosition)
 	collisionDelay := max(
@@ -204,7 +207,7 @@ func (r campaignNPCActionRuntime) produceHasterProjectile(
 		ImpactPosition: sim.Position{
 			X: targetPosition.X, Y: targetPosition.Y, Z: targetPosition.Z,
 		},
-		FootprintRadius: enemy.Plan.NPCProfile.FootprintRadius,
+		FootprintRadius: sourceFootprint,
 		CollisionDelay:  collisionDelay, IsDirectHit: true, IsCollisionExternallyDriven: true,
 		IsPiercing: plan.Profile.IsProjectilePiercing,
 		Damage:     result.Damage, IsCritical: result.IsCritical,

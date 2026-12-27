@@ -55,7 +55,7 @@ func (e *gameplayPeerSession) updateStabilizerContacts(fields []graviticField, p
 	}
 	isAdmitted := false
 	for _, field := range fields {
-		if field.stabilizerObjectID == 0 || field.position.Sub(position).Length() >= field.radius {
+		if field.stabilizerObjectID == 0 || e.heroAuraFootprint().AuraDistance(field.position, position, 1) > field.radius {
 			continue
 		}
 		isResisted, isKnown := previous.resistances[field.stabilizerObjectID]
@@ -112,6 +112,24 @@ func (e gameplayPendingRuntime) pollGraviticFields(packet raknet.Packet) ([][]by
 		return nil, nil
 	}
 	now := e.now()
+	if member.playerMotion != nil {
+		var force sim.Position
+		if member.zone.NPCs().HasGravityFields() && member.deployedObjectID != 0 &&
+			member.deployedHitPoint() > 0 && !member.isHeroSelectionPending && member.heroCharge == nil &&
+			member.heroQuantumBlink == nil && !member.isKnockbackActive(now) {
+			position, sampleErr := member.playerMotion.SamplePosition(now)
+			if sampleErr != nil {
+				e.registry.mutex.Unlock()
+				return nil, fmt.Errorf("gravitySample: %w", sampleErr)
+			}
+			force = member.zone.NPCs().MoverGravity(game.Vec3(position), member.deployedCampaignActorFootprintRadius(), now)
+		}
+		gravityErr := member.playerMotion.SetGravity(now, force)
+		if gravityErr != nil {
+			e.registry.mutex.Unlock()
+			return nil, fmt.Errorf("gravitySpeed: %w", gravityErr)
+		}
+	}
 	packets, err := e.updateSinkholeContactLocked(&member, now)
 	if err != nil {
 		e.registry.mutex.Unlock()
@@ -201,7 +219,7 @@ func (e gameplayPendingRuntime) updateGraviticContactLocked(
 	nextObjectID := uint32(0)
 	var nextSlow graviticSlow
 	isHeroPresent := member.deployedObjectID != 0 && member.deployedHitPoint() > 0 && !member.isHeroSelectionPending
-	isStatusEligible := isHeroPresent && !e.damage.npc.isTargetStatusImmuneLocked(member, member.deployedObjectID)
+	isStatusEligible := isHeroPresent && !e.damage.npc.isContactStatusImmuneLocked(member, member.deployedObjectID)
 	isStabilizerAdmitted := false
 	if isHeroPresent {
 		isStabilizerAdmitted = member.updateStabilizerContacts(fields, position, isStatusEligible)

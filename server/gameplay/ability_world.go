@@ -18,20 +18,24 @@ import (
 // Arena shares one object namespace and effect lifetime store across teams.
 // It has no campaign director, objectives or NPC population to manufacture.
 type arenaAbilityWorld struct {
-	objectIDSession *zoneobjectid.Session
-	companion       *zonecompanion.Session
-	treeSession     *zoneability.TreeOfLifePresentationSession
-	forcePulses     map[arenaForcePulseKey]*arenaForcePulseRun
-	claymores       map[uint32]*arenaClaymoreRun
-	sprites         map[uint32]*arenaSpriteRun
-	combatPets      map[uint32]*arenaCombatPetRun
-	sages           map[uint32]*arenaSagePassive
-	charges         map[uint32]*arenaHeroChargeRun
-	gravityStorms   map[uint32]*arenaGravityStormRun
-	sproutWorld     *arenaSproutWorld
-	infectionWorld  *arenaInfectionWorld
-	rides           map[uint32]*arenaRideRun
-	effectInventory *zoneeffect.Inventory
+	objectIDSession   *zoneobjectid.Session
+	companion         *zonecompanion.Session
+	treeSession       *zoneability.TreeOfLifePresentationSession
+	forcePulses       map[arenaForcePulseKey]*arenaForcePulseRun
+	claymores         map[uint32]*arenaClaymoreRun
+	sprites           map[uint32]*arenaSpriteRun
+	combatPets        map[uint32]*arenaCombatPetRun
+	sages             map[uint32]*arenaSagePassive
+	fireCharges       map[uint32]*arenaFireCharge
+	sentinelMarks     map[uint32]*arenaSentinelMarks
+	droneGroups       map[uint32]*arenaDroneGroup
+	companionStatuses map[uint32]map[arenaHitStatusKey]*arenaHitStatus
+	charges           map[uint32]*arenaHeroChargeRun
+	gravityStorms     map[uint32]*arenaGravityStormRun
+	sproutWorld       *arenaSproutWorld
+	infectionWorld    *arenaInfectionWorld
+	rides             map[uint32]*arenaRideRun
+	effectInventory   *zoneeffect.Inventory
 }
 
 func abilityActorTeam(member gameplayPeerSession) uint8 {

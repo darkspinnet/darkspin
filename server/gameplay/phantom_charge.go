@@ -14,6 +14,70 @@ import (
 const phantomChargeHitGap = float32(2)
 const phantomChargeTriggerMultiplier = float32(4)
 
+// Build 103 chunk 574 attaches the trigger for the slide. The separate arrival
+// callback can still hit the selected target after a pass-through contact.
+type phantomChargeSweep struct {
+	previous game.Vec3
+	hitIDs   map[uint32]bool
+}
+
+func newPhantomChargeSweep(start raknet.Vector3) *phantomChargeSweep {
+	return &phantomChargeSweep{previous: game.Vec3(start), hitIDs: make(map[uint32]bool)}
+}
+
+func (e *phantomChargeSweep) contact(end game.Vec3, target zonenpc.Snapshot, sourceRadius, targetRadius float32) bool {
+	id := target.Plan.ObjectID
+	if e.hitIDs[id] || !phantomChargePassedTarget(e.previous, end, target, sourceRadius, targetRadius) {
+		return false
+	}
+	e.hitIDs[id] = true
+	return true
+}
+
+type phantomChargeStep struct {
+	campaign *heroChargeSchedule
+	arena    *arenaHeroChargeRun
+	delay    time.Duration
+	position raknet.Vector3
+}
+
+func (e phantomChargeStep) appendSteps(producers []raknet.ScheduledPacketProducer, start, end raknet.Vector3,
+	windup, arrival time.Duration,
+) []raknet.ScheduledPacketProducer {
+	delta := game.Vec3(end).Sub(game.Vec3(start))
+	for delay := windup; delay < arrival; delay += 50 * time.Millisecond {
+		fraction := float32(delay-windup) / float32(arrival-windup)
+		step := e
+		step.delay = delay
+		step.position = raknet.Vector3(game.Vec3(start).Add(delta.Scale(fraction)))
+		producers = append(producers, raknet.ScheduledPacketProducer{Delay: delay, Produce: step.produce})
+	}
+	return producers
+}
+
+func (e phantomChargeStep) produce() ([][]byte, error) {
+	if e.campaign != nil {
+		cast := *e.campaign
+		cast.destination, cast.impactDelay = e.position, e.delay
+		packets, err := cast.contact(false)
+		if err != nil {
+			return nil, fmt.Errorf("phantomContact: %w", err)
+		}
+		return packets, nil
+	}
+	e.arena.runtime.registry.mutex.Lock()
+	source, isCurrent := e.arena.currentLocked()
+	if !isCurrent || e.arena.isImpacted || (e.arena.payment != nil && !e.arena.payment.isPaid) {
+		e.arena.runtime.registry.mutex.Unlock()
+		return nil, nil
+	}
+	packets, err := e.arena.contactLocked(source, nil, e.position, e.delay)
+	if err != nil {
+		return nil, fmt.Errorf("arenaPhantomContact: %w", err)
+	}
+	return packets, nil
+}
+
 // The slide and the inherited hit callback have separate target checks. The
 // callback keeps Phantom Charge's AoE descriptor and damage, without the
 // pass-through callback's effect or silence.

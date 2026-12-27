@@ -75,7 +75,7 @@ func (e *gameplayPeerSession) pollPetPlasmaBurns(
 			continue
 		}
 		seenObjectIDs[pet.ObjectID] = true
-		pool, isContact := plasmaPoolContact(e, pet.Position)
+		pool, isContact := plasmaPoolContact(e, pet.Position, pet.ActorFootprint)
 		burn, isBurning := e.petPlasmaBurns[pet.ObjectID]
 		if isBurning && !burn.run.isActive() {
 			effectPackets, err := e.endPetPlasmaBurn(runtime, pet.ObjectID, burn)

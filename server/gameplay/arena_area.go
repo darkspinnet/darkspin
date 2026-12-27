@@ -18,6 +18,9 @@ func (e campaignAreaHitStep) impactPresentation(
 	prefix := make([][]byte, 0)
 	var effect func(zoneability.AreaResult) ([]byte, error)
 	isEffectAfterDamage := e.definition.Kind == sim.AbilityKindPointBlank
+	if plan.Definition.Name == "TimeRavagerSupport" {
+		return nil, nil, false, nil
+	}
 	if plan.Definition.Name == "TechRandom" {
 		beam, err := e.runtime.zetawattBeamPresentation(e.command.Common.ObjectID, e.sourcePosition, e.creature, plan)
 		if err != nil {
@@ -200,16 +203,6 @@ func (e campaignAreaHitStep) publishArena(
 		}
 		return packets, nil
 	}
-	if plan.Definition.Name == "LightspeedTempestActive" {
-		e.runtime.registry.mutex.Lock()
-		stealErr := targets.applyArenaLightspeedStealLocked(plan, results)
-		e.runtime.registry.mutex.Unlock()
-		if stealErr != nil && e.runtime.logger != nil {
-			e.runtime.logger.Printf("Arena Spacetime Tempest haste transfer failed source=%d: %v",
-				e.command.Common.ObjectID, stealErr)
-		}
-		return packets, nil
-	}
 	statusPackets, statusErr := e.runtime.applyAcceptedHitStatus(e.packet, e.sessionKey, e.generation,
 		e.command.Common.ObjectID, e.hitTimestamp, plan, results)
 	if statusErr != nil {
@@ -219,6 +212,15 @@ func (e campaignAreaHitStep) publishArena(
 		}
 	} else {
 		packets = append(packets, statusPackets...)
+	}
+	if plan.Definition.Name == "LightspeedTempestActive" {
+		e.runtime.registry.mutex.Lock()
+		stealErr := targets.applyArenaLightspeedStealLocked(plan, results)
+		e.runtime.registry.mutex.Unlock()
+		if stealErr != nil && e.runtime.logger != nil {
+			e.runtime.logger.Printf("Arena Spacetime Tempest haste transfer failed source=%d: %v",
+				e.command.Common.ObjectID, stealErr)
+		}
 	}
 	if plan.Definition.Name == "TimeRavagerSupport" {
 		e.runtime.registry.mutex.Lock()

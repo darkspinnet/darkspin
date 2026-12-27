@@ -96,17 +96,6 @@ func (m *UserManager) ApplyVendorTransactions(
 				user.mu.Unlock()
 				return VendorTransactionResult{}, ErrVendorFunds
 			}
-			ownedCount := uint32(0)
-			for index := range user.Parts {
-				if user.Parts[index].OccupiesInventorySlot() {
-					ownedCount++
-				}
-			}
-			if ownedCount >= user.Account.UnlockInventoryIdentify {
-				rollback()
-				user.mu.Unlock()
-				return VendorTransactionResult{}, ErrInventoryFull
-			}
 			part := offer.Part
 			part.ID = nextVendorPartID(user.Parts)
 			if part.ID != 0 {

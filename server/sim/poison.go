@@ -23,6 +23,8 @@ type PoisonCloudInput struct {
 	ProjectileEffectName        string
 	MuzzleEffectName            string
 	ImpactEffectName            string
+	MissEffectName              string
+	HitEffectName               string
 	ActorPosition               Position
 	TargetPosition              Position
 	ActorFacing                 Position
@@ -85,6 +87,7 @@ func (t *ProjectileHitTracker) Accept(role Role) bool {
 }
 
 type PoisonCloudBehavior struct {
+	isWorldBlocked  bool
 	simulator       *Simulator
 	scope           CancelScope
 	input           PoisonCloudInput
@@ -109,7 +112,7 @@ func StartPoisonCloud(simulator *Simulator, scope CancelScope, input PoisonCloud
 		input.AbilityName == "" ||
 		(!input.IsActivationSuppressed && input.AnimationName == "") ||
 		input.ProjectileNoun == "" ||
-		input.TrailEffectName == "" || input.ImpactEffectName == "" ||
+		input.TrailEffectName == "" ||
 		(input.Damage <= 0 && !input.IsControl) ||
 		input.FootprintRadius < 0 || input.ShotDelay < 0 ||
 		(!input.IsReleaseSuppressed && input.ReleaseDelay < input.ShotDelay) ||
@@ -183,6 +186,23 @@ func StartPoisonCloud(simulator *Simulator, scope CancelScope, input PoisonCloud
 	return behavior, nil
 }
 
+// PrepareLaunch updates a pending straight shot before the launch intents are emitted.
+func (e *PoisonCloudBehavior) PrepareLaunch(pose ProjectileLaunchPose, target Position, obstacle *Position) error {
+	if e == nil || e.isProjectile || e.isComplete || e.isCanceled || e.input.IsHoming ||
+		!e.input.IsCollisionExternallyDriven {
+		return errors.New("projectile launch unavailable")
+	}
+	if !isFinitePosition(pose.Position) || !isFinitePosition(pose.Direction) || pose.Direction == (Position{}) ||
+		!isFinitePosition(target) || obstacle != nil && !isFinitePosition(*obstacle) {
+		return errors.New("invalid projectile aim")
+	}
+	e.input.LaunchPose = &pose
+	e.input.TargetPosition = target
+	e.input.ImpactPosition = target
+	e.input.ExpectedGeometryCollision = obstacle
+	return nil
+}
+
 func (b *PoisonCloudBehavior) shot() error {
 	launchPosition, direction, err := b.launchTrajectory()
 	if err != nil {
@@ -195,13 +215,9 @@ func (b *PoisonCloudBehavior) shot() error {
 		targetRole = b.input.TargetRole
 	}
 	intents := make([]Intent, 0, 4)
-	if b.input.MuzzleEffectName != "" && b.input.LaunchPose != nil {
+	if b.input.MuzzleEffectName != "" {
 		intents = append(intents, PositionedEffectIntent{
 			EffectName: b.input.MuzzleEffectName, Position: launchPosition, Facing: direction,
-		})
-	} else if b.input.MuzzleEffectName != "" {
-		intents = append(intents, EffectIntent{
-			Role: b.input.ActorRole, EffectName: b.input.MuzzleEffectName,
 		})
 	}
 	if !b.input.IsCooldownSuppressed {
@@ -315,9 +331,13 @@ func (b *PoisonCloudBehavior) impact() error {
 	// Control projectiles hand presentation ownership to their target modifier.
 	// PullModifier's hit orb is a persistent attached effect with an explicit
 	// removal, so emitting it at a world position leaves an unowned loop.
-	if !b.input.IsControl {
+	effectName := b.input.ImpactEffectName
+	if !b.input.IsDirectHit && !b.isWorldBlocked && b.input.MissEffectName != "" {
+		effectName = b.input.MissEffectName
+	}
+	if effectName != "" && (!b.input.IsControl || (!b.input.IsDirectHit && !b.isWorldBlocked)) {
 		err = b.emit(PositionedEffectIntent{
-			EffectName: b.input.ImpactEffectName,
+			EffectName: effectName,
 			Position:   position, Facing: b.input.ActorFacing,
 		})
 		if err != nil {
@@ -350,12 +370,13 @@ func (b *PoisonCloudBehavior) impact() error {
 			isCritical = b.input.IsCritical
 		}
 		if !b.input.IsControl {
-			err = b.emit(PositionedEffectIntent{
-				EffectName: b.input.ImpactEffectName,
-				Position:   position, Facing: b.input.ActorFacing,
-			})
-			if err != nil {
-				return fmt.Errorf("hitEffect[%d]: %w", index, err)
+			if b.input.HitEffectName != "" {
+				err = b.emit(EffectIntent{
+					Role: target.Role, EffectName: b.input.HitEffectName, IsObjectOnly: true,
+				})
+				if err != nil {
+					return fmt.Errorf("hitEffect[%d]: %w", index, err)
+				}
 			}
 			err = b.emit(DamageIntent{
 				ActorRole: b.input.ActorRole, TargetRole: target.Role,
@@ -424,6 +445,16 @@ func (b *PoisonCloudBehavior) PrepareCollision(
 	b.input.IsCritical = isCritical
 	b.input.ImpactPosition = impactPosition
 	b.input.ActorFacing = normalizedFacing
+	return nil
+}
+
+// PrepareObstacleCollision keeps obstruction hits distinct from range expiry.
+func (b *PoisonCloudBehavior) PrepareObstacleCollision(impactPosition, facing Position) error {
+	err := b.PrepareCollision(false, false, 0, 0, false, impactPosition, facing)
+	if err != nil {
+		return fmt.Errorf("worldPrepare: %w", err)
+	}
+	b.isWorldBlocked = true
 	return nil
 }
 

@@ -93,6 +93,7 @@ func (e campaignNPCActionRuntime) produceCorruptorPose(
 		return nil, false, nil
 	}
 	profile := npc.Plan.ActionProfile
+	profile.Cooldown = profile.RollCooldown(session.zone.NPCRandom())
 	plan := zonenpc.AttackPlan{
 		SourceObjectID: objectID, TargetObjectID: target.ObjectID,
 		ActionGeneration: npc.ActionGeneration, SourcePosition: npc.Plan.Position,

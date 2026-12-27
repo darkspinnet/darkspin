@@ -208,6 +208,10 @@ func (e campaignNPCOozeGrowthSchedule) resume(timestamp uint64) ([][]byte, error
 	if !isAlive {
 		return nil, nil
 	}
+	// Build 103 growth chunk 1001 keeps the same ability clock across the retreat.
+	elapsed := max(time.Duration(0), r.now().Sub(e.startedAt))
+	e.profile.HitDelay = max(time.Duration(0), e.profile.HitDelay-elapsed)
+	e.profile.ReleaseDelay = max(time.Duration(0), e.profile.ReleaseDelay-elapsed)
 	e.timestamp = timestamp
 	packets, cancel, err := e.start(actor.Plan.Position)
 	if err != nil {

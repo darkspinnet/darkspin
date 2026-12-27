@@ -66,7 +66,8 @@ func (e campaignConeSchedule) moveTwinLaser() ([][]byte, error) {
 	if !isFound || current.generation != e.generation || current.campaignTwinLaserEndpointIDs[e.objectID] != e.twinLaserEndpointID {
 		return nil, nil
 	}
-	if !current.isCampaignNPCAttackGenerationActiveAt(e.generation, e.objectID, e.plan.TargetObjectID, e.actionGeneration, e.runtime.now()) {
+	if !current.isCampaignNPCSourceGenerationActive(e.generation, e.objectID, e.actionGeneration) ||
+		!current.isCampaignNPCActionActiveAt(e.generation, e.objectID, e.runtime.now()) {
 		return nil, nil
 	}
 	endpoints := e.twinLaserEndpoints()
@@ -86,7 +87,8 @@ func (e campaignConeSchedule) endTwinLaserAnimation() ([][]byte, error) {
 	defer e.runtime.registry.mutex.Unlock()
 	current, isFound := e.runtime.registry.sessions[e.sessionKey]
 	if !isFound || current.generation != e.generation || current.campaignTwinLaserEndpointIDs[e.objectID] != e.twinLaserEndpointID ||
-		!current.isCampaignNPCAttackGenerationActiveAt(e.generation, e.objectID, e.plan.TargetObjectID, e.actionGeneration, e.runtime.now()) {
+		!current.isCampaignNPCSourceGenerationActive(e.generation, e.objectID, e.actionGeneration) ||
+		!current.isCampaignNPCActionActiveAt(e.generation, e.objectID, e.runtime.now()) {
 		return nil, nil
 	}
 	packet, err := npcraknet.AnimationState(e.objectID, e.plan.Profile.EndAnimationName,

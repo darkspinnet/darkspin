@@ -84,6 +84,41 @@ func (e *Mesh) TopologyRevision() uint64 {
 	return e.topologyRevision.Load()
 }
 
+// IsGroundSeparated requires distinct walkable regions and no nearby point
+// on the starting region. A potential traversal keeps ordinary routing in control.
+func (e *Mesh) IsGroundSeparated(start, goal Projection, layer uint8, point Vec3, tolerance float32) bool {
+	if e == nil || int(layer) >= len(e.layers) || start.ComponentID == 0 || goal.ComponentID == 0 ||
+		start.ComponentID == goal.ComponentID || tolerance <= 0 || !isFiniteScalar(tolerance) || !isFinite(point) {
+		return false
+	}
+	if e.hasGroundNear(layer, start.ComponentID, point, tolerance) {
+		return false
+	}
+	for _, link := range e.links {
+		if link.IsPlayerOnly || !link.isEnabled.Load() {
+			continue
+		}
+		radius := link.SphereRadius
+		if !link.IsSphere {
+			radius = distance(Vec3{}, link.BoxDimensions) / 2
+		}
+		if e.hasGroundNear(layer, start.ComponentID, add(link.Source, link.Offset), radius+3) {
+			return false
+		}
+	}
+	return true
+}
+
+// Temporary obstacles cannot prove that two terrain regions are disconnected.
+func (e *Mesh) hasGroundNear(planLayer uint8, componentID uint32, point Vec3, tolerance float32) bool {
+	selected := e.layers[planLayer]
+	indexes := selected.spatial.candidatePolygonIndexes(point, tolerance, len(selected.polygons))
+	_, err := projectPolygonIndexes(selected, point, ProjectionOptions{
+		PlanLayer: planLayer, MaxDistance: tolerance, ComponentID: componentID, IsComponentConstrained: true,
+	}, indexes)
+	return !errors.Is(err, ErrProjectionUnavailable)
+}
+
 // CreatePath permits authored jumps only for callers that explicitly consume
 // Traversals. Forced and direct movement retain walk-only paths by default.
 func (e *Mesh) CreatePath(start Vec3, goal Vec3, options PathOptions) (Path, error) {

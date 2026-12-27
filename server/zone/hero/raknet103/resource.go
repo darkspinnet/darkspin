@@ -18,6 +18,38 @@ type ResourceRequest struct {
 	MaximumManaPoint float32
 }
 
+// AttributeSnapshot publishes the live stats that build 103's tooltip reader
+// uses (0x43A9D0 -> 0x9E5B10), including weapon bounds 111 and 112.
+func AttributeSnapshot(objectID uint32, creature game.GameplayCreature, maximumHitPoint, maximumPowerPoint float32) raknet.AttributeDataUpdateMessage {
+	attributes := make(map[uint8]float32)
+	for index, amount := range creature.PartAttribute {
+		switch index {
+		case 23:
+			amount = min(amount, game.MaximumAttackSpeed)
+		case 24:
+			amount = min(amount, game.MaximumCooldownReduction)
+		case 92:
+			amount = min(amount, game.MaximumChannelReduction)
+		case int(game.AttributeBodyScale):
+			amount = min(amount, game.MaximumBodyScaleBonus)
+		}
+		if amount != 0 {
+			attributes[uint8(index)] = amount
+		}
+	}
+	attributes[0], attributes[1], attributes[2] = creature.Strength, creature.Dexterity, creature.Mind
+	attributes[4], attributes[5] = maximumHitPoint, maximumPowerPoint
+	attributes[7], attributes[9], attributes[10] = creature.PhysicalDefense, creature.EnergyDefense, creature.CriticalRating
+	attributes[11], attributes[12] = creature.MovementSpeeds()
+	attributes[109] = creature.PartAttribute[109]
+	return raknet.AttributeDataUpdateMessage{
+		ObjectID: objectID, Value: attributes,
+		CachedWeaponDamage: &raknet.CachedWeaponDamage{
+			Minimum: creature.MinimumWeaponDamage, Maximum: creature.MaximumWeaponDamage,
+		},
+	}
+}
+
 func Resource(req ResourceRequest) ([]byte, error) {
 	if !isFiniteResource(req.HitPoint, req.MaximumHitPoint) ||
 		!isFiniteResource(req.ManaPoint, req.MaximumManaPoint) {

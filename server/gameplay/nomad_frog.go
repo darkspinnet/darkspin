@@ -99,7 +99,7 @@ func (e *nomadFrogCast) currentLocked(member gameplayPeerSession, isFound bool) 
 }
 
 func (e *nomadFrogCast) canCastLocked(member gameplayPeerSession, isFound bool) bool {
-	return e.currentLocked(member, isFound) && member.isCampaignNPCActionActiveAt(e.generation, e.plan.SourceObjectID, e.runtime.now()) && member.zone.NPCs().SilenceRemaining(e.plan.SourceObjectID, e.runtime.now()) == 0
+	return e.currentLocked(member, isFound) && member.isCampaignNPCActionActiveAt(e.generation, e.plan.SourceObjectID, e.runtime.now())
 }
 
 func (e *nomadFrogCast) resume(timestamp uint64) ([][]byte, error) {
@@ -141,7 +141,7 @@ func (e *nomadFrogCast) release() ([][]byte, error) {
 	if !isSourceFound {
 		return nil, nil
 	}
-	isToss := isTargetFound && source.Plan.Position.Sub(target.Position).Length() > 4
+	isToss := isTargetFound && campaignNPCSurfaceDistance(source.Plan, target.Position, target.ActorFootprintRadius) > 4
 	e.child = zonenpc.NomadSpecialFourChildProfile(e.plan.Profile.AbilityRank, isToss)
 	e.child = zonenpc.ApplyAffixTiming(e.child, source.Plan)
 	e.source = source
@@ -191,16 +191,16 @@ func (e *nomadFrogCast) prepareToss(source zonenpc.Snapshot, plan zonenpc.Attack
 	if err != nil {
 		return fmt.Errorf("frogTossPosition: %w", err)
 	}
-	destination := sim.Position(plan.TargetPosition)
-	lob, err := sim.BuildTossLob(e.child.HitDelay, launchPosition, destination, cast.Height, definition.Toss.FlightTime, cast.Speed, 0, 0, true, false)
-	if err != nil {
-		return fmt.Errorf("frogTossLob: %w", err)
-	}
 	e.runtime.registry.mutex.Lock()
 	member, isFound := e.runtime.registry.sessions[e.sessionKey]
 	if !e.currentLocked(member, isFound) {
 		e.runtime.registry.mutex.Unlock()
 		return nil
+	}
+	e.toss = zoneability.TossPlan{
+		SourceObjectID: source.Plan.ObjectID, TargetObjectID: plan.TargetObjectID,
+		AbilityID: util.HashID(e.child.AbilityName), Definition: definition, Cast: cast,
+		LaunchPosition: launchPosition, SourceCenter: source.Plan.Position, TargetPosition: plan.TargetPosition,
 	}
 	e.projectileID, err = member.reserveCampaignProjectileIDs(1, 1000)
 	if err == nil {
@@ -210,20 +210,22 @@ func (e *nomadFrogCast) prepareToss(source zonenpc.Snapshot, plan zonenpc.Attack
 	if err != nil {
 		return fmt.Errorf("frogTossReserve: %w", err)
 	}
-	e.toss = zoneability.TossPlan{SourceObjectID: source.Plan.ObjectID, TargetObjectID: plan.TargetObjectID,
-		AbilityID: util.HashID(e.child.AbilityName), Definition: definition, Cast: cast,
-		LaunchPosition: launchPosition, Destination: destination, Lob: lob}
 	return nil
 }
 
 func (e *nomadFrogCast) launch() ([][]byte, error) {
 	e.runtime.registry.mutex.RLock()
 	member, isFound := e.runtime.registry.sessions[e.sessionKey]
-	isCurrent := e.canCastLocked(member, isFound)
-	e.runtime.registry.mutex.RUnlock()
-	if !isCurrent || e.projectileID == 0 {
+	if !e.canCastLocked(member, isFound) || e.projectileID == 0 {
+		e.runtime.registry.mutex.RUnlock()
 		return nil, nil
 	}
+	toss, err := e.runtime.refreshNPCTossLocked(&member, e.generation, e.toss)
+	e.runtime.registry.mutex.RUnlock()
+	if err != nil {
+		return nil, fmt.Errorf("frogFlight: %w", err)
+	}
+	e.toss = toss
 	packets, err := abilityraknet.TossLaunchForTeam(e.toss, e.projectileID, e.timestamp+1000, 0)
 	if err != nil {
 		return nil, fmt.Errorf("frogLaunchMarshal: %w", err)

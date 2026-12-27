@@ -11,6 +11,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/sporenet"
 	"github.com/darkspinnet/darkspin/server/util"
+	"github.com/darkspinnet/darkspin/server/zone"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
@@ -32,6 +33,11 @@ func (e targetedAOESchedule) commitSupportHealerPulseLocked(caster gameplayPeerS
 	packets := make([][]byte, 0)
 	npc := caster.zone.NPCs()
 	now := e.runtime.now()
+	slowDuration, err := projectRecipientModifierDuration(time.Second, 1<<5, game.GameplayCreature{},
+		e.creature.PartAttribute[equipmentDebuffDurationIncrease])
+	if err != nil {
+		return nil, nil, fmt.Errorf("briarSlowDuration: %w", err)
+	}
 	for _, target := range plan.Target {
 		single := plan
 		single.Target = []zonenpc.Snapshot{target}
@@ -44,8 +50,11 @@ func (e targetedAOESchedule) commitSupportHealerPulseLocked(caster gameplayPeerS
 			if result.Damage.IsDefeated || result.Damage.IsDamageImmune {
 				continue
 			}
+			if target.BlocksControlModifier("slow", now) {
+				continue
+			}
 			movementScale := supportHealerSnareScale(e.rank)
-			err = npc.ApplySlow(result.Damage.ObjectID, now.Add(zonenpc.CrowdControlDuration(target.Plan, time.Second)), movementScale, 1)
+			err = npc.ApplySlow(result.Damage.ObjectID, now.Add(zonenpc.CrowdControlDuration(target.Plan, slowDuration)), movementScale, 1)
 			if err != nil {
 				return results, packets, fmt.Errorf("briarSnare: %w", err)
 			}
@@ -53,7 +62,7 @@ func (e targetedAOESchedule) commitSupportHealerPulseLocked(caster gameplayPeerS
 			if isProfileKnown && profile.Family == zonenpc.ActionCharge {
 				continue
 			}
-			slowPacket, slowErr := marshalNPCSlowMovement(npc, target.Plan, npc.SlowMovementScale(result.Damage.ObjectID, now))
+			slowPacket, slowErr := marshalNPCSlowMovement(npc, target.Plan, npc.SlowMovementScale(result.Damage.ObjectID, now), target.IsFearSpeedActive(now))
 			if slowErr != nil {
 				return results, packets, fmt.Errorf("briarSnarePublish: %w", slowErr)
 			}
@@ -70,7 +79,10 @@ func (e targetedAOESchedule) commitSupportHealerPulseLocked(caster gameplayPeerS
 	return results, packets, nil
 }
 
-func marshalNPCSlowMovement(npc *zonenpc.Session, plan zonenpc.SpawnPlan, scale float32) ([]byte, error) {
+func marshalNPCSlowMovement(npc *zonenpc.Session, plan zonenpc.SpawnPlan, scale float32, isFearSpeedActive bool) ([]byte, error) {
+	if isFearSpeedActive {
+		plan.MovementSpeedBuff += authoredFearSpeedBonus
+	}
 	movementBuff := (1+zonenpc.EffectiveMovementSpeedBuff(plan))*scale - 1
 	packet, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
 		ObjectID: plan.ObjectID, Value: map[uint8]float32{48: movementBuff},
@@ -78,7 +90,7 @@ func marshalNPCSlowMovement(npc *zonenpc.Session, plan zonenpc.SpawnPlan, scale 
 	if err != nil {
 		return nil, fmt.Errorf("slowMovementPacket: %w", err)
 	}
-	if !npc.CommitSlowMovementPublication(plan.ObjectID, scale) {
+	if !npc.CommitSlowMovementPublication(plan.ObjectID, scale, isFearSpeedActive) {
 		return nil, nil
 	}
 	return packet, nil
@@ -210,6 +222,11 @@ func (e targetedAOESchedule) applySupportHealerRootsLocked(peerSession gameplayP
 	if e.definition.Name != supportHealerName {
 		return nil, nil
 	}
+	rootDuration, err := projectRecipientModifierDuration(2*time.Second, 1<<5, game.GameplayCreature{},
+		e.creature.PartAttribute[equipmentDebuffDurationIncrease])
+	if err != nil {
+		return nil, fmt.Errorf("briarDuration: %w", err)
+	}
 	packets := make([][]byte, 0)
 	npc := peerSession.zone.NPCs()
 	for _, result := range results {
@@ -230,7 +247,7 @@ func (e targetedAOESchedule) applySupportHealerRootsLocked(peerSession gameplayP
 		}
 		at := e.runtime.now()
 		control, isControlAdmitted := npc.PlanPlayerControl(targetID, zonenpc.RootControlCategory,
-			at, zonenpc.CrowdControlDuration(target.Plan, 2*time.Second))
+			at, zonenpc.CrowdControlDuration(target.Plan, rootDuration))
 		if !isControlAdmitted {
 			continue
 		}
@@ -352,7 +369,8 @@ func (e targetedAOESchedule) healSupportHealerPartyLocked(caster *gameplayPeerSe
 		if key == e.sessionKey {
 			member = *caster
 		}
-		if !isActivePartyRecipient(member, *caster) || member.deployedHitPoint() <= 0 || game.Vec3(member.playerPosition).Sub(game.Vec3(pulse.Position)).Length() > pulse.Radius {
+		if !isActivePartyRecipient(member, *caster) || member.deployedHitPoint() <= 0 ||
+			game.Vec3(member.playerPosition).Sub(game.Vec3(pulse.Position)).Length() >= pulse.Radius+member.deployedSpatialRadius() {
 			continue
 		}
 		critical, criticalErr := e.criticalSupportHealingLocked(*caster, pulse)
@@ -394,7 +412,9 @@ func (e targetedAOESchedule) healSupportHealerPartyLocked(caster *gameplayPeerSe
 		caster.queueStatDelta(sporenet.PlayerStatDelta{PVEHealing: float64(hitPoint - before)})
 	}
 	for _, actor := range caster.zone.Companion().Snapshots() {
-		if !e.runtime.registry.isActivePartyCompanionLocked(actor, *caster) || !actor.IsTargetable || actor.HitPoint <= 0 || game.Vec3(pulse.Position).Sub(actor.PositionAt(e.runtime.now())).Length() > pulse.Radius {
+		if !e.runtime.registry.isActivePartyCompanionLocked(actor, *caster) || !actor.IsTargetable || actor.HitPoint <= 0 ||
+			game.Vec3(pulse.Position).Sub(actor.PositionAt(e.runtime.now())).Length() >= pulse.Radius+caster.zone.NPCTargetSpatialRadius(
+				zone.NPCTarget{ObjectID: actor.ObjectID, FootprintRadius: actor.FootprintRadius}) {
 			continue
 		}
 		critical, criticalErr := e.criticalSupportHealingLocked(*caster, pulse)
@@ -421,7 +441,8 @@ func (e targetedAOESchedule) healSupportHealerPartyLocked(caster *gameplayPeerSe
 		packets = append(packets, healedPackets...)
 	}
 	for _, actor := range caster.zone.NPCs().LiveSnapshots() {
-		if actor.Faction != zonenpc.FactionPlayerAligned || actor.Plan.IsFixture || !actor.IsPublished || actor.HitPoint <= 0 || game.Vec3(pulse.Position).Sub(actor.Plan.Position).Length() > pulse.Radius {
+		if actor.Faction != zonenpc.FactionPlayerAligned || actor.Plan.IsFixture || !actor.IsPublished || actor.HitPoint <= 0 ||
+			game.Vec3(pulse.Position).Sub(actor.Plan.Position).Length() >= pulse.Radius+actor.Plan.SpatialRadius() {
 			continue
 		}
 		critical, criticalErr := e.criticalSupportHealingLocked(*caster, pulse)

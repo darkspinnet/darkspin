@@ -12,8 +12,9 @@ import (
 func (e *gameplayPeerSession) consumeExpungePlasma(
 	targetID uint32, at time.Time, pool *modifierPool,
 ) (*expungeRemainingDamage, *expungeModifierDelete, func(), error) {
-	run := e.campaignPlasmaModifiers[targetID]
-	if run == nil || run.kind != zoneability.PlasmaModifierBurn || run.tick <= 0 {
+	key := campaignPlasmaModifierKey{targetID: targetID, kind: zoneability.PlasmaModifierBurn}
+	run := e.campaignPlasmaModifiers[key]
+	if run == nil || run.tick <= 0 {
 		return nil, nil, nil, nil
 	}
 	isCreated, err := run.modifier.release(pool)

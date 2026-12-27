@@ -212,7 +212,14 @@ func plasmaWallContactPlans(member gameplayPeerSession, sourceObjectID uint32, i
 ) []zonenpc.AttackPlan {
 	plans := []zonenpc.AttackPlan{}
 	for _, target := range member.zone.LiveNPCTargets() {
-		if target.HitPoint <= 0 || !plasmaWallContact(origin, end, target.Position, width, target.ActorFootprintRadius) {
+		if target.HitPoint <= 0 {
+			continue
+		}
+		// Build 103 uses a line while moving (467) and a trigger box for the lingering segment (720).
+		if width == 0 && !isCampaignLineTarget(member.zone, origin, end, target) {
+			continue
+		}
+		if width > 0 && !plasmaWallContact(origin, end, target.Position, width, target.ActorFootprintRadius) {
 			continue
 		}
 		plans = append(plans, zonenpc.AttackPlan{SourceObjectID: sourceObjectID, InitiatorObjectID: initiatorObjectID,

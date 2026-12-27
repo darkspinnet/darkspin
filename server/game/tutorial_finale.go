@@ -79,6 +79,7 @@ func (e CampaignDirector) TutorialFinale() (TutorialFinale, error) {
 	return finale, nil
 }
 
-func (e TutorialFinale) Contains(position Vec3) bool {
-	return e.trigger.SpawnTrigger != nil && campaignTriggerContains(e.trigger, position)
+func (e TutorialFinale) Contains(position Vec3, footprint *NavigationFootprint) bool {
+	return e.trigger.SpawnTrigger != nil && campaignBodyCrossed(e.trigger.SpawnTrigger.TriggerVolume,
+		e.trigger.Position, e.trigger.Rotation, position, position, footprint)
 }

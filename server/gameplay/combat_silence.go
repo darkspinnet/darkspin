@@ -60,7 +60,31 @@ func (e campaignNPCSilenceExpiryStep) produce() ([][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("enemySilenceDelete: %w", err)
 	}
-	return [][]byte{packet}, nil
+	packets, attributeErr := e.runtime.registry.appendSilenceAttribute([][]byte{packet}, e.zone, e.run.targetID)
+	if attributeErr != nil {
+		return packets, fmt.Errorf("silenceExpiry: %w", attributeErr)
+	}
+	return packets, nil
+}
+
+func (e *gameplaySessionRegistry) appendSilenceAttribute(packets [][]byte, activeZone *zone.Zone, targetID uint32) ([][]byte, error) {
+	e.mutex.RLock()
+	defer e.mutex.RUnlock()
+	return e.appendSilenceAttributeLocked(packets, activeZone, targetID)
+}
+
+func (e *gameplaySessionRegistry) appendSilenceAttributeLocked(packets [][]byte, activeZone *zone.Zone, targetID uint32) ([][]byte, error) {
+	for _, member := range e.sessions {
+		if member.zone != activeZone || member.deployedObjectID != targetID {
+			continue
+		}
+		attribute, err := nativeSilenceAttribute(member, e.now())
+		if err != nil {
+			return packets, fmt.Errorf("targetSilence: %w", err)
+		}
+		return append(packets, attribute), nil
+	}
+	return packets, nil
 }
 
 func (r campaignNPCActionRuntime) applyCampaignNPCSilence(
@@ -242,7 +266,11 @@ func (r campaignNPCActionRuntime) applyCampaignNPCSilence(
 	if previousCancel != nil {
 		previousCancel()
 	}
-	return [][]byte{createPacket}, nil
+	packets, attributeErr := r.registry.appendSilenceAttribute([][]byte{createPacket}, peerSession.zone, plan.TargetObjectID)
+	if attributeErr != nil {
+		return packets, fmt.Errorf("silenceApply: %w", attributeErr)
+	}
+	return packets, nil
 }
 
 func (r campaignNPCActionRuntime) rollbackNocturnaBasicRangedSilence(

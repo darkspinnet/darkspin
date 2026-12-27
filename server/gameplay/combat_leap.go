@@ -27,10 +27,8 @@ type campaignLeapSchedule struct {
 	destination      game.Vec3
 	isHopperNormal   bool
 	isHopperRetreat  bool
-	isJumped         bool
-	hopperDistance   float32
-	jumpWidth        float32
-	jumpHeight       float32
+	isAirborne       bool
+	jumpDistance     float32
 	flightDuration   time.Duration
 	flightElapsed    time.Duration
 }
@@ -81,6 +79,14 @@ func (e campaignLeapSchedule) launch() ([][]byte, error) {
 	target, isTargetFound := peerSession.campaignNPCTarget(
 		e.generation, e.plan.TargetObjectID,
 	)
+	if isHarrower && isTargetFound {
+		sampled, sampleErr := e.runtime.registry.sampleNPCTargetLocked(peerSession.zone, target, e.runtime.now())
+		if sampleErr != nil {
+			e.runtime.registry.mutex.RUnlock()
+			return e.fail("leapTarget: %w", sampleErr)
+		}
+		target = sampled
+	}
 	e.runtime.registry.mutex.RUnlock()
 	if !isEnemyFound || enemy.ActionGeneration != e.actionGeneration {
 		e.runtime.releaseActionGeneration(
@@ -102,6 +108,11 @@ func (e campaignLeapSchedule) launch() ([][]byte, error) {
 	)
 	if err != nil {
 		return e.fail("enemyLeapAirAnimation", err)
+	}
+	if isHarrower {
+		// Build 103 chunk 611 captures the destination once, after the intro.
+		e.jumpDistance = target.Position.Sub(enemy.Plan.Position).Length()
+		e.plan.TargetPosition = target.Position
 	}
 	return e.launchJump(enemy, target.Position, animationPacket)
 }
@@ -129,7 +140,7 @@ func (e campaignLeapSchedule) roar() ([][]byte, error) {
 func (e campaignLeapSchedule) landJump() ([][]byte, error) {
 	timestamp := e.timestamp +
 		uint64((e.plan.Profile.HitDelay+e.flightDuration)/time.Millisecond)
-	return e.land(timestamp, e.isJumped && !e.isHopperNormal)
+	return e.land(timestamp, (e.isAirborne && !e.isHopperNormal) || e.plan.Profile.AbilityName == "NomadBioSpecialTwoJumpAttack")
 }
 
 func isCampaignLeapTarget(
@@ -163,16 +174,16 @@ func (e campaignLeapSchedule) land(
 		)
 		return nil, nil
 	}
-	if e.destination != source.Plan.Position {
+	if e.isAirborne && e.destination != source.Plan.Position {
 		err := peerSession.zone.NPCs().SetPosition(e.objectID, e.destination)
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
-			return e.fail("npcJumpPosition", err)
+			return e.fail("hopperJumpPosition", err)
 		}
 		source, isSourceFound = peerSession.zone.NPCs().NPC(e.objectID)
 		if !isSourceFound {
 			e.runtime.registry.mutex.Unlock()
-			return e.fail("npcJumpSource", errors.New("source unavailable after landing"))
+			return e.fail("hopperJumpSource", errors.New("source unavailable after landing"))
 		}
 	}
 	if e.plan.Profile.AbilityName == "NoctHopperJump" {
@@ -182,13 +193,20 @@ func (e campaignLeapSchedule) land(
 	}
 	packets := make([][]byte, 0)
 	statDelta := sporenet.PlayerStatDelta{}
-	if isDamageEnabled {
+	if isDamageEnabled && peerSession.isCampaignNPCActionActiveAt(e.generation, e.objectID, e.runtime.now()) {
 		damageProfile := e.plan.Profile
 		damageProfile.Range = damageProfile.Radius
 		for _, target := range peerSession.zone.LiveNPCTargets() {
-			if e.plan.Profile.AbilityName == "NomadBioSpecialTwoJumpAttack" &&
-				target.ObjectID != e.plan.TargetObjectID {
-				continue
+			if e.plan.Profile.AbilityName == "NomadBioSpecialTwoJumpAttack" {
+				if target.ObjectID != e.plan.TargetObjectID {
+					continue
+				}
+				sampled, sampleErr := e.runtime.registry.sampleNPCTargetLocked(peerSession.zone, target, e.runtime.now())
+				if sampleErr != nil {
+					e.runtime.registry.mutex.Unlock()
+					return e.fail("leapImpactTarget: %w", sampleErr)
+				}
+				target = sampled
 			}
 			if !isCampaignLeapTarget(
 				source.Plan.Position, target.Position,
@@ -366,17 +384,15 @@ func (r campaignNPCActionRuntime) produceEnemyLeap(
 		return nil, nil
 	}
 	if profile.AbilityName == "NoctHopperJump" {
-		delta := target.Position.Sub(enemy.Plan.Position)
-		centerDistance := delta.Length()
-		surfaceDistance := max(float32(0), centerDistance-enemy.Plan.ActorFootprintRadius())
+		surfaceDistance := campaignNPCSurfaceDistance(enemy.Plan, target.Position, target.ActorFootprintRadius) - enemy.Plan.ActorFootprintRadius()
 		resume.isHopperRetreat = surfaceDistance < profile.MinimumRange
 		resume.isHopperNormal = resume.isHopperRetreat ||
 			surfaceDistance > campaignHopperMaxJumpDistance ||
 			peerSession.zone.NPCs().SilenceRemaining(objectID, r.now()) > 0
 		if surfaceDistance > campaignHopperMaxJumpDistance {
-			resume.hopperDistance = campaignHopperMaxJumpDistance * 0.75
+			resume.jumpDistance = campaignHopperMaxJumpDistance * 0.75
 		} else if !resume.isHopperRetreat {
-			resume.hopperDistance = surfaceDistance - profile.Radius*0.5
+			resume.jumpDistance = surfaceDistance - profile.Radius*0.5
 		}
 		if resume.isHopperNormal {
 			profile.AnimationName = "nct_minn_su_04_jump_intro"

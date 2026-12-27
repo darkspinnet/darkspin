@@ -70,12 +70,11 @@ func (e gameplaySimpleActionRuntime) cancel(
 		current.transportGeneration != original.transportGeneration {
 		return packets, nil
 	}
-	// Native 9BD880 emits type 2 for the tracked original token. Its false
-	// reset flag writes -1 UserData, preserving the authoritative basic sequence.
+	// Build 103 A05D12 and A21912 request reset on the original token.
 	// Type 4 release and a response to Cancel's zero token cannot clear the
 	// pending cancellation in 4DEC70. Persistent accepted effects remain owned
 	// by their existing server runs; this completes only the native input token.
-	completion, err := actionraknet.Reject(raknet.ActionCommandData{
+	completion, err := actionraknet.Cancel(raknet.ActionCommandData{
 		Common: raknet.ActionCommon{
 			ObjectID: original.objectID, Unknown: [3]byte{original.syncStamp},
 		},
@@ -83,6 +82,7 @@ func (e gameplaySimpleActionRuntime) cancel(
 	if err != nil {
 		return nil, fmt.Errorf("cancelCompletion: %w", err)
 	}
+	current.basicSequence.ResetCombo()
 	current.nativeAbilityCancellation = nativeAbilityCancellation{}
 	e.registry.sessions[packet.Address.String()] = current
 	return append(packets, completion), nil

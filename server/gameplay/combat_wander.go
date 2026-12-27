@@ -23,6 +23,7 @@ type campaignScaldronNestleWanderStep struct {
 	timestamp        uint64
 	actionGeneration uint64
 	startedAt        time.Time
+	readyAt          time.Time
 	advancedAt       time.Time
 	destination      game.Vec3
 	waypoint         game.Vec3
@@ -56,7 +57,7 @@ func (e campaignScaldronNestleWanderStep) produce() ([][]byte, error) {
 	e.advancedAt = now
 	packets := make([][]byte, 0)
 	if e.isMoving {
-		speed := enemy.Plan.NPCProfile.IdleMovementSpeed
+		speed := enemy.Plan.NPCProfile.BaseCombatSpeed
 		if speed <= 0 {
 			speed = e.profile.MovementSpeed
 		}
@@ -200,6 +201,20 @@ func (e campaignScaldronNestleWanderStep) resumeWith(packets [][]byte) ([][]byte
 }
 
 func (e campaignScaldronNestleWanderStep) resume() ([][]byte, error) {
+	// A blocked wander leg must not bypass the melee cooldown.
+	if delay := e.readyAt.Sub(e.runtime.now()); delay > 0 {
+		e.timestamp += uint64(delay / time.Millisecond)
+		cancel, err := scheduleNPCProducers(e.runtime.registry, e.packet, []raknet.ScheduledPacketProducer{{
+			Delay: delay, Produce: e.resume,
+		}})
+		if err != nil {
+			return e.fail("nestleCooldown", err)
+		}
+		if cancel == nil {
+			return e.fail("nestleCooldown", errors.New("nil cancellation"))
+		}
+		return nil, nil
+	}
 	e.runtime.registry.mutex.RLock()
 	member, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := isFound && member.isCampaignNPCSourceGenerationActive(e.generation, e.objectID, e.actionGeneration)
@@ -214,48 +229,4 @@ func (e campaignScaldronNestleWanderStep) resume() ([][]byte, error) {
 		return e.fail("nestleWanderResume", err)
 	}
 	return packets, nil
-}
-
-func (r campaignNPCActionRuntime) produceScaldronBasicNestleWander(
-	packet raknet.Packet, sessionKey string, generation uint64,
-	objectID uint32, timestamp uint64,
-) ([][]byte, bool, error) {
-	if sessionKey == "" || generation == 0 || objectID == 0 {
-		return nil, false, errors.New("Nestle wander request invalid")
-	}
-	r.registry.mutex.Lock()
-	peerSession, isFound := r.registry.sessions[sessionKey]
-	isCurrent := isFound && peerSession.isCampaignNPCSourceActive(
-		generation, objectID,
-	)
-	if !isCurrent {
-		r.registry.mutex.Unlock()
-		return nil, false, nil
-	}
-	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(objectID)
-	profile, isProfileFound := zonenpc.ScaldronBasicNestleWanderProfile(
-		enemy.Plan.NounName,
-	)
-	readyTimestamp := peerSession.campaignNPCNestleWanderReadiness[objectID]
-	if !isEnemyFound || !isProfileFound || readyTimestamp > timestamp {
-		r.registry.mutex.Unlock()
-		return nil, false, nil
-	}
-	if peerSession.campaignNPCNestleWanderReadiness == nil {
-		peerSession.campaignNPCNestleWanderReadiness = make(map[uint32]uint64)
-	}
-	peerSession.campaignNPCNestleWanderReadiness[objectID] = timestamp +
-		uint64(profile.Cooldown/time.Millisecond)
-	r.registry.sessions[sessionKey] = peerSession
-	r.registry.mutex.Unlock()
-	step := campaignScaldronNestleWanderStep{
-		runtime: r, packet: packet, sessionKey: sessionKey,
-		generation: generation, objectID: objectID, targetObjectID: enemy.TargetObjectID, timestamp: timestamp,
-		profile: profile, actionGeneration: enemy.ActionGeneration, startedAt: r.now(), advancedAt: r.now(),
-	}
-	packets, err := step.produce()
-	if err != nil {
-		return nil, false, fmt.Errorf("nestleWanderStart: %w", err)
-	}
-	return packets, true, nil
 }

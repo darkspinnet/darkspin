@@ -36,8 +36,7 @@ func PlanSnipeSlow(
 		return AttackPlan{}, errors.New("npc slow unsupported")
 	}
 	profile = ApplyAffixTiming(profile, npc.Plan)
-	if npc.IsDefeated || npc.HitPoint <= 0 || targetObjectID == 0 ||
-		npc.TargetObjectID != targetObjectID {
+	if npc.IsDefeated || npc.HitPoint <= 0 || targetObjectID == 0 || npc.Plan.ObjectID == targetObjectID {
 		return AttackPlan{}, errors.New("npc slow target unavailable")
 	}
 	stopDistance, err := zoneaction.NPCStopDistance(

@@ -47,6 +47,15 @@ func (e gameplaySwitchRuntime) restartOverdriveEntryPassives(
 	case util.HashID("FireRavagerPassive"):
 		peerSession.retireFireRavagerGlow()
 		peerSession.fireRavagerPassive = fireRavagerPassiveState{}
+	case util.HashID("SoulRavagerPassive"):
+		peerSession.resetPassiveKill(peerSession.deployedCreatureIndex)
+		e.registry.sessions[sessionKey] = peerSession
+		soulPackets, err := peerSession.syncSoulRavagerPresentation(e.registry)
+		if err != nil {
+			e.registry.mutex.Unlock()
+			return nil, fmt.Errorf("overdriveSoulReset: %w", err)
+		}
+		packets = append(packets, soulPackets...)
 	case util.HashID("TCShieldedSentinelPassive"):
 		stopPackets, err := peerSession.stopTCShield(peerSession.deployedCreatureIndex, e.effectPool)
 		if err != nil {

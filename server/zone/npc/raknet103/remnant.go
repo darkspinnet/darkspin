@@ -18,9 +18,11 @@ func Remnants(snapshots []zonenpc.Snapshot) ([][]byte, error) {
 		isBossVent := strings.EqualFold(snapshot.Plan.NounName, "DEST_citadel_factoryvent_boss.Noun")
 		isPipe := zonenpc.IsFactoryPipe(snapshot.Plan.NounName)
 		isTotem := zonenpc.IsWarpTotem(snapshot.Plan) || zonenpc.IsVerdanthTotem(snapshot.Plan)
+		isNonCollidingRemnant := snapshot.Plan.IsFixture && (zonenpc.IsFactoryLight(snapshot.Plan.NounName) ||
+			zonenpc.IsContagionPustule(snapshot.Plan.NounName) || strings.EqualFold(snapshot.Plan.NounName, zonenpc.NightmareVineNounName))
 		replacementNoun := zonenpc.CryosACRemnantNoun(snapshot.Plan)
 		if !snapshot.IsPublished || !snapshot.IsDefeated ||
-			(!zonenpc.IsGraviticRemnant(snapshot.Plan) && !isGeyser && !isBossVent && !isPipe && !isTotem && replacementNoun == "") {
+			(!zonenpc.IsGraviticRemnant(snapshot.Plan) && !isGeyser && !isBossVent && !isPipe && !isTotem && !isNonCollidingRemnant && replacementNoun == "") {
 			continue
 		}
 		graphicsState := util.HashID("dead")
@@ -59,7 +61,7 @@ func Remnants(snapshots []zonenpc.Snapshot) ([][]byte, error) {
 				ObjectID: snapshot.Plan.ObjectID, IsTargetable: false,
 			},
 			raknet.ObjectCollisionUpdateMessage{
-				ObjectID: snapshot.Plan.ObjectID, IsCollisionEnabled: !isGeyser && !isPipe,
+				ObjectID: snapshot.Plan.ObjectID, IsCollisionEnabled: !isGeyser && !isPipe && !isNonCollidingRemnant,
 			},
 		}
 		if graphicsState != 0 {

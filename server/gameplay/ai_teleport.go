@@ -54,15 +54,10 @@ func (e *gameplaySessionRegistry) followPlayerAITeleporterLocked(
 		member.playerAI.moveUntil = time.Time{}
 		member.playerAI.nextDecisionAt = now.Add(playerAIInterval)
 		member.followTargetUserID = 0
-		exitSource, exitRadius, isExitFound := campaignTunnelExitTrigger(
+		member.campaignTunnelExitRoute = campaignTunnelExitRoute(
 			member.zone.DirectorDefinition().TeleportRoutes(), route,
 			member.deployedCampaignActorFootprintRadius(),
 		)
-		if isExitFound {
-			member.campaignTunnelExitSource = exitSource
-			member.campaignTunnelExitRadius = exitRadius
-			member.isCampaignTunnelExitPending = true
-		}
 		companionPackets, companionErr := member.teleportOwnedCompanions(
 			game.Vec3(destination),
 			game.Quaternion{

@@ -33,6 +33,17 @@ func (e areaSpecialHitStep) produceArenaShockwave() ([][]byte, error) {
 		runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("arenaShockwavePlan: %w", err)
 	}
+	if member.isCampaignWindupInterrupted(schedule.sourceObjectID, schedule.creatureIndex, runtime.now()) ||
+		!member.abilityReleaseSession().IsCurrent(schedule.releaseReservation) {
+		runtime.registry.mutex.Unlock()
+		return nil, nil
+	}
+	paymentPackets, err := schedule.payment.payAtImpact(runtime, &member, schedule.sourceObjectID, schedule.creatureIndex)
+	if err != nil {
+		runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("shockwavePay: %w", err)
+	}
+	runtime.registry.sessions[schedule.sessionKey] = member
 	results, err := zoneability.CommitArea(match.random, targets, livePlan,
 		schedule.creature, member.binding.Difficulty, runtime.program.Critical)
 	if err != nil {
@@ -69,5 +80,5 @@ func (e areaSpecialHitStep) produceArenaShockwave() ([][]byte, error) {
 	}
 	runtime.registry.mutex.Unlock()
 	targets.finish()
-	return packets, nil
+	return append(paymentPackets, packets...), nil
 }

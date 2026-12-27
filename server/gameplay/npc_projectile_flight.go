@@ -52,9 +52,9 @@ func newCampaignNPCProjectileFlight(
 
 func isCampaignNPCProjectileSampled(profile zonenpc.ActionProfile) bool {
 	switch profile.AbilityName {
-	case "ZelemSpecialThree", "ZelemMarkSeeker", "CryosElementalSpecialThree":
-		// Ray Killer's piercing shots apply contacts as the beam travels.
-		// Sweeping the entire ray at expiry uses the target's later position.
+	case "ZelemSpecialThree", "ZelemMarkSeeker", "CryosElementalSpecialThree",
+		"CitadelBasicRanged_Bolt", "SawBladeShot":
+		// Build 103 template 38 resolves each piercing contact during flight.
 		return true
 	}
 	if (profile.IsHomingProjectile() && !isNPCProjectileTargetRevalidated(profile.AbilityName)) ||
@@ -130,6 +130,11 @@ func (e campaignNPCProjectileStep) produceFlight() ([][]byte, error) {
 			!current.zone.NPCs().PayNocturnaHomerCooldown(schedule.plan, schedule.flight.startedAt) {
 			schedule.runtime.registry.mutex.Unlock()
 			return schedule.deleteAfterSourceLoss("enemyHomerCooldown")
+		}
+		err = schedule.prepareAimLocked(&current, now)
+		if err != nil {
+			schedule.runtime.registry.mutex.Unlock()
+			return schedule.fail("enemyFlightAim", err)
 		}
 		schedule.flight.attack = attack
 	}
@@ -251,12 +256,15 @@ func (e campaignNPCProjectileStep) sampleFlightLocked(current *gameplayPeerSessi
 		return nil, sporenet.PlayerStatDelta{}, nil, fmt.Errorf("enemyFlightCollision: %w", err)
 	}
 	packets = append(packets, ghostPackets...)
+	for _, objectID := range schedule.retirement.ghostContacts.newContactIDs {
+		packets = append(packets, schedule.runtime.ghostSpeedPacketsLocked(current, objectID)...)
+	}
 	if !result.IsResolved {
 		return packets, sporenet.PlayerStatDelta{}, nil, nil
 	}
 	if result.TargetObjectID == 0 {
-		impactPackets, resolveErr := schedule.run.ResolveCollision(context.Background(), e.deadline,
-			false, false, 0, schedule.result.Damage, schedule.result.IsCritical, result.Position, snapshot.Direction)
+		impactPackets, resolveErr := schedule.run.ResolveWorldCollision(context.Background(), e.deadline,
+			result.IsBlocked, result.Position, snapshot.Direction)
 		if resolveErr != nil {
 			return nil, sporenet.PlayerStatDelta{}, nil, fmt.Errorf("enemyFlightExpire: %w", resolveErr)
 		}
@@ -305,6 +313,15 @@ func (e campaignNPCActionRuntime) projectileTargetGeometryLocked(
 		actor, isFound := current.zone.Companion().Snapshot(target.ObjectID)
 		if isFound {
 			noun = actor.Noun
+		}
+	}
+	if footprint, isKnown := e.program.NavigationFootprintsByNoun[noun]; isKnown {
+		lower, upper, isValid := footprint.ProjectileBounds(1)
+		if isValid {
+			return zoneability.ProjectileCollisionGeometry{
+				ProjectileHalfExtent: fallback.ProjectileHalfExtent,
+				TargetMinimum:        sim.Position(lower), TargetMaximum: sim.Position(upper),
+			}, false
 		}
 	}
 	physics, isFound := e.program.NounPhysicsByID[noun]

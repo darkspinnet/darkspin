@@ -6,11 +6,77 @@ import (
 	"log"
 
 	"github.com/darkspinnet/darkspin/server/game"
+	"github.com/darkspinnet/darkspin/server/raknet"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
 	zonecompanion "github.com/darkspinnet/darkspin/server/zone/companion"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	zonehero "github.com/darkspinnet/darkspin/server/zone/hero"
 )
+
+type pendingEnrage struct {
+	sourceObjectID uint32
+	targetObjectID uint32
+	targetIndex    uint32
+	target         game.GameplayCreature
+	isCompanion    bool
+	payment        *targetedAreaPayment
+	cancel         raknet.CancelSchedule
+}
+
+func (e campaignAbilityCommandRuntime) releaseEnrageInstance(instanceID uint32) {
+	if instanceID == 0 {
+		return
+	}
+	err := e.modifierPool.Release(instanceID)
+	if err != nil && e.logger != nil {
+		e.logger.Printf("Enrage instance release failed instance=%d: %v", instanceID, err)
+	}
+}
+
+// Chunks 247 and 50 pay after the wind-up, then validate the recipient.
+// The existing buff keeps ticking until its replacement actually lands.
+func (e *enrageSchedule) activateLocked(member *gameplayPeerSession) error {
+	cast := e.pending
+	if member.binding.Mode == game.ModeArena && !member.isArenaCombatActive {
+		return nil
+	}
+	if cast.payment.isPaid || member.isCampaignWindupInterrupted(cast.sourceObjectID, e.creatureIndex, e.runtime.now()) ||
+		!member.abilityReleaseSession().IsCurrent(e.releaseReservation) {
+		return nil
+	}
+	packets, err := cast.payment.payAtImpact(e.runtime, member, cast.sourceObjectID, e.creatureIndex)
+	if err != nil {
+		return fmt.Errorf("enragePayment: %w", err)
+	}
+	member.queueCampaignPackets(packets)
+	e.runtime.registry.sessions[e.sessionKey] = *member
+	state := campaignEnrageAdapter(member, e.recipient, true)
+	target, isFound := state.EnrageTarget(cast.targetIndex, cast.targetObjectID, cast.isCompanion)
+	if !isFound || !target.Character.IsAvailable || target.Character.HitPoints <= 0 || target.ObjectID != cast.targetObjectID {
+		return nil
+	}
+	instanceID, err := e.runtime.modifierPool.Allocate()
+	if err != nil {
+		return fmt.Errorf("enrageInstance: %w", err)
+	}
+	run, err := abilityraknet.NewEnrageRun(cast.targetIndex, cast.targetObjectID, cast.isCompanion,
+		instanceID, cast.sourceObjectID, cast.target, e.runtime.effectPool)
+	if err != nil {
+		e.runtime.releaseEnrageInstance(instanceID)
+		return fmt.Errorf("enrageRun: %w", err)
+	}
+	previous := member.enrageRuns[cast.targetObjectID]
+	if previous.run != nil {
+		run.Replace(previous.run)
+		previous.run.Cancel()
+		e.runtime.releaseEnrageInstance(previous.run.InstanceID())
+	}
+	run.SetCancel(cast.cancel)
+	e.instanceID, e.run = instanceID, run
+	member.enrageRuns[cast.targetObjectID] = enrageTargetRun{run: run, recipient: e.recipient}
+	e.runtime.registry.sessions[e.sessionKey] = *member
+	return nil
+}
 
 type enrageRecipient struct {
 	registry   *gameplaySessionRegistry
@@ -24,6 +90,29 @@ type enrageRecipient struct {
 type enrageTargetRun struct {
 	run       *abilityraknet.EnrageRun
 	recipient *enrageRecipient
+}
+
+func (e *enrageSchedule) replaceOtherEnrageLocked(source gameplayPeerSession) gameplayPeerSession {
+	for _, member := range e.runtime.registry.sessions {
+		if e.replaceMemberEnrage(source, member) {
+			return member
+		}
+	}
+	for _, retained := range e.runtime.registry.retainedSessions {
+		if e.replaceMemberEnrage(source, retained.peerSession) {
+			return retained.peerSession
+		}
+	}
+	return gameplayPeerSession{}
+}
+
+func (e *enrageSchedule) replaceMemberEnrage(source, member gameplayPeerSession) bool {
+	if member.zone != source.zone || member.binding.GameID != source.binding.GameID ||
+		member.binding.UserID == source.binding.UserID {
+		return false
+	}
+	previous := member.enrageRuns[e.run.TargetObjectID()]
+	return e.run.Replace(previous.run)
 }
 
 type sharedEnrageState struct {
@@ -104,6 +193,35 @@ func (e sharedEnrageState) ApplyEnrage(index, objectID uint32, isCompanion bool,
 	if err != nil {
 		return fmt.Errorf("recipientApply: %w", err)
 	}
+	return nil
+}
+
+func (e sharedEnrageState) ApplyEnrageHeroHealing(index uint32, damageBonus, previousHitPoint, hitPoint, requestedAmount float32) error {
+	member, isFound := e.open()
+	if !isFound {
+		return errors.New("Enrage recipient unavailable")
+	}
+	defer member.close()
+	err := member.enrageState().ApplyEnrageHeroHealing(index, damageBonus, previousHitPoint, hitPoint, requestedAmount)
+	if err != nil {
+		return fmt.Errorf("enrageRecipientHeal: %w", err)
+	}
+	return nil
+}
+
+func (e campaignEnrageState) ApplyEnrageHeroHealing(index uint32, damageBonus, previousHitPoint, hitPoint, requestedAmount float32) error {
+	if e.session == nil || index >= uint32(len(e.session.binding.Creatures)) {
+		return errors.New("Enrage hero unavailable")
+	}
+	profile := &e.session.binding.Creatures[index].DamageProfile
+	previousDamage := profile.DirectAttackDamage
+	profile.DirectAttackDamage += damageBonus
+	packets, err := e.session.commitHeroHealing(index, previousHitPoint, hitPoint, requestedAmount)
+	if err != nil {
+		profile.DirectAttackDamage = previousDamage
+		return fmt.Errorf("enrageHeroHeal: %w", err)
+	}
+	e.session.queueCampaignPackets(packets)
 	return nil
 }
 

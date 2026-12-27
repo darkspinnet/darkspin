@@ -60,7 +60,13 @@ func (e campaignNPCActionRuntime) startArcturusControllers(packet raknet.Packet,
 			e.registry.mutex.Unlock()
 			continue
 		}
-		state = &campaignArcturusState{zone: current.zone, center: plan.Position, nextLaunch: timestamp + 30000}
+		profile, isProfileFound := zonenpc.ActionProfileForPlan(plan)
+		firstLaunchDelay := 30 * time.Second
+		if isProfileFound {
+			// Build 103 first-aggro chunk 97 resets Launch after the cinematic.
+			firstLaunchDelay += profile.FirstAggroCinematicDuration
+		}
+		state = &campaignArcturusState{zone: current.zone, center: plan.Position, nextLaunch: timestamp + uint64(firstLaunchDelay/time.Millisecond)}
 		actor, isActorFound := current.zone.NPCs().NPC(plan.ObjectID)
 		if isActorFound && actor.TargetObjectID != 0 {
 			// Chunk 527 waits eight seconds after initial aggro, then waits
@@ -173,20 +179,16 @@ func (e *gameplayPeerSession) spawnArcturusScarab(boss zonenpc.Snapshot, center 
 	if !isActionFound {
 		return nil, nil, errors.New("arcturus scarab class unavailable")
 	}
-	angle := e.zone.NPCRandom().Float64() * 2 * math.Pi
-	distance := 4 + e.zone.NPCRandom().Float64()*8
-	position := center
-	position.X += float32(math.Cos(angle) * distance)
-	position.Y += float32(math.Sin(angle) * distance)
-	projected, isProjected, err := zonenavigation.ProjectPosition(e.zone.Navigation(), position, profile.FootprintRadius)
+	radius, err := e.zone.SummonSpawnRadius(nounName, profile.FootprintRadius)
+	if err != nil {
+		return nil, nil, fmt.Errorf("scarabRadius: %w", err)
+	}
+	position, isFound, err := e.arcturusScarabPosition(center, radius)
 	if err != nil {
 		return nil, nil, fmt.Errorf("scarabProject: %w", err)
 	}
-	if e.zone.Navigation() != nil && !isProjected {
+	if !isFound {
 		return nil, nil, nil
-	}
-	if isProjected {
-		position = projected
 	}
 	objectID, err := e.reserveCampaignObjectID()
 	if err != nil {
@@ -215,4 +217,30 @@ func (e *gameplayPeerSession) spawnArcturusScarab(boss zonenpc.Snapshot, center 
 		return nil, nil, fmt.Errorf("scarabPublish: %w", errors.Join(err, rollbackErr))
 	}
 	return plans, packets, nil
+}
+
+func (e *gameplayPeerSession) arcturusScarabPosition(center game.Vec3, radius float32) (game.Vec3, bool, error) {
+	const minimumDistance = 4
+	const maximumDistance = 12
+	mesh := e.zone.Navigation()
+	random := e.zone.NPCRandom()
+	for attempt := 0; attempt < 4; attempt++ {
+		angle := random.Float64() * 2 * math.Pi
+		distance := minimumDistance + random.Float64()*(maximumDistance-minimumDistance)
+		position := center
+		position.X += float32(math.Cos(angle) * distance)
+		position.Y += float32(math.Sin(angle) * distance)
+		if mesh == nil {
+			return position, true, nil
+		}
+		projected, isProjected, err := zonenavigation.ProjectPosition(mesh, position, radius)
+		if err != nil {
+			return game.Vec3{}, false, fmt.Errorf("scarabAttempt[%d]: %w", attempt, err)
+		}
+		projectedDistance := projected.Sub(center).Length()
+		if isProjected && projectedDistance >= minimumDistance && projectedDistance <= maximumDistance {
+			return projected, true, nil
+		}
+	}
+	return game.Vec3{}, false, nil
 }

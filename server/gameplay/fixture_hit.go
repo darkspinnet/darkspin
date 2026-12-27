@@ -12,7 +12,7 @@ import (
 func (e campaignFixtureBlastStep) publishOwnedHit(target zonenpc.Snapshot, damage zonenpc.DamageResult) ([][]byte, error) {
 	packets, err := npcraknet.Hit(npcraknet.HitRequest{
 		SourceObjectID: e.source.Plan.ObjectID, TargetObjectID: target.Plan.ObjectID,
-		Damage: damage.Damage, HitPoint: damage.HitPoint,
+		Damage: damage.Damage, HitPoint: damage.HitPoint, IsPeriodic: damage.IsPeriodic,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("fixtureHitEncode: %w", err)

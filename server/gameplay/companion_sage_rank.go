@@ -13,6 +13,16 @@ import (
 func (e gameplaySwitchRuntime) restartSagePassiveScheduled(
 	packet raknet.Packet, sessionKey string, generation uint64, rank uint32,
 ) ([][]byte, *sagePassivePoll, error) {
+	// Borrowed saplings restart on the grant transition in the world poll.
+	e.registry.mutex.RLock()
+	member, isFound := e.registry.sessions[sessionKey]
+	isNative := isFound && member.generation == generation &&
+		member.deployedCreatureIndex < uint32(len(member.binding.Creatures)) &&
+		member.binding.Creatures[member.deployedCreatureIndex].PassiveAbility == util.HashID("SupportHealerPassiveModifier")
+	e.registry.mutex.RUnlock()
+	if !isNative {
+		return nil, nil, nil
+	}
 	packets, poll, err := e.replaceSagePassive(packet, sessionKey, generation, rank, true, time.Time{})
 	if err != nil {
 		return packets, poll, fmt.Errorf("sageScheduled: %w", err)
@@ -28,7 +38,7 @@ func (e gameplaySwitchRuntime) replaceSagePassive(
 	member, isFound := e.registry.sessions[sessionKey]
 	if !isFound || member.generation != generation || member.deployedHitPoint() <= 0 || member.zone == nil ||
 		member.deployedCreatureIndex >= uint32(len(member.binding.Creatures)) ||
-		member.binding.Creatures[member.deployedCreatureIndex].PassiveAbility != util.HashID("SupportHealerPassiveModifier") {
+		!member.hasActivePassive(util.HashID("SupportHealerPassiveModifier"), e.now()) {
 		e.registry.mutex.Unlock()
 		return nil, nil, nil
 	}

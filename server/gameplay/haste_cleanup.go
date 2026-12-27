@@ -3,8 +3,30 @@ package gameplay
 import (
 	"fmt"
 
+	"github.com/darkspinnet/darkspin/server/zone"
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
 )
+
+const npcHasteMark = "spacetime_AOE_hasteMark_effect.ServerEventDef"
+
+// The lease follows build 103 Zelem Haste (chunk 475) through modifier retirement.
+func (e campaignHasterBuffSchedule) publishHasteMark(world *zone.Zone) error {
+	registry := e.runtime.registry
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	run := e.run
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	if run.isReleased || !run.isCreated || run.attachedEffects != nil || world.Context().Err() != nil {
+		return nil
+	}
+	effects, err := registry.publishNPCAttachmentLocked(world, e.runtime.effectPool, e.plan.TargetObjectID, npcHasteMark)
+	if err != nil {
+		return fmt.Errorf("hasteMark: %w", err)
+	}
+	run.attachedEffects = effects
+	return nil
+}
 
 func (e campaignDamageRuntime) stopNPCHaste(sessionKey string, generation uint64, objectID uint32) ([][]byte, error) {
 	e.registry.mutex.Lock()

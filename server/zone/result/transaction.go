@@ -46,6 +46,7 @@ type Snapshot struct {
 	IsNextReplayRandomized bool
 	IsNextNoReplay         bool
 	IsTerminal             bool
+	IsFuelLimited          bool
 	ParticipantIDs         [game.MaxGamePlayers]uint64
 	EnemyNouns             [6]uint32
 	MedalCounts            [4]MedalCount
@@ -236,6 +237,8 @@ func NewSnapshotWithResultID(
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("campaign result chain: %w", err)
 	}
+	isFuelLimited := !offer.IsTerminal && binding.FuelTankCapacity < unlimitedFuelTier &&
+		uint32(planetsCompleted) >= binding.FuelTankCapacity
 	snapshot := Snapshot{
 		ResultID: resultID,
 		GameID:   binding.GameID, UserID: binding.UserID, Level: binding.Level,
@@ -243,12 +246,11 @@ func NewSnapshotWithResultID(
 		Difficulty:         binding.Difficulty, BossObjectID: bossObjectID,
 		CompletedTime: completedTime, Phase: ChainVoting,
 		CompletedIndex: offer.CompletedIndex, PlanetsCompleted: planetsCompleted,
-		NextLevel: offer.NextLevel,
-		IsTerminal: offer.IsTerminal || (binding.FuelTankCapacity < unlimitedFuelTier &&
-			uint32(planetsCompleted) >= binding.FuelTankCapacity),
+		NextLevel:     offer.NextLevel,
+		IsTerminal:    offer.IsTerminal || isFuelLimited,
+		IsFuelLimited: isFuelLimited,
 	}
-	if snapshot.IsTerminal {
-		snapshot.NextLevel = binding.Level
+	if offer.IsTerminal {
 		snapshot.IsNextReplayRandomized = binding.IsReplayRandomized
 	}
 	return snapshot, nil

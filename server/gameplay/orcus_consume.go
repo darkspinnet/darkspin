@@ -9,8 +9,8 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/zone"
+	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	zonedifficulty "github.com/darkspinnet/darkspin/server/zone/difficulty"
-	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 	zoneprojection "github.com/darkspinnet/darkspin/server/zone/projection"
@@ -136,6 +136,16 @@ func (e *orcusConsumeRun) spawnRing(member *gameplayPeerSession, boss zonenpc.Sn
 	case "verdanthboss_3.noun":
 		count = 10
 	}
+	radius := definition.ServantProfile.FootprintRadius
+	footprint, isKnown := member.zone.DirectorDefinition().NavigationFootprintForAsset(definition.ServantNoun)
+	if isKnown {
+		// Chunk 709 creates the servant before FindBallRollPosition.
+		actorRadius, radiusErr := footprint.ActorRadius(1)
+		if radiusErr != nil {
+			return nil, fmt.Errorf("servantRadius: %w", radiusErr)
+		}
+		radius = actorRadius
+	}
 	firstID, err := member.zone.ReserveObjectIDs(uint32(count))
 	if err != nil {
 		return nil, fmt.Errorf("ringReserve: %w", err)
@@ -147,12 +157,12 @@ func (e *orcusConsumeRun) spawnRing(member *gameplayPeerSession, boss zonenpc.Sn
 		position := boss.Plan.Position
 		position.X += float32(25 * math.Cos(angle))
 		position.Y += float32(25 * math.Sin(angle))
-		projected, isProjected, projectErr := zonenavigation.ProjectPosition(member.zone.Navigation(), position, definition.ServantProfile.FootprintRadius)
+		projected, isProjected, projectErr := zoneaction.NPCSpawnDestination(member.zone.Navigation(), boss.Plan.Position, position, radius)
 		if projectErr != nil {
 			return nil, fmt.Errorf("ringProject: %w", projectErr)
 		}
-		if member.zone.Navigation() != nil && !isProjected {
-			continue
+		if !isProjected {
+			position = boss.Plan.Position
 		}
 		if isProjected {
 			position = projected
@@ -162,9 +172,6 @@ func (e *orcusConsumeRun) spawnRing(member *gameplayPeerSession, boss zonenpc.Sn
 			NPCProfile: definition.ServantProfile, ActionProfile: definition.ServantAction,
 			IsActionKnown: true, IsIntroductionComplete: true}
 		plans = append(plans, plan)
-	}
-	if len(plans) == 0 {
-		return nil, errors.New("no navigable consume spawn position")
 	}
 	plans, err = member.zone.NPCs().Admit(plans, boss.TargetObjectID)
 	if err != nil {

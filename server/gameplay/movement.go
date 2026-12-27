@@ -53,6 +53,15 @@ func (e gameplayPeerSession) deployedCampaignNavigationRadius() float32 {
 	return e.deployedCampaignActorFootprintRadius()
 }
 
+func (e gameplayPeerSession) deployedSpatialRadius() float32 {
+	if e.zone == nil {
+		return 0
+	}
+	return e.zone.NPCTargetSpatialRadius(zone.NPCTarget{
+		ObjectID: e.deployedObjectID, IsHero: true, FootprintRadius: e.deployedCampaignNavigationRadius(),
+	})
+}
+
 func (e gameplayPeerSession) deployedCampaignActorFootprintRadius() float32 {
 	if e.zone == nil || e.deployedCreatureIndex >= uint32(len(e.binding.Creatures)) {
 		return campaignSecurityBlitzFootprintFallback
@@ -559,7 +568,7 @@ func (e campaignActionAuthority) interruptMovement(
 			heroDrain:      peerSession.heroDrain,
 			playerPosition: peerSession.playerPosition,
 		}
-		peerSession.retireChannelsLocked(sourceTimes...)
+		peerSession.interruptChannelsLocked(sourceTimes...)
 		peerSession.heroDrain = nil
 		if isHealingChannel {
 			interruption.healingChannel = peerSession.heroHealingTicks
@@ -584,7 +593,7 @@ func (e campaignActionAuthority) interruptMovement(
 	isBasicHeld := peerSession.basicSequenceSession().IsHeld() &&
 		!peerSession.basicSequenceSession().IsReady(now) &&
 		!peerSession.campaignPlayerPursuitSession().Snapshot().IsActive
-	if !peerSession.isAbilityReleaseReady(now) || isBasicHeld {
+	if !peerSession.isAbilityMovementAllowed(now) || isBasicHeld {
 		attackPose := peerSession.attackPose
 		if peerSession.basicAttack == nil && !attackPose.isActiveAt(now) {
 			attackPose = retainedAttackPose{}
@@ -852,7 +861,7 @@ func (r campaignMovementCommandRuntime) handle(
 	peerSession, isSessionFound := r.registry.sessions[packet.Address.String()]
 	isCurrent := isSessionFound && peerSession.generation == commandSession.generation
 	if isCurrent && (peerSession.basicAttack != nil ||
-		!peerSession.isAbilityReleaseReady(r.now())) {
+		!peerSession.isAbilityMovementAllowed(r.now())) {
 		playerPosition := peerSession.playerPosition
 		basicSyncStamp := peerSession.basicAttackSyncStamp
 		attackPose := peerSession.attackPose
@@ -899,7 +908,6 @@ func (r campaignMovementCommandRuntime) handle(
 	populationAggroPlans := make([]zonenpc.SpawnPlan, 0)
 	populationAggroPackets := make([][]byte, 0)
 	campaignOrbPackets := make([][]byte, 0)
-	missileTargetingPackets := make([][]byte, 0, 1)
 	campaignDNAPackets := make([][]byte, 0)
 	companionFollowPackets := make([][]byte, 0)
 	companionFollows := make([]zonecompanion.Follow, 0)
@@ -928,16 +936,7 @@ func (r campaignMovementCommandRuntime) handle(
 			return nil, fmt.Errorf("moveHeroOrientation: %w", orientationErr)
 		}
 		if !isStop {
-			targetingPacket, targetingErr := peerSession.stopMissileTargetingPresentation(
-				peerSession.deployedCreatureIndex, r.damage.effectPool,
-			)
-			if targetingErr != nil {
-				r.registry.mutex.Unlock()
-				return nil, fmt.Errorf("moveMissileTargetingStop: %w", targetingErr)
-			}
-			if targetingPacket != nil {
-				missileTargetingPackets = append(missileTargetingPackets, targetingPacket)
-			}
+			peerSession.retireTargetLockPresentation()
 		}
 		publishedGoal = peerSession.playerMovementGoal
 		previous := game.Vec3{
@@ -971,7 +970,7 @@ func (r campaignMovementCommandRuntime) handle(
 		current = encounterResult.current
 		campaignTunnelPackets, campaignTunnel, isCampaignTunnel, movementErr =
 			peerSession.observeCampaignTunnel(
-				previous, current, raknet.Quaternion{W: 1},
+				previous, current, peerSession.deployedOrientation(),
 				packet.SourceTime, movementNow,
 			)
 		if movementErr != nil {
@@ -1029,7 +1028,7 @@ func (r campaignMovementCommandRuntime) handle(
 		companionFollows, companionFollowErr = peerSession.zone.Companion().FollowOwner(
 			peerSession.binding.UserID, peerSession.generation,
 			command.Common.ObjectID, current, peerSession.zone.NPCs().Snapshots(),
-			r.program.SupportHealerPassive.SpawnRadius*0.5,
+			companionOwnerFollowDistance+peerSession.deployedCampaignActorFootprintRadius(),
 			zonecompanion.CompatibilityMovementSpeed,
 			movementNow,
 		)
@@ -1239,7 +1238,7 @@ func (r campaignMovementCommandRuntime) handle(
 				return nil, fmt.Errorf("moveTutorialCreatureUnlockInstall: %w", installErr)
 			}
 		}
-		companionOwnerFollow = r.prepareCompanionOwnerFollowLocked(sessionKey, &peerSession, companionFollows)
+		companionOwnerFollow = r.prepareCompanionOwnerFollowLocked(sessionKey, &peerSession, companionFollows, packet, movementNow)
 		r.registry.sessions[packet.Address.String()] = peerSession
 		playerFollowPublications = r.registry.updatePlayerFollowersLocked(
 			peerSession, movementNow, packet.SourceTime,
@@ -1332,7 +1331,6 @@ func (r campaignMovementCommandRuntime) handle(
 	movementSideEffectPackets = append(movementSideEffectPackets, companionAttackPackets...)
 	movementSideEffectPackets = append(movementSideEffectPackets, interruptionPackets...)
 	movementSideEffectPackets = append(movementSideEffectPackets, campaignOrbPackets...)
-	movementSideEffectPackets = append(movementSideEffectPackets, missileTargetingPackets...)
 	movementSideEffectPackets = append(
 		movementSideEffectPackets, gameplayPeerPresentationPackets(lavaPackets)...,
 	)
@@ -1420,7 +1418,6 @@ func (r campaignMovementCommandRuntime) handle(
 	response = append(response, populationPackets...)
 	response = append(response, populationAggroPackets...)
 	response = append(response, campaignOrbPackets...)
-	response = append(response, missileTargetingPackets...)
 	response = append(response, lavaPackets...)
 	response = append(response, campaignDNAPackets...)
 	response = append(response, companionFollowPackets...)
@@ -2124,7 +2121,7 @@ func (r campaignEncounterRuntime) advance(
 	}
 	result.current = routeMovement.Current
 	if peerSession.tutorialHorde != nil {
-		peerSession.tutorialHorde.observeMovement(result.current)
+		peerSession.tutorialHorde.observeMovement(result.current, peerSession.heroAuraFootprint())
 	}
 	isTutorialAbilityMarkerEntered := false
 	isTutorialCreatureMarkerEntered := false

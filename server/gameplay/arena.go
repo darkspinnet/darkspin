@@ -107,6 +107,7 @@ func (r gameplaySwitchRuntime) handleArenaSwitch(
 		command.Value < uint32(len(peerSession.binding.Creatures)) &&
 		command.Value != peerSession.deployedCreatureIndex &&
 		peerSession.binding.Creatures[command.Value].Noun != 0 &&
+		(peerSession.isHeroSelectionPending || !peerSession.isOverdriveActiveAt(switchStartTime)) &&
 		peerSession.squad.IsDeployReady(switchStartTime)
 	if !isCurrent {
 		r.registry.mutex.Unlock()
@@ -135,7 +136,7 @@ func (r gameplaySwitchRuntime) handleArenaSwitch(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("arenaSwitchStop: %w", err)
 	}
-	switchPackets, err := marshalCampaignCharacterSwitch(
+	switchPackets, err := peerSession.marshalCampaignCharacterSwitch(
 		uint8(peerSession.binding.Slot), sourceObjectID, targetObjectID,
 		command.Value, peerSession.binding.Creatures[sourceCreatureIndex],
 		peerSession.binding.Creatures[command.Value],
@@ -188,6 +189,11 @@ func (r gameplaySwitchRuntime) handleArenaSwitch(
 	}
 	// Retire recipient control while its old object/slot identity is intact.
 	peerSession.retireArenaHitStatuses()
+	stealthPackets, stealthErr := peerSession.stopTrapperStealth()
+	if stealthErr != nil && r.logger != nil {
+		r.logger.Printf("Arena switch stealth cleanup failed: %v", stealthErr)
+	}
+	departurePackets = append(departurePackets, stealthPackets...)
 	peerSession.clearScenarioHeroAbilityRank()
 	flakPacket, flakErr := stopMissileFlak(&peerSession, r.modifierPool)
 	if flakErr != nil && r.logger != nil {
@@ -231,6 +237,7 @@ func (r gameplaySwitchRuntime) handleArenaSwitch(
 	}
 	step := gameplaySwitchArrivalStep{
 		runtime: r, packets: switchPackets, sessionKey: sessionKey,
+		packet: packet.Autonomous(), isKnockback: true,
 		generation: commandSession.generation, targetObjectID: targetObjectID,
 		timestamp: packet.SourceTime + uint64(campaignCreatureWarpOutDelay/time.Millisecond),
 	}
@@ -301,13 +308,44 @@ func (r gameplayMovementRuntime) handleArena(
 		r.campaign.registry.mutex.Unlock()
 		return nil, nil
 	}
-	if peerSession.isKnockbackActive(r.campaign.now()) {
+	at := r.campaign.now()
+	if peerSession.isKnockbackActive(at) {
 		r.campaign.registry.mutex.Unlock()
 		return nil, nil
 	}
+	goal := command.Movement.GoalPosition
+	isNewCloudMovement := peerSession.isSleepingCloudActive(at) && command.Movement.GoalFlags&0x20 == 0 &&
+		goal != peerSession.playerPosition && goal != peerSession.playerMovementGoal && match != nil && match.navigation != nil
+	if isNewCloudMovement {
+		r.campaign.registry.bindArenaMotionLocked(&peerSession)
+		actor := peerSession.playerMotion.NavigationSettings()
+		actor.Mode = uint8(peerSession.binding.Mode)
+		admission, err := zoneaction.AdmitMovement(zoneaction.MovementCommand{
+			ObjectID: command.Common.ObjectID, DeployedObjectID: peerSession.deployedObjectID,
+			Position: game.Vec3(command.Common.Position), NavigationStart: game.Vec3(peerSession.playerPosition),
+			Goal: game.Vec3(goal), FootprintRadius: peerSession.deployedCampaignNavigationRadius(),
+			Navigation: match.navigation, NavigationActor: actor,
+		})
+		if err != nil {
+			r.campaign.registry.mutex.Unlock()
+			return nil, fmt.Errorf("arenaCloudMoveGoal: %w", err)
+		}
+		if !admission.IsAccepted {
+			r.campaign.registry.mutex.Unlock()
+			return nil, nil
+		}
+		goal = raknet.Vector3(admission.Goal)
+	}
 	r.campaign.registry.mutex.Unlock()
+	if isNewCloudMovement {
+		err := r.campaign.registry.startedMovementAction(packet.Address.String(), commandSession.generation,
+			command.Common.ObjectID, game.Vec3(goal), false, at, packet.SourceTime)
+		if err != nil {
+			return nil, fmt.Errorf("arenaMoveActionEvent: %w", err)
+		}
+	}
 	interruption := r.campaign.action.interruptMovement(packet.Address.String(), commandSession.generation,
-		command.Common.ObjectID, game.Vec3(command.Movement.GoalPosition), r.campaign.now(), packet.SourceTime)
+		command.Common.ObjectID, game.Vec3(goal), r.campaign.now(), packet.SourceTime)
 	if interruption.isAttackBlocked {
 		return r.campaign.rejectActiveAttackMovement(command, interruption.playerPosition,
 			interruption.basicSyncStamp, interruption.attackPose)
@@ -332,14 +370,14 @@ func (r gameplayMovementRuntime) handleArena(
 	r.campaign.registry.bindArenaMotionLocked(&peerSession)
 	_, _, err = peerSession.advancePlayerMovement(
 		r.campaign.now(), command.Common.Position,
-		command.Movement.GoalPosition, command.Movement.GoalFlags&0x20 != 0,
+		goal, command.Movement.GoalFlags&0x20 != 0,
 		r.campaign.registry.passiveMovementIncrease(peerSession),
 	)
 	if err != nil {
 		r.campaign.registry.mutex.Unlock()
 		return nil, fmt.Errorf("arenaMovementAdvance: %w", err)
 	}
-	goal := peerSession.playerMovementGoal
+	goal = peerSession.playerMovementGoal
 	r.campaign.registry.sessions[packet.Address.String()] = peerSession
 	r.campaign.registry.commitChannelRemovalsLocked()
 	r.campaign.registry.mutex.Unlock()
@@ -520,7 +558,7 @@ func (r campaignAbilityCommandRuntime) handleArenaCharacter(
 	}
 	damage := critical.Damage
 	damage = r.registry.arenaDamageAfterReduction(
-		targetSession, peerSession, damage, uint8(projected.DamageSource), true, attackTime,
+		targetSession, peerSession, &r.program, damage, uint8(projected.DamageSource), true, attackTime,
 	)
 	damage = combat.ReduceIncomingDamage(damage, targetSession.equipmentDefense(), defenseReq)
 	if defenseFlags != 0 {
@@ -821,11 +859,22 @@ func (r campaignAbilityCommandRuntime) handleArenaCharacter(
 			}
 		}
 	}
+	if damage > 0 && peerSession.isTrapperStealthed {
+		stealthPackets, stealthErr := peerSession.breakTrapperStealth()
+		if stealthErr != nil && r.logger != nil {
+			r.logger.Printf("Arena attacker stealth break failed: %v", stealthErr)
+		}
+		presentationPackets = append(presentationPackets, stealthPackets...)
+	}
 	privateTransitionPackets := arenaTargetPrivateTransitionPackets(transitionPackets)
 	if len(privateTransitionPackets) != 0 {
 		targetSession.queuePackets(privateTransitionPackets)
 	}
 	r.registry.sessions[sessionKey] = peerSession
+	var ghostSpeedPackets [][]byte
+	if len(ghostPacket) != 0 {
+		ghostSpeedPackets = r.registry.stackGhostSpeedLocked(&targetSession)
+	}
 	r.registry.sessions[targetKey] = targetSession
 	r.queueArenaThornLocked(targetKey, targetSession, peerSession.deployedObjectID,
 		projected.DescriptorMask, damage, attackTime, packet.SourceTime)
@@ -881,6 +930,7 @@ func (r campaignAbilityCommandRuntime) handleArenaCharacter(
 	}
 	if len(ghostPacket) != 0 {
 		packets = append(packets, ghostPacket)
+		packets = append(packets, ghostSpeedPackets...)
 	}
 	packets = append(packets, healthPacket, squadHealthPacket)
 	packets = append(packets, sharePackets...)
@@ -991,7 +1041,7 @@ func (r campaignAbilityCommandRuntime) arenaCharacterAbility(
 }
 
 func (e *gameplaySessionRegistry) arenaDamageAfterReduction(
-	target gameplayPeerSession, source gameplayPeerSession,
+	target gameplayPeerSession, source gameplayPeerSession, program *Programs,
 	damage float32, damageSource uint8, isHeroSource bool, now time.Time,
 ) float32 {
 	if damage <= 0 ||
@@ -1011,11 +1061,11 @@ func (e *gameplaySessionRegistry) arenaDamageAfterReduction(
 			creature.PhysicalDamageReduction = 0
 			creature.EnergyDamageReduction = 0
 		}
-		sourcePosition := game.Vec3(source.playerPosition)
-		auraReduction := target.crushingDreadReduction(sourcePosition, damageSource, now)
+		sourcePlan := source.arenaAuraPlan(program)
+		auraReduction := target.crushingDreadReduction(sourcePlan, damageSource, now)
 		for _, candidate := range e.sessions {
 			if candidate.deployedObjectID != target.deployedObjectID && isPassiveAuraRecipient(candidate, target) {
-				auraReduction = max(auraReduction, candidate.crushingDreadReduction(sourcePosition, damageSource, now))
+				auraReduction = max(auraReduction, candidate.crushingDreadReduction(sourcePlan, damageSource, now))
 			}
 		}
 		reduction += auraReduction
@@ -1027,18 +1077,21 @@ func (e *gameplaySessionRegistry) arenaDamageAfterReduction(
 	switch damageSource {
 	case physicalDamageSource:
 		reduction += creature.PhysicalDamageReduction
-		if target.hasSoulLinkPassive(util.HashID("ThornBarkModifier"), now) {
+		if target.hasBorrowedPassive(util.HashID("ThornBarkModifier"), now) {
 			reduction += 0.20
 		}
 	case energyDamageSource:
 		reduction += creature.EnergyDamageReduction
+		if target.isOverdriveActiveAt(now) && target.hasBorrowedPassive(util.HashID("ThornBarkModifier"), now) {
+			reduction += 0.20
+		}
 	}
 	damage = combat.ApplyDamageReduction(damage, reduction)
 	if damage > 0 && damageSource == physicalDamageSource {
 		damage = target.applyArenaPhysicalVulnerability(damage, now)
 	}
 	if damageSource == energyDamageSource {
-		damage *= 1 + target.arenaBasicEnergyIncrease(now) + target.arenaFireEnergyIncrease(now) + target.arenaVoodooEnergyIncrease(now)
+		damage *= 1 + target.arenaBasicEnergyIncrease(now) + target.arenaFireEnergyIncrease(now) + target.arenaVoodooEnergyIncrease(now) + arenaMarkIncrease(target.arenaHitStatuses)
 	}
 	return damage
 }
@@ -1062,7 +1115,7 @@ func (r campaignAbilityCommandRuntime) arenaEnemyTargetLocked(
 			candidate.binding.Team != peerSession.binding.Team &&
 			candidate.stage.IsDungeon() && candidate.deployedHitPoint() > 0 &&
 			candidate.deployedCreatureIndex < uint32(len(candidate.binding.Creatures))
-		if !isEnemy || targetObjectID != 0 && candidate.deployedObjectID != targetObjectID {
+		if !isEnemy || candidate.isArenaStealthed() || targetObjectID != 0 && candidate.deployedObjectID != targetObjectID {
 			continue
 		}
 		distance := zonegeometry.Distance(
@@ -1645,12 +1698,14 @@ func (e gameplayArenaRuntime) prepareSelectedDecks(
 // the snapshot without constructing the lobby until every player is set up.
 func (e gameplayArenaRuntime) lobbyPlayerPackets(gameID uint32) ([][]byte, error) {
 	bindings := make([]game.GameplayBinding, 0, 6)
+	readySlots := make(map[uint16]bool)
 	e.registry.mutex.RLock()
 	for _, candidate := range e.registry.sessions {
 		if candidate.binding.GameID != gameID || candidate.binding.Mode != game.ModeArena {
 			continue
 		}
 		bindings = append(bindings, candidate.binding)
+		readySlots[candidate.binding.Slot] = candidate.isArenaSquadAccepted
 	}
 	e.registry.mutex.RUnlock()
 	slices.SortFunc(bindings, func(left, right game.GameplayBinding) int {
@@ -1658,8 +1713,12 @@ func (e gameplayArenaRuntime) lobbyPlayerPackets(gameID uint32) ([][]byte, error
 	})
 	packets := make([][]byte, 0, len(bindings))
 	for _, binding := range bindings {
+		status := raknet.PlayerStatus{}
+		if readySlots[binding.Slot] {
+			status.Status = arenaLobbyReadyStatus
+		}
 		packet, err := marshalCampaignInitialPlayer(
-			binding, raknet.PlayerStatus{}, campaignInitialOverdriveEnergy(binding),
+			binding, status, campaignInitialOverdriveEnergy(binding),
 		)
 		if err != nil {
 			return nil, fmt.Errorf("arenaPlayer[%d]: %w", binding.Slot, err)

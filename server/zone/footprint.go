@@ -1,11 +1,25 @@
 package zone
 
 import (
+	"fmt"
 	"log"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/squad"
 )
+
+// SummonSpawnRadius uses the noun's spawn bounds before its mover exists.
+func (e *Zone) SummonSpawnRadius(noun string, fallback float32) (float32, error) {
+	footprint, isFound := e.info.DirectorDefinition.NavigationFootprintForAsset(noun)
+	if !isFound {
+		return fallback, nil
+	}
+	radius, err := footprint.SpawnRadius()
+	if err != nil {
+		return 0, fmt.Errorf("spawnRadius: %w", err)
+	}
+	return radius, nil
+}
 
 // CreatureActorFootprintRadius uses the hero's noun bounds at its published
 // object scale (one). Authored graphics scale belongs to the noun presentation.
@@ -44,7 +58,7 @@ func (e *Zone) NPCTargetSpatialRadius(target NPCTarget) float32 {
 		if !isFound || actor.ActorFootprint == nil {
 			return target.FootprintRadius
 		}
-		return npcTargetSpatialRadius(*actor.ActorFootprint, actor.BodyScale, target.FootprintRadius)
+		return npcTargetSpatialRadius(*actor.ActorFootprint, target.FootprintRadius)
 	}
 	hero, isHeroFound := e.info.Hero.SnapshotByObjectID(target.ObjectID)
 	if !isHeroFound || hero.CreatureIndex >= squad.Size {
@@ -60,14 +74,12 @@ func (e *Zone) NPCTargetSpatialRadius(target NPCTarget) float32 {
 	if !isFootprintFound {
 		return target.FootprintRadius
 	}
-	return npcTargetSpatialRadius(footprint, 1, target.FootprintRadius)
+	return npcTargetSpatialRadius(footprint, target.FootprintRadius)
 }
 
-func npcTargetSpatialRadius(footprint game.NavigationFootprint, scale, fallback float32) float32 {
-	if scale == 0 {
-		scale = 1
-	}
-	radius, err := footprint.SpatialRadius(scale)
+func npcTargetSpatialRadius(footprint game.NavigationFootprint, fallback float32) float32 {
+	// Companion BodyScale is an additive visual bonus, not the creation scale.
+	radius, err := footprint.SpatialRadius(1)
 	if err != nil {
 		return fallback
 	}

@@ -31,7 +31,6 @@ import (
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	objectraknet "github.com/darkspinnet/darkspin/server/zone/object/raknet103"
 	zoneobjective "github.com/darkspinnet/darkspin/server/zone/objective"
-	objectiveraknet "github.com/darkspinnet/darkspin/server/zone/objective/raknet103"
 	zoneunlock "github.com/darkspinnet/darkspin/server/zone/unlock"
 	unlockraknet "github.com/darkspinnet/darkspin/server/zone/unlock/raknet103"
 )
@@ -156,18 +155,19 @@ func (s *gameplayPeerSession) reserveCampaignPickup(
 }
 
 func (s *gameplayPeerSession) reserveCampaignPickupContact(
-	objectID uint32, start raknet.Vector3, end raknet.Vector3, maximumDistance float32, now time.Time,
+	objectID uint32, start, end raknet.Vector3, maximumDistance float32, triggerHalfExtent game.Vec3, now time.Time,
 ) (zoneinteract.Pickup, zoneinteract.PickupAdmission) {
 	if s == nil || s.zone.Pickups() == nil {
 		return zoneinteract.Pickup{}, zoneinteract.PickupRejectedNotFound
 	}
 	return s.zone.Pickups().ReserveContact(zoneinteract.PickupContactCommand{
 		ActorObjectID: s.deployedObjectID, ActiveObjectID: s.deployedObjectID,
-		TargetObjectID:  objectID,
-		SegmentStart:    game.Vec3{X: start.X, Y: start.Y, Z: start.Z},
-		SegmentEnd:      game.Vec3{X: end.X, Y: end.Y, Z: end.Z},
-		MaximumDistance: maximumDistance,
-		SimulationTime:  s.zone.Elapsed(now), SampleTime: now,
+		TargetObjectID:    objectID,
+		SegmentStart:      game.Vec3{X: start.X, Y: start.Y, Z: start.Z},
+		SegmentEnd:        game.Vec3{X: end.X, Y: end.Y, Z: end.Z},
+		MaximumDistance:   maximumDistance,
+		TriggerHalfExtent: triggerHalfExtent,
+		SimulationTime:    s.zone.Elapsed(now), SampleTime: now,
 	})
 }
 
@@ -624,6 +624,7 @@ func (r campaignInteractionRuntime) handlePickup(
 		step := campaignCrystalPickupStep{
 			runtime: r, ctx: ctx, sessionKey: sessionKey,
 			generation: generation, objectID: objectID, run: crystalRun,
+			sourceTime: packet.SourceTime, startedAt: r.now(),
 			pendingInventory: &pendingInventory, pendingPickup: &pendingPickup,
 			pickupPosition:  crystalPickup.Object.Position,
 			isLootBagReward: crystalPickup.IsLootBagReward,
@@ -1371,6 +1372,8 @@ type campaignCrystalPickupStep struct {
 	sessionKey       string
 	generation       uint64
 	objectID         uint32
+	sourceTime       uint64
+	startedAt        time.Time
 	run              *interactraknet.CrystalPickupRun
 	pendingInventory *sim.CrystalInventory
 	pendingPickup    *sim.CrystalPickupObject
@@ -1391,7 +1394,8 @@ func (s campaignCrystalPickupStep) produce() ([][]byte, error) {
 		return nil, errors.New("campaign crystal transaction unavailable")
 	}
 	pickup, isPickupFound := peerSession.zone.Pickups().Pickup(s.objectID)
-	if !isPickupFound || !peerSession.zone.Pickups().IsReserved(s.objectID) ||
+	inventory, isInventoryFound := peerSession.zone.CrystalInventory(peerSession.binding.UserID, s.generation)
+	if !isInventoryFound || !isPickupFound || !peerSession.zone.Pickups().IsReserved(s.objectID) ||
 		(pickup.ExpiresAt > 0 && peerSession.zone.Elapsed(time.Now()) >= pickup.ExpiresAt) {
 		s.run.Stop()
 		peerSession.zone.Pickups().Release(s.objectID)
@@ -1400,6 +1404,8 @@ func (s campaignCrystalPickupStep) produce() ([][]byte, error) {
 		s.runtime.registry.mutex.Unlock()
 		return [][]byte{s.releasePacket}, nil
 	}
+	// The simulator writes through this pointer at release. Preserve intervening swaps and pickups.
+	*s.pendingInventory = inventory
 	result, err := s.run.Advance(s.ctx, time.Second)
 	if err != nil {
 		peerSession.zone.Pickups().Release(s.objectID)
@@ -1461,6 +1467,7 @@ func (s campaignCrystalPickupStep) produce() ([][]byte, error) {
 		var publication interactraknet.CrystalFullPublication
 		publication, err = interactraknet.MarshalCrystalFull(
 			result[0], s.objectID, s.pickupPosition,
+			s.sourceTime+uint64(max(time.Duration(0), s.runtime.now().Sub(s.startedAt))/time.Millisecond),
 		)
 		if err == nil {
 			peerSession.zone.Pickups().Release(s.objectID)
@@ -1536,7 +1543,9 @@ func (f campaignCrystalPickupFailure) handle(scheduleErr error) {
 }
 
 const campaignDNAPickupDelay = 500 * time.Millisecond
-const campaignDNAPickupRadius = float32(2.5)
+
+// Build 103 DNA_Pickup noun defines this spherical onStay trigger.
+const campaignDNAPickupRadius = float32(2)
 
 func (s *gameplayPeerSession) spawnCampaignNPCDNA(
 	enemy zonenpc.Snapshot, sourceTime uint64, now time.Time,
@@ -1910,7 +1919,7 @@ func (s *gameplayPeerSession) collectCampaignOrbs(
 			continue
 		}
 		registeredPickup, admission := s.reserveCampaignPickupContact(
-			pickup.ObjectID, start, end, campaignOrbPickupRadius, now,
+			pickup.ObjectID, start, end, campaignOrbPickupRadius, pickup.TriggerHalfExtent, now,
 		)
 		if admission != zoneinteract.PickupAccepted {
 			if admission == zoneinteract.PickupRejectedReserved {
@@ -2080,14 +2089,7 @@ func (s *gameplayPeerSession) clearExitedCampaignOrbFullContacts(
 			delete(s.fullOrbContactObjectIDs, objectID)
 			continue
 		}
-		orbPosition := game.Vec3{
-			X: orb.Request.Destination.X,
-			Y: orb.Request.Destination.Y,
-			Z: orb.Request.Destination.Z,
-		}
-		if zonegeometry.ContainsSphere(
-			actorPosition, orbPosition, campaignOrbPickupRadius,
-		) {
+		if orb.IntersectsContact(actorPosition, actorPosition, campaignOrbPickupRadius) {
 			continue
 		}
 		delete(s.fullOrbContactObjectIDs, objectID)
@@ -2194,7 +2196,7 @@ func (s *gameplayPeerSession) reachableCampaignDropDestination(
 	source sim.Position,
 ) sim.Position {
 	destination := s.reachableCampaignDropDestinationWithClearance(source, 0)
-	return s.separatedCampaignDropDestination(source, destination, 0)
+	return s.separatedCampaignDropDestination(source, destination, 0, 0)
 }
 
 func (s *gameplayPeerSession) reachableCampaignDropDestinationWithClearance(
@@ -2268,7 +2270,7 @@ func (s *gameplayPeerSession) spawnCampaignCrystal(
 	offsets []sim.CrystalLevelOffset,
 	sourceTime uint64,
 	dropBag *campaignCrystalDropBag,
-	selectionBag *campaignCrystalSelectionBag, clearance float32,
+	selectionBag *campaignCrystalSelectionBag, footprint, clearance float32,
 ) ([][]byte, uint32, error) {
 	if s == nil || s.zone == nil || invocation.Challenge <= 0 {
 		return nil, 0, errors.New("campaign crystal unavailable")
@@ -2290,7 +2292,7 @@ func (s *gameplayPeerSession) spawnCampaignCrystal(
 		Z: invocation.Position.Z,
 	}
 	destination := s.reachableCampaignDropDestinationWithClearance(source, clearance)
-	destination = s.separatedCampaignDropDestination(source, destination, clearance)
+	destination = s.separatedCampaignDropDestination(source, destination, footprint, clearance)
 	// Destination resolution belongs before the ordinary attempt. A stage
 	// below the catalyst minimum consumes neither chance nor selection draws.
 	stage, err := zoneLevelIndex(s.binding)
@@ -2386,7 +2388,17 @@ func (s *gameplayPeerSession) materializeCampaignCatalystUnlock(
 	source sim.Position,
 	simulationTime time.Duration,
 ) ([][]byte, error) {
-	if s == nil ||
+	packets, err := s.materializeCampaignCatalystUnlockForParty(batch, source, simulationTime, 1)
+	if err != nil {
+		return nil, fmt.Errorf("catalystSolo: %w", err)
+	}
+	return packets, nil
+}
+
+func (s *gameplayPeerSession) materializeCampaignCatalystUnlockForParty(
+	batch unlockraknet.CatalystBatch, source sim.Position, simulationTime time.Duration, playerCount uint32,
+) ([][]byte, error) {
+	if s == nil || playerCount == 0 ||
 		!isFiniteCampaignPopulationPosition(game.Vec3{
 			X: source.X, Y: source.Y, Z: source.Z,
 		}) {
@@ -2403,15 +2415,32 @@ func (s *gameplayPeerSession) materializeCampaignCatalystUnlock(
 	if s.zone.DropRandom() == nil {
 		return nil, errors.New("campaign drop random unavailable")
 	}
-	destination := s.reachableCampaignDropDestination(source)
+	destinations := make([]sim.Position, playerCount)
+	pickupRoles := make([]sim.Role, playerCount)
+	destinations[0] = s.reachableCampaignDropDestination(source)
+	pickupRoles[0] = "crystal"
+	if playerCount > 1 {
+		placement, err := zoneloot.NewPlacement(source, s.deployedCampaignActorFootprintRadius(), s.zone.DropRandom())
+		if err != nil {
+			return nil, fmt.Errorf("catalystPlacement: %w", err)
+		}
+		for index := uint32(1); index < playerCount; index++ {
+			destination, placementErr := placement.Next(campaignDropProjector{mesh: s.zone.Navigation()})
+			if placementErr != nil {
+				return nil, fmt.Errorf("catalystDestination[%d]: %w", index, placementErr)
+			}
+			destinations[index] = destination
+			pickupRoles[index] = sim.Role(fmt.Sprintf("crystal.%d", index))
+		}
+	}
 	request, err := batch.BuildCrystalWorldRequest(sim.CrystalDropInput{
 		CurrentDifficulty: s.binding.Difficulty,
 		MinorStageCount:   s.zone.CrystalMinorStageCount(),
 		PlayerRole:        zoneunlock.PlayerRole,
-		SourceRole:        "boss", ControlledRole: "playerAgent", PlayerCount: 1,
+		SourceRole:        "boss", ControlledRole: "playerAgent", PlayerCount: playerCount,
 		SimulationTime: simulationTime, SourcePosition: source,
-		Destinations: []sim.Position{destination},
-		PickupRoles:  []sim.Role{"crystal"},
+		Destinations: destinations,
+		PickupRoles:  pickupRoles,
 		Definitions:  s.zone.CrystalDefinitions(),
 		LevelOffsets: s.zone.CrystalLevelOffsets(),
 		Random:       s.zone.DropRandom(),
@@ -2423,25 +2452,44 @@ func (s *gameplayPeerSession) materializeCampaignCatalystUnlock(
 		s.binding.IsCatalystUnlocked = true
 		return append([][]byte(nil), batch.Packets...), nil
 	}
-	if len(request.Pickups) != 1 {
-		return nil, fmt.Errorf("catalystCount: %d", len(request.Pickups))
-	}
-	objectID, err := s.reserveCampaignObjectID()
+	firstObjectID, err := s.zone.ReserveObjectIDs(uint32(len(request.Pickups)))
 	if err != nil {
 		return nil, fmt.Errorf("catalystObjectID: %w", err)
 	}
-	pickup := request.Pickups[0]
-	worldPackets, err := s.marshalCrystalDrop(pickup, objectID)
-	if err != nil {
-		return nil, fmt.Errorf("catalystMarshal: %w", err)
+	packets := append([][]byte(nil), batch.Packets...)
+	for index, pickup := range request.Pickups {
+		worldPackets, marshalErr := s.marshalCrystalDrop(pickup, firstObjectID+uint32(index))
+		if marshalErr != nil {
+			return nil, fmt.Errorf("catalystMarshal[%d]: %w", index, marshalErr)
+		}
+		packets = append(packets, worldPackets...)
 	}
-	err = s.registerCampaignPickup(
+	for index, pickup := range request.Pickups {
+		objectID := firstObjectID + uint32(index)
+		err = s.registerCampaignCatalystUnlockDrop(objectID, pickup)
+		if err != nil {
+			for rollbackID := firstObjectID; rollbackID < objectID; rollbackID++ {
+				isCrystalRemoved := s.zone.PickupPayload().RemoveCrystal(rollbackID)
+				isPickupRemoved := s.zone.Pickups().Remove(rollbackID)
+				if !isCrystalRemoved || !isPickupRemoved {
+					err = errors.Join(err, fmt.Errorf("catalystRollback[%d]: missing drop", rollbackID))
+				}
+			}
+			return nil, fmt.Errorf("catalystRegistration[%d]: %w", index, err)
+		}
+	}
+	s.binding.IsCatalystUnlocked = true
+	return packets, nil
+}
+
+func (s *gameplayPeerSession) registerCampaignCatalystUnlockDrop(objectID uint32, pickup sim.CrystalPickupRequest) error {
+	err := s.registerCampaignPickup(
 		zoneinteract.PickupCrystal, objectID, pickup.Position,
 		pickup.Destination,
 		s.pickupFlight(pickup.NounName, pickup.Position, pickup.Destination, pickup.Lob),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("catalystRegister: %w", err)
+		return fmt.Errorf("catalystRegister: %w", err)
 	}
 	err = s.zone.PickupPayload().AddCrystal(zoneinteract.CrystalPickup{
 		ObjectID: objectID, Request: pickup,
@@ -2455,12 +2503,12 @@ func (s *gameplayPeerSession) materializeCampaignCatalystUnlock(
 		},
 	})
 	if err != nil {
-		s.zone.Pickups().Remove(objectID)
-		return nil, fmt.Errorf("catalystTrack: %w", err)
+		if !s.zone.Pickups().Remove(objectID) {
+			err = errors.Join(err, errors.New("catalyst pickup rollback missing"))
+		}
+		return fmt.Errorf("catalystTrack: %w", err)
 	}
-	s.binding.IsCatalystUnlocked = true
-	packets := append([][]byte(nil), batch.Packets...)
-	return append(packets, worldPackets...), nil
+	return nil
 }
 
 func (s *gameplayPeerSession) releaseCampaignCrystalSchedule(
@@ -2583,12 +2631,14 @@ func (a *campaignInteractablePacketAdapter) advance(
 }
 
 type campaignInteractableAdvanceStep struct {
-	registry      *gameplaySessionRegistry
-	adapter       *campaignInteractablePacketAdapter
-	sessionKey    string
-	generation    uint64
-	deadline      time.Duration
-	releasePacket []byte
+	registry          *gameplaySessionRegistry
+	adapter           *campaignInteractablePacketAdapter
+	sessionKey        string
+	generation        uint64
+	deadline          time.Duration
+	releasePacket     []byte
+	obeliskObjectID   uint32
+	obeliskUsePackets [][]byte
 }
 
 func (s campaignInteractableAdvanceStep) produce() ([][]byte, error) {
@@ -2602,6 +2652,23 @@ func (s campaignInteractableAdvanceStep) produce() ([][]byte, error) {
 	packets, err := s.adapter.advance(s.deadline)
 	if err != nil {
 		return nil, fmt.Errorf("interactableHit: %w", err)
+	}
+	if s.obeliskObjectID != 0 {
+		updates, applyErr := peerSession.zone.Objective().ApplyEvent(s.adapter.ctx, sim.LuaObjectiveEvent{
+			Kind: sim.LuaObjectiveEventTouchedObelisk, ObjectID: s.obeliskObjectID,
+			IsInteractableUseAvailable: true,
+		})
+		if applyErr != nil && s.registry.logger != nil {
+			s.registry.logger.Printf("RakNet campaign obelisk objective omitted target=%d: %v", s.obeliskObjectID, applyErr)
+		}
+		for _, update := range updates {
+			if update.ObjectiveID == zoneobjective.ObeliskID {
+				update.IsObeliskAccessed = true
+				peerSession.zone.PublishObjective([]zoneobjective.Update{update})
+				break
+			}
+		}
+		packets = append(packets, s.obeliskUsePackets...)
 	}
 	if len(s.releasePacket) != 0 {
 		packets = append(packets, s.releasePacket)
@@ -2650,7 +2717,7 @@ func (s campaignInteractableDropStep) produce() ([][]byte, error) {
 	case "InteractWithObelisk":
 		crystalPackets, crystalObjectIDs, crystalErr := peerSession.spawnCampaignCrystalAttempts(
 			s.use.Invocation, s.runtime.crystalDefinitions,
-			s.runtime.crystalLevelOffsets, dropSourceTime, 4, nil, 0,
+			s.runtime.crystalLevelOffsets, dropSourceTime, 4, nil, 0, 0,
 		)
 		dropPacket = append(dropPacket, crystalPackets...)
 		equipmentPackets, equipmentObjectID, equipmentErr := peerSession.spawnCampaignEquipment(
@@ -3014,6 +3081,12 @@ func (r campaignInteractionRuntime) handleScriptUse(
 		sessionKey: sessionKey, generation: generation,
 		deadline: deadline[0],
 	}
+	if use.Invocation.CallbackName == "InteractWithObelisk" {
+		// Reserve the use during admission, then publish its native change on impact.
+		advanceStep.obeliskObjectID = use.Invocation.TargetObjectID
+		advanceStep.obeliskUsePackets = scriptPackets
+		scriptPackets = nil
+	}
 	dropStep := campaignInteractableDropStep{
 		runtime: r, adapter: packetAdapter, sessionKey: sessionKey,
 		generation: generation, use: use, sourceTime: packet.SourceTime,
@@ -3095,13 +3168,11 @@ func (r campaignInteractionRuntime) handleScriptUse(
 	}
 	if isObjectiveObelisk {
 		finalStep.obelisk.schedule(deadline[2])
-		objectiveEventKind := sim.LuaObjectiveEventTouchedObelisk
-		if use.Invocation.CallbackName == "InteractHealthObelisk" {
-			objectiveEventKind = sim.LuaObjectiveEventTouchedHealthObelisk
-		}
+	}
+	if use.Invocation.CallbackName == "InteractHealthObelisk" {
 		objectiveUpdates, err = currentSession.zone.Objective().ApplyEvent(
 			ctx, sim.LuaObjectiveEvent{
-				Kind:                       objectiveEventKind,
+				Kind:                       sim.LuaObjectiveEventTouchedHealthObelisk,
 				ObjectID:                   use.Invocation.TargetObjectID,
 				IsInteractableUseAvailable: true,
 			},
@@ -3117,20 +3188,6 @@ func (r campaignInteractionRuntime) handleScriptUse(
 			}
 		}
 	}
-	var obeliskVoicePackets [][]byte
-	if use.Invocation.CallbackName == "InteractWithObelisk" {
-		obeliskVoicePackets, err = objectiveraknet.ObeliskAccessedPackets(
-			objectiveUpdates, uint8(currentSession.binding.Slot),
-		)
-		if err != nil {
-			// The use and objective are committed. Optional voice projection
-			// must not cancel the accepted interactable execution afterward.
-			obeliskVoicePackets = nil
-			if r.logger != nil {
-				r.logger.Printf("RakNet campaign obelisk voice omitted: %v", err)
-			}
-		}
-	}
 	currentSession.zone.PublishObjective(objectiveUpdates)
 	r.registry.sessions[sessionKey] = currentSession
 	r.registry.mutex.Unlock()
@@ -3141,6 +3198,5 @@ func (r campaignInteractionRuntime) handleScriptUse(
 	response := append([][]byte{acceptPacket}, stopPackets...)
 	response = append(response, startPackets...)
 	response = append(response, scriptPackets...)
-	response = append(response, obeliskVoicePackets...)
 	return response, nil
 }

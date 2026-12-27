@@ -98,6 +98,7 @@ func (e heroBurstStep) produceArenaBurstImpact(member gameplayPeerSession) ([][]
 	previousHealth, damage := float32(0), schedule.plan.Damage.Maximum
 	isCritical := false
 	var passthroughPacket []byte
+	var ghostSpeedPackets [][]byte
 	if targetID != 0 && targets.isGhostFormTarget(targetID) {
 		var passthroughErr error
 		passthroughPacket, passthroughErr = ghostFormPassthroughPacket(targetID)
@@ -105,6 +106,7 @@ func (e heroBurstStep) produceArenaBurstImpact(member gameplayPeerSession) ([][]
 			schedule.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("burstPassthrough: %w", passthroughErr)
 		}
+		ghostSpeedPackets = targets.ghostSpeedPacketsLocked(targetID)
 		targetID = 0
 	}
 	if targetID != 0 {
@@ -160,6 +162,7 @@ func (e heroBurstStep) produceArenaBurstImpact(member gameplayPeerSession) ([][]
 	packets = append(filterProjectileCombatPackets(packets), hitPackets...)
 	if passthroughPacket != nil {
 		packets = append(packets, passthroughPacket)
+		packets = append(packets, ghostSpeedPackets...)
 	}
 	for _, result := range results {
 		packets = append(packets, e.webbedStatusPackets(result.Damage)...)

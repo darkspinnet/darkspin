@@ -18,16 +18,23 @@ var ErrControlTargetOutOfRange = errors.New("npc control target out of range")
 const captainDamageBonus = float32(1 - 0.5)
 
 type AttackPlan struct {
-	SourceObjectID uint32
+	SourceObjectID     uint32
+	CastAnimationDelay time.Duration
 	// Retained world sources keep the admitted NPC initiator as authority,
 	// independently of the source object that owns their modifier callbacks.
 	InitiatorObjectID uint32
 	TargetObjectID    uint32
 	ActionGeneration  uint64
+	stunGeneration    uint64
 	SourcePosition    game.Vec3
 	TargetPosition    game.Vec3
 	Profile           ActionProfile
 	Damage            game.DamageRange
+}
+
+// IsInterrupted detects a stun during the wind-up even after it wears off.
+func (e AttackPlan) IsInterrupted(caster Snapshot) bool {
+	return caster.status.stunGeneration != e.stunGeneration
 }
 
 type AttackResult struct {
@@ -67,6 +74,44 @@ func TimelineForAttack(plan AttackPlan) (AttackTimeline, error) {
 		HitDelay:  profile.HitDelay,
 		NextDelay: nextDelay,
 	}, nil
+}
+
+// MeleeHitArcLength is the build 103 melee template's contact reach.
+// Range controls the start of the windup and can differ in either direction.
+func (e ActionProfile) MeleeHitArcLength() float32 {
+	switch e.AbilityName {
+	case "Bite", "SlowingMelee", "VerdanthBasicPickyMelee", "VerdanthBasicRootMobMelee",
+		"VerdanthBossMinionMelee":
+		return 1
+	case "ArcWeldingMelee", "CryosBasicChargeHeadbutt", "DrainerMelee", "TailZap",
+		"ZelemBasicMeleeAttack":
+		return 1.25
+	case "CitadelSpecificTwo_MeleeTaunt", "CryosBasicFieryMelee", "NocturnaBasicStealthMelee",
+		"NomadRuptionMeleeAttack", "ScaldronBasicDog_Attack", "StealtherMelee",
+		"ZelemChargeupStandardAttack":
+		return 1.5
+	case "ZelemBasicPackMeleeAttack":
+		return 1.6
+	case "ZelemBasicHybridMelee":
+		return 1.75
+	case "RezMelee":
+		return 2
+	case "CryosBasicLightningMelee", "ZelemBasicFlyingMeleeAttack", "PackflyAttack":
+		return 2.25
+	case "NomadPetsMelee", "NomadSnipe_Melee":
+		return 2.5
+	case "NomadWithDronePunch":
+		return 2.75
+	case "CitadelSpecialTwo_Melee", "NocturnaSpecialHomerMelee", "VerdanthBasicPickyChargingAttack",
+		"ScaldronBasicBlink_Attack", "ScaldronBasicBlink_AttackBlink":
+		return 3
+	case "CryosBossMelee", "PistonPunch":
+		return 3.5
+	case "ZelemChargeupDischargeAttack":
+		return 4
+	default:
+		return 0
+	}
 }
 
 func PlanAttack(
@@ -118,6 +163,7 @@ func PlanAreaAttackWithProfile(
 		SourceObjectID:   npc.Plan.ObjectID,
 		TargetObjectID:   targetObjectID,
 		ActionGeneration: npc.ActionGeneration,
+		stunGeneration:   npc.status.stunGeneration,
 		SourcePosition:   npc.Plan.Position,
 		TargetPosition:   targetPosition,
 		Profile:          profile,
@@ -143,6 +189,7 @@ func PlanRetainedAreaAttackWithProfile(
 		SourceObjectID:   source.Plan.ObjectID,
 		TargetObjectID:   targetObjectID,
 		ActionGeneration: source.ActionGeneration,
+		stunGeneration:   source.status.stunGeneration,
 		SourcePosition:   source.Plan.Position,
 		TargetPosition:   targetPosition,
 		Profile:          profile,
@@ -161,10 +208,6 @@ func DamageProfileAt(npc Snapshot, at time.Time) game.DamageProfile {
 
 	if at.Before(npc.status.curseExpiresAt) {
 		damageProfile.DamageBuff = npc.status.curseDamage.DamageBuff
-		damageProfile.PhysicalAbilityDamageIncrease =
-			npc.status.curseDamage.PhysicalIncrease
-		damageProfile.EnergyAbilityDamageIncrease =
-			npc.status.curseDamage.EnergyIncrease
 	}
 	if at.Before(npc.status.energyBuffExpiresAt) {
 		damageProfile.EnergyDamageBuff += npc.status.energyDamageIncrease
@@ -194,6 +237,16 @@ func resolveAttackDamage(
 	damage, err := resolveAttackDamageAt(npc, profile, time.Now())
 	if err != nil {
 		return game.DamageRange{}, fmt.Errorf("attackAt: %w", err)
+	}
+	return damage, nil
+}
+
+// ReflectedDamage applies the reflecting creature's bonuses and authored scaling flags.
+func (e Snapshot) ReflectedDamage(profile ActionProfile, amount float32, at time.Time) (game.DamageRange, error) {
+	profile.MinimumDamage, profile.MaximumDamage = amount, amount
+	damage, err := resolveAttackDamageAt(e, profile, at)
+	if err != nil {
+		return game.DamageRange{}, fmt.Errorf("reflectScale: %w", err)
 	}
 	return damage, nil
 }
@@ -272,13 +325,20 @@ func PlanControlWithProfile(
 	}
 	// Keep the authored range in the plan. Impact-time validation reuses this
 	// profile and must not adjust the range or add actor footprints twice.
-	if zonegeometry.Distance(npc.Plan.Position, targetPosition) >= stopDistance {
+	distance := zonegeometry.Distance(npc.Plan.Position, targetPosition)
+	isOutOfRange := distance >= stopDistance
+	if profile.AbilityName == "GroundSlam" {
+		// Use the full activation range before requesting a closer pursuit goal.
+		isOutOfRange = distance > profile.Range+npc.Plan.ActorFootprintRadius()+targetFootprintRadius
+	}
+	if isOutOfRange {
 		return AttackPlan{}, ErrControlTargetOutOfRange
 	}
 	return AttackPlan{
 		SourceObjectID:   npc.Plan.ObjectID,
 		TargetObjectID:   targetObjectID,
 		ActionGeneration: npc.ActionGeneration,
+		stunGeneration:   npc.status.stunGeneration,
 		SourcePosition:   npc.Plan.Position,
 		TargetPosition:   targetPosition,
 		Profile:          profile,

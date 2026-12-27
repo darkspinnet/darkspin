@@ -22,6 +22,30 @@ func (e campaignProjectileStep) produceFlight(
 	// the same or a later sample, never a regressed simulator clock.
 	now := schedule.runtime.now()
 	e.deadline = max(e.deadline, schedule.run.Now(), now.Sub(schedule.startedAt))
+	// Projectile template 38 pays at launch, once for the entire volley.
+	if schedule.payment != nil && !schedule.payment.isPaid && e.deadline >= schedule.projectile.HitDelay {
+		if peerSession.isCampaignWindupInterrupted(schedule.sourceObjectID, schedule.creatureIndex, now) {
+			// The release acknowledgement shares this producer group.
+			schedule.run.ClearCancel()
+			schedule.retirement.isRetirementPending = true
+			schedule.runtime.registry.mutex.Unlock()
+			return nil, nil
+		}
+		paymentPackets, payErr := schedule.payment.payAtImpact(schedule.runtime, &peerSession,
+			schedule.sourceObjectID, schedule.creatureIndex)
+		if payErr != nil {
+			schedule.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("launchPayment: %w", payErr)
+		}
+		if schedule.retirement.arenaGameID != 0 {
+			schedule.runtime.registry.sessions[schedule.sessionKey] = peerSession
+			schedule.runtime.registry.queueArenaProjectilePacketsLocked(schedule.retirement, schedule.sessionKey, paymentPackets)
+			peerSession = schedule.runtime.registry.sessions[schedule.sessionKey]
+		} else {
+			peerSession.queueCampaignPackets(paymentPackets)
+			schedule.runtime.registry.sessions[schedule.sessionKey] = peerSession
+		}
+	}
 	packets, err := schedule.run.Advance(context.Background(), e.deadline)
 	if err != nil {
 		schedule.runtime.registry.mutex.Unlock()
@@ -31,6 +55,17 @@ func (e campaignProjectileStep) produceFlight(
 		e.finishFlightLocked(&peerSession)
 		schedule.runtime.registry.mutex.Unlock()
 		return packets, nil
+	}
+	if contact := schedule.retirement.flakContact; contact != nil {
+		segments := []sim.ProjectileMotionSegment{{
+			Position: contact.Position, Direction: contact.Direction, IsBlocked: true,
+		}}
+		result, contactErr := schedule.flight.AdvanceMotion(e.deadline-schedule.projectile.HitDelay, segments, false, nil)
+		if contactErr != nil {
+			schedule.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("flakContact: %w", contactErr)
+		}
+		return e.resolveWorldContactLocked(peerSession, packets, result, contact.Direction)
 	}
 	if schedule.wave != nil {
 		return e.produceWaveFlight(peerSession, now, isFinalScheduledStep, packets)
@@ -116,6 +151,9 @@ func (e campaignProjectileStep) produceFlight(
 		return nil, fmt.Errorf("flightCollision: %w", err)
 	}
 	packets = append(packets, ghostPackets...)
+	for _, objectID := range schedule.retirement.ghostContacts.newContactIDs {
+		packets = append(packets, arenaTargets.ghostSpeedPacketsLocked(objectID)...)
+	}
 	if !result.IsResolved {
 		schedule.runtime.registry.mutex.Unlock()
 		// Freeze and slow can extend flight beyond its original final callback.
@@ -134,41 +172,7 @@ func (e campaignProjectileStep) produceFlight(
 		return packets, nil
 	}
 	if result.TargetObjectID == 0 {
-		if schedule.isElectronSphere {
-			impactPackets, impactErr := e.produceElectronSplash(peerSession, 0, game.Vec3(result.Position))
-			if impactErr != nil {
-				return nil, fmt.Errorf("electronExpiry: %w", impactErr)
-			}
-			return append(packets, impactPackets...), nil
-		}
-		if schedule.isAreaImpact() {
-			impactPackets, impactErr := e.produceProjectileAreaImpact(peerSession, result.Position, schedule.plan.Damage)
-			if impactErr != nil {
-				return nil, fmt.Errorf("projectileAreaExpiry: %w", impactErr)
-			}
-			return append(packets, impactPackets...), nil
-		}
-		impactPackets, resolveErr := schedule.run.ResolveCollision(
-			context.Background(), e.deadline, false, false, 0,
-			schedule.plan.Damage.Maximum, false, result.Position, sim.Position(schedule.facing),
-		)
-		if resolveErr != nil {
-			schedule.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("flightExpire: %w", resolveErr)
-		}
-		e.finishFlightLocked(&peerSession)
-		schedule.runtime.registry.mutex.Unlock()
-		outcome := "range-expired"
-		if result.IsBlocked {
-			outcome = "obstacle"
-		}
-		schedule.runtime.logger.Printf(
-			"RakNet projectile trajectory resolved kind=hero-basic projectile=%d source=%d target=%d outcome=%s endpoint=(%.3f,%.3f,%.3f) distance=%.3f flight_ms=%d",
-			schedule.projectileObjectID, schedule.sourceObjectID, schedule.targetObjectID,
-			outcome, result.Position.X, result.Position.Y, result.Position.Z, result.Distance,
-			(e.deadline - schedule.projectile.HitDelay).Milliseconds(),
-		)
-		return append(packets, impactPackets...), nil
+		return e.resolveWorldContactLocked(peerSession, packets, result, snapshot.Direction)
 	}
 	target, isFound := enemies.NPC(result.TargetObjectID)
 	if !isFound {
@@ -211,6 +215,46 @@ func (e campaignProjectileStep) produceFlight(
 	if err != nil {
 		return nil, fmt.Errorf("flightCommit: %w", err)
 	}
+	return append(packets, impactPackets...), nil
+}
+
+func (e campaignProjectileStep) resolveWorldContactLocked(peerSession gameplayPeerSession, packets [][]byte,
+	result sim.ProjectileFlightResult, direction sim.Position,
+) ([][]byte, error) {
+	schedule := e.schedule
+	if schedule.isElectronSphere {
+		impactPackets, impactErr := e.produceElectronSplash(peerSession, 0, game.Vec3(result.Position))
+		if impactErr != nil {
+			return nil, fmt.Errorf("electronExpiry: %w", impactErr)
+		}
+		return append(packets, impactPackets...), nil
+	}
+	if schedule.isAreaImpact() {
+		impactPackets, impactErr := e.produceProjectileAreaImpact(peerSession, result.Position, schedule.plan.Damage)
+		if impactErr != nil {
+			return nil, fmt.Errorf("projectileAreaExpiry: %w", impactErr)
+		}
+		return append(packets, impactPackets...), nil
+	}
+	impactPackets, resolveErr := schedule.run.ResolveWorldCollision(
+		context.Background(), e.deadline, result.IsBlocked, result.Position, direction,
+	)
+	if resolveErr != nil {
+		schedule.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("flightExpire: %w", resolveErr)
+	}
+	e.finishFlightLocked(&peerSession)
+	schedule.runtime.registry.mutex.Unlock()
+	outcome := "range-expired"
+	if result.IsBlocked {
+		outcome = "obstacle"
+	}
+	schedule.runtime.logger.Printf(
+		"RakNet projectile trajectory resolved kind=hero-basic projectile=%d source=%d target=%d outcome=%s endpoint=(%.3f,%.3f,%.3f) distance=%.3f flight_ms=%d",
+		schedule.projectileObjectID, schedule.sourceObjectID, schedule.targetObjectID,
+		outcome, result.Position.X, result.Position.Y, result.Position.Z, result.Distance,
+		(e.deadline - schedule.projectile.HitDelay).Milliseconds(),
+	)
 	return append(packets, impactPackets...), nil
 }
 

@@ -3,6 +3,7 @@ package raknet
 import (
 	"context"
 	"fmt"
+	"log"
 	"net"
 )
 
@@ -50,14 +51,33 @@ func (e *Server) sendPeerClose(address *net.UDPAddr, current *peer) (bool, []byt
 		return false, nil, nil
 	}
 	defer delete(e.peers, key)
+	datagram, err := e.writePeerCloseLocked(address, current)
+	if err != nil {
+		return true, nil, fmt.Errorf("peerWrite: %w", err)
+	}
+	return true, datagram, nil
+}
+
+// The caller holds the server lock and has checked the endpoint generation.
+func (e *Server) notifyCloseLocked(current *peer) {
+	if current.address == nil {
+		return
+	}
+	_, err := e.writePeerCloseLocked(current.address, current)
+	if err != nil {
+		log.Printf("RakNet close notification failed remote=%s generation=%d: %v", current.address, current.generation, err)
+	}
+}
+
+func (e *Server) writePeerCloseLocked(address *net.UDPAddr, current *peer) ([]byte, error) {
 	if !current.isConnected || e.conn == nil {
-		return true, nil, nil
+		return nil, nil
 	}
 	// Build 103 closes with a reliable-ordered one-byte 0x13 on channel 1.
 	const channel = 1
 	sequence := current.nextDatagram
 	if _, isPending := current.pendingDatagrams[sequence]; isPending {
-		return true, nil, fmt.Errorf("closeSequence: %d remains unacknowledged", sequence)
+		return nil, fmt.Errorf("closeSequence: %d remains unacknowledged", sequence)
 	}
 	datagram, err := EncodeDatagram(Datagram{
 		Flags: 0x84, Sequence: sequence,
@@ -67,16 +87,16 @@ func (e *Server) sendPeerClose(address *net.UDPAddr, current *peer) (bool, []byt
 		}},
 	})
 	if err != nil {
-		return true, nil, fmt.Errorf("closeEncode: %w", err)
+		return nil, fmt.Errorf("closeEncode: %w", err)
 	}
 	// Keep generation replacement outside the final write so a new connection
 	// using this address never receives a close intended for the previous peer.
 	count, err := e.conn.WriteToUDP(datagram, address)
 	if err != nil {
-		return true, nil, fmt.Errorf("closeWrite: %w", err)
+		return nil, fmt.Errorf("closeWrite: %w", err)
 	}
 	if count != len(datagram) {
-		return true, nil, fmt.Errorf("closeWrite: sent %d of %d bytes", count, len(datagram))
+		return nil, fmt.Errorf("closeWrite: sent %d of %d bytes", count, len(datagram))
 	}
-	return true, datagram, nil
+	return datagram, nil
 }

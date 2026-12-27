@@ -68,21 +68,28 @@ func RestorePose(objectID uint32, position game.Vec3, facing game.Vec3) ([]byte,
 	if objectID == 0 || !isFiniteVec3(position) || !isFiniteVec3(facing) || facing.Length() <= 0 {
 		return nil, errors.New("invalid restored npc pose")
 	}
-	yaw := math.Atan2(-float64(facing.X), float64(facing.Y))
-	pitch := math.Atan2(float64(facing.Z), math.Hypot(float64(facing.X), float64(facing.Y)))
-	sx, cx := math.Sincos(pitch / 2)
-	sz, cz := math.Sincos(yaw / 2)
 	packet, err := raknet.MarshalApplication(raknet.ObjectTeleportMessage{
-		ObjectID: objectID, Position: vector(position),
-		Orientation: raknet.Quaternion{
-			X: float32(cz * sx), Y: float32(sz * sx),
-			Z: float32(sz * cx), W: float32(cz * cx),
-		},
+		ObjectID: objectID, Position: vector(position), Orientation: FacingOrientation(facing),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("restorePose: %w", err)
 	}
 	return packet, nil
+}
+
+// FacingOrientation preserves a moving actor's direction across teleport snapshots.
+func FacingOrientation(facing game.Vec3) raknet.Quaternion {
+	if !isFiniteVec3(facing) || facing.Length() <= 0 {
+		return raknet.Quaternion{W: 1}
+	}
+	yaw := math.Atan2(-float64(facing.X), float64(facing.Y))
+	pitch := math.Atan2(float64(facing.Z), math.Hypot(float64(facing.X), float64(facing.Y)))
+	sx, cx := math.Sincos(pitch / 2)
+	sz, cz := math.Sincos(yaw / 2)
+	return raknet.Quaternion{
+		X: float32(cz * sx), Y: float32(sz * sx),
+		Z: float32(sz * cx), W: float32(cz * cx),
+	}
 }
 
 // attackTurn follows build 103's captured-point constructor (0x42). A stop

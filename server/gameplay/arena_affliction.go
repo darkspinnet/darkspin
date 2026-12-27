@@ -117,7 +117,14 @@ func (e *arenaAfflictionRun) tick(index uint32, deadline time.Duration) {
 	}
 	selected, err := sim.SelectRankDamage(match.random, sim.DamageRange{
 		Minimum: e.damage.Minimum, Maximum: e.damage.Maximum})
+	var critical sim.CriticalDamageResult
+	if err == nil {
+		critical, err = resolveArenaPeriodicCritical(status.runtime, match, e.source, e.creature, selected)
+	}
 	if err != nil {
+		if status.runtime.logger != nil {
+			status.runtime.logger.Printf("Arena Affliction Bolt periodic damage failed object=%d: %v", status.objectID, err)
+		}
 		status.retire(&member)
 		status.runtime.registry.sessions[status.targetKey] = member
 		status.runtime.registry.mutex.Unlock()
@@ -127,7 +134,7 @@ func (e *arenaAfflictionRun) tick(index uint32, deadline time.Duration) {
 		definition: e.definition, timestamp: e.timestamp + uint64(deadline/time.Millisecond),
 		hits: make(map[uint32]arenaAbilityHit)}
 	result, err := targets.Hit(zonenpc.HitRequest{SourceObjectID: status.sourceObjectID,
-		TargetObjectID: status.objectID, Damage: selected, IsPeriodic: true,
+		TargetObjectID: status.objectID, Damage: critical.Damage, IsCritical: critical.IsCritical, IsPeriodic: true,
 		Metadata: zoneability.NPCDamageMetadata(e.definition)})
 	if err != nil {
 		if latest, isLatestFound := status.runtime.registry.sessions[status.targetKey]; isLatestFound {
@@ -139,7 +146,7 @@ func (e *arenaAfflictionRun) tick(index uint32, deadline time.Duration) {
 		return
 	}
 	e.completed = index + 1
-	packets, err := targets.packets([]zoneability.AreaResult{{Damage: result, Definition: e.definition}})
+	packets, err := targets.packets([]zoneability.AreaResult{{Damage: result, IsCritical: critical.IsCritical, Definition: e.definition}})
 	if err == nil {
 		status.runtime.registry.queueArenaForcePulsePacketsLocked(status.gameID, packets)
 	}
@@ -184,8 +191,7 @@ func (e *arenaProjectileStatusRun) scanAffliction(deadline time.Duration) ([][]b
 	for _, candidate := range candidates {
 		objectID := candidate.Plan.ObjectID
 		_, victim, isFound := targets.member(objectID)
-		if !isFound || victim.isHeroDebuffImmune(objectID) || victim.isOverdriveActiveAt(now) ||
-			victim.isArenaStealthed() {
+		if !isFound || victim.isHeroDebuffImmune(objectID) || victim.isHeroIntangible(now) {
 			continue
 		}
 		statusKey := arenaHitStatusKey{modifierID: e.definition.RootModifierID}
@@ -200,6 +206,9 @@ func (e *arenaProjectileStatusRun) scanAffliction(deadline time.Duration) ([][]b
 				e.runtime.registry.mutex.Unlock()
 				return nil, fmt.Errorf("arenaAfflictionContact: %w", err)
 			}
+			continue
+		}
+		if victim.isArenaStealthed() {
 			continue
 		}
 		if objectID == snapshot.TargetObjectID {
@@ -235,14 +244,26 @@ func (e *arenaProjectileStatusRun) applyAfflictionLocked(targets *arenaAbilityTa
 	if !isFound {
 		return nil
 	}
+	// Chunk 798 inherits the two-second tick loop from DOT template 149.
+	duration, err := projectRecipientModifierDuration(e.definition.StatusDuration, 1<<5|1<<2,
+		target.binding.Creatures[target.deployedCreatureIndex], e.creature.PartAttribute[equipmentDebuffDurationIncrease])
+	if err != nil {
+		return fmt.Errorf("afflictionDuration: %w", err)
+	}
+	definition := e.definition
+	definition.StatusDuration = duration
+	definition.HitDelays = nil
+	for delay := 2 * time.Second; delay < duration; delay += 2 * time.Second {
+		definition.HitDelays = append(definition.HitDelays, delay)
+	}
 	status := &arenaHitStatus{runtime: e.runtime, targetKey: key, gameID: e.gameID,
 		objectID: objectID, index: target.deployedCreatureIndex,
 		noun:       target.binding.Creatures[target.deployedCreatureIndex].Noun,
 		generation: target.generation, transportGeneration: target.transportGeneration,
 		squad: target.squad, sourceObjectID: e.sourceObjectID,
 		modifierID: e.definition.RootModifierID, kind: sim.AbilityStatusKindCurse,
-		stackCount: 1, duration: e.definition.StatusDuration,
-		expiresAt: e.runtime.now().Add(e.definition.StatusDuration), revision: 1}
+		stackCount: 1, duration: duration,
+		expiresAt: e.runtime.now().Add(duration), revision: 1}
 	instanceID, err := e.runtime.modifierPool.Allocate()
 	if err != nil {
 		return fmt.Errorf("afflictionAllocate: %w", err)
@@ -250,14 +271,14 @@ func (e *arenaProjectileStatusRun) applyAfflictionLocked(targets *arenaAbilityTa
 	status.instanceID = instanceID
 	creation, err := raknet.MarshalApplication(raknet.ModifierCreatedMessage{
 		TargetID: objectID, ModifierGUID: status.modifierID, InstanceID: instanceID,
-		DurationMilliseconds: uint32(e.definition.StatusDuration.Milliseconds()),
+		DurationMilliseconds: uint32(duration.Milliseconds()),
 		StackCount:           1, StartMilliseconds: e.packet.SourceTime + uint64(deadline/time.Millisecond),
 		NPCAffixAssetID: 0})
 	if err != nil {
 		return status.discard("arenaAfflictionCreate", err)
 	}
 	run := &arenaAfflictionRun{status: status, source: source, creature: e.creature, damage: e.damage,
-		definition: e.definition, timestamp: e.packet.SourceTime + uint64(deadline/time.Millisecond)}
+		definition: definition, timestamp: e.packet.SourceTime + uint64(deadline/time.Millisecond)}
 	status.affliction = run
 	err = run.scheduleLocked()
 	if err != nil {

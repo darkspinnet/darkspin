@@ -48,8 +48,10 @@ func (r campaignNPCActionRuntime) applyEnemyProjectileDamage(
 		if err != nil {
 			return nil, sporenet.PlayerStatDelta{}, false, fmt.Errorf("enemyProjectilePassthroughResolve: %w", err)
 		}
+		packets = append(packets, effectPacket)
+		packets = append(packets, r.ghostSpeedPacketsLocked(targetSession, target.ObjectID)...)
 		packets, statDelta, err := r.deliverHeroTargetPackets(peerSession, targetSession, targetSessionKey,
-			append(packets, effectPacket), sporenet.PlayerStatDelta{})
+			packets, sporenet.PlayerStatDelta{})
 		return packets, statDelta, false, err
 	}
 	defenseReq := enemyDefenseRequest(plan.Profile, result.Damage, false, false)

@@ -198,7 +198,7 @@ func (e *plasmaWallRun) step() ([][]byte, error) {
 		e.isWaypointKnown = false
 	}
 	if !e.isMoving {
-		movePackets, err := e.beginLegLocked(&member, actor, target.Position, now)
+		movePackets, err := e.beginLegLocked(&member, actor, target, now)
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
 			return packets, fmt.Errorf("plasmaLeg: %w", err)
@@ -215,7 +215,7 @@ func (e *plasmaWallRun) step() ([][]byte, error) {
 	var err error
 	if elapsed > 0 && speed > 0 {
 		step, err = member.zone.NPCs().AdvancePursuit(member.zone.Navigation(), e.objectID,
-			e.destination, 0.95, speed, actor.NavigationRadius(), elapsed)
+			e.destination, 5, speed, actor.NavigationRadius(), elapsed)
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
 			return packets, fmt.Errorf("plasmaAdvance: %w", err)
@@ -238,8 +238,12 @@ func (e *plasmaWallRun) step() ([][]byte, error) {
 	}
 	plans := []zonenpc.AttackPlan{}
 	if !now.Before(e.lineAt) {
-		plans = plasmaWallContactPlans(member, e.objectID, 0, e.origin, actor.Plan.Position,
-			0, zonenpc.EffectiveNPCRank(actor.Plan))
+		position := actor.Plan.Position
+		// The build-103 moving poll requires a change on all three axes.
+		if position.X != e.origin.X && position.Y != e.origin.Y && position.Z != e.origin.Z {
+			plans = plasmaWallContactPlans(member, e.objectID, 0, e.origin, position,
+				0, zonenpc.EffectiveNPCRank(actor.Plan))
+		}
 		e.lineAt = now.Add(time.Second)
 	}
 	if step.IsInRange || now.Sub(e.legStartedAt) >= 5*time.Second {
@@ -268,9 +272,10 @@ func (e *plasmaWallRun) step() ([][]byte, error) {
 }
 
 func (e *plasmaWallRun) beginLegLocked(member *gameplayPeerSession, actor zonenpc.Snapshot,
-	target game.Vec3, now time.Time,
+	target zone.NPCTarget, now time.Time,
 ) ([][]byte, error) {
-	destination := zonenpc.PlasmaWallDestination(actor.Plan.Position, target, member.zone.NPCRandom().Float64())
+	distance := campaignNPCSurfaceDistance(actor.Plan, target.Position, target.ActorFootprintRadius)
+	destination := zonenpc.PlasmaWallDestination(actor.Plan.Position, target.Position, distance, member.zone.NPCRandom().Float64())
 	projected, isProjected, err := zoneaction.NPCProjectPosition(member.zone.Navigation(), destination, actor.NavigationRadius())
 	if err != nil {
 		return nil, fmt.Errorf("plasmaDestination: %w", err)
@@ -279,10 +284,10 @@ func (e *plasmaWallRun) beginLegLocked(member *gameplayPeerSession, actor zonenp
 		destination = projected
 	} else {
 		// FindBallRollPosition's authored failure path uses the target position.
-		destination = target
+		destination = target.Position
 	}
 	e.origin, e.destination = actor.Plan.Position, destination
-	e.legStartedAt, e.lineAt = now, now
+	e.legStartedAt, e.lineAt = now, now.Add(time.Second)
 	e.isMoving, e.isWaypointKnown = true, false
 	packets, err := npcraknet.PursuitWaypoint(e.objectID, destination)
 	if err != nil {

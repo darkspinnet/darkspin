@@ -13,7 +13,6 @@ import (
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	zoneeffect "github.com/darkspinnet/darkspin/server/zone/effect"
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
-	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
@@ -27,6 +26,8 @@ const (
 	sidekickRecipient
 	rampantGrowthRecipient
 	fireRavagerCounterRecipient
+	chargeFieldRecipient
+	overdriveChargeFieldRecipient
 )
 
 const passiveAuraDestructibleNPCType = 3
@@ -41,6 +42,8 @@ var passiveAuraRecipientGUIDs = [...]uint32{
 	util.HashID("SidekickModifier"),
 	util.HashID("RampantGrowthBuff"),
 	util.HashID("FireRavagerStunCounter"),
+	util.HashID("LightningTempest_PassiveCritBuff"),
+	util.HashID("LightningTempest_PassiveCritBuffOverdrive"),
 }
 
 type passiveAuraRecipient struct {
@@ -255,6 +258,34 @@ func sortedPassiveAuraRecipients(recipients map[passiveAuraRecipient]passiveAura
 	return keys
 }
 
+// Build 103 chunk 448 attaches one Unique slow regardless of aggro owner.
+// Prefer the strongest overlapping aura, as in the Arena recipient selection.
+func (e *gameplaySessionRegistry) movementScaleLocked(member gameplayPeerSession, enemy zonenpc.Snapshot, at time.Time) float32 {
+	if member.zone == nil || !zoneability.IsHostileTarget(enemy) || enemy.IsIntangibleAt(at) {
+		return enemy.SlowScalesAt(at, 0).Movement
+	}
+	profile := enemy.Plan.NPCProfile
+	if profile.NPCType == passiveAuraDestructibleNPCType ||
+		!profile.IsClassKnown && profile.NounType == game.NounTypeDestructibleOrnament {
+		return enemy.SlowScalesAt(at, 0).Movement
+	}
+	var rank uint32
+	for _, source := range e.sessions {
+		if source.zone != member.zone || source.isRejoinPending || !source.stage.IsDungeon() ||
+			!source.dungeonSetup.IsCommitted() || source.deployedObjectID == 0 || source.isZoneTerminal() {
+			continue
+		}
+		rank = max(rank, source.graspingDeadRank(&enemy.Plan, at))
+	}
+	if rank >= 3 {
+		return enemy.SlowScalesAt(at, 0.4).Movement
+	}
+	if rank != 0 {
+		return enemy.SlowScalesAt(at, graspingDeadSlow).Movement
+	}
+	return enemy.SlowScalesAt(at, 0).Movement
+}
+
 func (e gameplayPendingRuntime) campaignPassiveAuraRecipientsLocked(member gameplayPeerSession, now time.Time, recipients map[passiveAuraRecipient]passiveAuraStatus) {
 	for target, source := range e.registry.voodooCharms.owners {
 		if target.zone == member.zone && target.objectID != 0 && source.objectID != 0 {
@@ -270,8 +301,8 @@ func (e gameplayPendingRuntime) campaignPassiveAuraRecipientsLocked(member gamep
 			continue
 		}
 		passiveID := source.binding.Creatures[source.deployedCreatureIndex].PassiveAbility
-		isGraspingDead := passiveID == util.HashID("GraspingDead") || source.hasSoulLinkPassive(util.HashID("GraspingDead"), now)
-		isCrushingDread := passiveID == util.HashID("CrushingDread") || source.hasSoulLinkPassive(util.HashID("CrushingDread"), now)
+		isGraspingDead := passiveID == util.HashID("GraspingDead") || source.hasBorrowedPassive(util.HashID("GraspingDead"), now)
+		isCrushingDread := passiveID == util.HashID("CrushingDread") || source.hasBorrowedPassive(util.HashID("CrushingDread"), now)
 		if !isGraspingDead && !isCrushingDread {
 			continue
 		}
@@ -285,10 +316,15 @@ func (e gameplayPendingRuntime) campaignPassiveAuraRecipientsLocked(member gamep
 			if !zoneability.IsHostileTarget(enemy) || isDestructible || enemy.IsIntangibleAt(now) {
 				continue
 			}
-			if isGraspingDead && graspingDeadMovementSpeed(source, enemy.Plan.Position, 1) < 1 {
-				recipients[passiveAuraRecipient{objectID: enemy.Plan.ObjectID, aura: graspingDeadRecipient}] = passiveAuraStatus{sourceObjectID: source.deployedObjectID}
+			if isGraspingDead {
+				key := passiveAuraRecipient{objectID: enemy.Plan.ObjectID, aura: graspingDeadRecipient}
+				rank := source.graspingDeadRank(&enemy.Plan, now)
+				previous := recipients[key]
+				if rank > previous.rank || rank != 0 && rank == previous.rank && source.deployedObjectID < previous.sourceObjectID {
+					recipients[key] = passiveAuraStatus{sourceObjectID: source.deployedObjectID, rank: rank}
+				}
 			}
-			if isCrushingDread && source.crushingDreadReduction(enemy.Plan.Position, physicalDamageSource, now) > 0 {
+			if isCrushingDread && source.crushingDreadAtDistance(enemy.Plan.AuraDistance(game.Vec3(source.playerPosition)), physicalDamageSource, now) > 0 {
 				recipients[passiveAuraRecipient{objectID: enemy.Plan.ObjectID, aura: crushingDreadRecipient}] = passiveAuraStatus{sourceObjectID: source.deployedObjectID}
 			}
 		}
@@ -305,7 +341,7 @@ func (e gameplayPendingRuntime) arenaPassiveAuraRecipientsLocked(member gameplay
 		}
 		graspRank := uint32(0)
 		if source.binding.Creatures[source.deployedCreatureIndex].PassiveAbility == graspingDeadID ||
-			source.hasSoulLinkPassive(graspingDeadID, now) {
+			source.hasBorrowedPassive(graspingDeadID, now) {
 			graspRank = 1
 			if source.isOverdriveActiveAt(now) {
 				graspRank = 3
@@ -317,7 +353,7 @@ func (e gameplayPendingRuntime) arenaPassiveAuraRecipientsLocked(member gameplay
 				target.deployedObjectID == 0 || target.deployedHitPoint() <= 0 || target.isHeroIntangible(now) {
 				continue
 			}
-			if source.crushingDreadReduction(game.Vec3(target.playerPosition), physicalDamageSource, now) > 0 {
+			if source.crushingDreadReduction(target.arenaAuraPlan(&e.damage.npc.program), physicalDamageSource, now) > 0 {
 				recipients[passiveAuraRecipient{objectID: target.deployedObjectID, aura: crushingDreadRecipient}] = passiveAuraStatus{sourceObjectID: source.deployedObjectID}
 			}
 			if graspRank > 0 {
@@ -339,15 +375,8 @@ func (e gameplayPendingRuntime) addArenaGraspedRecipient(source, target gameplay
 	if rank >= 3 {
 		radius = 12
 	}
-	profile := game.CampaignNPCProfile{FootprintRadius: target.deployedCampaignActorFootprintRadius()}
-	if target.deployedCreatureIndex < uint32(len(target.binding.Creatures)) {
-		noun := target.binding.Creatures[target.deployedCreatureIndex].Noun
-		if footprint, isFound := e.damage.npc.program.NavigationFootprintsByNoun[noun]; isFound {
-			profile.ActorFootprint = &footprint
-		}
-	}
-	plan := zonenpc.SpawnPlan{NPCProfile: profile}
-	if zonegeometry.ContainsSphereStrict(game.Vec3(target.playerPosition), game.Vec3(source.playerPosition), radius+plan.SpatialRadius()) {
+	plan := target.arenaAuraPlan(&e.damage.npc.program)
+	if plan.AuraDistance(game.Vec3(source.playerPosition)) <= radius {
 		recipients[key] = passiveAuraStatus{sourceObjectID: source.deployedObjectID, rank: rank}
 	}
 }

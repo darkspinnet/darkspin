@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/blaze/tdf"
 	"github.com/darkspinnet/darkspin/server/party"
 )
 
@@ -172,6 +173,40 @@ func (e *Session) completeDisconnectedPlaygroupLeave(ctx context.Context) {
 	}
 }
 
+// Build 103 51CC17 keeps the disconnected portrait only in game.
+// Preserve membership and track which connections need a matching join.
+func (e *playgroupShipDisconnect) queueMissionDisconnect(req *Request, userID int64, gameID uint32) error {
+	group, isFound := e.partyService.PartyForMember(userID)
+	if !isFound {
+		return nil
+	}
+	fields := []tdf.Field{
+		tdf.FieldNamed("MLST", tdf.IntegerValue(uint64(userID))),
+		tdf.FieldNamed("PGID", tdf.IntegerValue(uint64(group.ID))),
+		tdf.FieldNamed("REAS", tdf.IntegerValue(playgroupDisconnected)),
+	}
+	for _, member := range group.Members {
+		peer := e.userManager.UserByID(member.ID)
+		if member.ID == userID || peer == nil || peer.CurrentGameID() != gameID {
+			continue
+		}
+		for _, target := range req.Session.server.sessionsForUser(member.ID) {
+			if target.disconnectedPartyIDsByMember[userID] == group.ID {
+				continue
+			}
+			err := req.QueueSessionNotification(target, PlaygroupsComponentID, 0x35, fields)
+			if err != nil {
+				return fmt.Errorf("disconnectPeer: %w", err)
+			}
+			if target.disconnectedPartyIDsByMember == nil {
+				target.disconnectedPartyIDsByMember = make(map[int64]uint32)
+			}
+			target.disconnectedPartyIDsByMember[userID] = group.ID
+		}
+	}
+	return nil
+}
+
 // Called under the disconnected session's request stage and the shared
 // lifecycle gate. Auth replacement and ordinary game admission cannot pass
 // the final-session/idle checks before the feature-owned leave commits.
@@ -179,12 +214,42 @@ func (e *Session) prepareDisconnectedPlaygroupLeave(
 	ctx context.Context, pending *playgroupDisconnectLeave,
 ) (*Request, *Response, error) {
 	user := requestUser(&Request{Session: e})
-	if user == nil || len(e.server.sessionsForUser(user.Account.ID)) != 0 || user.CurrentGameID() != 0 {
+	if user == nil || len(e.server.sessionsForUser(user.Account.ID)) != 0 {
 		return nil, nil, nil
 	}
 	e.server.registry.mu.RLock()
 	owner := e.server.registry.playgroupDisconnect
+	gameManager := e.server.registry.gameManager
 	e.server.registry.mu.RUnlock()
+	if gameID := user.CurrentGameID(); gameID != 0 {
+		instance := gameManager.RemoveWaitingCampaignMember(gameID, user.Account.ID)
+		if instance == nil {
+			if owner == nil {
+				return nil, nil, nil
+			}
+			req := &Request{Session: e}
+			err := owner.queueMissionDisconnect(req, user.Account.ID, gameID)
+			if err != nil {
+				return req, nil, fmt.Errorf("missionDisconnect: %w", err)
+			}
+			return req, nil, nil
+		}
+		req := &Request{Session: e}
+		err := queueGameNotification(req, instance.Players(), 0x28, []tdf.Field{
+			tdf.FieldNamed("CNTX", tdf.IntegerValue(0)),
+			tdf.FieldNamed("GID", tdf.IntegerValue(uint64(gameID))),
+			tdf.FieldNamed("PID", tdf.IntegerValue(uint64(user.Account.ID))),
+			tdf.FieldNamed("REAS", tdf.IntegerValue(2)), // Build 103 BLAZESERVER_CONN_LOST.
+		})
+		if err != nil {
+			return req, nil, fmt.Errorf("disconnectNotify: %w", err)
+		}
+		err = startRemainingCampaign(req, instance)
+		if err != nil {
+			return req, nil, fmt.Errorf("disconnectStart: %w", err)
+		}
+		return req, nil, nil
+	}
 	if owner == nil {
 		return nil, nil, nil
 	}

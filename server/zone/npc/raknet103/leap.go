@@ -29,24 +29,22 @@ func LeapPosition(objectID uint32, position game.Vec3, target game.Vec3) ([]byte
 	return packet, nil
 }
 
-// Jump presents the build-103 JumpInDirection parameters for airborne NPCs.
-func Jump(
-	objectID uint32, destination game.Vec3, direction game.Vec3, speed, height, width float32,
+// LeapJump presents JumpInDirection with the ability's authored arc.
+func LeapJump(
+	objectID uint32, destination game.Vec3, direction game.Vec3, speed, maxHeight, width float32,
 ) ([]byte, error) {
 	if objectID == 0 || !isFiniteVec3(destination) || !isFiniteVec3(direction) ||
-		!isFiniteVec3(game.Vec3{X: speed, Y: height, Z: width}) || speed <= 0 || height < 2 || width <= 0 {
-		return nil, errors.New("invalid npc jump")
-	}
-	if direction.Length() <= 0 {
-		return nil, errors.New("npc jump direction unavailable")
+		!isFiniteVec3(game.Vec3{X: speed, Y: maxHeight, Z: width}) ||
+		speed <= 0 || maxHeight < 2 || width <= 0 || direction.Length() <= 0 {
+		return nil, errors.New("invalid leap jump")
 	}
 	packet, err := raknet.MarshalApplication(raknet.ObjectJumpMessage{
 		ObjectID: objectID, JumpPosition: vector(destination),
 		JumpDirection:  vector(direction),
-		JumpParameters: [4]float32{speed, 2, height, width},
+		JumpParameters: [4]float32{speed, 2, maxHeight, width},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("npcJumpMarshal: %w", err)
+		return nil, fmt.Errorf("leapJumpMarshal: %w", err)
 	}
 	return packet, nil
 }

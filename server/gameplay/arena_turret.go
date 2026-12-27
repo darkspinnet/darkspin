@@ -35,7 +35,7 @@ func (e *arenaTurretStep) releaseLaser() ([][]byte, error) {
 func (e *arenaTurretStep) produce() ([][]byte, error) {
 	e.run.runtime.registry.mutex.Lock()
 	source, isCurrent := e.run.isCurrentLocked()
-	if !isCurrent || e.run.definition.Name != "TurretTrap" || !e.run.isPublished {
+	if !isCurrent || e.run.definition.Name != "TurretTrap" || !e.run.isPublished || e.deadline < e.run.turretReadyAt {
 		e.run.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -43,7 +43,7 @@ func (e *arenaTurretStep) produce() ([][]byte, error) {
 	targets := e.run.runtime.registry.abilityTargetsLocked(e.run.runtime, source, e.run.definition, timestamp).(*arenaAbilityTargets)
 	target := zonenpc.Snapshot{}
 	nearestDistance := float32(math.MaxFloat32)
-	for _, current := range targets.LiveSnapshots() {
+	for _, current := range targets.visibleSnapshots() {
 		if current.IsDefeated || current.HitPoint <= 0 || current.Plan.IsFixture {
 			continue
 		}
@@ -94,6 +94,7 @@ func (e *arenaTurretStep) produce() ([][]byte, error) {
 		targets.finish()
 		return nil, fmt.Errorf("arenaTurretCommit: %w", err)
 	}
+	e.run.turretReadyAt = e.deadline + time.Second
 	packets, err := targets.packets(results)
 	e.isLaserFired = err == nil
 	e.run.runtime.registry.mutex.Unlock()

@@ -8,6 +8,7 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/util"
 	"github.com/darkspinnet/darkspin/server/zone"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
@@ -223,6 +224,32 @@ func destroyHostileProjectilesLocked(
 		retirement := runtime.registry.projectileRetirements[run]
 		if retirement == nil || !retirement.isAdmitted || !retirement.isPublished || retirement.isRetired || retirement.isRetirementPending {
 			continue
+		}
+		if retirement.arcturusMissile != nil {
+			err := retirement.arcturusMissile.interceptLocked(now, snapshot)
+			*peerSession = runtime.registry.sessions[sessionKey]
+			if err != nil {
+				return nil, destroyedCount, fmt.Errorf("flakMissile: %w", err)
+			}
+			destroyedCount++
+			continue
+		}
+		// Build 103 A03700 reports a collision with object zero. Let the
+		// flight owner resolve its splash and release at the captured point.
+		if retirement.isFlakSampled {
+			retirement.flakContact = &snapshot
+			destroyedCount++
+			continue
+		}
+		effect := run.InterceptionEffect()
+		if effect != "" {
+			impact, impactErr := raknet.MarshalApplication(raknet.PositionedEffectMessage{
+				Asset: util.HashID(effect), Position: raknet.Vector3(snapshot.Position), Facing: raknet.Vector3(snapshot.Direction),
+			})
+			if impactErr != nil {
+				return nil, destroyedCount, fmt.Errorf("flakImpact: %w", impactErr)
+			}
+			retirement.extraPackets = append(retirement.extraPackets, impact)
 		}
 		err := runtime.registry.retireCampaignProjectileLocked(retirement)
 		*peerSession = runtime.registry.sessions[sessionKey]

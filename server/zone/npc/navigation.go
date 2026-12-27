@@ -13,9 +13,11 @@ import (
 )
 
 type NavigationTeleport struct {
-	ObjectID uint32
-	MarkerID uint32
-	Position game.Vec3
+	Source      game.Vec3
+	IsHordeGate bool
+	ObjectID    uint32
+	MarkerID    uint32
+	Position    game.Vec3
 }
 
 func (e *Session) DrainNavigationTeleports() []NavigationTeleport {
@@ -33,6 +35,7 @@ func (e *Session) recordNavigationTraversals(objectID uint32, traversals []navig
 	for _, traversal := range traversals {
 		e.navigationTeleports = append(e.navigationTeleports, NavigationTeleport{
 			ObjectID: objectID, MarkerID: traversal.MarkerID, Position: game.Vec3(traversal.Destination),
+			Source: game.Vec3(traversal.Source), IsHordeGate: traversal.IsHordeGate,
 		})
 	}
 }

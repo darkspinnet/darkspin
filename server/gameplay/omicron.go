@@ -54,9 +54,8 @@ func (e campaignNPCActionRuntime) produceOmicronRetreat(
 		return nil, false, nil
 	}
 	key := campaignNPCSupportKey{objectID: objectID, abilityName: omicronCageAbility}
-	isRetreating := timestamp < member.campaignNPCSupportReadiness[key] ||
-		member.zone.NPCs().IsOmicronRecentlyHit(objectID, e.now())
-	if !isRetreating {
+	// Build 103 0xa21dc6 skips RecentDamageCheck because Omicron has no CombatIdle2.
+	if timestamp >= member.campaignNPCSupportReadiness[key] {
 		if member.npcSupportIdles[objectID] != nil {
 			member.clearNPCSupportIdles(objectID)
 			e.registry.sessions[sessionKey] = member

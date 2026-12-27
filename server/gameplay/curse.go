@@ -31,7 +31,7 @@ func (e campaignNPCActionRuntime) produceNashiraCurse(
 	source, isSourceFound := member.zone.NPCs().NPC(objectID)
 	profile, isProfileFound := zonenpc.NashiraCurseProfile(source.Plan)
 	target, isTargetFound := member.campaignNPCTarget(generation, source.TargetObjectID)
-	if !isSourceFound || !isProfileFound || !isTargetFound || source.Plan.OwnerObjectID != 0 ||
+	if !isSourceFound || !isProfileFound || !isTargetFound ||
 		timestamp < member.campaignNashiraCurseReadiness[objectID] ||
 		member.zone.NPCs().SilenceRemaining(objectID, e.now()) > 0 {
 		e.registry.mutex.Unlock()
@@ -55,7 +55,7 @@ func (e campaignNPCActionRuntime) produceNashiraCurse(
 		member.campaignNashiraCurseReadiness = make(map[uint32]uint64)
 	}
 	previous := member.campaignNashiraCurseReadiness[objectID]
-	member.campaignNashiraCurseReadiness[objectID] = timestamp + uint64((profile.HitDelay+profile.Cooldown)/time.Millisecond)
+	member.campaignNashiraCurseReadiness[objectID] = timestamp + uint64(profile.Cooldown/time.Millisecond)
 	e.registry.sessions[sessionKey] = member
 	e.registry.mutex.Unlock()
 	packets, err := e.startNPCAttack(sessionKey, generation, plan, timestamp)
@@ -98,9 +98,6 @@ func (e campaignNashiraCurseStep) hit() ([][]byte, error) {
 	member, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := isFound && member.isCampaignNPCAttackGenerationActiveAt(e.generation,
 		e.plan.SourceObjectID, e.plan.TargetObjectID, e.plan.ActionGeneration, e.runtime.now())
-	if isCurrent {
-		isCurrent = member.zone.NPCs().SilenceRemaining(e.plan.SourceObjectID, e.runtime.now()) == 0
-	}
 	e.runtime.registry.mutex.RUnlock()
 	if !isCurrent {
 		return nil, nil
@@ -121,28 +118,6 @@ func (e campaignNashiraCurseStep) next() ([][]byte, error) {
 	packets, err := step.produce()
 	if err != nil {
 		return nil, fmt.Errorf("curseNext: %w", err)
-	}
-	return packets, nil
-}
-
-// Called under the registry lock on source defeat, or for all sources on teardown.
-func (e *gameplayPeerSession) stopNashiraCurses(sourceObjectID uint32, pool *modifierPool) ([][]byte, error) {
-	packets := make([][]byte, 0)
-	for key, run := range e.campaignNPCPoisons {
-		if key.modifierName != "ShadowCurse" ||
-			(sourceObjectID != 0 && run.plan.SourceObjectID != sourceObjectID) {
-			continue
-		}
-		delete(e.campaignNPCPoisons, key)
-		e.untrackCampaignNPCModifier(run.modifier)
-		if run.cancel != nil {
-			run.cancel()
-		}
-		stopPackets, err := releaseNashiraCurse(run, pool)
-		if err != nil {
-			return packets, fmt.Errorf("curseStop: %w", err)
-		}
-		packets = append(packets, stopPackets...)
 	}
 	return packets, nil
 }

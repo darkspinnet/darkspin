@@ -27,14 +27,17 @@ type campaignProjectileRetirement struct {
 	activeProducerCount  int
 	packetBatches        [][][]byte
 	extraPackets         [][]byte
+	arcturusMissile      *campaignArcturusMissile
 	controlPacketBatches []timeBubbleControlBatch
 	ghostContacts        ghostFormProjectileContacts
+	isFlakSampled        bool
+	flakContact          *abilityraknet.ProjectileSnapshot
 }
 
 // Called under the registry lock before a switch, death, or failed action
 // discards its accepted basic shots. Keep reliable deletion in the same realm
 // and preserve the caller's working session, including queued cleanup packets.
-func (e *gameplaySessionRegistry) retireHeroBasicProjectilesLocked(member *gameplayPeerSession) {
+func (e *gameplaySessionRegistry) retireHeroBasicProjectilesLocked(member *gameplayPeerSession, isFlightRetained bool) {
 	if len(member.sageAttacks) == 0 {
 		return
 	}
@@ -54,7 +57,8 @@ func (e *gameplaySessionRegistry) retireHeroBasicProjectilesLocked(member *gamep
 	}
 	for objectID, run := range member.sageAttacks {
 		retirement := e.projectileRetirements[run]
-		if retirement == nil || retirement.objectID != objectID || !retirement.isMemberRealm(*member) {
+		if retirement == nil || retirement.objectID != objectID || !retirement.isMemberRealm(*member) ||
+			isFlightRetained && retirement.isPublished {
 			continue
 		}
 		err := e.retireCampaignProjectileLocked(retirement)

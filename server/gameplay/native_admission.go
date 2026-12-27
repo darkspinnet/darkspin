@@ -7,11 +7,13 @@ import (
 // Build-103 RootTemplate (chunk 281) authors Unique. Entangle (211) and
 // VerdanthBasicRootmob (212) inherit it without overriding activationType.
 // Sleep, TimeRavagerSupport and MarkOfZelem (chunk 971) independently declare Unique.
+// Scarab daze (606) overrides SpeedTemplate's CasterUnique.
 func isVerifiedNativeUniqueModifier(guid uint32) bool {
 	switch guid {
 	case util.HashID("TimeRavagerSupportModifier"), util.HashID("SleepModifier"),
 		util.HashID("EntangleModifier"), util.HashID("VerdanthBasicRootmobModifier"),
-		util.HashID("MarkOfZelem"), util.HashID("CitadelSpecificTwo_TauntModifier"), util.HashID(binaryBossDisplacementModifier):
+		util.HashID("MarkOfZelem"), util.HashID("CitadelSpecificTwo_TauntModifier"),
+		util.HashID(binaryBossDisplacementModifier), util.HashID("CitadelMinionSuicide_Daze"):
 		return true
 	default:
 		return false

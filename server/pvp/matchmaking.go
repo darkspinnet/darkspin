@@ -2,8 +2,11 @@
 package pvp
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -28,11 +31,12 @@ var (
 
 // MatchmakingCriteria is the transport-neutral queue contract.
 type MatchmakingCriteria struct {
-	GameType            uint32
-	ExpectedPlayerCount uint16
-	TeamSize            uint16
-	SelectedDifficulty  string
-	IsRanked            bool
+	GameType                uint32
+	ExpectedPlayerCount     uint16
+	TeamSize                uint16
+	SelectedDifficulty      string
+	IsEarlierMissionAllowed bool
+	IsRanked                bool
 }
 
 type MatchmakingPresentation struct {
@@ -152,7 +156,7 @@ func (e *Matchmaking) Enter(req MatchmakingRequest) (MatchmakingAdmission, error
 	for _, userID := range reservation.UserIDs {
 		e.sessionByUsers[userID] = reservation.ID
 	}
-	sessions := e.compatibleSessions(req.Criteria, now, 0)
+	sessions := e.compatibleSessions(req.Criteria, now, reservation.ID)
 	if len(sessions) != int(req.Criteria.ExpectedPlayerCount) || !includesMatchmakingSession(sessions, reservation.ID) {
 		return MatchmakingAdmission{Session: reservation.session(req.UserID), IsNewSession: true}, nil
 	}
@@ -227,16 +231,106 @@ func includesMatchmakingSession(sessions []MatchmakingSession, sessionID uint64)
 
 // compatibleSessions requires the matchmaking mutex to be held.
 func (e *Matchmaking) compatibleSessions(criteria MatchmakingCriteria, at time.Time, anchorID uint64) []MatchmakingSession {
+	if criteria.GameType != CampaignGameType {
+		return e.arenaRoster(criteria, at, anchorID)
+	}
+	// Prefer more humans, then the highest mission everyone accepted.
+	var best []MatchmakingSession
+	for {
+		sessions := e.rosterForSelection(criteria, at, anchorID)
+		if len(sessions) > len(best) && includesMatchmakingSession(sessions, anchorID) {
+			best = sessions
+		}
+		if len(best) == int(criteria.ExpectedPlayerCount) || !criteria.previousMission() {
+			return best
+		}
+	}
+}
+
+func (e *Matchmaking) arenaRoster(criteria MatchmakingCriteria, at time.Time, anchorID uint64) []MatchmakingSession {
+	anchor, isFound := e.sessions[anchorID]
+	capacity := int(criteria.ExpectedPlayerCount)
+	anchorSize := len(anchor.UserIDs)
+	if !isFound || capacity > int(ArenaExpectedPlayerCount) || anchorSize > capacity {
+		return nil
+	}
+	// Keep the first complete set at each size so an older solo search
+	// cannot prevent two whole teams from filling a 2v2 roster.
+	var bySize [ArenaExpectedPlayerCount + 1][]matchmakingReservation
+	bySize[anchorSize] = []matchmakingReservation{anchor}
+	for sessionID := uint64(1); sessionID < e.nextID && bySize[capacity] == nil; sessionID++ {
+		reservation, isFound := e.sessions[sessionID]
+		if sessionID == anchorID || !isFound || reservation.isExpiredAt(at) ||
+			!reservation.Criteria.accepts(criteria) {
+			continue
+		}
+		memberCount := len(reservation.UserIDs)
+		for size := capacity; size >= anchorSize+memberCount; size-- {
+			previous := bySize[size-memberCount]
+			if bySize[size] == nil && previous != nil {
+				bySize[size] = slices.Concat(previous, []matchmakingReservation{reservation})
+			}
+		}
+	}
+	for size := capacity; size >= anchorSize; size-- {
+		reservations := bySize[size]
+		if reservations == nil {
+			continue
+		}
+		slices.SortFunc(reservations, func(left, right matchmakingReservation) int {
+			return cmp.Compare(left.ID, right.ID)
+		})
+		sessions := make([]MatchmakingSession, 0, size)
+		for _, reservation := range reservations {
+			sessions = append(sessions, reservation.sessions()...)
+		}
+		return sessions
+	}
+	return nil
+}
+
+func (e *MatchmakingCriteria) previousMission() bool {
+	if !e.IsEarlierMissionAllowed || e.GameType != CampaignGameType {
+		return false
+	}
+	level, err := strconv.ParseUint(e.SelectedDifficulty, 10, 32)
+	if err != nil || level == 0 || (level-1)%4 == 0 {
+		return false
+	}
+	e.SelectedDifficulty = strconv.FormatUint(level-1, 10)
+	return true
+}
+
+func (e MatchmakingCriteria) accepts(selection MatchmakingCriteria) bool {
+	for e.SelectedDifficulty != selection.SelectedDifficulty {
+		if !e.previousMission() {
+			return false
+		}
+	}
+	e.IsEarlierMissionAllowed = selection.IsEarlierMissionAllowed
+	return e == selection
+}
+
+func (e *Matchmaking) rosterForSelection(criteria MatchmakingCriteria, at time.Time, anchorID uint64) []MatchmakingSession {
 	sessions := make([]MatchmakingSession, 0, criteria.ExpectedPlayerCount)
+	reserved := 0
+	if criteria.GameType == CampaignGameType {
+		reserved = len(e.sessions[anchorID].UserIDs)
+	}
 	for sessionID := uint64(1); sessionID < e.nextID; sessionID++ {
 		reservation, isFound := e.sessions[sessionID]
-		if !isFound || reservation.Criteria != criteria ||
+		if sessionID == anchorID {
+			reserved = 0
+		}
+		if !isFound || !reservation.Criteria.accepts(criteria) ||
 			sessionID != anchorID && reservation.isExpiredAt(at) ||
-			len(sessions)+len(reservation.UserIDs) > int(criteria.ExpectedPlayerCount) {
+			len(sessions)+len(reservation.UserIDs)+reserved > int(criteria.ExpectedPlayerCount) {
 			continue
 		}
 		for _, userID := range reservation.UserIDs {
-			sessions = append(sessions, reservation.session(userID))
+			member := reservation.session(userID)
+			member.Criteria.SelectedDifficulty = criteria.SelectedDifficulty
+			sessions = append(sessions, member)
 		}
 	}
 	return sessions

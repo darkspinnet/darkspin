@@ -130,7 +130,7 @@ func (e campaignDamageRuntime) applyHeroPull(
 	hero, isHeroFound := peerSession.zone.Hero().Snapshot(peerSession.binding.UserID, generation)
 	target, isTargetFound := peerSession.zone.NPCs().NPC(result.Damage.ObjectID)
 	if !isHeroFound || hero.ObjectID != sourceObjectID || !isTargetFound ||
-		target.IsDefeated || target.IsTurtleActive {
+		target.IsDefeated || target.IsTurtleActive || target.IsHeldByGravityStorm(e.npc.now()) {
 		e.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -145,13 +145,14 @@ func (e campaignDamageRuntime) applyHeroPull(
 		}
 		return nil, nil
 	}
-	if target.HasAffixModifier(surefootedNPCAffixModifierName) {
+	if target.IsBinaryBossPullImmune(e.npc.now(), peerSession.binding.Mode == game.ModeChain) {
 		e.registry.mutex.Unlock()
 		return nil, nil
 	}
 	originalZone := peerSession.zone
 	modifierID := plan.Definition.RootModifierID
 	duration := binarySentinelPullOutro
+	var attackPlan zonenpc.AttackPlan
 	movementPackets := make([][]byte, 0)
 	destination := game.Vec3{}
 	isMoving := false
@@ -176,7 +177,7 @@ func (e campaignDamageRuntime) applyHeroPull(
 				movementDistance := destination.Sub(target.Plan.Position).Length()
 				isMoving = movementDistance > 0
 				if isMoving {
-					attackPlan := zonenpc.AttackPlan{
+					attackPlan = zonenpc.AttackPlan{
 						SourceObjectID: sourceObjectID, TargetObjectID: target.Plan.ObjectID,
 						SourcePosition: hero.Position, TargetPosition: target.Plan.Position,
 						Profile: zonenpc.ActionProfile{
@@ -250,10 +251,14 @@ func (e campaignDamageRuntime) applyHeroPull(
 	if isLatest {
 		latestHero, isLatestHeroFound := originalZone.Hero().Snapshot(latest.binding.UserID, generation)
 		latestTarget, isLatestTargetFound := originalZone.NPCs().NPC(target.Plan.ObjectID)
+		// The same displacement revision can advance while the modifier is scheduled.
+		if target.IsJumping() {
+			latestTarget.Plan.Position = target.Plan.Position
+		}
 		isLatest = isLatestHeroFound && latestHero.ObjectID == sourceObjectID && latestHero.Position == hero.Position &&
 			isLatestTargetFound && !latestTarget.IsDefeated && !latestTarget.IsTurtleActive &&
 			latestTarget.ActionGeneration == target.ActionGeneration && latestTarget.ActionOwner == target.ActionOwner &&
-			latestTarget.PositionRevision == target.PositionRevision &&
+			!latestTarget.IsHeldByGravityStorm(e.npc.now()) && latestTarget.PositionRevision == target.PositionRevision &&
 			latestTarget.Plan.IsEqual(target.Plan) &&
 			(originalZone.NPCs().RootRemaining(target.Plan.ObjectID, e.npc.now()) > 0) == isRooted
 	}
@@ -286,7 +291,7 @@ func (e campaignDamageRuntime) applyHeroPull(
 		return nil, fmt.Errorf("heroPullStore: %w", err)
 	}
 	if isMoving {
-		err = originalZone.NPCs().SetPosition(target.Plan.ObjectID, destination)
+		err = originalZone.NPCs().BeginForcedJump(attackPlan, destination, e.npc.now(), duration-binarySentinelPullOutro, binarySentinelPullOutro)
 		if err != nil {
 			originalZone.Effect().Remove(run.instanceID)
 			latest.untrackCampaignNPCModifier(run)

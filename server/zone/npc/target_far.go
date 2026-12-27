@@ -33,8 +33,12 @@ func isTargetTooFarRunning(actor Snapshot) bool {
 
 func selectTargetTooFar(actor Snapshot, now time.Time) (CombatIdleChoice, bool) {
 	graph := actor.Plan.NPCProfile.AIGraph
-	if graph == nil || !graph.IsResolved || graph.TargetTooFar == "" {
+	if graph == nil || !graph.IsResolved {
 		return CombatIdleChoice{}, false
+	}
+	// Build 103 loads Follow for an empty targetTooFar leaf at 0xa20fbc.
+	if graph.TargetTooFar == "" {
+		return CombatIdleChoice{Behavior: "nBehavior_Follow", Slot: CombatIdleTargetTooFar}, true
 	}
 	state := actor.targetTooFar
 	if state.lifeGeneration == actor.Mutation.Generation && !now.After(state.readyAt) {
@@ -51,7 +55,7 @@ func (e *Session) SelectTargetTooFar(objectID uint32, owner ActionOwner, actionG
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	actor, isFound := e.npcs[objectID]
-	if !isFound || !isCombatIdleActorValid(actor, owner, actionGeneration) || !isCombatIdleUnblocked(actor, now) {
+	if !isFound || !isCombatIdleActorValid(actor, owner, actionGeneration) || !isTargetFarUnblocked(actor, now) {
 		return CombatIdleChoice{}, false
 	}
 	return selectTargetTooFar(actor, now)
@@ -80,7 +84,7 @@ func (e *Session) BeginTargetTooFar(req TargetTooFarRequest) (TargetTooFarRun, b
 	defer e.mu.Unlock()
 	actor, isFound := e.npcs[req.ObjectID]
 	if !isFound || !isCombatIdleActorValid(actor, req.Owner, req.ActionGeneration) ||
-		!isCombatIdleUnblocked(actor, req.Now) || actor.TargetObjectID != req.TargetObjectID {
+		!isTargetFarUnblocked(actor, req.Now) || actor.TargetObjectID != req.TargetObjectID {
 		return TargetTooFarRun{}, false
 	}
 	if isTargetTooFarRunning(actor) {
@@ -119,7 +123,11 @@ func (e *Session) IsTargetTooFarActive(run TargetTooFarRun, now time.Time) bool 
 	actor, isFound := e.npcs[run.ObjectID]
 	return isFound && isTargetTooFarRunning(actor) && actor.targetTooFar.run == run &&
 		actor.TargetObjectID == run.TargetObjectID &&
-		isCombatIdleActorValid(actor, run.Owner, run.ActionGeneration) && isCombatIdleUnblocked(actor, now)
+		isCombatIdleActorValid(actor, run.Owner, run.ActionGeneration) && isTargetFarUnblocked(actor, now)
+}
+
+func isTargetFarUnblocked(actor Snapshot, now time.Time) bool {
+	return !isIdleMovementRooted(actor, now) && isCombatIdleUnblocked(actor, now)
 }
 
 // Only the exact current life/action may stop movement or resume its attack.

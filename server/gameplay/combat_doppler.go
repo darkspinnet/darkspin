@@ -8,6 +8,8 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/util"
+	"github.com/darkspinnet/darkspin/server/zone"
 	zonedifficulty "github.com/darkspinnet/darkspin/server/zone/difficulty"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
@@ -89,6 +91,39 @@ func (e campaignDopplerCloneStep) planStrafe(member gameplayPeerSession, source 
 		strafe.sourceDestination, strafe.isSourceMoving = sourceDestination, true
 	}
 	return strafe, nil
+}
+
+func (e campaignDopplerCloneStep) strafeSpeedLocked(member gameplayPeerSession, actor zonenpc.Snapshot, at time.Time) float32 {
+	profile, isFound := zonenpc.ActionProfileForPlan(actor.Plan)
+	if !isFound {
+		return 0
+	}
+	return profile.MovementSpeed * e.runtime.registry.movementScaleLocked(member, actor, at)
+}
+
+// Build 103 chunk 180 waits for the original to get within 1.5 footprints
+// of its goal, then stops both actors even if the fake has farther to go.
+func (e *campaignDopplerStrafe) stopTogether(source, fake zonenpc.SpawnPlan, sourceSpeed, fakeSpeed float32) time.Duration {
+	delta := e.sourceDestination.Sub(source.Position)
+	distance := delta.Length()
+	travel := distance - 1.5*source.ActorFootprintRadius()
+	if !e.isSourceMoving || sourceSpeed <= 0 || travel <= 0 {
+		e.isSourceMoving, e.isFakeMoving = false, false
+		return 0
+	}
+	seconds := travel / sourceSpeed
+	e.sourceDestination = source.Position.Add(delta.Scale(travel / distance))
+	if e.isFakeMoving {
+		fakeDelta := e.fakeDestination.Sub(fake.Position)
+		fakeDistance := fakeDelta.Length()
+		fakeTravel := min(fakeDistance, fakeSpeed*seconds)
+		if fakeTravel > 0 {
+			e.fakeDestination = fake.Position.Add(fakeDelta.Scale(fakeTravel / fakeDistance))
+		} else {
+			e.isFakeMoving = false
+		}
+	}
+	return time.Duration(float64(seconds) * float64(time.Second))
 }
 
 func (e campaignDopplerCloneStep) spawn() ([][]byte, error) {
@@ -203,13 +238,22 @@ func (e campaignDopplerCloneStep) spawnStrafe() ([][]byte, error) {
 		}
 		return nil, fmt.Errorf("dopplerClonePublish: %w", err)
 	}
+	at := e.runtime.now()
+	sourceSpeed := e.strafeSpeedLocked(peerSession, source, at)
+	fakeSpeed := float32(0)
+	fake, isFakeFound := npcSession.NPC(e.fakeObjectID)
+	if isFakeFound {
+		fakeSpeed = e.strafeSpeedLocked(peerSession, fake, at)
+	}
+	sourceGoal, fakeGoal := strafe.sourceDestination, strafe.fakeDestination
+	strafeDuration := strafe.stopTogether(source.Plan, plan, sourceSpeed, fakeSpeed)
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
 	packets := make([][]byte, 0, len(spawnPackets)+6)
 	packets = append(packets, spawnPackets...)
-	splitPacket, err := npcraknet.PositionedEffect(
-		e.profile.ImpactEffectName, source.Plan.Position,
-	)
+	splitPacket, err := raknet.MarshalApplication(raknet.ObjectPresentationMessage{
+		Asset: util.HashID(e.profile.ImpactEffectName), ObjectID: e.objectID,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("dopplerCloneSplit: %w", err)
 	}
@@ -219,19 +263,11 @@ func (e campaignDopplerCloneStep) spawnStrafe() ([][]byte, error) {
 	}
 	packets = append(packets, splitPacket)
 	packets = append(packets, shaderPackets...)
-	strafeDuration := time.Duration(0)
 	producers := make([]raknet.ScheduledPacketProducer, 0, 4)
 	if strafe.isSourceMoving || strafe.isFakeMoving {
-		strafeTravel := max(
-			zonegeometry.Distance(source.Plan.Position, strafe.sourceDestination),
-			zonegeometry.Distance(plan.Position, strafe.fakeDestination),
-		)
-		strafeDuration = time.Duration(
-			float64(strafeTravel/e.profile.MovementSpeed) * float64(time.Second),
-		)
 		if strafe.isSourceMoving {
 			sourcePackets, movementErr := npcraknet.BoundedStrafe(e.objectID, source.Plan.Position,
-				strafe.sourceDestination, strafe.targetObjectID, strafe.targetPosition, 0.1)
+				sourceGoal, strafe.targetObjectID, strafe.targetPosition, 0.1)
 			if movementErr != nil {
 				return nil, fmt.Errorf("dopplerSourceStrafe: %w", movementErr)
 			}
@@ -239,7 +275,7 @@ func (e campaignDopplerCloneStep) spawnStrafe() ([][]byte, error) {
 		}
 		if strafe.isFakeMoving {
 			fakePackets, movementErr := npcraknet.BoundedStrafe(e.fakeObjectID, plan.Position,
-				strafe.fakeDestination, strafe.targetObjectID, strafe.targetPosition, 0.1)
+				fakeGoal, strafe.targetObjectID, strafe.targetPosition, 0.1)
 			if movementErr != nil {
 				return nil, fmt.Errorf("dopplerFakeStrafe: %w", movementErr)
 			}
@@ -277,6 +313,7 @@ func (e campaignDopplerCloneStep) spawnStrafe() ([][]byte, error) {
 	producers = append(producers, raknet.ScheduledPacketProducer{
 		Delay: max(time.Duration(0), expiresAt.Sub(e.runtime.now())), Produce: expiry.produce,
 	})
+	sortScheduledPacketProducersByDelay(producers)
 	_, err = scheduleNPCProducers(e.runtime.registry, e.packet, producers)
 	if err != nil {
 		return nil, fmt.Errorf("dopplerCloneExpirySchedule: %w", err)
@@ -325,9 +362,10 @@ type campaignDopplerStrafeArrival struct {
 func (e campaignDopplerStrafeArrival) produce() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
-	isCurrent := isFound && peerSession.generation == e.generation &&
+	isSourceCurrent := isFound && peerSession.isCampaignNPCSourceGenerationActive(e.generation, e.sourceObjectID, e.actionGeneration)
+	isFakeCurrent := isFound && peerSession.generation == e.generation &&
 		peerSession.campaignNPCDopplerFakeObjectIDs[e.sourceObjectID] == e.fakeObjectID
-	if !isCurrent {
+	if !isSourceCurrent && !isFakeCurrent {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -347,12 +385,11 @@ func (e campaignDopplerStrafeArrival) produce() ([][]byte, error) {
 		destination game.Vec3
 		isMoving    bool
 	}{
-		{e.sourceObjectID, e.strafe.sourceDestination, e.strafe.isSourceMoving},
-		{e.fakeObjectID, e.strafe.fakeDestination, e.strafe.isFakeMoving},
+		{e.sourceObjectID, e.strafe.sourceDestination, isSourceCurrent && e.strafe.isSourceMoving},
+		{e.fakeObjectID, e.strafe.fakeDestination, isFakeCurrent && e.strafe.isFakeMoving},
 	}
 	for _, arrival := range arrivals {
-		if !arrival.isMoving || arrival.objectID == e.sourceObjectID &&
-			!peerSession.isCampaignNPCSourceGenerationActive(e.generation, e.sourceObjectID, e.actionGeneration) {
+		if !arrival.isMoving {
 			continue
 		}
 		actor, isActorFound := peerSession.zone.NPCs().LiveNPC(arrival.objectID)
@@ -478,14 +515,13 @@ func (r campaignNPCActionRuntime) produceScaldronBasicDopplerClone(
 		r.registry.mutex.Unlock()
 		return nil, false, nil
 	}
-	nearby, err := peerSession.zone.NPCs().ActorsInSphere(zonenpc.SphereRequest{
-		Center: source.Plan.Position, Radius: 50,
-	})
-	if err != nil {
-		r.registry.mutex.Unlock()
-		return nil, false, fmt.Errorf("dopplerClonePopulation: %w", err)
+	if peerSession.campaignNPCDopplerCloneReadiness == nil {
+		peerSession.campaignNPCDopplerCloneReadiness = make(map[uint32]uint64)
 	}
-	if len(nearby) >= 15 {
+	nextReady := timestamp + uint64(profile.Cooldown/time.Millisecond)
+	if dopplerCreatureCount(peerSession.zone, source.Plan.Position) >= 15 {
+		peerSession.campaignNPCDopplerCloneReadiness[source.Plan.ObjectID] = nextReady
+		r.registry.sessions[sessionKey] = peerSession
 		r.registry.mutex.Unlock()
 		return nil, false, nil
 	}
@@ -494,11 +530,7 @@ func (r campaignNPCActionRuntime) produceScaldronBasicDopplerClone(
 		r.registry.mutex.Unlock()
 		return nil, false, fmt.Errorf("dopplerCloneReserve: %w", err)
 	}
-	if peerSession.campaignNPCDopplerCloneReadiness == nil {
-		peerSession.campaignNPCDopplerCloneReadiness = make(map[uint32]uint64)
-	}
-	peerSession.campaignNPCDopplerCloneReadiness[source.Plan.ObjectID] = timestamp +
-		uint64(profile.Cooldown/time.Millisecond)
+	peerSession.campaignNPCDopplerCloneReadiness[source.Plan.ObjectID] = nextReady
 	// The installed callback captures GetBestTarget before waiting for the split.
 	threatTargetObjectID, isThreatTarget := campaignNPCSplitTarget(peerSession.zone, source)
 	if !isThreatTarget {
@@ -537,4 +569,32 @@ func (r campaignNPCActionRuntime) produceScaldronBasicDopplerClone(
 		return nil, false, fmt.Errorf("dopplerCloneSchedule: %w", err)
 	}
 	return startPackets, true, nil
+}
+
+// Build 103 chunk 180 counts all nearby creature objects before creating a fake.
+func dopplerCreatureCount(world *zone.Zone, center game.Vec3) int {
+	const radius = 50
+	count := 0
+	for _, actor := range world.NPCs().Snapshots() {
+		if actor.IsPublished && !actor.IsBirthPending && actor.Plan.NPCProfile.NounType == game.NounTypeCreature &&
+			zonegeometry.ContainsSphereStrict(center, actor.Plan.Position, radius+actor.Plan.SpatialRadius()) {
+			count++
+		}
+	}
+	for _, actor := range world.Hero().Snapshots() {
+		bodyRadius := world.NPCTargetSpatialRadius(zone.NPCTarget{ObjectID: actor.ObjectID, FootprintRadius: actor.FootprintRadius, IsHero: true})
+		if zonegeometry.ContainsSphereStrict(center, actor.Position, radius+bodyRadius) {
+			count++
+		}
+	}
+	for _, actor := range world.Companion().Snapshots() {
+		if !actor.IsCombatant {
+			continue
+		}
+		bodyRadius := world.NPCTargetSpatialRadius(zone.NPCTarget{ObjectID: actor.ObjectID, FootprintRadius: actor.FootprintRadius})
+		if zonegeometry.ContainsSphereStrict(center, actor.Position, radius+bodyRadius) {
+			count++
+		}
+	}
+	return count
 }

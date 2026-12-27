@@ -10,28 +10,30 @@ import (
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
+	actionraknet "github.com/darkspinnet/darkspin/server/zone/action/raknet103"
+	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
 )
 
 // Ride the Lightning's wind-up, teleport, strike, and release belong to the
 // Arena match. Its target can disappear before arrival without undoing travel.
 type arenaRideRun struct {
-	runtime        campaignAbilityCommandRuntime
-	packet         raknet.Packet
-	world          *arenaAbilityWorld
-	sessionKey     string
-	gameID         uint32
-	generation     uint64
-	objectID       uint32
-	abilityID      uint32
-	destination    raknet.Vector3
-	strikeRange    float32
-	creature       game.GameplayCreature
-	definition     sim.AbilityDefinition
-	plan           zoneability.BasicPlan
-	arrivalPackets [][]byte
-	releasePacket  []byte
-	cancel         raknet.CancelSchedule
-	startedAt      time.Time
+	runtime          campaignAbilityCommandRuntime
+	packet           raknet.Packet
+	world            *arenaAbilityWorld
+	sessionKey       string
+	gameID           uint32
+	generation       uint64
+	objectID         uint32
+	abilityID        uint32
+	destination      raknet.Vector3
+	orientation      game.Quaternion
+	creature         game.GameplayCreature
+	definition       sim.AbilityDefinition
+	plan             zoneability.BasicPlan
+	arrivalAnimation []byte
+	releasePacket    []byte
+	cancel           raknet.CancelSchedule
+	startedAt        time.Time
 }
 
 func (e *arenaRideRun) currentLocked() (gameplayPeerSession, bool) {
@@ -97,26 +99,46 @@ func (e *arenaRideRun) arrival() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	err := source.teleportPlayer(e.runtime.now(), e.destination)
+	at := e.runtime.now()
+	timestamp := e.packet.SourceTime + uint64(e.definition.HitDelay/time.Millisecond)
+	match := e.runtime.registry.arenaMatches[e.gameID]
+	targets := e.runtime.registry.abilityTargetsLocked(e.runtime, source, e.definition, timestamp).(*arenaAbilityTargets)
+	target, isFound := targets.NPC(e.plan.TargetObjectID)
+	isTargetValid := isFound && zoneability.IsHostileTarget(target) && !targets.isIntangible(target.Plan.ObjectID, at)
+	destination := game.Vec3(e.destination)
+	if isTargetValid {
+		separation := source.deployedCampaignActorFootprintRadius() + target.Plan.ActorFootprintRadius()
+		landing, isReachable, err := zonenavigation.RideLanding(match.navigation,
+			game.Vec3(source.playerPosition), target.Plan.Position, source.deployedCampaignNavigationRadius(), separation)
+		if err != nil {
+			e.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("arenaRideContact: %w", err)
+		}
+		if isReachable {
+			destination = landing
+		}
+	}
+	packets, err := actionraknet.Teleport(actionraknet.TeleportRequest{
+		ObjectID: e.objectID, Position: destination, Orientation: e.orientation,
+	})
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("arenaRideTeleportPacket: %w", err)
+	}
+	err = source.teleportPlayer(at, raknet.Vector3(destination))
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("arenaRideTeleport: %w", err)
 	}
 	e.runtime.registry.sessions[e.sessionKey] = source
-	packets := clonePendingPackets(e.arrivalPackets)
-	if e.plan.TargetObjectID == 0 {
+	packets = append(packets, e.arrivalAnimation)
+	if !isTargetValid {
 		e.runtime.registry.mutex.Unlock()
 		return packets, nil
 	}
-	timestamp := e.packet.SourceTime + uint64(e.definition.HitDelay/time.Millisecond)
-	targets := e.runtime.registry.abilityTargetsLocked(e.runtime, source, e.definition, timestamp).(*arenaAbilityTargets)
-	target, isFound := targets.NPC(e.plan.TargetObjectID)
-	if !isFound || target.Plan.Position.Sub(game.Vec3(e.destination)).Length() > e.strikeRange {
-		e.runtime.registry.mutex.Unlock()
-		return packets, nil
-	}
-	match := e.runtime.registry.arenaMatches[e.gameID]
-	result, err := zoneability.CommitBasic(match.random, targets, e.plan, e.creature,
+	plan := e.plan
+	plan.SourcePosition = destination
+	result, err := zoneability.CommitBasic(match.random, targets, plan, e.creature,
 		source.binding.Difficulty, e.runtime.program.Critical)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()

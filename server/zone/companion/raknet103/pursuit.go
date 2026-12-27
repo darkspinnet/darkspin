@@ -12,7 +12,7 @@ import (
 
 func Pursuit(plan zonecompanion.Pursuit) ([][]byte, error) {
 	if plan.ObjectID == 0 || plan.TargetObjectID == 0 ||
-		plan.DesiredStopDistance <= 0 || plan.TravelDuration <= 0 {
+		(plan.DesiredStopDistance <= 0 && !(plan.IsCharge && plan.IsWaypointKnown)) || plan.TravelDuration <= 0 {
 		return nil, errors.New("companion pursuit invalid")
 	}
 	goalPosition := plan.TargetPosition
@@ -37,6 +37,9 @@ func Pursuit(plan zonecompanion.Pursuit) ([][]byte, error) {
 	if facingLength <= 0 {
 		goalFlags = 0x20
 		facingLength = 1
+	}
+	if plan.IsCharge {
+		goalFlags |= 0x800
 	}
 	goal := raknet.Vector3{
 		X: goalPosition.X, Y: goalPosition.Y,

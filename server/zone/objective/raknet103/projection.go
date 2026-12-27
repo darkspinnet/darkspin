@@ -59,7 +59,8 @@ func UpdatePackets(update []zoneobjective.Update) ([][]byte, error) {
 		voiceover := uint32(0)
 		if current.IsObeliskAccessed {
 			voiceover = util.HashID(obeliskAccessedVoiceName)
-		} else if zoneobjective.IsGroupObjective(current.ObjectiveID) {
+		}
+		if zoneobjective.IsGroupObjective(current.ObjectiveID) {
 			current.PlayerIndex = sim.ObjectiveAllPlayers
 			if previous, isFound := groupUpdates[current.ObjectiveID]; isFound && previous == current {
 				continue
@@ -86,25 +87,6 @@ func UpdatePackets(update []zoneobjective.Update) ([][]byte, error) {
 		packet = append(packet, encoded)
 	}
 	return packet, nil
-}
-
-func ObeliskAccessedPackets(
-	updates []zoneobjective.Update, playerIndex uint8,
-) ([][]byte, error) {
-	for index := len(updates) - 1; index >= 0; index-- {
-		current := updates[index]
-		if current.ObjectiveID != zoneobjective.ObeliskID ||
-			current.PlayerIndex != playerIndex {
-			continue
-		}
-		current.IsObeliskAccessed = true
-		packets, err := UpdatePackets([]zoneobjective.Update{current})
-		if err != nil {
-			return nil, fmt.Errorf("obeliskMarshal: %w", err)
-		}
-		return packets, nil
-	}
-	return nil, nil
 }
 
 func Messages(

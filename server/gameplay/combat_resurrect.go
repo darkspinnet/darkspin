@@ -92,6 +92,9 @@ func (r campaignNPCActionRuntime) produceRezzerFallback(
 		return nil, nil
 	}
 	profile = zonenpc.ApplyAffixTiming(profile, source.Plan)
+	if movementProfile, isFound := zonenpc.ActionProfileForPlan(source.Plan); isFound {
+		profile.MovementSpeed = movementProfile.MovementSpeed
+	}
 	action, err := zonenpc.PlanActionWithProfile(
 		campaignNPCActionCommand(
 			source.Plan, target.ObjectID, target.Position, target.ActorFootprintRadius,
@@ -134,7 +137,7 @@ func (r campaignNPCActionRuntime) produceRezzerFallback(
 		source.Plan.Position, target.Position,
 		peerSession.zone.NPCRandom().Float64,
 		func(candidate game.Vec3) (game.Vec3, bool, error) {
-			return zoneaction.NPCDirectMovementDestination(
+			return zoneaction.NPCFearDestination(
 				peerSession.zone.Navigation(), source.Plan.Position, candidate,
 				source.NavigationRadius(), source.Navigation,
 			)
@@ -200,8 +203,7 @@ func (e campaignResurrectionSchedule) cast() ([][]byte, error) {
 	e.runtime.registry.mutex.RLock()
 	member, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := isFound && member.isCampaignNPCSourceGenerationActive(e.generation, e.sourceObjectID, e.actionGeneration)
-	isAbleToCast := isCurrent && member.isCampaignNPCActionActiveAt(e.generation, e.sourceObjectID, e.runtime.now()) &&
-		member.zone.NPCs().SilenceRemaining(e.sourceObjectID, e.runtime.now()) == 0
+	isAbleToCast := isCurrent && member.isCampaignNPCActionActiveAt(e.generation, e.sourceObjectID, e.runtime.now())
 	e.runtime.registry.mutex.RUnlock()
 	if !isCurrent {
 		return nil, nil
@@ -349,6 +351,20 @@ func (r campaignNPCActionRuntime) produceResurrection(
 	packet raknet.Packet, sessionKey string, generation uint64,
 	objectID uint32, timestamp uint64,
 ) ([][]byte, error) {
+	step := campaignResurrectionSchedule{
+		runtime: r, packet: packet, sessionKey: sessionKey,
+		generation: generation, sourceObjectID: objectID,
+	}
+	packets, err := step.approach(timestamp)
+	if err != nil {
+		return nil, fmt.Errorf("resurrectApproach: %w", err)
+	}
+	return packets, nil
+}
+
+func (e campaignResurrectionSchedule) approach(timestamp uint64) ([][]byte, error) {
+	r, packet, sessionKey := e.runtime, e.packet, e.sessionKey
+	generation, objectID := e.generation, e.sourceObjectID
 	r.registry.mutex.Lock()
 	peerSession, isFound := r.registry.sessions[sessionKey]
 	isCurrent := isFound && peerSession.generation == generation &&
@@ -358,6 +374,10 @@ func (r campaignNPCActionRuntime) produceResurrection(
 		return nil, nil
 	}
 	source, isSourceFound := peerSession.zone.NPCs().NPC(objectID)
+	if e.actionGeneration != 0 && source.ActionGeneration != e.actionGeneration {
+		r.registry.mutex.Unlock()
+		return nil, nil
+	}
 	profile, isProfileFound := zonenpc.ActionProfileForPlan(source.Plan)
 	if !isSourceFound || !isProfileFound || profile.Family != zonenpc.ActionResurrect {
 		r.registry.mutex.Unlock()
@@ -396,18 +416,36 @@ func (r campaignNPCActionRuntime) produceResurrection(
 	}
 	const rezzerCorpseSearchRadius = 20
 	candidates := peerSession.zone.NPCs().DefeatedCandidates(
-		source.Plan.Position, min(rezzerCorpseSearchRadius, profile.Range),
+		source.Plan.Position, rezzerCorpseSearchRadius,
 	)
-	corpseID := uint32(0)
+	var selectedCorpse zonenpc.Snapshot
 	for _, corpse := range candidates {
+		if e.targetObjectID != 0 && corpse.Plan.ObjectID != e.targetObjectID {
+			continue
+		}
 		if isRezzerCorpseEligible(peerSession, source, corpse) {
-			corpseID = corpse.Plan.ObjectID
+			selectedCorpse = corpse
 			break
 		}
 	}
+	corpseID := selectedCorpse.Plan.ObjectID
+	if corpseID != 0 && selectedCorpse.Plan.Position.Sub(source.Plan.Position).Length() > profile.Range {
+		r.registry.mutex.Unlock()
+		e.targetObjectID, e.actionGeneration = corpseID, source.ActionGeneration
+		plan := zonenpc.AttackPlan{
+			SourceObjectID: objectID, TargetObjectID: corpseID, ActionGeneration: source.ActionGeneration,
+			SourcePosition: source.Plan.Position, TargetPosition: selectedCorpse.Plan.Position, Profile: profile,
+		}
+		packets, err := r.pursuit.approachSpell(packet, sessionKey, generation, timestamp, plan, e.approach)
+		if err != nil {
+			r.releaseActionGeneration(sessionKey, generation, objectID, source.ActionGeneration)
+			return nil, fmt.Errorf("resurrectMove: %w", err)
+		}
+		return packets, nil
+	}
 	if corpseID != 0 {
 		peerSession.campaignNPCResurrectionReadiness[objectID] =
-			timestamp + uint64(profile.Cooldown/time.Millisecond)
+			timestamp + uint64(profile.RollCooldown(peerSession.zone.NPCRandom())/time.Millisecond)
 		r.registry.sessions[sessionKey] = peerSession
 	}
 	r.registry.mutex.Unlock()

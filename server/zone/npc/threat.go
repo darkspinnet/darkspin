@@ -114,6 +114,11 @@ func (e *Session) addThreatLocked(npc Snapshot, req AddThreatRequest) error {
 		e.npcs[req.ObjectID] = npc
 		return nil
 	}
+	e.appendThreatLocked(npc, req, amount)
+	return nil
+}
+
+func (e *Session) appendThreatLocked(npc Snapshot, req AddThreatRequest, amount float32) {
 	if len(npc.threats) == 0 && !npc.IsInitialAggroSet {
 		if req.ReasonFlags&6 != 0 {
 			npc.InitialAggroAnimationFlag = npcFirstAggroFlag
@@ -125,7 +130,6 @@ func (e *Session) addThreatLocked(npc Snapshot, req AddThreatRequest) error {
 	npc.threats = append(npc.threats, Threat{ObjectID: req.TargetObjectID, Amount: amount})
 	e.npcs[req.ObjectID] = npc
 	e.trackAttacker(req.ObjectID, req.TargetObjectID)
-	return nil
 }
 
 // At 0x9FED43, director minion activation adds 5 against each resolved
@@ -202,6 +206,14 @@ func (e Snapshot) selfThreat() float32 {
 	return 0
 }
 
+// PetTargets restricts build 103 PetTargeting to engaged enemies. Direct
+// acquisition can set the combat target before the first threat is recorded.
+func (e *Session) PetTargets() []Snapshot {
+	return slices.DeleteFunc(e.LiveSnapshots(), func(enemy Snapshot) bool {
+		return enemy.Plan.NPCProfile.IsNonCombatant || enemy.TargetObjectID == 0 && len(enemy.threats) == 0
+	})
+}
+
 func (e *Session) Threats(objectID uint32) []Threat {
 	if e == nil {
 		return nil
@@ -211,22 +223,62 @@ func (e *Session) Threats(objectID uint32) []Threat {
 	return slices.Clone(e.npcs[objectID].threats)
 }
 
-// 9E3E50 returns the first eligible entry in list order. Keep the existing
-// acquisition radius and the nearest eligible target fallback for encounters
-// without a threat entry.
-func (e *Session) selectAcquisitionTarget(npc Snapshot, targets []Target, excludedObjectID uint32, isRangeIgnored bool) Target {
-	var nearest, threatened Target
-	nearestDistanceSquared := float32(math.MaxFloat32)
-	threatIndex := len(npc.threats)
-	if npc.Plan.NPCProfile.AggroType == 2 {
-		threatIndex = 0
+func isAcquisitionEligible(npc Snapshot, target Target, excludedObjectID uint32) bool {
+	return target.IsAlive && target.ObjectID != excludedObjectID && target.Faction != npc.Faction &&
+		(!target.IsStealthed || npc.CanDetectStealth())
+}
+
+// Build 103 0xa22677 records trigger entries even while another target owns aggro.
+// Repeated proximity scans must not keep adding threat for the same contact.
+func (e *Session) recordAggroContactsLocked(npc Snapshot, targets []Target, excludedObjectID uint32) Snapshot {
+	if npc.Plan.NPCProfile.AggroType == 2 || npc.Plan.NPCProfile.IsNonCombatant {
+		return npc
 	}
+	radius := AcquisitionRange(npc.Plan, e.aggroRadius) + max(float32(0), npc.Plan.NPCProfile.FootprintRadius)
+	for _, target := range targets {
+		if !isAcquisitionEligible(npc, target, excludedObjectID) {
+			continue
+		}
+		delta := npc.Plan.Position.Sub(target.Position)
+		limit := radius + target.FootprintRadius
+		if delta.X*delta.X+delta.Y*delta.Y+delta.Z*delta.Z > limit*limit {
+			continue
+		}
+		isRecorded := false
+		for _, threat := range npc.threats {
+			if threat.ObjectID == target.ObjectID {
+				isRecorded = true
+				break
+			}
+		}
+		if isRecorded {
+			continue
+		}
+		npc.threats = slices.Clone(npc.threats)
+		req := AddThreatRequest{ObjectID: npc.Plan.ObjectID, TargetObjectID: target.ObjectID, Amount: 5, ReasonFlags: 2}
+		e.appendThreatLocked(npc, req, req.Amount)
+		npc = e.npcs[npc.Plan.ObjectID]
+	}
+	return npc
+}
+
+// Build 103 0x9e3e50 checks existing threats in list order without a second radius test.
+func (e *Session) selectAcquisitionTarget(npc Snapshot, targets []Target, excludedObjectID uint32, isRangeIgnored bool) Target {
+	if npc.Plan.NPCProfile.AggroType != 2 {
+		for _, threat := range npc.threats {
+			for _, target := range targets {
+				if target.ObjectID == threat.ObjectID && isAcquisitionEligible(npc, target, excludedObjectID) {
+					return target
+				}
+			}
+		}
+	}
+	var nearest Target
+	nearestDistanceSquared := float32(math.MaxFloat32)
 	acquisitionRadius := AcquisitionRange(npc.Plan, e.aggroRadius)
 	actorRadius := max(float32(0), npc.Plan.NPCProfile.FootprintRadius)
-	isStealthDetected := npc.CanDetectStealth()
 	for _, target := range targets {
-		if !target.IsAlive || target.ObjectID == excludedObjectID || target.Faction == npc.Faction ||
-			target.IsStealthed && !isStealthDetected {
+		if !isAcquisitionEligible(npc, target, excludedObjectID) {
 			continue
 		}
 		delta := npc.Plan.Position.Sub(target.Position)
@@ -235,20 +287,10 @@ func (e *Session) selectAcquisitionTarget(npc Snapshot, targets []Target, exclud
 		if !isRangeIgnored && distanceSquared > radius*radius {
 			continue
 		}
-		for index, threat := range npc.threats[:threatIndex] {
-			if threat.ObjectID == target.ObjectID {
-				threatened = target
-				threatIndex = index
-				break
-			}
-		}
 		if distanceSquared < nearestDistanceSquared {
 			nearest = target
 			nearestDistanceSquared = distanceSquared
 		}
-	}
-	if threatened.ObjectID != 0 {
-		return threatened
 	}
 	return nearest
 }

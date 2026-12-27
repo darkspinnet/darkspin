@@ -10,8 +10,6 @@ import (
 	"github.com/darkspinnet/darkspin/server/sim"
 )
 
-const randomTeleportAttemptCount = 4
-
 type ConnectedTeleportRequest struct {
 	SourcePosition  game.Vec3
 	FootprintRadius float32
@@ -57,15 +55,14 @@ func ProjectPosition(
 	}, true, nil
 }
 
+// RandomTeleportDestination follows build 103 FindRandomPosition (chunk 827) for Scaldron.
 func RandomTeleportDestination(
 	mesh *basenavigation.Mesh,
 	random *sim.SimulatorRandom,
 	req RandomTeleportRequest,
 ) (game.Vec3, bool, error) {
 	if random == nil || req.FootprintRadius < 0 ||
-		req.MinimumDistance <= 0 ||
-		req.NormalDistance < req.MinimumDistance ||
-		req.NormalDistance > req.MaximumDistance {
+		req.MinimumDistance <= 0 || req.MaximumDistance < req.MinimumDistance {
 		return game.Vec3{}, false, errors.New("random teleport input invalid")
 	}
 	if mesh == nil {
@@ -88,39 +85,28 @@ func RandomTeleportDestination(
 	if err != nil {
 		return req.SourcePosition, false, nil
 	}
-	options := basenavigation.ProjectionOptions{
-		PlanLayer: planLayer, MaxDistance: ProjectionDistance,
-		ComponentID: start.ComponentID, IsComponentConstrained: true,
+	angle := random.Float64() * 2 * math.Pi
+	distance := req.MinimumDistance + float32(random.Float64())*(req.MaximumDistance-req.MinimumDistance)
+	// Allow projection back to the target's ground even when the sample is beyond a ledge.
+	candidate, err := mesh.Project(
+		basenavigation.Vec3{
+			X: req.SourcePosition.X + float32(math.Cos(angle))*distance,
+			Y: req.SourcePosition.Y + float32(math.Sin(angle))*distance,
+			Z: req.SourcePosition.Z,
+		},
+		basenavigation.ProjectionOptions{
+			PlanLayer: planLayer, MaxDistance: distance + ProjectionDistance,
+			ComponentID: start.ComponentID, IsComponentConstrained: true,
+		},
+	)
+	if err != nil {
+		return req.SourcePosition, false, nil
 	}
-	for range randomTeleportAttemptCount {
-		angle := random.Float64() * 2 * math.Pi
-		candidate, candidateErr := mesh.Project(
-			basenavigation.Vec3{
-				X: req.SourcePosition.X + float32(math.Cos(angle))*req.NormalDistance,
-				Y: req.SourcePosition.Y + float32(math.Sin(angle))*req.NormalDistance,
-				Z: req.SourcePosition.Z,
-			},
-			options,
-		)
-		if candidateErr != nil || !mesh.IsReachable(start, candidate, planLayer) {
-			continue
-		}
-		deltaX := candidate.Position.X - req.SourcePosition.X
-		deltaY := candidate.Position.Y - req.SourcePosition.Y
-		deltaZ := candidate.Position.Z - req.SourcePosition.Z
-		distance := float32(math.Sqrt(float64(
-			deltaX*deltaX + deltaY*deltaY + deltaZ*deltaZ,
-		)))
-		if distance < req.MinimumDistance || distance > req.MaximumDistance {
-			continue
-		}
-		return game.Vec3{
-			X: candidate.Position.X,
-			Y: candidate.Position.Y,
-			Z: candidate.Position.Z,
-		}, true, nil
-	}
-	return req.SourcePosition, false, nil
+	return game.Vec3{
+		X: candidate.Position.X,
+		Y: candidate.Position.Y,
+		Z: candidate.Position.Z,
+	}, true, nil
 }
 
 // RandomTargetTeleportDestination mirrors NavigationUtils.GetRandomReachablePosition:
@@ -144,8 +130,8 @@ func RandomTargetTeleportDestination(
 			Y: req.SourcePosition.Y + float32(math.Sin(angle))*req.NormalDistance,
 			Z: req.SourcePosition.Z,
 		}
-		destination, isFound, err := ReachableTeleportDestination(
-			mesh, source, desired, req.FootprintRadius,
+		destination, isFound, err := reachableTeleportLanding(
+			mesh, source, desired, req.FootprintRadius, float32(math.Sqrt(5*5+0.01)),
 		)
 		if err != nil {
 			return game.Vec3{}, false, fmt.Errorf("targetLanding: %w", err)
@@ -159,10 +145,7 @@ func RandomTargetTeleportDestination(
 		if delta.X*delta.X+delta.Y*delta.Y >= 0.01 || math.Abs(float64(delta.Z)) > 5 {
 			continue
 		}
-		if destination.Sub(req.SourcePosition).Length() <= req.MinimumDistance {
-			continue
-		}
-		return destination, true, nil
+		return desired, true, nil
 	}
 	return source, false, nil
 }
@@ -172,7 +155,7 @@ func RandomTargetTeleportDestination(
 func RandomStealthMovementDestination(
 	mesh *basenavigation.Mesh, random *sim.SimulatorRandom,
 	source, target game.Vec3, footprintRadius float32,
-	actor basenavigation.ActorNavigation,
+	actor basenavigation.ActorNavigation, isRetreating bool,
 ) (game.Vec3, bool, error) {
 	if random == nil || footprintRadius < 0 {
 		return game.Vec3{}, false, errors.New("stealth movement input invalid")
@@ -185,9 +168,9 @@ func RandomStealthMovementDestination(
 		return source, false, nil
 	}
 	forward := math.Atan2(float64(target.Y-source.Y), float64(target.X-source.X))
-	for attempt := range 6 {
+	for range 3 {
 		angle := (random.Float64()*90 - 45) * math.Pi / 180
-		if attempt >= 3 {
+		if isRetreating {
 			angle += math.Pi
 		}
 		distance := 5 + random.Float64()*5
@@ -325,12 +308,58 @@ func DirectMovementDestination(
 	}, true, nil
 }
 
+// ReachableBlinkDestination follows build 103's FindBallRollPosition fallback
+// for blocked ground casts without enabling traversal links.
+func ReachableBlinkDestination(
+	mesh *basenavigation.Mesh, source, desired game.Vec3, footprintRadius float32,
+) (game.Vec3, bool, error) {
+	landing, isFound, err := ReachableTeleportDestination(mesh, source, desired, footprintRadius)
+	if err != nil {
+		return source, false, fmt.Errorf("blinkPath: %w", err)
+	}
+	if isFound || mesh == nil {
+		return landing, isFound, nil
+	}
+	distance := float64(desired.Sub(source).Length())
+	if math.IsNaN(distance) || math.IsInf(distance, 0) {
+		return source, false, nil
+	}
+	layer, isLayerFound := mesh.SelectFootprintLayer(footprintRadius)
+	if !isLayerFound {
+		return source, false, nil
+	}
+	options := basenavigation.ProjectionOptions{PlanLayer: layer, MaxDistance: ProjectionDistance}
+	start, err := mesh.Project(basenavigation.Vec3(source), options)
+	if err != nil {
+		return source, false, nil
+	}
+	options.ComponentID = start.ComponentID
+	options.IsComponentConstrained = true
+	options.IsPlanar = true
+	approach, err := partialMovementGoal(mesh, start, basenavigation.Vec3(desired), options)
+	if err != nil {
+		return source, false, fmt.Errorf("blinkApproach: %w", err)
+	}
+	if approach == start.Position {
+		return source, false, nil
+	}
+	return game.Vec3(approach), true, nil
+}
+
 func ReachableTeleportDestination(
 	mesh *basenavigation.Mesh,
 	source game.Vec3,
 	desired game.Vec3,
 	footprintRadius float32,
 ) (game.Vec3, bool, error) {
+	landing, isFound, err := reachableTeleportLanding(mesh, source, desired, footprintRadius, ProjectionDistance)
+	if err != nil {
+		return game.Vec3{}, false, fmt.Errorf("reachableLanding: %w", err)
+	}
+	return landing, isFound, nil
+}
+
+func reachableTeleportLanding(mesh *basenavigation.Mesh, source, desired game.Vec3, footprintRadius, maxDistance float32) (game.Vec3, bool, error) {
 	if footprintRadius < 0 {
 		return game.Vec3{}, false, errors.New("reachable teleport input invalid")
 	}
@@ -346,7 +375,7 @@ func ReachableTeleportDestination(
 		basenavigation.Vec3{X: desired.X, Y: desired.Y, Z: desired.Z},
 		basenavigation.PathOptions{
 			ProjectionOptions: basenavigation.ProjectionOptions{
-				PlanLayer: planLayer, MaxDistance: ProjectionDistance,
+				PlanLayer: planLayer, MaxDistance: maxDistance,
 			},
 			MaxVisitedPolygon: 4096,
 		},

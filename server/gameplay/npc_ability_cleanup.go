@@ -40,11 +40,6 @@ func (e campaignNPCActionRuntime) stopAdditionalNPCAbilities(
 		if moveErr != nil {
 			return nil, fmt.Errorf("additionalMoveCleanup: %w", moveErr)
 		}
-		cursePackets, err := member.stopNashiraCurses(objectID, e.modifierPool)
-		if err != nil {
-			return nil, fmt.Errorf("curseCleanup: %w", err)
-		}
-		packets = append(packets, cursePackets...)
 		supportPackets, supportErr := member.stopNPCSupportModifiers(objectID, e.modifierPool)
 		if supportErr != nil {
 			return nil, fmt.Errorf("supportCleanup: %w", supportErr)

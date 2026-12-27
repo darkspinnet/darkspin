@@ -38,6 +38,13 @@ func isPlasmaWreathReactive(rank int32) bool {
 	return rank == 5 || rank == 6
 }
 
+func plasmaWreathReach(peerSession gameplayPeerSession, target zonenpc.SpawnPlan, isReactive bool) float32 {
+	if isReactive {
+		return zoneability.PlasmaWreathRadius + target.ActorFootprintRadius() + peerSession.deployedCampaignActorFootprintRadius()
+	}
+	return zoneability.PlasmaWreathRadius + target.SpatialRadius()
+}
+
 func isPlasmaWreathTarget(peerSession gameplayPeerSession, objectID uint32, isReactive bool) bool {
 	if peerSession.zone == nil || peerSession.zone.NPCs() == nil ||
 		isReactive != isPlasmaWreathReactive(peerSession.plasmaWreathState.rank) {
@@ -48,13 +55,10 @@ func isPlasmaWreathTarget(peerSession gameplayPeerSession, objectID uint32, isRe
 		peerSession.zone.DirectorDefinition().NounTypeForAsset(target.Plan.NounName) != game.NounTypeCreature {
 		return false
 	}
+	// The reactive callback checks creature type without filtering faction.
 	distance := target.Plan.Position.Sub(game.Vec3(peerSession.playerPosition)).Length()
-	if isReactive {
-		// The authored TookDamage callback checks type and strict distance,
-		// without the proactive callback's hostile-target predicate.
-		return distance < zoneability.PlasmaWreathRadius
-	}
-	return target.Faction == zonenpc.FactionNonPlayerAligned && distance <= zoneability.PlasmaWreathRadius
+	return (isReactive || target.Faction == zonenpc.FactionNonPlayerAligned) &&
+		distance < plasmaWreathReach(peerSession, target.Plan, isReactive)
 }
 
 func (e plasmaWreathSchedule) produceTick() ([][]byte, error) {

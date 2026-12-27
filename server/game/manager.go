@@ -461,6 +461,13 @@ func (g *Instance) tryStartReadyPlayersLocked() (
 	return true, true
 }
 
+// IsStartPublished distinguishes a live rejoin from the initial ready barrier.
+func (e *Instance) IsStartPublished() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.Info.State == StateInGame && e.isStartPublished
+}
+
 // ReservePlayerJoinPublication elects the completed ready-barrier publication
 // to send one player's connected and join-complete notifications. The
 // reservation remains after success so repeated client updates stay idempotent.
@@ -1233,6 +1240,9 @@ func (m *Manager) Restore(
 			isAdmissionReserved:     checkpoint.ExpectedPlayerCount > 1,
 			isCheckpointRestore:     true,
 			replayExclusionsByStage: map[uint32][]string{checkpoint.Difficulty: checkpoint.PreviousReplayMinions},
+		}
+		if !isTutorial {
+			instance.Info.Attributes["GameType"] = "2"
 		}
 		m.games[checkpoint.GameID] = instance
 		isCreated = true

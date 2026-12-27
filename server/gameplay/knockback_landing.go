@@ -48,12 +48,42 @@ func (e *gameplayPeerSession) isKnockbackActive(at time.Time) bool {
 		e.heroKnockbackLanding.isNativeJump && at.Before(e.heroKnockbackLanding.holdUntil)
 }
 
+func (e *gameplayPeerSession) placeArenaJump(at time.Time, origin, destination game.Vec3, duration time.Duration) error {
+	err := e.placeTeleportedPlayer(at, raknet.Vector3(destination))
+	if err != nil {
+		return fmt.Errorf("jumpPlacement: %w", err)
+	}
+	if e.playerMotion != nil && duration > 0 {
+		e.playerMotion.RetainForcedTravel(game.ForcedTravel{Origin: origin, Destination: destination, StartedAt: at, Duration: duration})
+		e.playerPosition = raknet.Vector3(origin)
+	}
+	return nil
+}
+
+func (e *gameplayPeerSession) advanceJump(at time.Time) bool {
+	if e.playerMotion == nil {
+		return false
+	}
+	position, isForced := e.playerMotion.AdvanceForcedTravel(at)
+	if isForced {
+		e.playerPosition = raknet.Vector3(position)
+	}
+	return isForced
+}
+
 func (e gameplayPendingRuntime) pollKnockbackLanding(packet raknet.Packet) ([][]byte, error) {
 	sessionKey := packet.Address.String()
 	e.registry.mutex.Lock()
 	member, isFound := e.registry.sessions[sessionKey]
 	if !isFound || member.transportGeneration != packet.TransportGeneration ||
-		member.zone == nil || member.isRejoinPending {
+		member.isRejoinPending {
+		e.registry.mutex.Unlock()
+		return nil, nil
+	}
+	if member.binding.Mode == game.ModeArena || member.zone == nil {
+		if member.binding.Mode == game.ModeArena && member.heroKnockbackLanding.isNativeJump && member.advanceJump(e.now()) {
+			e.registry.sessions[sessionKey] = member
+		}
 		e.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -64,7 +94,16 @@ func (e gameplayPendingRuntime) pollKnockbackLanding(packet raknet.Packet) ([][]
 	}
 	isCanceled := member.deployedObjectID != landing.objectID ||
 		member.deployedHitPoint() <= 0 || member.isHeroSelectionPending
-	if !isCanceled && e.now().Before(landing.readyAt) {
+	now := e.now()
+	if !isCanceled && landing.isNativeJump && !landing.isLanded && member.advanceJump(now) {
+		err := member.syncZoneHeroPose()
+		if err != nil {
+			e.registry.mutex.Unlock()
+			return nil, fmt.Errorf("landingSync: %w", err)
+		}
+		e.registry.sessions[sessionKey] = member
+	}
+	if !isCanceled && now.Before(landing.readyAt) {
 		e.registry.mutex.Unlock()
 		return nil, nil
 	}

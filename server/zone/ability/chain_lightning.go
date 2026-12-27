@@ -4,10 +4,12 @@ import (
 	"fmt"
 
 	"github.com/darkspinnet/darkspin/server/game"
+	"github.com/darkspinnet/darkspin/server/sim"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
 type ChainLightningHopRequest struct {
+	Random           *sim.SimulatorRandom
 	Plan             BasicPlan
 	Creature         game.GameplayCreature
 	PreviousPosition game.Vec3
@@ -15,9 +17,7 @@ type ChainLightningHopRequest struct {
 	HopIndex         uint32
 }
 
-// PlanChainLightningHop follows TargetUtils chunk406 prototypes 0 and 2:
-// nearest unvisited hostile within the leap radius, using the previous target's
-// position captured before the wait. Equal distances use object ID for stability.
+// Build 103 TargetUtils chunk 406 rotates the creature list before checking hostility and prior hits.
 func PlanChainLightningHop(
 	enemies TargetReader, req ChainLightningHopRequest,
 ) (BasicPlan, zonenpc.Snapshot, bool, error) {
@@ -29,8 +29,25 @@ func PlanChainLightningHop(
 	}
 	var target zonenpc.Snapshot
 	isFound := false
-	nearestDistance := chain.LeapRadius
+	var nearestDistance float32
+	var candidates []zonenpc.Snapshot
 	for _, enemy := range enemies.LiveSnapshots() {
+		if enemy.Plan.NPCProfile.NounType == game.NounTypeCreature &&
+			positionDistance(req.PreviousPosition, enemy.Plan.Position) < chain.LeapRadius+enemy.Plan.SpatialRadius() {
+			candidates = append(candidates, enemy)
+		}
+	}
+	start := 0
+	if chain.IsRandomStart && len(candidates) > 1 {
+		// Lua adds the one-based draw to the one-based iterator and wraps.
+		draw, err := sim.ScriptRandom(req.Random, 1, float64(len(candidates)))
+		if err != nil {
+			return BasicPlan{}, zonenpc.Snapshot{}, false, fmt.Errorf("chainStart: %w", err)
+		}
+		start = int(draw)
+	}
+	for index := range candidates {
+		enemy := candidates[(start+index)%len(candidates)]
 		if !IsHostileMeleeTarget(enemy) || enemy.Plan.ObjectID == plan.SourceObjectID {
 			continue
 		}
@@ -45,13 +62,16 @@ func PlanChainLightningHop(
 			continue
 		}
 		distance := positionDistance(req.PreviousPosition, enemy.Plan.Position)
-		if distance > nearestDistance ||
+		if isFound && distance > nearestDistance ||
 			(isFound && distance == nearestDistance && enemy.Plan.ObjectID > target.Plan.ObjectID) {
 			continue
 		}
 		target = enemy
 		nearestDistance = distance
 		isFound = true
+		if chain.IsRandomStart {
+			break
+		}
 	}
 	if !isFound {
 		return BasicPlan{}, zonenpc.Snapshot{}, false, nil

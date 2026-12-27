@@ -3,6 +3,8 @@ package blaze
 import (
 	"context"
 	"fmt"
+	"math"
+	"slices"
 
 	"github.com/darkspinnet/darkspin/server/blaze/tdf"
 	"github.com/darkspinnet/darkspin/server/party"
@@ -65,15 +67,30 @@ func playgroupKickHandler(partyService *party.Service, directory socialUserManag
 		if actor == nil {
 			return &Response{ErrorCode: authInvalidUser}, nil
 		}
-		memberID := int64(fieldInteger(req.Fields, "EID"))
+		rawPartyID := fieldInteger(req.Fields, "PGID")
+		rawMemberID := fieldInteger(req.Fields, "EID")
+		if rawPartyID == 0 || rawPartyID > math.MaxUint32 || rawMemberID == 0 || rawMemberID > math.MaxInt64 {
+			return &Response{ErrorCode: playgroupJoinInvalidEntity}, nil
+		}
+		partyID, memberID := uint32(rawPartyID), int64(rawMemberID)
 		target := directory.UserByID(memberID)
 		// In-mission removal must go through the campaign ballot.
 		if actor.CurrentGameID() != 0 || target != nil && target.CurrentGameID() != 0 {
-			return &Response{ErrorCode: 0x0006}, nil
+			return &Response{ErrorCode: playgroupJoinNotAuthorized}, nil
 		}
-		before, after, isRemoved := partyService.KickShipMember(uint32(fieldInteger(req.Fields, "PGID")), actor.Account.ID, memberID)
+		current, isFound := partyService.Lookup(partyID)
+		if !isFound {
+			return &Response{ErrorCode: playgroupJoinNotFound}, nil
+		}
+		if current.LeaderID != actor.Account.ID || memberID == actor.Account.ID {
+			return &Response{ErrorCode: playgroupJoinNotAuthorized}, nil
+		}
+		if !slices.ContainsFunc(current.Members, func(member party.Member) bool { return member.ID == memberID }) {
+			return &Response{ErrorCode: playgroupJoinInvalidEntity}, nil
+		}
+		before, after, isRemoved := partyService.KickShipMember(partyID, actor.Account.ID, memberID)
 		if !isRemoved {
-			return &Response{ErrorCode: 0x0006}, nil
+			return &Response{ErrorCode: playgroupJoinNotAuthorized}, nil
 		}
 		err := queuePlaygroupDeparture(req, networks, before, after, memberID, playgroupKicked)
 		if err != nil {

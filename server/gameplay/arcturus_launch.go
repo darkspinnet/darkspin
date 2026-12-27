@@ -19,6 +19,13 @@ import (
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
+const (
+	arcturusLaunchProtectionDelay = time.Second
+	arcturusLaunchHitDelay        = 9200 * time.Millisecond
+	// Build 103 launch chunk 569 lands at 9 s, then waits the 1.083 s landing animation.
+	arcturusLaunchDuration = 10083 * time.Millisecond
+)
+
 type campaignArcturusLaunch struct {
 	runtime          campaignNPCActionRuntime
 	packet           raknet.Packet
@@ -28,6 +35,7 @@ type campaignArcturusLaunch struct {
 	actionGeneration uint64
 	timestamp        uint64
 	state            *campaignArcturusState
+	startedAt        time.Time
 	protectedUntil   time.Time
 }
 
@@ -75,10 +83,11 @@ func (e campaignNPCActionRuntime) produceArcturusLaunch(packet raknet.Packet, se
 		e.registry.mutex.Unlock()
 		return nil, true, nil
 	}
+	startedAt := e.now()
 	run := &campaignArcturusLaunch{runtime: e, packet: packet.Autonomous(),
 		sessionKey: sessionKey, generation: generation, objectID: objectID,
 		actionGeneration: boss.ActionGeneration,
-		timestamp:        timestamp, state: state, protectedUntil: e.now().Add(9200 * time.Millisecond)}
+		timestamp:        timestamp, state: state, startedAt: startedAt, protectedUntil: startedAt.Add(arcturusLaunchDuration)}
 	state.launch = run
 	e.registry.mutex.Unlock()
 	animation, err := npcraknet.AnimationState(objectID, "ctd_boss_tc_attack1_launch", timestamp)
@@ -98,16 +107,16 @@ func (e campaignNPCActionRuntime) produceArcturusLaunch(packet raknet.Packet, se
 		if phase == 1 {
 			continue
 		}
-		delay := time.Second
+		delay := arcturusLaunchProtectionDelay
 		switch {
 		case phase >= 2 && phase <= 13:
 			delay = 1500*time.Millisecond + time.Duration(phase-2)*500*time.Millisecond
 		case phase == 14:
 			delay = 9000 * time.Millisecond
 		case phase == 15:
-			delay = 9200 * time.Millisecond
+			delay = arcturusLaunchHitDelay
 		case phase == 16:
-			delay = 10280 * time.Millisecond
+			delay = arcturusLaunchDuration
 		}
 		step := campaignArcturusLaunchStep{run: run, phase: phase}
 		producers = append(producers, raknet.ScheduledPacketProducer{Delay: delay, Produce: step.produce})
@@ -229,9 +238,9 @@ func (e campaignArcturusLaunchStep) produce() ([][]byte, error) {
 			ModifierName: "Deploy_Knockback", ForcedMovementReactionName: "react_knockback",
 			ForcedMovementDistance: 4, ForcedMovementSpeed: 12,
 			DescriptorMask: 64, DamageSource: 0, DamageType: 0, IsDamageProfileKnown: true}
-		packets, err = run.areaDamage(&current, boss, boss.Plan.Position, profile, run.timestamp+9200)
-		current.zone.NPCs().ClearIntangible(run.objectID, run.protectedUntil)
+		packets, err = run.areaDamage(&current, boss, boss.Plan.Position, profile, run.timestamp+uint64(arcturusLaunchHitDelay/time.Millisecond))
 	case e.phase == 16:
+		current.zone.NPCs().ClearIntangible(run.objectID, run.protectedUntil)
 		run.state.launch = nil
 		run.state.nextLaunch = run.timestamp + 30000
 	}
@@ -244,7 +253,8 @@ func (e campaignArcturusLaunchStep) produce() ([][]byte, error) {
 		return packets, nil
 	}
 	if e.phase == 16 {
-		return run.runtime.produceEnemyCone(run.packet, run.sessionKey, run.generation, run.objectID, run.timestamp+10280)
+		return run.runtime.produceEnemyCone(run.packet, run.sessionKey, run.generation, run.objectID,
+			run.timestamp+uint64(arcturusLaunchDuration/time.Millisecond))
 	}
 	return packets, nil
 }
@@ -303,7 +313,7 @@ func (e *campaignArcturusLaunch) dropMissile(current *gameplayPeerSession, boss 
 	}
 	shadowObjectID := objectID + 1
 	shadowPacket, err := raknet.MarshalApplication(raknet.ObjectCreateMessage{
-		ObjectID: shadowObjectID, Noun: util.HashID("RocketShadow.Noun"),
+		ObjectID: shadowObjectID, Noun: util.HashID("TabulaRasa.Noun"),
 		PositionX: position.X, PositionY: position.Y, PositionZ: position.Z,
 		Scale: 1, OwnerID: boss.Plan.ObjectID, IsCollisionEnabled: false,
 	})
@@ -352,6 +362,7 @@ func (e *campaignArcturusLaunch) dropMissile(current *gameplayPeerSession, boss 
 		return nil, fmt.Errorf("missileCleanupPrepare: %w", cleanupErr)
 	}
 	step.retirement.extraPackets = cleanupPackets[:2]
+	step.retirement.arcturusMissile = &step
 	err = current.trackCampaignNPCProjectile(objectID, projectile)
 	if err != nil {
 		projectile.Stop()
@@ -376,6 +387,11 @@ func (e campaignArcturusMissile) impact() ([][]byte, error) {
 	run := e.launch
 	run.runtime.registry.mutex.Lock()
 	defer run.runtime.registry.mutex.Unlock()
+	return e.impactLocked()
+}
+
+func (e campaignArcturusMissile) impactLocked() ([][]byte, error) {
+	run := e.launch
 	current, isFound := run.runtime.registry.sessions[run.sessionKey]
 	if e.retirement != nil && (e.retirement.isRetired || e.retirement.isRetirementPending) {
 		return nil, nil

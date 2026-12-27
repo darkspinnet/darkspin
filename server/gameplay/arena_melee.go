@@ -25,8 +25,14 @@ func (e campaignMeleeHitStep) commitArenaMeleeLocked(current gameplayPeerSession
 		additionalCount = schedule.selected.AnimationAdditionalTargetCounts[schedule.selection.AnimationIndex]
 	}
 	if additionalCount > 0 {
+		// Build 103 TargetUtils.MakeArc offsets secondary swings by the attacker's footprint.
+		origin := plan.SourcePosition
+		facing := schedule.hitState.arc.Facing
+		radius := current.deployedCampaignActorFootprintRadius()
+		origin.X += facing.X * radius
+		origin.Y += facing.Y * radius
 		additionalTargets, err := zoneability.AdditionalMeleeTargets(targets, plan.TargetObjectID,
-			plan.SourcePosition, schedule.hitState.arc.Facing, schedule.selected.AdditionalTargetRange,
+			origin, facing, schedule.selected.AdditionalTargetRange,
 			schedule.selected.AdditionalTargetAngle, additionalCount)
 		if err != nil {
 			return nil, fmt.Errorf("arenaMeleeTargets: %w", err)
@@ -36,7 +42,7 @@ func (e campaignMeleeHitStep) commitArenaMeleeLocked(current gameplayPeerSession
 			additionalPlan := plan
 			additionalPlan.TargetObjectID = target.Plan.ObjectID
 			additional, commitErr := zoneability.CommitBasic(match.random, targets, additionalPlan,
-				current.binding.Creatures[current.deployedCreatureIndex], current.binding.Difficulty, runtime.program.Critical)
+				schedule.meleeAttacker(), current.binding.Difficulty, runtime.program.Critical)
 			if commitErr != nil {
 				return nil, fmt.Errorf("arenaMeleeAdditional: %w", commitErr)
 			}
@@ -83,7 +89,8 @@ func (e campaignMeleeHitStep) commitArenaMeleeLocked(current gameplayPeerSession
 		}
 		if schedule.selected.HitEffectName != "" && schedule.selected.ChainLightning.MaximumHopCount == 0 {
 			impact := campaignMeleeImpact{assetName: schedule.selected.HitEffectName,
-				sourceObjectID: schedule.sourceObjectID, sourcePosition: current.playerPosition}
+				sourceObjectID: schedule.sourceObjectID, sourcePosition: current.playerPosition,
+				primaryTargetID: plan.TargetObjectID}
 			effectPacket, effectErr := impact.marshal(hit)
 			if effectErr != nil {
 				return nil, fmt.Errorf("arenaMeleeImpact: %w", effectErr)

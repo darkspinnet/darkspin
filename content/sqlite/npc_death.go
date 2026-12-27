@@ -50,7 +50,7 @@ func writeNPCAnimationStates(ctx context.Context, transaction *sql.Tx, installPa
 		return fmt.Errorf("deathPackageRead: %w", err)
 	}
 	animations := make(map[uint32]string)
-	criticalAnimations := make(map[uint32][6]string)
+	criticalAnimations := make(map[uint32][12]string)
 	aggroAnimations := make(map[uint32]NPCAggroAnimation)
 	idleAnimations := make(map[uint32]NPCIdleAnimation)
 	for index, entry := range pkg.Entries {
@@ -159,9 +159,9 @@ func writeNPCAnimationStates(ctx context.Context, transaction *sql.Tx, installPa
 // Build 103 A018D0 selects these exact CharacterAnimation fields for physical,
 // technology, spacetime, life, elements and supernatural critical deaths.
 // Resolve each stored state hash only against its own installed rig's names.
-func decodeCriticalDeathAnimations(payload []byte) [6]string {
-	var names [6]string
-	if len(payload) < 0x208 {
+func decodeCriticalDeathAnimations(payload []byte) [12]string {
+	var names [12]string
+	if len(payload) < 0x218 {
 		return names
 	}
 	namesByID := make(map[uint32]string)
@@ -172,7 +172,7 @@ func decodeCriticalDeathAnimations(payload []byte) [6]string {
 		}
 		namesByID[hashID(name)] = name
 	}
-	for index, offset := range [...]int{0x164, 0x184, 0x204, 0x1c4, 0x1a4, 0x1e4} {
+	for index, offset := range [...]int{0x164, 0x184, 0x204, 0x1c4, 0x1a4, 0x1e4, 0x174, 0x194, 0x214, 0x1d4, 0x1b4, 0x1f4} {
 		stateID := binary.LittleEndian.Uint32(payload[offset : offset+4])
 		if stateID != 0 {
 			names[index] = namesByID[stateID]
@@ -181,7 +181,7 @@ func decodeCriticalDeathAnimations(payload []byte) [6]string {
 	return names
 }
 
-func (e *Store) NPCCriticalDeathAnimations(ctx context.Context) (map[string][6]string, error) {
+func (e *Store) NPCCriticalDeathAnimations(ctx context.Context) (map[string][12]string, error) {
 	if e == nil || e.database == nil || ctx == nil {
 		return nil, errors.New("critical death catalog unavailable")
 	}
@@ -190,7 +190,7 @@ func (e *Store) NPCCriticalDeathAnimations(ctx context.Context) (map[string][6]s
 	if err != nil {
 		return nil, fmt.Errorf("criticalQuery: %w", err)
 	}
-	animations := make(map[string][6]string)
+	animations := make(map[string][12]string)
 	for rows.Next() {
 		var nounName, encodedNames string
 		err = rows.Scan(&nounName, &encodedNames)
@@ -198,7 +198,7 @@ func (e *Store) NPCCriticalDeathAnimations(ctx context.Context) (map[string][6]s
 			closeErr := rows.Close()
 			return nil, fmt.Errorf("criticalScan: %w", errors.Join(err, closeErr))
 		}
-		var names [6]string
+		var names [12]string
 		err = json.Unmarshal([]byte(encodedNames), &names)
 		if err != nil {
 			closeErr := rows.Close()

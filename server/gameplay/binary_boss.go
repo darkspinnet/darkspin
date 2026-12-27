@@ -145,7 +145,7 @@ func (e campaignDamageRuntime) commitBinaryBossDisplacementLocked(sessionKey str
 	}
 	createPacket, err := effectraknet.ModifierCreate(effectraknet.ModifierCreateRequest{
 		SourceObjectID: record.SourceObjectID, TargetObjectID: record.TargetObjectID, ModifierID: record.GUID,
-		InstanceID: record.InstanceID, Duration: record.Duration, Timestamp: timestamp,
+		InstanceID: record.InstanceID, Duration: record.Duration, Timestamp: timestamp, IsBound: true,
 	})
 	if err != nil {
 		return fmt.Errorf("binaryBossCreate: %w", err)

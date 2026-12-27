@@ -55,7 +55,7 @@ func (e *plasmaBurnPresentation) publishToAllies(packets [][]byte) {
 
 // This passive belongs to zero-health scenery, not the live NPC roster. The
 // director's selected marker sets retain its authored owner and world position.
-func plasmaPoolContact(member *gameplayPeerSession, position game.Vec3) (game.CampaignDirectorMarker, bool) {
+func plasmaPoolContact(member *gameplayPeerSession, position game.Vec3, footprint *game.NavigationFootprint) (game.CampaignDirectorMarker, bool) {
 	if member == nil || member.zone == nil {
 		return game.CampaignDirectorMarker{}, false
 	}
@@ -72,7 +72,7 @@ func plasmaPoolContact(member *gameplayPeerSession, position game.Vec3) (game.Ca
 			if !isSelected || director.SceneryHazardAbility(definition.NounName) != "CitadelPlasmaBurn" {
 				continue
 			}
-			if position.Sub(marker.Position).Length() <= 5 {
+			if footprint.AuraDistance(marker.Position, position, 1) <= 5 {
 				return marker, true
 			}
 		}
@@ -89,7 +89,7 @@ func (e campaignNPCActionRuntime) applyPlasmaPoolContact(
 	if member.deployedObjectID == 0 || member.deployedHitPoint() <= 0 {
 		return nil, sporenet.PlayerStatDelta{}, false, nil
 	}
-	pool, isContact := plasmaPoolContact(member, position)
+	pool, isContact := plasmaPoolContact(member, position, member.heroAuraFootprint())
 	packets := make([][]byte, 0)
 	if member.plasmaBurn != nil && (!isContact || !member.plasmaBurn.isActive() ||
 		member.plasmaBurn.record.TargetObjectID != member.deployedObjectID) {

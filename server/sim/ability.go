@@ -163,6 +163,7 @@ type LightningSecondaryAbilityDefinition struct {
 // AbilityDefinition is the rank-one authored projection of a packaged Lua
 // ability registration. It contains content data, not runtime combat state.
 type AbilityDefinition struct {
+	AnimationScale                  float32
 	GlobalCooldown                  GlobalCooldownPolicy
 	ProjectileWave                  *ProjectileWaveDefinition
 	IsPiercing                      bool
@@ -990,11 +991,9 @@ func abilityDefinitionFromLua(table *luaTable, provenance Provenance) (AbilityDe
 	if err != nil {
 		return AbilityDefinition{}, fmt.Errorf("object: %w", err)
 	}
-	if definition.Name == "SentryDroneLaser" {
-		muzzleEffect := table.get(stringLuaKey("muzzleEvent"))
-		if muzzleEffect.kind == luaString {
-			definition.MuzzleEffectName = muzzleEffect.text
-		}
+	muzzleEffect := table.get(stringLuaKey("muzzleEvent"))
+	if muzzleEffect.kind == luaString {
+		definition.MuzzleEffectName = muzzleEffect.text
 	}
 	impactEffect := table.get(stringLuaKey("impactEvent"))
 	if impactEffect.kind == luaString {

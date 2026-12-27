@@ -11,7 +11,7 @@ import (
 // blood/elemental notify; hero science is not an animation-selection input.
 func withCriticalDeathAnimation(
 	definition zoneNPCDeathDefinition, physics zoneNounPhysics,
-	attack sim.AbilityDefinition, isCritical bool,
+	attack sim.AbilityDefinition, isCritical, isKnockback bool,
 ) zoneNPCDeathDefinition {
 	if !isCritical || definition.isDeathAnimationSuppressed || definition.isDeathAnimationAuthored || definition.isFixture {
 		return definition
@@ -19,6 +19,9 @@ func withCriticalDeathAnimation(
 	index, isKnown := criticalDeathIndex(attack)
 	if !isKnown {
 		return definition
+	}
+	if isKnockback && physics.CriticalDeathAnimations[index+6] != "" {
+		index += 6
 	}
 	animationName := physics.CriticalDeathAnimations[index]
 	if animationName != "" {

@@ -39,10 +39,56 @@ func matchmakingCriteria(fields []tdf.Field) (pvp.MatchmakingCriteria, error) {
 	if err != nil {
 		return pvp.MatchmakingCriteria{}, fmt.Errorf("criteriaTeamSize: %w", err)
 	}
-	return pvp.MatchmakingCriteria{
+	criteria := pvp.MatchmakingCriteria{
 		GameType: gameType, ExpectedPlayerCount: expectedPlayerCount, TeamSize: expectedTeamSize,
 		SelectedDifficulty: attributesByName["SelectedDifficulty"], IsRanked: isRanked,
-	}, nil
+	}
+	if gameType == pvp.CampaignGameType {
+		criteria.IsEarlierMissionAllowed = acceptsEarlierMission(criteria.SelectedDifficulty, fieldValue(rules.Fields, "RLST"))
+	}
+	return criteria, nil
+}
+
+// Build 103 C387A0 sends a cumulative minor list for major searches.
+// Missing, inconsistent and exact rules retain the single selected mission.
+func acceptsEarlierMission(selection string, rules tdf.Value) bool {
+	level, err := strconv.ParseUint(selection, 10, 32)
+	if err != nil || level == 0 {
+		return false
+	}
+	minor := int((level-1)%4 + 1)
+	if minor == 1 {
+		return false
+	}
+	thresholds := [...]string{"one", "two", "three", "four"}
+	isUber, isMajor, isMinor := false, false, false
+	for _, rule := range rules.Items {
+		threshold := fieldValue(rule.Fields, "THLD").String
+		accepted := fieldValue(rule.Fields, "VALU")
+		switch fieldValue(rule.Fields, "NAME").String {
+		case "DarksporeUberThreatLevelRule", "DarksporeMajorThreatLevelRule":
+			if threshold != "requireExactMatch" || accepted.Type != tdf.List ||
+				len(accepted.Items) != 1 || accepted.Items[0].Type != tdf.String {
+				return false
+			}
+			if fieldValue(rule.Fields, "NAME").String == "DarksporeUberThreatLevelRule" {
+				isUber = accepted.Items[0].String == strconv.FormatUint((level-1)/40, 10)
+			} else {
+				isMajor = accepted.Items[0].String == strconv.FormatUint((level-1)/4%10+1, 10)
+			}
+		case "DarksporeMinorThreatLevelRule":
+			if threshold != thresholds[minor-1] || accepted.Type != tdf.List || len(accepted.Items) != minor {
+				return false
+			}
+			for index, item := range accepted.Items {
+				if item.Type != tdf.String || item.String != strconv.Itoa(index+1) {
+					return false
+				}
+			}
+			isMinor = true
+		}
+	}
+	return isUber && isMajor && isMinor
 }
 
 func matchmakingGameType(attribute string, rules tdf.Value) (uint32, error) {

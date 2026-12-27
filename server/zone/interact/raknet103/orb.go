@@ -75,12 +75,15 @@ func OrbPickup(req OrbPickupRequest) ([][]byte, error) {
 // OrbRestoreEffect presents a shared capsule restoration on a second hero
 // without deleting the capsule or applying its resource delta again.
 func OrbRestoreEffect(req OrbPickupRequest) ([]byte, error) {
-	if req.ActiveObjectID == 0 || (req.Kind != OrbHealth && req.Kind != OrbMana) {
+	if req.ActiveObjectID == 0 || (req.Kind != OrbHealth && req.Kind != OrbMana && req.Kind != OrbResurrection) {
 		return nil, errors.New("orb restoration effect invalid")
 	}
 	eventName := "health_orb_pickup.ServerEventDef"
 	if req.Kind == OrbMana {
 		eventName = "mana_orb_pickup.ServerEventDef"
+	}
+	if req.Kind == OrbResurrection {
+		eventName = "resurrect_orb_pickup.ServerEventDef"
 	}
 	packet, err := raknet.MarshalApplication(raknet.ServerEventMessage{
 		Asset: util.HashID(eventName), ObjectID: req.ActiveObjectID,

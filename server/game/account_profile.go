@@ -70,6 +70,39 @@ func (profile publicAccountProfile) xmlNode() string {
 	)
 }
 
+// Build 103 Web entries 118, 13 and 20 pass the profile link as a string.
+// Only the read-only profile endpoint accepts an owner-qualified creature ID.
+func profileCreatureLink(id uint32, ownerID int64) string {
+	link := strconv.FormatUint(uint64(id), 10)
+	if ownerID > 0 {
+		link += "-" + strconv.FormatInt(ownerID, 10)
+	}
+	return link
+}
+
+func (e *API) creatureProfileTarget(ctx context.Context, actor *sporenet.User, link string) (sporenet.UserView, uint32, bool) {
+	if actor == nil {
+		return sporenet.UserView{}, 0, false
+	}
+	rawID, rawOwner, isPublic := strings.Cut(link, "-")
+	id, err := strconv.ParseUint(rawID, 10, 32)
+	if err != nil || id == 0 {
+		return sporenet.UserView{}, 0, false
+	}
+	if !isPublic {
+		return actor.View(), uint32(id), true
+	}
+	ownerID, err := strconv.ParseInt(rawOwner, 10, 64)
+	if err != nil || ownerID <= 0 {
+		return sporenet.UserView{}, 0, false
+	}
+	view, err := e.userManager.PublicProfile(ctx, ownerID, "")
+	if err != nil || view.Account.ID != ownerID {
+		return sporenet.UserView{}, 0, false
+	}
+	return view, uint32(id), true
+}
+
 func (a *API) accountProfileTarget(
 	ctx context.Context, actor *sporenet.User, values interface{ Get(string) string },
 ) (sporenet.UserView, bool) {

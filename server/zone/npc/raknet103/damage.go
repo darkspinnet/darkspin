@@ -53,6 +53,9 @@ func Damage(req DamageRequest) (DamagePublication, error) {
 		return DamagePublication{Packet: packets, DeathRun: deathRun}, nil
 	}
 	flags := uint16(0x0001)
+	if req.Target.IsPeriodic {
+		flags |= 0x200
+	}
 	if req.IsCritical {
 		flags |= 0x0008
 	}

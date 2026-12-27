@@ -266,20 +266,17 @@ func (e operativeCageSchedule) tick(producer *operativeCageProducer) ([][]byte, 
 		e.runtime.registry.isOperativeChannelLocked(
 			member, e.state.plan.SourceObjectID, e.state.plan.TargetObjectID,
 		)
-	if isContinuing && !e.state.isManualAction && e.state.plan.Profile.AbilityName == omicronCageAbility {
-		isContinuing = !member.zone.NPCs().IsOmicronRecentlyHit(e.state.plan.SourceObjectID, e.runtime.now())
-	}
 	if !isContinuing {
 		e.runtime.registry.mutex.Unlock()
 		return e.finish(producer)
 	}
 	e.state.elapsed += operativeChannelStep
 	e.state.damageElapsed += operativeChannelStep
-	isPulse := e.state.plan.Profile.AbilityName == "NomadCyberOne_Cage" &&
-		e.state.damageElapsed >= e.state.plan.Profile.TickDuration
-	// Chunk 734 jumps to its timer reset even when the threshold is unmet.
-	// Preserve that shipped branch: only the template's initial hit damages.
-	if isPulse || e.state.plan.Profile.AbilityName == "NomadSpacetimeAgent_Cage" {
+	profile := e.state.plan.Profile
+	isPulse := (profile.AbilityName == "NomadCyberOne_Cage" || profile.AbilityName == "NomadSpacetimeAgent_Cage") &&
+		e.state.damageElapsed >= profile.TickDuration
+	// Build 103 chunk 734 jumps past the timer reset until the pulse is due.
+	if isPulse {
 		e.state.damageElapsed = 0
 	}
 	e.runtime.registry.mutex.Unlock()
@@ -445,11 +442,10 @@ func (e operativeCageSchedule) finish(producer *operativeCageProducer) ([][]byte
 		producer.nextDelay = e.state.plan.Profile.EndAnimationDelay
 	}
 	if e.state.plan.Profile.AbilityName == "NocturnaSpecialHauntLockdown" || e.state.plan.Profile.AbilityName == "ChannelLightningCage" {
-		cooldownStartDelay := e.state.plan.Profile.HitDelay
-		if e.state.plan.Profile.AbilityName == "NocturnaSpecialHauntLockdown" {
-			cooldownStartDelay = 2 * time.Second
+		readyAfter := e.state.plan.Profile.Cooldown
+		if e.state.plan.Profile.AbilityName == "ChannelLightningCage" {
+			readyAfter += e.state.plan.Profile.HitDelay
 		}
-		readyAfter := cooldownStartDelay + e.state.plan.Profile.Cooldown
 		if e.state.isCooldownRemoved {
 			readyAfter = 0
 		}

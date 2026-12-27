@@ -51,6 +51,10 @@ type GravityField struct {
 	FeedUntil         time.Time
 }
 
+func IsSummonedGravityOrb(plan SpawnPlan) bool {
+	return plan.OwnerObjectID != 0 && strings.EqualFold(plan.NounName, "ZelemGravityOrb.Noun")
+}
+
 func (e *Session) SetGravityField(objectID uint32, field GravityField) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -66,6 +70,37 @@ func (e *Session) SetGravityField(objectID uint32, field GravityField) {
 		e.gravityFields = make(map[uint32]GravityField)
 	}
 	e.gravityFields[objectID] = field
+}
+
+// HasGravityFields avoids sampling movement on maps without active wells.
+func (e *Session) HasGravityFields() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return len(e.gravityFields) != 0
+}
+
+// MoverGravity sums hostile fields using build 103's planar footprint gap at 0x9bee82.
+func (e *Session) MoverGravity(position game.Vec3, radius float32, now time.Time) sim.Position {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	var force sim.Position
+	for id, field := range e.gravityFields {
+		source, isFound := e.npcs[id]
+		if !isFound || !source.IsPublished || source.IsDefeated || source.Faction != FactionNonPlayerAligned ||
+			!now.Before(field.ExpiresAt) || field.Radius <= 0 || field.ForceForMover == 0 {
+			continue
+		}
+		offset := position.Sub(source.Plan.Position)
+		distance := float32(math.Hypot(float64(offset.X), float64(offset.Y)))
+		gap := max(float32(0), distance-radius-source.Plan.ActorFootprintRadius())
+		if distance == 0 || gap >= field.Radius {
+			continue
+		}
+		scale := field.ForceForMover * (1 - gap/field.Radius) / distance
+		force.X += offset.X * scale
+		force.Y += offset.Y * scale
+	}
+	return force
 }
 
 func (e *Session) GravityField(objectID uint32, now time.Time) GravityField {

@@ -143,7 +143,7 @@ func (e campaignNPCActionRuntime) produceAdditionalKitAction(packet raknet.Packe
 		return packets, true, nil
 	}
 	if profile.AbilityName == "Flee" || profile.AbilityName == "Burrow" {
-		packets, moveErr := step.startMove(profile, actor, target.Position)
+		packets, moveErr := step.startMove(profile, actor, target)
 		if moveErr != nil {
 			return nil, true, fmt.Errorf("additionalMove: %w", moveErr)
 		}
@@ -197,11 +197,11 @@ func (e additionalKitStep) heal() ([][]byte, error) {
 		return nil, nil
 	}
 	actor, isActorFound := member.zone.NPCs().NPC(e.objectID)
-	if !isActorFound || !member.isCampaignNPCActionActiveAt(e.generation, e.objectID, e.runtime.now()) || member.zone.NPCs().SilenceRemaining(e.objectID, e.runtime.now()) > 0 {
+	if !isActorFound || !member.isCampaignNPCActionActiveAt(e.generation, e.objectID, e.runtime.now()) {
 		e.runtime.registry.mutex.RUnlock()
 		return e.resume(e.timestamp)
 	}
-	projected, err := e.runtime.projectNPCHealing(member, zonenpc.AdditionalSelfHealProfile())
+	projected, err := e.runtime.projectNPCHealing(member, e.objectID, zonenpc.AdditionalSelfHealProfile())
 	if err != nil {
 		e.runtime.registry.mutex.RUnlock()
 		return nil, fmt.Errorf("selfHealProject: %w", err)

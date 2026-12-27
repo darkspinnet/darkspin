@@ -4,16 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
+	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
 	zonecompanion "github.com/darkspinnet/darkspin/server/zone/companion"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
-	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
 type fieldMedicDroneAttackStep struct {
@@ -71,7 +72,8 @@ func (r campaignDamageRuntime) startFieldMedicDroneAttackFor(
 	r.registry.mutex.Lock()
 	peerSession, isFound := r.registry.sessions[sessionKey]
 	isCurrent := isFound && peerSession.generation == generation &&
-		objectID != 0 &&
+		peerSession.hasActivePassive(util.HashID("FieldMedicPassive"), r.npc.now()) &&
+		objectID != 0 && slices.Contains(peerSession.fieldMedicDroneObjectIDs, objectID) &&
 		peerSession.fieldMedicDroneAttacks[objectID] == nil && peerSession.zone != nil &&
 		peerSession.zone.Companion() != nil && peerSession.zone.NPCs() != nil
 	if !isCurrent {
@@ -84,9 +86,29 @@ func (r campaignDamageRuntime) startFieldMedicDroneAttackFor(
 		ability.MinimumDamage *= 2
 		ability.MaximumDamage *= 2
 	}
+	attackAt := r.npc.now()
+	owner, err := peerSession.fieldMedicOwnerPosition(attackAt)
+	if err != nil {
+		r.registry.mutex.Unlock()
+		return nil, fmt.Errorf("droneOwner: %w", err)
+	}
+	drone, isActive := peerSession.zone.Companion().AdvanceOrbit(objectID, peerSession.deployedObjectID, owner, attackAt)
+	if !isActive {
+		r.registry.mutex.Unlock()
+		return nil, nil
+	}
+	ownerDirection := owner.Sub(drone.Position)
+	targets := peerSession.zone.NPCs().LiveSnapshots()
+	candidates := targets[:0]
+	for _, target := range targets {
+		delta := target.Plan.Position.Sub(drone.Position)
+		if delta.Length() < droneSearchRadius+target.Plan.SpatialRadius() && isDroneTargetDirection(ownerDirection, delta) {
+			candidates = append(candidates, target)
+		}
+	}
 	plan, isPlanFound, err := peerSession.zone.Companion().ReserveActorAttack(
 		objectID,
-		peerSession.zone.NPCs().LiveSnapshots(), ability.Range, r.npc.now(),
+		candidates, ability.Range, attackAt,
 		ability.Cooldown,
 	)
 	if err != nil {
@@ -97,17 +119,14 @@ func (r campaignDamageRuntime) startFieldMedicDroneAttackFor(
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
-	// Reservation stops the server follow route. Keep the same pose through
-	// the authored cast release, not only the earlier projectile launch.
-	attackAt := r.npc.now()
-	holdDuration := max(ability.HitDelay, ability.ReleaseDelay)
-	heldDrone, holdErr := peerSession.zone.Companion().HoldFollow(objectID, attackAt, attackAt.Add(holdDuration))
-	if holdErr != nil {
+	launchAt := attackAt.Add(ability.HitDelay)
+	launchOwner, err := peerSession.fieldMedicOwnerPosition(launchAt)
+	if err != nil {
 		peerSession.zone.Companion().ReleaseAttack(plan.ObjectID, plan.TargetObjectID)
 		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("fieldMedicDroneHold: %w", holdErr)
+		return nil, fmt.Errorf("droneLaunchOwner: %w", err)
 	}
-	plan.Position = heldDrone.Position
+	plan.Position = drone.OrbitPosition(launchOwner, launchAt)
 	target, isTargetFound := peerSession.zone.NPCs().NPC(plan.TargetObjectID)
 	if !isTargetFound || target.IsDefeated || target.HitPoint <= 0 {
 		peerSession.zone.Companion().ReleaseAttack(plan.ObjectID, plan.TargetObjectID)
@@ -127,6 +146,55 @@ func (r campaignDamageRuntime) startFieldMedicDroneAttackFor(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("fieldMedicDroneProjectileID: %w", objectIDErr)
 	}
+	step, packets, runErr := peerSession.prepareDroneShot(ability, plan, drone, target, geometry,
+		projectileObjectID, sourceTime, peerSession.zone.NPCRandom())
+	if runErr != nil {
+		peerSession.zone.Companion().ReleaseAttack(plan.ObjectID, plan.TargetObjectID)
+		r.registry.mutex.Unlock()
+		return nil, fmt.Errorf("droneShot: %w", runErr)
+	}
+	run := step.run
+	step.runtime, step.packet, step.sessionKey, step.generation = r, packet, sessionKey, generation
+	if peerSession.fieldMedicDroneAttacks == nil {
+		peerSession.fieldMedicDroneAttacks = make(map[uint32]*abilityraknet.ProjectileRun)
+	}
+	peerSession.fieldMedicDroneAttacks[objectID] = run
+	r.registry.sessions[sessionKey] = peerSession
+	r.registry.mutex.Unlock()
+
+	producers := r.registry.producerGuard.scheduledProducers(
+		sessionKey, []raknet.ScheduledPacketProducer{
+			{Delay: ability.HitDelay, Produce: step.launch},
+			{Delay: step.impactDeadline, Produce: step.impact},
+		},
+	)
+	var cancel raknet.CancelSchedule
+	if packet.ScheduleGroupResult != nil {
+		cancel, err = packet.ScheduleGroupResult(producers, step.fail)
+	} else {
+		cancel, err = packet.ScheduleGroup(producers)
+	}
+	if err != nil {
+		step.fail(err)
+		return nil, fmt.Errorf("fieldMedicDroneSchedule: %w", err)
+	}
+	run.SetCancel(cancel)
+	r.logger.Printf(
+		"RakNet projectile trajectory launched kind=field-medic projectile=%d source=%d target=%d ability=%q origin=(%.3f,%.3f,%.3f) launch=(%.3f,%.3f,%.3f) aim=(%.3f,%.3f,%.3f) travel=%.3f delay_ms=%d",
+		projectileObjectID, plan.ObjectID, plan.TargetObjectID, ability.Name,
+		plan.Position.X, plan.Position.Y, plan.Position.Z,
+		step.launchPosition.X, step.launchPosition.Y, step.launchPosition.Z,
+		step.targetPosition.X, step.targetPosition.Y, step.targetPosition.Z,
+		step.travelDistance, (step.impactDeadline - ability.HitDelay).Milliseconds(),
+	)
+	return packets, nil
+}
+
+func (peerSession gameplayPeerSession) prepareDroneShot(
+	ability sim.AbilityDefinition, plan zonecompanion.Attack, drone zonecompanion.Actor,
+	target zonenpc.Snapshot, geometry zonenpc.ProjectileGeometry, projectileObjectID uint32,
+	sourceTime uint64, random *sim.SimulatorRandom,
+) (fieldMedicDroneAttackStep, [][]byte, error) {
 	creature := peerSession.binding.Creatures[peerSession.deployedCreatureIndex]
 	// Build 103 mirrors the owner's base Strength/Dexterity/Mind onto this
 	// drone (all three authored multipliers are 1). PetDamage is a separate
@@ -145,23 +213,19 @@ func (r campaignDamageRuntime) startFieldMedicDroneAttackFor(
 		},
 	)
 	if damageErr != nil {
-		peerSession.zone.Companion().ReleaseAttack(plan.ObjectID, plan.TargetObjectID)
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("fieldMedicDroneDamageRange: %w", damageErr)
+		return fieldMedicDroneAttackStep{}, nil, fmt.Errorf("fieldMedicDroneDamageRange: %w", damageErr)
 	}
 	flatDamage := companionDirectAttackBonus(ability, plan.DirectAttackDamage)
 	damageRange.Minimum += flatDamage
 	damageRange.Maximum += flatDamage
 	damage, damageErr := sim.SelectRankDamage(
-		peerSession.zone.NPCRandom(),
+		random,
 		sim.DamageRange{Minimum: damageRange.Minimum, Maximum: damageRange.Maximum},
 	)
 	if damageErr != nil {
-		peerSession.zone.Companion().ReleaseAttack(plan.ObjectID, plan.TargetObjectID)
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("fieldMedicDroneDamage: %w", damageErr)
+		return fieldMedicDroneAttackStep{}, nil, fmt.Errorf("fieldMedicDroneDamage: %w", damageErr)
 	}
-	droneFootprint := heldDrone.FootprintRadius
+	droneFootprint := drone.FootprintRadius
 	targetPosition := campaignProjectileAimPosition(
 		plan.TargetPosition, target.Plan.NPCProfile.FootprintRadius, geometry,
 	)
@@ -177,14 +241,6 @@ func (r campaignDamageRuntime) startFieldMedicDroneAttackFor(
 	} else {
 		facing = game.Vec3{X: 1}
 	}
-	// The attack already owns the sampled follow pose. A teleport at the
-	// start of every shot makes the drone appear to jump out of its orbit.
-	posePackets, poseErr := npcraknet.MovementStop(plan.ObjectID, plan.Position)
-	if poseErr != nil {
-		peerSession.zone.Companion().ReleaseAttack(plan.ObjectID, plan.TargetObjectID)
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("fieldMedicDronePose: %w", poseErr)
-	}
 	run, packets, runErr := abilityraknet.NewProjectileRun(abilityraknet.ProjectileInput{
 		Ability: ability, ActorObjectID: plan.ObjectID,
 		TargetObjectID: plan.TargetObjectID, ProjectileObjectID: projectileObjectID,
@@ -194,57 +250,20 @@ func (r campaignDamageRuntime) startFieldMedicDroneAttackFor(
 		FootprintRadius: droneFootprint, CollisionDelay: travelDuration,
 		IsDirectHit: true, IsCollisionExternallyDriven: true,
 		Damage: damage, TargetHitPoint: plan.TargetHitPoint,
-		ActorTeam: 1, SourceTime: sourceTime,
+		ActorTeam: abilityActorTeam(peerSession), SourceTime: sourceTime,
 		IsActivationSuppressed: true, IsCooldownSuppressed: true,
 		IsReleaseSuppressed: true,
 	})
 	if runErr != nil {
-		peerSession.zone.Companion().ReleaseAttack(plan.ObjectID, plan.TargetObjectID)
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("fieldMedicDroneProjectile: %w", runErr)
+		return fieldMedicDroneAttackStep{}, nil, fmt.Errorf("fieldMedicDroneProjectile: %w", runErr)
 	}
-	packets = append(posePackets, packets...)
-	if peerSession.fieldMedicDroneAttacks == nil {
-		peerSession.fieldMedicDroneAttacks = make(map[uint32]*abilityraknet.ProjectileRun)
-	}
-	peerSession.fieldMedicDroneAttacks[objectID] = run
-	r.registry.sessions[sessionKey] = peerSession
-	r.registry.mutex.Unlock()
-
-	step := fieldMedicDroneAttackStep{
-		runtime: r, packet: packet, sessionKey: sessionKey,
-		generation: generation, sourceTime: sourceTime, plan: plan,
+	return fieldMedicDroneAttackStep{
+		sourceTime: sourceTime, plan: plan,
 		projectileObjectID: projectileObjectID, damage: damage,
 		impactDeadline: impactDeadline, launchPosition: launchPosition,
 		targetPosition: targetPosition, travelDistance: distance,
 		geometry: geometry, run: run,
-	}
-	producers := r.registry.producerGuard.scheduledProducers(
-		sessionKey, []raknet.ScheduledPacketProducer{
-			{Delay: ability.HitDelay, Produce: step.launch},
-			{Delay: impactDeadline, Produce: step.impact},
-		},
-	)
-	var cancel raknet.CancelSchedule
-	if packet.ScheduleGroupResult != nil {
-		cancel, err = packet.ScheduleGroupResult(producers, step.fail)
-	} else {
-		cancel, err = packet.ScheduleGroup(producers)
-	}
-	if err != nil {
-		step.fail(err)
-		return nil, fmt.Errorf("fieldMedicDroneSchedule: %w", err)
-	}
-	run.SetCancel(cancel)
-	r.logger.Printf(
-		"RakNet projectile trajectory launched kind=field-medic projectile=%d source=%d target=%d ability=%q origin=(%.3f,%.3f,%.3f) launch=(%.3f,%.3f,%.3f) aim=(%.3f,%.3f,%.3f) travel=%.3f delay_ms=%d",
-		projectileObjectID, plan.ObjectID, plan.TargetObjectID, ability.Name,
-		plan.Position.X, plan.Position.Y, plan.Position.Z,
-		launchPosition.X, launchPosition.Y, launchPosition.Z,
-		targetPosition.X, targetPosition.Y, targetPosition.Z,
-		distance, travelDuration.Milliseconds(),
-	)
-	return packets, nil
+	}, packets, nil
 }
 
 func (e fieldMedicDroneAttackStep) launch() ([][]byte, error) {
@@ -299,7 +318,14 @@ func (e fieldMedicDroneAttackStep) impact() ([][]byte, error) {
 			return nil, fmt.Errorf("fieldMedicDroneCollision: %w", err)
 		}
 	}
-	isHit := isTargetValid && collision.IsDirectHit
+	projectile := e.runtime.npc.program.ProjectileDefinition(e.runtime.npc.program.SentryDroneLaser.ProjectileNoun, 0)
+	contact, isBlocked, err := campaignWorldContact(peerSession, e.launchPosition, collision.Position, projectile.OtherVolume)
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("petWorld: %w", err)
+	}
+	collision.Position = contact
+	isHit := isTargetValid && collision.IsDirectHit && !isBlocked
 	result := zonenpc.DamageResult{}
 	transition := campaignDamageTransition{}
 	if isHit {
@@ -362,14 +388,32 @@ func (e fieldMedicDroneAttackStep) impact() ([][]byte, error) {
 		}
 		packets = append(packets, resultPackets...)
 	}
-	repeatPackets, repeatErr := e.runtime.startFieldMedicDroneAttackFor(
-		e.packet, e.sessionKey, e.generation,
-		e.sourceTime+uint64(e.impactDeadline/time.Millisecond), e.plan.ObjectID,
-	)
+	// Short shots can land before the attack reservation's cooldown expires.
+	delay := e.plan.CooldownEnd.Sub(e.runtime.npc.now())
+	if delay > 0 {
+		e.impactDeadline += delay
+		err = scheduleNPCProducer(e.runtime.registry, e.packet, delay, e.repeat)
+		if err != nil {
+			return nil, fmt.Errorf("droneRetry: %w", err)
+		}
+		return packets, nil
+	}
+	repeatPackets, repeatErr := e.repeat()
 	if repeatErr != nil {
 		return nil, fmt.Errorf("fieldMedicDroneRepeat: %w", repeatErr)
 	}
 	return append(packets, repeatPackets...), nil
+}
+
+func (e fieldMedicDroneAttackStep) repeat() ([][]byte, error) {
+	packets, err := e.runtime.startFieldMedicDroneAttackFor(
+		e.packet, e.sessionKey, e.generation,
+		e.sourceTime+uint64(e.impactDeadline/time.Millisecond), e.plan.ObjectID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("droneRepeat: %w", err)
+	}
+	return packets, nil
 }
 
 func (e fieldMedicDroneAttackStep) fail(scheduleErr error) {

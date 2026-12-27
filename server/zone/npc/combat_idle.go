@@ -134,11 +134,22 @@ func isCombatIdleOwnerValid(actor Snapshot, owner ActionOwner, generation uint64
 
 func isCombatIdleUnblocked(actor Snapshot, now time.Time) bool {
 	status := actor.status
+	if isIdleMovementRooted(actor, now) {
+		// Build 103 CombatIdle (539) only turns. Keep movement behaviors blocked.
+		graph := actor.Plan.NPCProfile.AIGraph
+		if actor.TargetObjectID == 0 || graph == nil || graph.CombatIdle != "" || graph.CombatIdle2 != "" {
+			return false
+		}
+	}
 	return !now.Before(actor.cinematic.immobilizedUntil) && !now.Before(actor.cinematic.intangibleUntil) &&
 		!actor.cinematic.isPending && !actor.IsNashiraSplitActive(now) && !now.Before(status.stunEnd()) && !now.Before(status.sleepEnd()) &&
-		!now.Before(status.rootEnd()) && !now.Before(status.bioEntangleExpiresAt) &&
-		!now.Before(status.supportHealerRootExpiresAt) && !now.Before(status.fearExpiresAt) &&
+		!now.Before(status.fearExpiresAt) &&
 		!now.Before(status.banishEnd()) && !now.Before(status.intangibleExpiresAt)
+}
+
+func isIdleMovementRooted(actor Snapshot, now time.Time) bool {
+	status := actor.status
+	return now.Before(status.rootEnd()) || now.Before(status.bioEntangleExpiresAt) || now.Before(status.supportHealerRootExpiresAt)
 }
 
 func isCombatIdleWindowOpen(actor Snapshot, owner ActionOwner, generation uint64, now time.Time) bool {

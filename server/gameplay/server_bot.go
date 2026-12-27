@@ -370,6 +370,7 @@ func (e gameplaySetupRuntime) publishCampaignServerBot(
 		UserID: member.binding.UserID, PlayerSlot: member.binding.Slot,
 		Team: member.binding.Team, Roster: member.binding.Roster(),
 		Position: zonePosition(position), CreatureIndex: member.deployedCreatureIndex,
+		Orientation: game.Quaternion(member.deployedOrientation()),
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("botRoster: %w", err)

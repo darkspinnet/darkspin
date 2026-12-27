@@ -9,6 +9,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/sporenet"
 	"github.com/darkspinnet/darkspin/server/util"
+	geometryraknet "github.com/darkspinnet/darkspin/server/zone/geometry/raknet103"
 	interactraknet "github.com/darkspinnet/darkspin/server/zone/interact/raknet103"
 	zoneloot "github.com/darkspinnet/darkspin/server/zone/loot"
 )
@@ -77,6 +78,7 @@ func MarshalOrbDrop(request sim.OrbPickupRequest, pickupObjectID uint32) (OrbDro
 	}
 	createPacket, err := raknet.MarshalApplication(raknet.EnemyObjectCreateMessage{
 		ObjectID: pickupObjectID, Noun: util.HashID(request.NounName),
+		Rotation: geometryraknet.LobRotation(raknet.Vector3(request.Lob.PlaneDirection)),
 		Position: raknet.Vector3{
 			X: request.Position.X, Y: request.Position.Y, Z: request.Position.Z,
 		},
@@ -130,6 +132,7 @@ func MarshalCrystalDrop(
 	}
 	createPacket, err := raknet.MarshalApplication(raknet.EnemyObjectCreateMessage{
 		ObjectID: objectID, Noun: util.HashID(request.NounName),
+		Rotation: geometryraknet.LobRotation(raknet.Vector3(request.Lob.PlaneDirection)),
 		Position: raknet.Vector3{X: request.Position.X, Y: request.Position.Y, Z: request.Position.Z},
 		Scale:    1, IsCollidable: true, MovementType: lobMovementType,
 	})
@@ -159,6 +162,7 @@ func MarshalDNADrop(plan zoneloot.DNAPlan) ([][]byte, error) {
 	}
 	createPacket, err := raknet.MarshalApplication(raknet.EnemyObjectCreateMessage{
 		ObjectID: plan.ObjectID, Noun: util.HashID("DNA.Noun"),
+		Rotation: geometryraknet.LobRotation(raknet.Vector3(plan.Lob.PlaneDirection)),
 		Position: raknet.Vector3{X: plan.Source.X, Y: plan.Source.Y, Z: plan.Source.Z},
 		Scale:    1, IsCollidable: true, MovementType: lobMovementType,
 	})
@@ -196,6 +200,7 @@ func MarshalEquipmentDrop(
 	}
 	createPacket, err := raknet.MarshalApplication(raknet.EnemyObjectCreateMessage{
 		ObjectID: plan.ObjectID, Noun: util.HashID(plan.NounName),
+		Rotation: geometryraknet.LobRotation(raknet.Vector3(plan.Lob.PlaneDirection)),
 		Position: raknet.Vector3{X: plan.Source.X, Y: plan.Source.Y, Z: plan.Source.Z},
 		Scale:    1, IsCollidable: true, MovementType: lobMovementType,
 	})

@@ -15,27 +15,28 @@ import (
 // BeastPetPassive owns a pet-private OD use and checks player-owned ordinary
 // usage every half second. Its timer belongs to the world, not a transport.
 type beastPetResurrectionRun struct {
-	runtime        campaignNPCActionRuntime
-	damageRuntime  campaignDamageRuntime
-	packet         raknet.Packet
-	zone           *zone.Zone
-	arenaWorld     *arenaAbilityWorld
-	arenaGameID    uint32
-	userID         uint64
-	memberKey      gameplayMemberKey
-	sessionKey     string
-	generation     uint64
-	ownerObjectID  uint32
-	petObjectID    uint32
-	startedAt      time.Time
-	sourceTime     uint64
-	nextPollAt     time.Time
-	state          zonecompanion.Resurrection
-	signInstanceID uint32
-	cancel         func()
-	resumeCancel   func()
-	resumeRevision uint64
-	revision       uint64
+	runtime           campaignNPCActionRuntime
+	damageRuntime     campaignDamageRuntime
+	packet            raknet.Packet
+	zone              *zone.Zone
+	arenaWorld        *arenaAbilityWorld
+	arenaGameID       uint32
+	userID            uint64
+	memberKey         gameplayMemberKey
+	sessionKey        string
+	generation        uint64
+	ownerObjectID     uint32
+	petObjectID       uint32
+	startedAt         time.Time
+	sourceTime        uint64
+	nextPollAt        time.Time
+	state             zonecompanion.Resurrection
+	signInstanceID    uint32
+	trackerInstanceID uint32
+	cancel            func()
+	resumeCancel      func()
+	resumeRevision    uint64
+	revision          uint64
 }
 
 type beastPetResurrectionStep struct {
@@ -301,11 +302,12 @@ func minTime(left time.Time, right time.Time) time.Time {
 }
 
 func (e *beastPetResurrectionRun) begin(peerSession *gameplayPeerSession, at time.Time, isOverdrive bool) ([][]byte, error) {
-	if !e.state.Begin(at, isOverdrive) {
+	isStarted, isNormalUsed := e.state.Begin(at, isOverdrive)
+	if !isStarted {
 		return nil, nil
 	}
 	peerSession.squad.ReserveResurrection()
-	if !isOverdrive {
+	if isNormalUsed {
 		peerSession.squad.ConsumeBeastResurrection()
 	}
 	err := peerSession.syncZoneSquadCheckpoint()
@@ -458,6 +460,9 @@ func (e *beastPetResurrectionRun) stop(peerSession *gameplayPeerSession) ([][]by
 		e.cancel = nil
 	}
 	packets, err := e.removeSign()
+	trackerPackets, trackerErr := e.removeOwnerMarker(&e.trackerInstanceID, util.HashID("BeastPetTracker"))
+	packets = append(packets, trackerPackets...)
+	err = errors.Join(err, trackerErr)
 	if peerSession.zone != nil && peerSession.zone.Companion() != nil {
 		pet, isFound := peerSession.zone.Companion().Snapshot(e.petObjectID)
 		if isFound && pet.HitPoint > 0 && pet.IsAbilityControlled && pet.UserID == e.userID &&

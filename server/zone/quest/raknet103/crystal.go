@@ -7,6 +7,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
+	geometryraknet "github.com/darkspinnet/darkspin/server/zone/geometry/raknet103"
 	interactraknet "github.com/darkspinnet/darkspin/server/zone/interact/raknet103"
 	lootraknet "github.com/darkspinnet/darkspin/server/zone/loot/raknet103"
 	"github.com/darkspinnet/darkspin/server/zone/quest"
@@ -17,6 +18,7 @@ func SpawnAt(crystal quest.Crystal, at time.Time, sourceTime uint64) ([][]byte, 
 	crystal.FlightElapsed = min(500*time.Millisecond, max(time.Duration(0), at.Sub(crystal.Flight.StartedAt)))
 	create, err := raknet.MarshalApplication(raknet.EnemyObjectCreateMessage{
 		ObjectID: crystal.ObjectID, Noun: crystal.Request.NounID,
+		Rotation: geometryraknet.LobRotation(raknet.Vector3(crystal.Flight.Lob.PlaneDirection)),
 		Position: raknet.Vector3(crystal.Flight.Position), Scale: 1,
 		IsCollidable: true, MovementType: crystal.Flight.MovementType})
 	if err != nil {

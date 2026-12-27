@@ -35,7 +35,7 @@ type acMalfunctionImpact struct {
 }
 
 func (e *acMalfunctionCycle) rest(random *sim.SimulatorRandom, now time.Time) {
-	rest := 6 + int(random.Float64()*6)
+	rest := 6 + int(random.Float64()*5)
 	e.warningAt = now.Add(time.Duration(rest) * time.Second)
 	e.dischargeAt = e.warningAt.Add(acMalfunctionQueue)
 	e.cycle++
@@ -163,7 +163,7 @@ func (e gameplayPendingRuntime) acMalfunctionImpactsLocked(world *zone.Zone, sou
 		ModifierName: "AcFreeze", ModifierDuration: acMalfunctionFreeze,
 	}
 	impacts := make([]acMalfunctionImpact, 0)
-	for _, target := range world.LiveNPCTargets() {
+	for _, target := range world.LiveNPCContactTargets() {
 		sessionKey, member, isFound := e.acMalfunctionRecipientLocked(world, target)
 		if !isFound {
 			continue
@@ -245,7 +245,7 @@ func (e gameplayPendingRuntime) applyACMalfunctionDamage(impact acMalfunctionImp
 		e.registry.mutex.Unlock()
 		return nil, false, nil
 	}
-	target, isFound := member.campaignNPCTarget(generation, plan.TargetObjectID)
+	target, isFound := member.zone.NPCContactTarget(plan.TargetObjectID)
 	if !isFound {
 		e.registry.mutex.Unlock()
 		return nil, false, nil
@@ -256,7 +256,7 @@ func (e gameplayPendingRuntime) applyACMalfunctionDamage(impact acMalfunctionImp
 		return nil, false, fmt.Errorf("acDamageRoll: %w", err)
 	}
 	packets, statDelta, isApplied, err := e.damage.npc.applyEnemyStatusDamage(&member, generation, plan, result, timestamp)
-	survivor, isAlive := member.campaignNPCTarget(generation, plan.TargetObjectID)
+	survivor, isAlive := member.zone.NPCContactTarget(plan.TargetObjectID)
 	e.registry.sessions[sessionKey] = member
 	e.registry.mutex.Unlock()
 	if err != nil {

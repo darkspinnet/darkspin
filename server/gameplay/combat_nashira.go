@@ -32,7 +32,7 @@ func (e campaignNPCLobSchedule) shadowTossImpact(member *gameplayPeerSession) ([
 		return nil, stats, false, fmt.Errorf("shadowTossTargets: %w", err)
 	}
 	isHit := false
-	for _, target := range campaignLobAreaTargets(targets, game.Vec3(e.toss.Destination), e.plan.Profile.Radius) {
+	for _, target := range campaignLobAreaTargets(world, targets, game.Vec3(e.toss.Destination), e.plan.Profile.Radius) {
 		if e.runtime.isNPCTargetIntangibleLocked(member, target, now) {
 			continue
 		}

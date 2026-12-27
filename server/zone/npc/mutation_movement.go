@@ -142,17 +142,15 @@ func mutationApproachSpeed(actor Snapshot, at time.Time) (float32, float32, erro
 		speed += baseSpeed * 1.5
 		bonus += 1.5
 	}
-	scale := actor.status.slowProfile(at).Movement
-	scale *= areaShiftMovementScale(actor, at)
-	return speed * max(float32(0.05), scale), bonus, nil
+	return speed * actor.SlowScalesAt(at, 0).Movement, bonus, nil
 }
 
 type MutationMovementRequest struct {
-	ObjectID        uint32
-	State           MutationMovementState
-	PlayerPositions []game.Vec3
-	At              time.Time
-	IsPaused        bool
+	ObjectID          uint32
+	State             MutationMovementState
+	ControlledTargets []Target
+	At                time.Time
+	IsPaused          bool
 }
 
 type MutationMovementResult struct {
@@ -172,12 +170,14 @@ func (e *Session) mutationCandidate(source Snapshot, req MutationAdvanceRequest)
 	for _, target := range req.Targets {
 		if target.ObjectID == source.TargetObjectID && target.IsAlive {
 			allyReq.BestTargetPosition = target.Position
+			allyReq.BestTargetRadius = target.FootprintRadius
 			allyReq.IsBestTargetAvailable = true
 			break
 		}
 	}
 	if target, isFound := e.npcs[source.TargetObjectID]; isFound && !target.IsDefeated {
 		allyReq.BestTargetPosition = target.Plan.Position
+		allyReq.BestTargetRadius = target.Plan.ActorFootprintRadius()
 		allyReq.IsBestTargetAvailable = true
 	}
 	return e.selectMutationAllyLocked(source, allyReq)
@@ -191,13 +191,9 @@ func (e *Session) advanceMutationMovement(source *Snapshot, req MutationAdvanceR
 	if candidate.Mutation.Movement.IsApproaching && !candidate.Mutation.Beam.IsActive {
 		candidate.Mutation.Movement = MutationMovementState{}
 	}
-	positions := make([]game.Vec3, 0, len(req.ControlledTargets))
-	for _, target := range req.ControlledTargets {
-		positions = append(positions, target.Position)
-	}
 	result, err := e.advanceMutationMovementLocked(&candidate, MutationMovementRequest{
 		ObjectID: source.Plan.ObjectID, State: candidate.Mutation.Movement,
-		PlayerPositions: positions, At: req.At, IsPaused: source.Mutation.Beam.IsActive,
+		ControlledTargets: req.ControlledTargets, At: req.At, IsPaused: source.Mutation.Beam.IsActive,
 	})
 	if err != nil {
 		return fmt.Errorf("mutationMovement: %w", err)
@@ -276,9 +272,8 @@ func (e *Session) advanceMutationMovementLocked(source *Snapshot, req MutationMo
 		speed += baseSpeed * 1.5
 	}
 	// Match SlowMovementScale without reacquiring the already-held NPC lock.
-	slowScale := actor.status.slowProfile(req.At).Movement
-	slowScale *= areaShiftMovementScale(actor, req.At)
-	speed *= max(float32(0.05), slowScale)
+	slowScale := actor.SlowScalesAt(req.At, 0).Movement
+	speed *= slowScale
 	elapsed := req.At.Sub(state.UpdatedAt)
 	if elapsed > 0 && speed > 0 && actor.Plan.Position != state.Destination {
 		step, err := state.route.Advance(e.navigationMesh, actor.Plan.Position,
@@ -297,11 +292,13 @@ func (e *Session) advanceMutationMovementLocked(source *Snapshot, req MutationMo
 	if !req.At.Before(state.CheckAt) || zonegeometry.Distance(actor.Plan.Position, state.Destination) <= 1 {
 		direction := game.Vec3{}
 		isPlayerNear := false
-		for _, position := range req.PlayerPositions {
-			if !zonegeometry.IsFinite(position) || zonegeometry.Distance(position, actor.Plan.Position) >= 8 {
+		fleeDistance := 8 + actor.Plan.ActorFootprintRadius()
+		for _, target := range req.ControlledTargets {
+			if !zonegeometry.IsFinite(target.Position) ||
+				zonegeometry.Distance(target.Position, actor.Plan.Position) >= fleeDistance+target.FootprintRadius {
 				continue
 			}
-			direction = direction.Add(directionTo(position, actor.Plan.Position))
+			direction = direction.Add(directionTo(target.Position, actor.Plan.Position))
 			isPlayerNear = true
 		}
 		if isPlayerNear {
@@ -337,7 +334,7 @@ func (e *Session) advanceMutationMovementLocked(source *Snapshot, req MutationMo
 		state.MovementSpeedBuff += 1.5
 	}
 	if state.IsFleeing != req.State.IsFleeing {
-		fleeSpeed := baseSpeed * 1.5 * max(float32(0.05), slowScale)
+		fleeSpeed := baseSpeed * 1.5 * slowScale
 		if state.IsFleeing {
 			speed += fleeSpeed
 		} else {
@@ -400,7 +397,7 @@ func isMutationMovementBlocked(actor Snapshot, at time.Time) bool {
 		if isInvincitron && shieldDuration > 0 {
 			return true
 		}
-		shieldProfile, isDirectional := NomadShielderDirectionalShieldProfile(actor.Plan.NounName)
+		shieldProfile, isDirectional := NomadShielderDirectionalShieldProfile(actor.Plan)
 		if !isDirectional || shieldProfile.SetupAnimationName == "" {
 			isStatusSuppressed = true
 		}
@@ -465,6 +462,7 @@ func (e *Session) mutationFleeDestinationLocked(actor Snapshot, direction game.V
 type MutationAllyRequest struct {
 	ObjectID              uint32
 	BestTargetPosition    game.Vec3
+	BestTargetRadius      float32
 	At                    time.Time
 	IsBestTargetAvailable bool
 	IsPassiveAvailable    bool
@@ -475,7 +473,8 @@ type MutationAllyRequest struct {
 // condition. Passive slot ownership and subsequent ability admission are separate.
 func (e *Session) selectMutationAllyLocked(source Snapshot, req MutationAllyRequest) (Snapshot, bool) {
 	if source.IsDefeated || !req.IsBestTargetAvailable || !req.IsPassiveAvailable || !req.IsSlotAvailable ||
-		!zonegeometry.IsFinite(req.BestTargetPosition) || zonegeometry.Distance(source.Plan.Position, req.BestTargetPosition) >= 25 {
+		!zonegeometry.IsFinite(req.BestTargetPosition) ||
+		zonegeometry.Distance(source.Plan.Position, req.BestTargetPosition) >= 25+source.Plan.ActorFootprintRadius()+req.BestTargetRadius {
 		return Snapshot{}, false
 	}
 	approach := source.Mutation.Movement
@@ -510,5 +509,5 @@ func isMutationAllyCandidate(source Snapshot, candidate Snapshot, at time.Time) 
 		return false
 	}
 	distance := zonegeometry.Distance(source.Plan.Position, candidate.Plan.Position)
-	return distance <= 15 && distance-source.Plan.ActorFootprintRadius()-candidate.Plan.ActorFootprintRadius() > 5
+	return distance < 15+candidate.Plan.SpatialRadius() && distance-source.Plan.ActorFootprintRadius()-candidate.Plan.ActorFootprintRadius() > 5
 }

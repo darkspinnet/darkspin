@@ -93,7 +93,7 @@ func (e *arenaAbilityTargets) applyBinaryPullsLocked(plan zoneability.AreaPlan,
 		if err != nil {
 			return packets, run.discard("arenaPullOutro", err)
 		}
-		err = victim.placeTeleportedPlayer(now, raknet.Vector3(destination))
+		err = victim.placeArenaJump(now, jump.TargetPosition, destination, travel)
 		if err != nil {
 			return packets, run.discard("arenaPullPlace", err)
 		}
@@ -112,6 +112,7 @@ func (e *arenaAbilityTargets) applyBinaryPullsLocked(plan zoneability.AreaPlan,
 		}
 		victim.arenaHitPushes[run.modifierID] = run
 		e.runtime.registry.sessions[key] = victim
+		e.runtime.registry.interruptArenaGravityLocked(victim)
 		packets = append(packets, created)
 		packets = append(packets, jumpPackets...)
 	}

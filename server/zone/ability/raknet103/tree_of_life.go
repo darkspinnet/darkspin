@@ -13,13 +13,12 @@ import (
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 )
 
-const treeOfLifeWorldScale = float32(0.45)
-
 type AreaHealingInput struct {
 	Ability        sim.AbilityDefinition
 	ActorObjectID  uint32
 	EffectObjectID uint32
 	Position       sim.Position
+	Rotation       raknet.Vector3
 	Team           uint8
 	SourceTime     uint64
 }
@@ -40,6 +39,10 @@ type AreaHealingRun struct {
 type areaHealingEncoder struct {
 	encoder *simraknet103.Encoder
 	req     AreaHealingInput
+}
+
+func (r *AreaHealingRun) SetSpawnRotation(rotation raknet.Vector3) {
+	r.encoder.req.Rotation = rotation
 }
 
 func NewAreaHealingRun(req AreaHealingInput) (*AreaHealingRun, [][]byte, error) {
@@ -181,7 +184,7 @@ func (e *areaHealingEncoder) encodeSpawn(intent sim.SpawnIntent) ([]byte, error)
 	if intent.NounName != e.req.Ability.SpawnNoun {
 		return nil, errors.New("unexpected noun")
 	}
-	packet, err := marshalTreeOfLifeCreate(e.req.EffectObjectID, intent.NounName, e.req.Position, e.req.Team)
+	packet, err := marshalTreeOfLifeCreate(e.req.EffectObjectID, intent.NounName, e.req.Position, e.req.Rotation, e.req.Team)
 	if err != nil {
 		return nil, fmt.Errorf("spawnCreate: %w", err)
 	}
@@ -198,22 +201,24 @@ func MarshalTreeOfLifePresentation(tree zoneability.TreeOfLifePresentation, now 
 		return nil, errors.New("inactive tree presentation")
 	}
 	packet, err := marshalTreeOfLifeCreate(tree.ObjectID, tree.NounName,
-		sim.Position{X: tree.Position.X, Y: tree.Position.Y, Z: tree.Position.Z}, tree.Team)
+		sim.Position{X: tree.Position.X, Y: tree.Position.Y, Z: tree.Position.Z}, raknet.Vector3(tree.Rotation), tree.Team)
 	if err != nil {
 		return nil, fmt.Errorf("treeCreate: %w", err)
 	}
 	return packet, nil
 }
 
-func marshalTreeOfLifeCreate(objectID uint32, nounName string, position sim.Position, team uint8) ([]byte, error) {
+func marshalTreeOfLifeCreate(objectID uint32, nounName string, position sim.Position, rotation raknet.Vector3, team uint8) ([]byte, error) {
 	packet, err := raknet.MarshalApplication(raknet.ObjectCreateMessage{
-		ObjectID:  objectID,
-		Noun:      util.HashID(nounName),
-		PositionX: position.X,
-		PositionY: position.Y,
-		PositionZ: position.Z,
-		Scale:     treeOfLifeWorldScale,
-		Team:      team,
+		ObjectID:           objectID,
+		Noun:               util.HashID(nounName),
+		PositionX:          position.X,
+		PositionY:          position.Y,
+		PositionZ:          position.Z,
+		Rotation:           rotation,
+		Scale:              1,
+		Team:               team,
+		IsCollisionEnabled: true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal: %w", err)

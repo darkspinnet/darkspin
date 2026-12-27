@@ -73,7 +73,8 @@ func (e campaignNPCActionRuntime) refreshStackingBurnLocked(packet raknet.Packet
 	sessionKey string, generation uint64, run *campaignNPCPoisonRun,
 	plan zonenpc.AttackPlan, timestamp uint64,
 ) ([][]byte, error) {
-	if plan.Profile.ModifierName == "CryosBasicFieryBurn" || plan.Profile.ModifierName == "ScaldronBasicFirebomb_FirebombDot" {
+	if plan.Profile.ModifierName == "NoctFlyerPoison" || plan.Profile.ModifierName == "CryosBasicFieryBurn" ||
+		plan.Profile.ModifierName == "ScaldronBasicFirebomb_FirebombDot" {
 		// The live DOT increments its own stack and resets its duration.
 		// A subsequent attacker does not replace the original damage snapshot.
 		plan = run.plan

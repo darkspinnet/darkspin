@@ -9,6 +9,7 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/util"
 	"github.com/darkspinnet/darkspin/server/zone"
 	zoneeffect "github.com/darkspinnet/darkspin/server/zone/effect"
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
@@ -17,6 +18,7 @@ import (
 )
 
 type campaignNPCTimedModifierExpiryStep struct {
+	isSilence      bool
 	runtime        campaignNPCActionRuntime
 	sessionKey     string
 	generation     uint64
@@ -70,6 +72,12 @@ func (e campaignNPCTimedModifierExpiryStep) produce() ([][]byte, error) {
 		return nil, fmt.Errorf("enemyTimedModifierDelete: %w", err)
 	}
 	packets := [][]byte{packet}
+	if e.isSilence {
+		packets, err = e.runtime.registry.appendSilenceAttribute(packets, peerSession.zone, e.targetObjectID)
+		if err != nil {
+			return packets, fmt.Errorf("timedSilenceExpiry: %w", err)
+		}
+	}
 	if e.run.record.GUID == fistTauntGUID {
 		e.runtime.registry.mutex.Lock()
 		member, isMemberFound := e.runtime.registry.sessions[e.sessionKey]
@@ -105,6 +113,7 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 ) ([][]byte, error) {
 	profile := plan.Profile
 	isFistTaunt := profile.ModifierGUID() == fistTauntGUID
+	isCage := zonenpc.IsOperativeCage(profile.ModifierName)
 	isStun := profile.ModifierName == "StalkerShock" || profile.ModifierName == "CitadelSpecialTwo_StunModifier" ||
 		profile.ModifierName == "AcFreeze" || profile.ModifierName == "CryosBossShock"
 	if profile.MovementSpeedBuff < 0 || isStun || isFistTaunt ||
@@ -125,7 +134,7 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 		}
 		r.registry.mutex.RUnlock()
 	}
-	if zonenpc.IsOperativeCage(profile.ModifierName) &&
+	if isCage &&
 		!r.canApplyOperativeCage(sessionKey, generation, plan) {
 		return nil, nil
 	}
@@ -163,7 +172,7 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 		Kind: zoneeffect.ModifierKindDebuff, InitiatorObject: plan.SourceObjectID,
 		MovementSpeedBuff: profile.MovementSpeedBuff,
 	}
-	if zonenpc.IsOperativeCage(profile.ModifierName) {
+	if isCage {
 		run.cageStartedAt = r.now()
 		run.cageStartTimestamp = timestamp
 	}
@@ -179,6 +188,9 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 		target, isCurrent = peerSession.campaignNPCAttackTarget(
 			generation, plan.SourceObjectID, plan.TargetObjectID,
 		)
+		if profile.ModifierName == "AcFreeze" {
+			target, isCurrent = peerSession.zone.NPCContactTarget(plan.TargetObjectID)
+		}
 	}
 	if isCurrent {
 		var isImmune bool
@@ -191,10 +203,11 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 		} else {
 			var isBlocked bool
 			isBlocked, isImmune = r.npcStatusRecipientBlockLocked(&peerSession, target)
-			isCurrent = !isBlocked
-			isImmune = isImmune && (isStun || isRoot || profile.MovementSpeedBuff < 0 ||
+			// Build 103 cage template 426 has IsCage without IsDebuff.
+			isCurrent = !isBlocked || (isCage && isImmune)
+			isImmune = isImmune && !isCage && (isStun || isRoot || profile.MovementSpeedBuff < 0 ||
 				profile.ModifierName == "SleepModifier" || profile.ModifierName == "SilenceModifier" ||
-				profile.ModifierName == "CitadelMinionSuicide_Daze" || zonenpc.IsOperativeCage(profile.ModifierName))
+				profile.ModifierName == "CitadelMinionSuicide_Daze")
 		}
 		if isImmune {
 			r.registry.queueControlImmunityLocked(&peerSession, plan.SourceObjectID, plan.TargetObjectID)
@@ -223,9 +236,6 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 		if !isIndefinite {
 			run.record.ExpiresAt = r.now().Add(profile.ModifierDuration)
 		}
-	}
-	if isCurrent && profile.ModifierName == "CitadelMinionSuicide_Daze" && plan.TargetObjectID == peerSession.deployedObjectID && peerSession.isScarabDazed() {
-		isCurrent = false
 	}
 	if isCurrent && profile.ModifierName == "VerdanthMeleeSlow" {
 		packets, slowErr := r.applyVerdanthMeleeSlowLocked(packet, sessionKey, &peerSession, run, profile.ModifierMaximumStack, timestamp)
@@ -274,7 +284,7 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 			InstanceID:     run.instanceID,
 			Rank:           run.record.Rank,
 			Duration:       profile.ModifierDuration, IsIndefinite: isIndefinite,
-			Timestamp: timestamp, IsBound: isStun,
+			Timestamp: timestamp, IsBound: isStun || isCage || profile.ModifierName == "SleepModifier" || profile.ModifierName == "NocturnaSpecialHomerFear",
 		},
 	)
 	if err != nil {
@@ -282,7 +292,8 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 		return nil, fmt.Errorf("enemyTimedModifierCreate: %w", err)
 	}
 	expiry := campaignNPCTimedModifierExpiryStep{
-		runtime: r, sessionKey: sessionKey, generation: generation,
+		isSilence: profile.ModifierName == "SilenceModifier",
+		runtime:   r, sessionKey: sessionKey, generation: generation,
 		targetObjectID: plan.TargetObjectID, run: run,
 	}
 	cancel := raknet.CancelSchedule(operativeIndefiniteCancel)
@@ -343,7 +354,7 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 		}
 		packets = append(packets, visualPackets...)
 	}
-	if zonenpc.IsOperativeCage(profile.ModifierName) {
+	if isCage {
 		trapAnimation, animationErr := npcraknet.AnimationState(plan.TargetObjectID, operativeCageAnimation(profile.ModifierName), timestamp)
 		if animationErr != nil {
 			cancel()
@@ -369,6 +380,10 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 		}
 		packets = append(packets, stopPackets...)
 		packets = append(packets, trapAnimation, trappedPacket)
+		packets, err = r.registry.appendSilenceAttribute(packets, peerSession.zone, plan.TargetObjectID)
+		if err != nil {
+			return packets, fmt.Errorf("cageSilence: %w", err)
+		}
 	}
 	if profile.ModifierName == "SleepModifier" {
 		at := r.now()
@@ -434,7 +449,11 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 			}
 			r.registry.sessions[targetSessionKey] = targetSession
 		}
+		packets, err = r.registry.appendSilenceAttributeLocked(packets, peerSession.zone, plan.TargetObjectID)
 		r.registry.mutex.Unlock()
+		if err != nil {
+			return packets, fmt.Errorf("timedSilence: %w", err)
+		}
 	}
 	if isRoot {
 		expiresAt := run.record.ExpiresAt
@@ -553,7 +572,50 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 		}
 		packets = append(packets, speedPackets...)
 	}
+	if profile.ModifierName == "NocturnaSpecialHaunt_Snare" {
+		// Build 103 chunk 351 attaches the beam to the initiator for the
+		// lifetime of the snare, independent of the later lockdown.
+		r.registry.mutex.Lock()
+		current, isFound := r.registry.sessions[sessionKey]
+		if isFound && current.generation == generation && current.campaignNPCModifiers[run.instanceID] == run && run.isActive() {
+			beamErr := r.attachModifierEffectLocked(current, run, raknet.AttachedEffectMessage{
+				ObjectID: plan.SourceObjectID, SecondaryObjectID: plan.TargetObjectID,
+				Asset: util.HashID("shadow_agent_lockdown_effect.ServerEventDef"),
+			})
+			if beamErr != nil && r.logger != nil {
+				r.logger.Printf("Haunt snare beam omitted source=%d target=%d: %v", plan.SourceObjectID, plan.TargetObjectID, beamErr)
+			}
+		}
+		r.registry.mutex.Unlock()
+	}
 	return packets, nil
+}
+
+func (e campaignNPCActionRuntime) attachModifierEffectLocked(member gameplayPeerSession, run *campaignNPCModifierRun, message raknet.AttachedEffectMessage) error {
+	effects, err := e.registry.allocateChannelEffectsLocked(member.zone, e.effectPool, []uint32{message.ObjectID})
+	if err != nil {
+		return fmt.Errorf("modifierEffectAllocate: %w", err)
+	}
+	message.Slot = effects.Slots()[0].slot + 1
+	message.IsForceAttached = true
+	packet, err := raknet.MarshalApplication(message)
+	if err != nil {
+		effects.Retire()
+		return fmt.Errorf("modifierEffectMarshal: %w", err)
+	}
+	err = e.registry.publishChannelEffectsLocked(effects, [][]byte{packet})
+	if err != nil {
+		effects.Retire()
+		return fmt.Errorf("modifierEffectPublish: %w", err)
+	}
+	run.mu.Lock()
+	if run.isReleased {
+		effects.Retire()
+	} else {
+		run.attachedEffects = effects
+	}
+	run.mu.Unlock()
+	return nil
 }
 
 func campaignNPCDebuffDescriptor(modifierName string) uint32 {

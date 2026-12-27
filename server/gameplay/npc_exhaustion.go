@@ -34,6 +34,7 @@ func (r campaignNPCActionRuntime) applyNPCExhaustion(packet raknet.Packet, sessi
 		rank = zonenpc.EffectiveNPCRank(source.Plan)
 	}
 	duration := [...]time.Duration{8 * time.Second, 4 * time.Second, 2 * time.Second}[min(rank, 3)-1]
+	duration = zonenpc.CrowdControlDuration(source.Plan, duration)
 	expiresAt := now.Add(duration)
 	run, err := newCampaignNPCModifierRun(r.modifierPool)
 	if err != nil {

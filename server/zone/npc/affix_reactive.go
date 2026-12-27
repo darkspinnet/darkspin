@@ -42,10 +42,20 @@ func thornsDamage(npc Snapshot, sourceObjectID uint32, damage float32,
 	} else if majorDifficulty <= 12 {
 		percent = 35
 	}
+	reflected := damage * percent / 100
+	for _, aura := range npc.Plan.AffixAuras {
+		if aura.ModifierName == "Thorns_NPCAffixModifier" {
+			reflected *= max(0, 1+aura.thornsDamageBuff)
+			break
+		}
+	}
+	if reflected <= 0 {
+		return nil
+	}
 	return &ThornsDamage{
 		SourceObjectID: npc.Plan.ObjectID,
 		TargetObjectID: sourceObjectID,
-		Damage:         damage * percent / 100,
+		Damage:         reflected,
 		DamageType:     2, // Life
 		DamageSource:   0, // Physical
 		DescriptorMask: thornsNoHitReactDescriptor |

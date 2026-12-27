@@ -651,7 +651,7 @@ func userSessionComponent(userManager UserManager, presenceRegistry *PresenceReg
 		ID: UserSessionComponentID, Name: "UserSessions",
 		Commands: map[uint16]Handler{
 			userSessionLookupUser:    lookupUserHandler(userManager, presenceRegistry),
-			userSessionUpdateNetwork: updateNetworkInfoHandler,
+			userSessionUpdateNetwork: updateNetworkInfoHandler(presenceRegistry),
 			userSessionUpdateClient:  updateUserSessionClientDataHandler(userManager, presenceRegistry),
 		},
 	}
@@ -663,7 +663,7 @@ func updateUserSessionClientDataHandler(
 	return func(_ context.Context, request *Request) (*Response, error) {
 		user := requestUser(request)
 		if user == nil {
-			return &Response{ErrorCode: authInvalidUser}, nil
+			return &Response{ErrorCode: ErrorAuthenticationRequired}, nil
 		}
 		variables := presenceVariableFields(request.Fields)
 		if len(variables) == 0 {
@@ -692,7 +692,18 @@ func updateUserSessionClientDataHandler(
 				usersByID[subject.Account.ID] = subject
 			}
 		}
-		if isChanged {
+		revisions := make(map[int64]uint64)
+		storedRevisions, isFound := request.Session.Get(sessionPresenceRevisionsKey)
+		if isFound {
+			storedMap, isMap := storedRevisions.(map[int64]uint64)
+			if isMap {
+				revisions = storedMap
+			}
+		}
+		// Peers receive an empty CVAR on login. Republish the first update
+		// even when it matches the presence retained from a previous session.
+		_, isLocalPresencePublished := revisions[user.Account.ID]
+		if isChanged || !isLocalPresencePublished {
 			fields := presenceNotificationFields(user, record.variables)
 			for recipientIndex, recipient := range users {
 				if recipient == nil || recipient.Account.ID == user.Account.ID {
@@ -706,19 +717,7 @@ func updateUserSessionClientDataHandler(
 				}
 			}
 		}
-		revisions := make(map[int64]uint64)
-		storedRevisions, isFound := request.Session.Get(sessionPresenceRevisionsKey)
-		if isFound {
-			storedMap, isMap := storedRevisions.(map[int64]uint64)
-			if isMap {
-				revisions = storedMap
-			}
-		}
 		for subjectID, subjectRecord := range presenceRegistry.recordsSnapshot() {
-			if subjectID == user.Account.ID {
-				revisions[subjectID] = subjectRecord.revision
-				continue
-			}
 			if revisions[subjectID] == subjectRecord.revision {
 				continue
 			}
@@ -740,25 +739,31 @@ func updateUserSessionClientDataHandler(
 	}
 }
 
-func updateNetworkInfoHandler(_ context.Context, request *Request) (*Response, error) {
-	user := requestUser(request)
-	if user == nil {
-		return &Response{ErrorCode: authInvalidUser}, nil
+func updateNetworkInfoHandler(presenceRegistry *PresenceRegistry) Handler {
+	return func(_ context.Context, request *Request) (*Response, error) {
+		user := requestUser(request)
+		if user == nil {
+			return &Response{ErrorCode: ErrorAuthenticationRequired}, nil
+		}
+		record, isFound := presenceRegistry.lookup(user.Account.ID)
+		data := extendedDataFields(user)
+		if isFound {
+			data = extendedDataFieldsWithPresence(user, record.variables)
+		}
+		if address, isFound := tdf.Find(request.Fields, "ADDR"); isFound && address.Type == tdf.Union {
+			replaceField(data, "ADDR", address)
+			request.Session.Set(sessionNetworkKey, address)
+		}
+		replaceField(data, "UATT", tdf.IntegerValue(0x4000000000000000))
+		err := request.QueueNotification(UserSessionComponentID, userSessionExtendedData, []tdf.Field{
+			tdf.FieldNamed("DATA", tdf.StructValue(data...)),
+			tdf.FieldNamed("USID", tdf.IntegerValue(uint64(user.Account.ID))),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("networkNotify: %w", err)
+		}
+		return &Response{}, nil
 	}
-	data := extendedDataFields(user)
-	if address, isFound := tdf.Find(request.Fields, "ADDR"); isFound && address.Type == tdf.Union {
-		replaceField(data, "ADDR", address)
-		request.Session.Set(sessionNetworkKey, address)
-	}
-	replaceField(data, "UATT", tdf.IntegerValue(0x4000000000000000))
-	err := request.QueueNotification(UserSessionComponentID, userSessionExtendedData, []tdf.Field{
-		tdf.FieldNamed("DATA", tdf.StructValue(data...)),
-		tdf.FieldNamed("USID", tdf.IntegerValue(uint64(user.Account.ID))),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("networkNotify: %w", err)
-	}
-	return &Response{}, nil
 }
 
 func replaceField(fields []tdf.Field, label string, value tdf.Value) {
@@ -772,9 +777,12 @@ func replaceField(fields []tdf.Field, label string, value tdf.Value) {
 
 func lookupUserHandler(userManager UserManager, presenceRegistry *PresenceRegistry) Handler {
 	return func(ctx context.Context, request *Request) (*Response, error) {
+		if requestUser(request) == nil {
+			return &Response{ErrorCode: ErrorAuthenticationRequired}, nil
+		}
 		profile, err := lookupSocialIdentity(ctx, userManager, request.Fields)
 		if errors.Is(err, sporenet.ErrUserNotFound) || errors.Is(err, sporenet.ErrUserAmbiguous) {
-			return &Response{ErrorCode: authInvalidUser}, nil
+			return &Response{ErrorCode: 0x0001}, nil
 		}
 		if err != nil {
 			return nil, fmt.Errorf("lookupIdentity: %w", err)
@@ -864,7 +872,7 @@ func extendedDataFields(user *sporenet.User) []tdf.Field {
 	}
 	return []tdf.Field{
 		tdf.FieldNamed("ADDR", tdf.UnionValue(0x7f)),
-		tdf.FieldNamed("BPS", tdf.StringValue("gva")),
+		tdf.FieldNamed("BPS", tdf.StringValue(defaultPingSite)),
 		tdf.FieldNamed("CMAP", tdf.MapValue(tdf.Integer, tdf.Integer)),
 		tdf.FieldNamed("CTY", tdf.StringValue("US")),
 		tdf.FieldNamed("CVAR", tdf.Value{Type: tdf.Variable}),

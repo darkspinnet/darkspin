@@ -31,15 +31,10 @@ func (e gameplayPendingRuntime) pollMutationAgentsLocked(member *gameplayPeerSes
 		case zonenpc.MutationEventActivate, zonenpc.MutationEventDeactivate:
 			e.registry.queueMutationEventLocked(member.zone, event, mutationSourceFrame)
 			e.registry.queueMutationEventLocked(member.zone, event, mutationModelFrame)
-		case zonenpc.MutationEventBeamModel:
-			e.registry.queueMutationEventLocked(member.zone, event, mutationModelFrame)
 		case zonenpc.MutationEventBeamChannel:
 			e.registry.queueMutationEventLocked(member.zone, event, mutationBeamFrame)
 		case zonenpc.MutationEventBeamStop:
 			e.registry.queueMutationEventLocked(member.zone, event, mutationBeamFrame)
-			if event.IsBeamModelActive {
-				e.registry.queueMutationEventLocked(member.zone, event, mutationModelFrame)
-			}
 			e.registry.queueMutationEventLocked(member.zone, event, mutationMovementFrame)
 		case zonenpc.MutationEventTransformStart:
 			e.registry.queueMutationEventLocked(member.zone, event, mutationTransformFrame)

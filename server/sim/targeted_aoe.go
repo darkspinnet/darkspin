@@ -102,7 +102,7 @@ func (b *TargetedAOEBehavior) spawn() error {
 	}
 	definition := b.input.Definition
 	for index, intent := range []Intent{
-		PositionedEffectIntent{EffectName: definition.MuzzleEffectName, Position: b.input.Position},
+		EffectIntent{EffectName: definition.MuzzleEffectName, Role: b.input.ActorRole, IsObjectOnly: true},
 		SpawnIntent{Role: b.input.EffectRole, NounName: definition.EffectNouns[0]},
 		TeleportIntent{Role: b.input.EffectRole, Destination: b.input.Position},
 	} {

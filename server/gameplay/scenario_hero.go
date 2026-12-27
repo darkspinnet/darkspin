@@ -222,8 +222,7 @@ func (e *gameplaySessionRegistry) ScenarioResetHero(ctx context.Context, req sce
 		member.resetTCShield(index)
 		member.isTCShieldEffectAttached[index] = false
 		member.tcShieldEffectSlot[index] = 0
-		member.isMissileTargetingPresented[index] = false
-		member.missileTargetingEffectSlots[index] = 0
+		member.retireTargetLockPresentation()
 		member.attackPose = retainedAttackPose{}
 		if match != nil {
 			delete(match.recentDamages, member.deployedObjectID)

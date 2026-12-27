@@ -58,6 +58,10 @@ func ProjectTiming(
 	creature game.GameplayCreature, definition sim.AbilityDefinition,
 ) (sim.AbilityDefinition, error) {
 	projected := definition
+	projected.AnimationScale = 1
+	if definition.IsDescriptorFound && definition.DescriptorMask&2 != 0 {
+		projected.AnimationScale += min(max(creature.TimingProfile.AttackSpeed, -0.9), game.MaximumAttackSpeed)
+	}
 	var err error
 	projected.Cooldown, err = ProjectCooldown(creature, definition)
 	if err != nil {
@@ -122,6 +126,8 @@ func ProjectDuration(
 	creature game.GameplayCreature, definition sim.AbilityDefinition,
 	duration time.Duration,
 ) (time.Duration, error) {
+	// Build 103 scales script waits and release times only for basic attacks.
+	creature.TimingProfile.CooldownReduction = 0
 	projected, err := game.ResolveAbilityDuration(game.AbilityTiming{
 		Duration:          duration,
 		Descriptor:        definition.DescriptorMask,

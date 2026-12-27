@@ -40,6 +40,7 @@ type UserManager interface {
 	SetSettings(context.Context, *sporenet.User, map[string]string) error
 	UpdateOnboarding(context.Context, *sporenet.User, *uint32, *uint32) error
 	UpdateCreature(context.Context, *sporenet.User, sporenet.CreatureUpdate) (*sporenet.Creature, error)
+	ResetCreatureAppearance(context.Context, *sporenet.User, uint32, uint32) error
 	ApplyVendorTransactions(context.Context, *sporenet.User, []sporenet.VendorTransaction, *sporenet.Vendor, sporenet.VendorPartPolicy) (sporenet.VendorTransactionResult, error)
 	ConvertPartsToDetail(context.Context, *sporenet.User, []uint64) ([]sporenet.Part, error)
 	PublicProfile(context.Context, int64, string) (sporenet.UserView, error)
@@ -56,6 +57,7 @@ type ResumeActivator interface {
 // API serves the legacy launcher, account, inventory, creature, and QoS HTTP APIs.
 type API struct {
 	botPortraitFinder   BotPortraitFinder
+	clientPresence      ClientPresence
 	userManager         UserManager
 	template            *sporenet.TemplateDatabase
 	partCatalog         *PartCatalog
@@ -79,6 +81,7 @@ type API struct {
 
 type APIOptions struct {
 	BotPortraitFinder   BotPortraitFinder
+	ClientPresence      ClientPresence
 	IsModded            bool
 	IsDedicated         bool
 	UserManager         UserManager
@@ -103,6 +106,7 @@ func RegisterAPI(router *recaphttp.Router, options APIOptions) error {
 	}
 	api := &API{
 		botPortraitFinder: options.BotPortraitFinder,
+		clientPresence:    options.ClientPresence,
 		userManager:       options.UserManager, template: options.Template, partCatalog: options.PartCatalog, vendor: options.Vendor,
 		storage: options.Storage, staticFileSystem: options.StaticFileSystem,
 		host: options.Host, httpPort: options.HTTPPort, qosPort: options.QoSPort, logger: logger,
@@ -827,6 +831,10 @@ func (a *API) accountProfileViewResponse(
 		http.SetCookie(writer, &http.Cookie{Name: "token", Value: view.AuthToken, Path: "/", HttpOnly: true, Secure: true})
 	}
 	accountNode := a.accountNode(user, view, isPublic)
+	var publicOwnerID int64
+	if isPublic {
+		publicOwnerID = view.Account.ID
+	}
 	// The post-tutorial ship refresh requests only the player's account ID.
 	// Include the durable roster/decks so temporary tutorial characters are
 	// replaced immediately, without requiring another authentication request.
@@ -862,7 +870,7 @@ func (a *API) accountProfileViewResponse(
 	if areCreaturesIncluded {
 		creatures := make([]string, 0, len(view.Creatures))
 		for _, creature := range view.Creatures {
-			creatures = append(creatures, a.accountCreatureNode(creature))
+			creatures = append(creatures, a.accountCreatureNode(creature, publicOwnerID))
 		}
 		nodes = append(nodes, xmlNode("creatures", creatures...))
 	}
@@ -874,9 +882,19 @@ func (a *API) accountProfileViewResponse(
 			}
 		}
 		squads := append([]sporenet.Squad(nil), view.Squads...)
+		// The installed profile reads the first deck. Native selectors use slot order.
+		isProfilePage := areCreaturesIncluded && queryBool(values, "include_feed", "includeFeed") &&
+			queryBool(values, "include_stats", "includeStats")
 		// The native squad selector indexes this list before sending the deck
 		// ID. Changing its order when the active deck changes swaps UI slots.
 		sort.SliceStable(squads, func(firstIndex, secondIndex int) bool {
+			if isProfilePage {
+				isFirstActive := squads[firstIndex].ID == view.Account.DefaultDeckPVEID
+				isSecondActive := squads[secondIndex].ID == view.Account.DefaultDeckPVEID
+				if isFirstActive != isSecondActive {
+					return isFirstActive
+				}
+			}
 			if squads[firstIndex].Slot != squads[secondIndex].Slot {
 				return squads[firstIndex].Slot < squads[secondIndex].Slot
 			}
@@ -892,10 +910,10 @@ func (a *API) accountProfileViewResponse(
 				}
 				// The client places each child in sequence. Preserve gaps before
 				// this hero while keeping unused trailing slots implicit.
-				for len(creatures) < slot {
+				for !isProfilePage && len(creatures) < slot {
 					creatures = append(creatures, xmlNode("creature", xmlText("id", "0"), xmlText("noun_id", "0")))
 				}
-				creatures = append(creatures, a.accountCreatureNode(creature))
+				creatures = append(creatures, a.accountCreatureNode(creature, publicOwnerID))
 			}
 			category := squad.Category
 			if category == "" {
@@ -1001,7 +1019,8 @@ func (a *API) privateAccountFields(user *sporenet.User, view sporenet.UserView) 
 		xmlText("unlock_pve_decks", number(max(uint32(1), account.UnlockPVEDecks))),
 		xmlText("unlock_pvp_decks", number(account.UnlockPVPDecks)),
 		xmlText("unlock_stats", number(account.UnlockStats)),
-		xmlText("unlock_inventory_identify", number(account.UnlockInventory)),
+		// Build 103 treats inventory identification as a separate Labs unlock.
+		xmlText("unlock_inventory_identify", "0"),
 		xmlText("unlock_editor_flair_slots", number(account.UnlockEditorFlairSlots)),
 		xmlText("upsell", number(account.Upsell)),
 		xmlText("cap_level", capLevel),
@@ -1178,15 +1197,14 @@ func (query partListQuery) matches(part sporenet.Part) bool {
 }
 
 func (a *API) creatureResponse(ctx context.Context, writer http.ResponseWriter, user *sporenet.User, values interface{ Get(string) string }) {
-	id, err := strconv.ParseUint(values.Get("id"), 10, 32)
-	if err != nil || user == nil {
+	view, id, isFound := a.creatureProfileTarget(ctx, user, values.Get("id"))
+	if !isFound {
 		writeXML(writer, http.StatusOK, xmlResponse(false))
 		return
 	}
 	var creature *sporenet.Creature
-	view := user.View()
 	for _, candidate := range view.Creatures {
-		if candidate != nil && candidate.ID == uint32(id) {
+		if candidate != nil && candidate.ID == id {
 			creature = candidate
 			break
 		}
@@ -1195,7 +1213,7 @@ func (a *API) creatureResponse(ctx context.Context, writer http.ResponseWriter, 
 		writeXML(writer, http.StatusOK, xmlResponse(false))
 		return
 	}
-	creature, err = a.appearanceCreature(ctx, creature)
+	creature, err := a.appearanceCreature(ctx, creature)
 	if err != nil {
 		if a.logger != nil {
 			a.logger.Printf("creature appearance failed: %v", err)
@@ -1212,10 +1230,12 @@ func (a *API) creatureResponse(ctx context.Context, writer http.ResponseWriter, 
 	if a.logger != nil {
 		a.logger.Printf("creature_profile account=%q creature_id=%d unlock_stats=%d include_parts=%t equipped=%d", view.LoginName, creature.ID, view.Account.UnlockStats, queryBool(values, "include_parts", "includeParts"), len(equippedPart))
 	}
-	imageURL := fmt.Sprintf("http://%s:%d/template_png/%d_thumb.png", a.host, a.httpPort, creature.Noun())
+	imageURL := fmt.Sprintf("http://%s:%d/game/service/png?template_id=%d", a.host, a.httpPort, creature.Noun())
 	partImageBaseURL := fmt.Sprintf("http://%s:%d/assets/images/loot/", a.host, a.httpPort)
-	profileXML := profileCreatureNode(creature, equippedPart, imageURL, partImageBaseURL, a.partCatalog,
-		queryBool(values, "include_parts", "includeParts"), view.Account.UnlockStats)
+	isPublic := view.Account.ID != user.AccountID()
+	creature.CreatorID = view.Account.ID
+	profileXML := profileNode("creature", creature, equippedPart, imageURL, partImageBaseURL, a.partCatalog,
+		queryBool(values, "include_parts", "includeParts"), isPublic, view.Account.UnlockStats)
 	writeXML(writer, http.StatusOK, xmlResponse(true, profileXML))
 }
 
@@ -1287,6 +1307,14 @@ func (a *API) profileImage(writer http.ResponseWriter, request *http.Request, _ 
 	if err == nil && templateID > 0 {
 		if a.serveModPortrait(writer, request, uint32(templateID)) {
 			return
+		}
+		if query.Get("size") == "large" && a.staticFileSystem != nil {
+			resource := fmt.Sprintf("template_png/%d_large.png", templateID)
+			fi, err := fs.Stat(a.staticFileSystem, resource)
+			if err == nil && fi.Mode().IsRegular() {
+				a.serveStaticFile(writer, request, resource)
+				return
+			}
 		}
 		a.serveStaticFile(writer, request, fmt.Sprintf("template_png/%d_thumb.png", templateID))
 		return
@@ -1514,20 +1542,20 @@ func creatureNode(creature *sporenet.Creature) string {
 	if creature == nil {
 		return ""
 	}
-	return creatureNodeWithImages(creature, creature.LargeImageURL, creature.ThumbImageURL)
+	return creatureNodeWithImages(creature, creature.LargeImageURL, creature.ThumbImageURL, 0)
 }
 
-func (a *API) accountCreatureNode(creature *sporenet.Creature) string {
+func (a *API) accountCreatureNode(creature *sporenet.Creature, publicOwnerID int64) string {
 	if creature == nil {
 		return ""
 	}
 	fallbackImageURL := fmt.Sprintf("http://%s:%d/game/service/png?template_id=%d", a.host, a.httpPort, creature.Noun())
 	largeImageURL := defaultText(creature.LargeImageURL, fallbackImageURL+"&size=large")
 	thumbImageURL := defaultText(creature.ThumbImageURL, fallbackImageURL+"&size=thumb")
-	return creatureNodeWithImages(creature, largeImageURL, thumbImageURL)
+	return creatureNodeWithImages(creature, largeImageURL, thumbImageURL, publicOwnerID)
 }
 
-func creatureNodeWithImages(creature *sporenet.Creature, largeImageURL, thumbImageURL string) string {
+func creatureNodeWithImages(creature *sporenet.Creature, largeImageURL, thumbImageURL string, publicOwnerID int64) string {
 	if creature == nil {
 		return ""
 	}
@@ -1543,7 +1571,7 @@ func creatureNodeWithImages(creature *sporenet.Creature, largeImageURL, thumbIma
 		className = strings.ToLower(defaultText(creature.Template.ClassType, "all"))
 	}
 	return xmlNode("creature",
-		xmlText("id", number(creature.ID)), xmlText("name", creature.Name()),
+		xmlText("id", profileCreatureLink(creature.ID, publicOwnerID)), xmlText("name", creature.Name()),
 		xmlText("name_locale_id", nameLocaleID), xmlText("noun_id", number(creature.Noun())),
 		xmlText("version", number(creature.Version)), xmlText("type_a", typeName), xmlText("class", className),
 		xmlText("gear_score", fmt.Sprint(creature.GearScore)), xmlText("item_points", fmt.Sprint(creature.ItemPoints)),
@@ -1551,15 +1579,11 @@ func creatureNodeWithImages(creature *sporenet.Creature, largeImageURL, thumbIma
 	)
 }
 
-func profileCreatureNode(creature *sporenet.Creature, parts []sporenet.Part, fallbackImageURL, partImageBaseURL string, partCatalog *PartCatalog, isPartsIncluded bool, unlockRanks ...uint32) string {
-	return profileNode("creature", creature, parts, fallbackImageURL, partImageBaseURL, partCatalog, isPartsIncluded, unlockRanks...)
-}
-
 func profileTemplateNode(creature *sporenet.Creature, fallbackImageURL string, partCatalog *PartCatalog) string {
-	return profileNode("template", creature, nil, fallbackImageURL, "", partCatalog, true)
+	return profileNode("template", creature, nil, fallbackImageURL, "", partCatalog, true, false)
 }
 
-func profileNode(nodeName string, creature *sporenet.Creature, parts []sporenet.Part, fallbackImageURL, partImageBaseURL string, partCatalog *PartCatalog, isPartsIncluded bool, unlockRanks ...uint32) string {
+func profileNode(nodeName string, creature *sporenet.Creature, parts []sporenet.Part, fallbackImageURL, partImageBaseURL string, partCatalog *PartCatalog, isPartsIncluded, isPublic bool, unlockRanks ...uint32) string {
 	if creature == nil || creature.Template == nil {
 		return ""
 	}
@@ -1585,12 +1609,20 @@ func profileNode(nodeName string, creature *sporenet.Creature, parts []sporenet.
 		abilityStats = profileAbilityStatsWithAttributes(template, profile.abilityID, stats, attributes)
 	}
 	creatorID := creature.CreatorID
-	largeImageURL := defaultText(creature.LargeImageURL, fallbackImageURL)
-	thumbImageURL := defaultText(creature.ThumbImageURL, fallbackImageURL)
+	largeImageURL := defaultText(creature.LargeImageURL, fallbackImageURL+"&size=large")
+	thumbImageURL := defaultText(creature.ThumbImageURL, fallbackImageURL+"&size=thumb")
 	partNodes := make([]string, 0, len(parts))
 	if isPartsIncluded {
+		// The build-103 profile indexes its six Flair slots by XML position.
 		for index := range parts {
-			partNodes = append(partNodes, profilePartNode(&parts[index], partImageBaseURL, partCatalog))
+			if parts[index].IsFlair {
+				partNodes = append(partNodes, profilePartNode(&parts[index], partImageBaseURL, partCatalog, isPublic))
+			}
+		}
+		for index := range parts {
+			if !parts[index].IsFlair {
+				partNodes = append(partNodes, profilePartNode(&parts[index], partImageBaseURL, partCatalog, isPublic))
+			}
 		}
 	}
 	abilityNodes := make([]string, 0, 5)
@@ -1621,7 +1653,7 @@ func profileNode(nodeName string, creature *sporenet.Creature, parts []sporenet.
 	return xmlNode(nodeName, nodes...)
 }
 
-const emptyProfileStats = "STR,0,0;DEX,0,0;MIND,0,0;HLTH,0,0;MANA,0,0;PDEF,0,0;EDEF,0,0;CRTR,0,0;CRTD,0,0;PROS,0,0;COOL,0,0;AOEDMG,0,0;AOERES,0,0;MOV,0,0;AOEDUR,0,0;LFSTL,0,0;"
+const emptyProfileStats = "STR,0,0;DEX,0,0;MIND,0,0;HLTH,0,0;MANA,0,0;PDEF,0,0;EDEF,0,0;CRTR,0,0;"
 
 type creatureProfileAbility struct {
 	nameLocaleID        string
@@ -1717,13 +1749,14 @@ func profileAbilityStatsWithStats(template *sporenet.TemplateCreature, abilityID
 }
 
 type profileAbilityTokenBuilder struct {
-	fields     []string
-	seenFields map[string]bool
+	abilityIDs        []uint32
+	fieldsByAbilityID map[uint32][]string
+	seenFields        map[string]bool
 }
 
 func newProfileAbilityTokenBuilder() *profileAbilityTokenBuilder {
 	return &profileAbilityTokenBuilder{
-		fields: make([]string, 0, 24), seenFields: make(map[string]bool),
+		fieldsByAbilityID: make(map[uint32][]string, 5), seenFields: make(map[string]bool),
 	}
 }
 
@@ -1738,14 +1771,20 @@ func (e *profileAbilityTokenBuilder) append(
 		return
 	}
 	e.seenFields[identity] = true
-	e.fields = append(
-		e.fields,
-		fmt.Sprintf("%d!%s,%s", id, token, profileAbilityNumber(number)),
-	)
+	fields, isKnown := e.fieldsByAbilityID[id]
+	if !isKnown {
+		e.abilityIDs = append(e.abilityIDs, id)
+	}
+	e.fieldsByAbilityID[id] = append(fields, fmt.Sprintf("%d!%s,%s", id, token, profileAbilityNumber(number)))
 }
 
 func (e *profileAbilityTokenBuilder) text() string {
-	return strings.Join(e.fields, ";") + ";"
+	// The build-103 profile replaces an ability's previous fields if its ID reappears.
+	var fields []string
+	for _, abilityID := range e.abilityIDs {
+		fields = append(fields, e.fieldsByAbilityID[abilityID]...)
+	}
+	return strings.Join(fields, ";") + ";"
 }
 
 func profileAbilityStatsWithAttributes(
@@ -1928,7 +1967,7 @@ func profileAbilityNumber(number float64) string {
 	return strconv.FormatFloat(float64(float32(number)), 'f', -1, 32)
 }
 
-func profilePartNode(part *sporenet.Part, partImageBaseURL string, partCatalog *PartCatalog) string {
+func profilePartNode(part *sporenet.Part, partImageBaseURL string, partCatalog *PartCatalog, isPublic bool) string {
 	if part == nil {
 		return ""
 	}
@@ -1946,21 +1985,26 @@ func profilePartNode(part *sporenet.Part, partImageBaseURL string, partCatalog *
 	if rarity < 0 || rarity >= len(rarityName) {
 		rarity = 0
 	}
-	return xmlNode("part",
+	fields := []string{
 		xmlText("type_full", partType), xmlText("is_flair", boolNumber(part.IsFlair)), xmlText("stats", partCatalog.Stats(part)),
-		xmlText("cost", number(part.Cost)), xmlText("creature_id", number(part.EquippedToCreatureID)),
-		xmlText("id", number(part.ID)), xmlText("reference_id", number(part.ReferenceID)),
-		xmlText("level", number(part.Level)), xmlText("market_status", number(uint16(part.MarketStatus)+1)),
+		xmlText("cost", number(part.Cost)),
+		xmlText("level", number(part.Level)),
 		xmlText("class_types_full", classType),
 		xmlText("science_types_full", scienceType), xmlText("rarity_full", rarityName[rarity]),
 		xmlText("rigblock_asset_id", number(part.RigblockAssetHash)), xmlText("png_key", profilePartIcon(part, partType, partImageBaseURL, isDefined)),
 		xmlText("suffix_asset_id", number(part.SuffixAssetHash)), xmlText("prefix_asset_id", number(part.PrefixAssetHash)),
 		xmlText("prefix_secondary_asset_id", number(part.PrefixSecondaryAssetHash)),
 		xmlText("rarity", number(uint16(part.Rarity)+1)),
-		xmlText("status", number(part.Status)), xmlText("usage", number(part.Usage)),
-		xmlText("creation_date", number(part.CreationDate)),
 		xmlText("weapon_damage_modifier", profilePartNumber(partCatalog.WeaponDamageModifier(part))),
-	)
+	}
+	if !isPublic {
+		fields = append(fields, xmlText("creature_id", number(part.EquippedToCreatureID)),
+			xmlText("id", number(part.ID)), xmlText("reference_id", number(part.ReferenceID)),
+			xmlText("market_status", number(uint16(part.MarketStatus)+1)),
+			xmlText("status", number(part.Status)), xmlText("usage", number(part.Usage)),
+			xmlText("creation_date", number(part.CreationDate)))
+	}
+	return xmlNode("part", fields...)
 }
 
 func profilePartNumber(number float32) string {

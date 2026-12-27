@@ -44,7 +44,15 @@ func (e gameplayPendingRuntime) pollAffixAurasLocked(member *gameplayPeerSession
 	if drifterErr != nil && e.logger != nil {
 		e.logger.Printf("Drifter aura poll failed: %v", drifterErr)
 	}
-	for _, effect := range member.zone.NPCs().StalkerResurrectionEffects(e.now()) {
+	effects, buffs := member.zone.NPCs().PassiveChanges(e.now())
+	for _, buff := range buffs {
+		packet, buffErr := npcraknet.TimedPassive(buff, timestamp)
+		if buffErr != nil {
+			return nil, fmt.Errorf("timedPassive: %w", buffErr)
+		}
+		packets = append(packets, packet)
+	}
+	for _, effect := range effects {
 		packet, effectErr := npcraknet.StalkerResurrectionStatus(effect)
 		if effectErr != nil {
 			return nil, fmt.Errorf("stalkerWindow: %w", effectErr)

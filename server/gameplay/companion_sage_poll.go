@@ -211,7 +211,8 @@ func (e *sagePassivePoll) publishLocked(packets [][]byte) {
 }
 
 func (e *sagePassivePoll) advance(member *gameplayPeerSession, at time.Time) ([][]byte, error) {
-	if member.deployedHitPoint() <= 0 || member.isZoneTerminal() {
+	if member.deployedHitPoint() <= 0 || member.isZoneTerminal() ||
+		!member.hasActivePassive(util.HashID("SupportHealerPassiveModifier"), at) {
 		return member.stopCampaignSagePassive()
 	}
 	packets := make([][]byte, 0)

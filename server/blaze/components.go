@@ -141,18 +141,18 @@ func preAuthHandler(endpoints Endpoints) Handler {
 			components = append(components, tdf.IntegerValue(uint64(component.value)))
 		}
 		configuration := tdf.MapValue(tdf.String, tdf.String, tdf.MapEntry{
-			Key: tdf.StringValue("pingPeriod"), Value: tdf.StringValue("20000"),
+			Key: tdf.StringValue("pingPeriod"), Value: tdf.StringValue("20s"),
 		})
 		pingSite := tdf.StructValue(
 			tdf.FieldNamed("PSA", tdf.StringValue(endpoints.Host)),
 			tdf.FieldNamed("PSP", tdf.IntegerValue(uint64(endpoints.HTTPQoSPort))),
-			tdf.FieldNamed("SNA", tdf.StringValue("ams")),
+			tdf.FieldNamed("SNA", tdf.StringValue(defaultPingSite)),
 		)
 		qosConfig := tdf.StructValue(
 			tdf.FieldNamed("BWPS", tdf.StructValue()),
 			tdf.FieldNamed("LNP", tdf.IntegerValue(1)),
 			tdf.FieldNamed("LTPS", tdf.MapValue(tdf.String, tdf.Struct, tdf.MapEntry{
-				Key: tdf.StringValue("ams"), Value: pingSite,
+				Key: tdf.StringValue(defaultPingSite), Value: pingSite,
 			})),
 			tdf.FieldNamed("SVID", tdf.IntegerValue(1161889797)),
 		)
@@ -173,12 +173,14 @@ func preAuthHandler(endpoints Endpoints) Handler {
 
 type ValueAlias struct{ value uint16 }
 
+const defaultPingSite = "gva"
+
 func postAuthHandler(endpoints Endpoints) Handler {
 	return func(context.Context, *Request) (*Response, error) {
 		pss := tdf.StructValue(
 			tdf.FieldNamed("ADRS", tdf.StringValue(endpoints.Host)),
 			tdf.FieldNamed("CSIG", tdf.BinaryValue(nil)),
-			tdf.FieldNamed("OIDS", tdf.ListValue(tdf.Integer)),
+			tdf.FieldNamed("OIDS", tdf.ListValue(tdf.String)),
 			tdf.FieldNamed("PJID", tdf.StringValue("123071")),
 			tdf.FieldNamed("PORT", tdf.IntegerValue(uint64(endpoints.PSSPort))),
 			tdf.FieldNamed("RPRT", tdf.IntegerValue(9)),

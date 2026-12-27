@@ -20,7 +20,7 @@ import (
 const (
 	SourceVersion  = "5.3.0.103"
 	SourceBuild    = 103
-	RecipeVersion  = 104
+	RecipeVersion  = 107
 	ContentRelease = "build-103-content"
 	RuntimeRole    = "runtime-content"
 )
@@ -855,6 +855,7 @@ func Verify(ctx context.Context, path string) (*Verification, error) {
 		SELECT COUNT(*)
 		FROM level_navigation
 		WHERE type_id=? AND decoded_size>48 AND decoded_compression='zlib'
+		      AND length(physics_payload)>0
 		      AND length(decoded_sha256)=64 AND length(decoded_payload)>0`,
 		bfxNavigationType,
 	).Scan(&levelNavigationCount)
@@ -1954,6 +1955,8 @@ func writeContentDatabase(
 		);
 		CREATE TABLE level_navigation (
 			level_id INTEGER PRIMARY KEY REFERENCES level(id) ON DELETE CASCADE,
+			physics_payload BLOB,
+			scenery_payload BLOB,
 			content_ordinal INTEGER NOT NULL,
 			type_id INTEGER NOT NULL,
 			group_id INTEGER NOT NULL,

@@ -2,6 +2,7 @@ package gameplay
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/util"
@@ -9,9 +10,8 @@ import (
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
-// Spacetime Tempest steals a live haste modifier after a damaging hit. The
-// source receives the target's remaining stack lifetime, while the target's
-// original instance is retired through its recipient-owned Arena status.
+// Spacetime Tempest requests a fresh haste modifier on the caster, then
+// retires the victim's original through its recipient-owned Arena status.
 func (e *arenaAbilityTargets) applyArenaLightspeedStealLocked(plan zoneability.AreaPlan,
 	results []zoneability.AreaResult,
 ) error {
@@ -45,15 +45,18 @@ func (e *arenaAbilityTargets) applyArenaLightspeedStealLocked(plan zoneability.A
 		if original == nil || !original.matches(target) || original.kind != arenaBasicHaste {
 			continue
 		}
-		duration := original.expiresAt.Sub(e.runtime.now())
-		if duration <= 0 {
+		at := e.runtime.now()
+		if !at.Before(original.expiresAt) {
 			continue
+		}
+		duration, err := projectRecipientModifierDuration(20*time.Second, 1<<4, source.binding.Creatures[source.deployedCreatureIndex], 0)
+		if err != nil {
+			return fmt.Errorf("arenaHasteDuration: %w", err)
 		}
 		previous := source.arenaHitStatuses[statusKey]
 		stackCount := original.stackCount
-		if previous != nil && previous.matches(source) && previous.kind == arenaBasicHaste {
+		if previous != nil && previous.matches(source) && previous.kind == arenaBasicHaste && at.Before(previous.expiresAt) {
 			stackCount = min(uint32(5), stackCount+previous.stackCount)
-			duration = max(duration, previous.expiresAt.Sub(e.runtime.now()))
 		}
 		status, creation, err := e.prepareBasicStatusLocked(sourceKey, source, source.deployedObjectID,
 			"LightSpeedHaste", arenaBasicHaste, original.rank, stackCount, duration, e.timestamp)

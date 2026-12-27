@@ -54,7 +54,8 @@ func NashiraShadowTossProfile(nounName string) (ActionProfile, bool) {
 	ranges := [...]float32{16, 18, 20}
 	minimumDamages := [...]float32{18, 24, 30}
 	maximumDamages := [...]float32{24, 30, 36}
-	projectileSpeeds := [...]float32{3, 6, 8}
+	projectileSpeeds := [...]float32{4, 6, 8}
+	closeSpeeds := [...]float32{2, 3, 4}
 	index := rank - 1
 	return ActionProfile{
 		Family: ActionProjectile, AbilityName: "ShadowToss",
@@ -86,7 +87,7 @@ func NashiraShadowTossProfile(nounName string) (ActionProfile, bool) {
 		ProjectileHeight:              12,
 		ProjectileCloseRange:          8,
 		ProjectileCloseHeight:         12,
-		ProjectileCloseSpeed:          3,
+		ProjectileCloseSpeed:          closeSpeeds[index],
 		Radius:                        1,
 		ProjectileOffset:              game.Vec3{X: 3, Y: 5, Z: -2},
 		ProjectileCloseOffset:         game.Vec3{X: -5, Y: 3, Z: 2},
@@ -205,8 +206,11 @@ func NashiraFiendProfile(nounName string) (ActionProfile, bool) {
 	profile := shooterPoisonSpitProfile(
 		3500*time.Millisecond, 14, 6, 5+float32(rank), 4, false,
 	)
+	profile.FirstAggroAbilityName = "FirstAggro_ShadowSpawn"
 	profile.FirstAggroAnimationName = "gen_aggro_su_voidzone"
-	profile.FirstAggroEffectName = "shadow_lob_impact_spawn_creature"
+	profile.FirstAggroEffectName = shadowEntranceEffectName
+	profile.FirstAggroDelay = 1059999942 * time.Nanosecond
+	profile.IsFirstAggroDurationKnown = true
 	return profile, true
 }
 
@@ -241,7 +245,7 @@ func (e *Session) PayNashiraCooldown(plan AttackPlan, at time.Time) bool {
 	defer e.mu.Unlock()
 	actor, isFound := e.npcs[plan.SourceObjectID]
 	if !isFound || actor.IsDefeated || !actor.IsActionStarted || actor.ActionGeneration != plan.ActionGeneration ||
-		!IsNashiraNoun(actor.Plan.NounName) || (actor.Plan.OwnerObjectID != 0 && plan.Profile.AbilityName != "CastShadowPanic") {
+		!IsNashiraNoun(actor.Plan.NounName) {
 		return false
 	}
 	switch plan.Profile.AbilityName {

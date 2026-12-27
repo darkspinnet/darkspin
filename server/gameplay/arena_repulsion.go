@@ -6,11 +6,9 @@ import (
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
-	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
-	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
@@ -57,9 +55,13 @@ func (e heroRepulsionPulse) hitArenaLocked(peerSession gameplayPeerSession) ([][
 			continue
 		}
 		desired := knockbackDestination(e.center, target.Plan.Position, repulsionKnockbackDistance)
-		err := zonenavigation.ValidateMovement(match.navigation, target.Plan.Position, desired,
+		destination, isReachable, err := navigationClippedMovementDestination(match.navigation, target.Plan.Position, desired,
 			victim.deployedCampaignNavigationRadius())
 		if err != nil {
+			e.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("arenaRepulsionLanding: %w", err)
+		}
+		if !isReachable {
 			continue
 		}
 		plan := zonenpc.AttackPlan{
@@ -69,14 +71,14 @@ func (e heroRepulsionPulse) hitArenaLocked(peerSession gameplayPeerSession) ([][
 				ForcedMovementDistance:     repulsionKnockbackDistance,
 				ForcedMovementReactionName: "react_knockback"},
 		}
-		movementPackets, err := npcraknet.ForcedMovement(plan, desired, timestamp)
+		movementPackets, err := npcraknet.ForcedMovement(plan, destination, timestamp)
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("arenaRepulsionMovePacket: %w", err)
 		}
-		travel := time.Duration(float64(desired.Sub(target.Plan.Position).Length()/repulsionKnockbackSpeed) * float64(time.Second))
+		travel := time.Duration(float64(destination.Sub(target.Plan.Position).Length()/repulsionKnockbackSpeed) * float64(time.Second))
 		readyAt := e.runtime.now().Add(travel)
-		err = victim.placeTeleportedPlayer(e.runtime.now(), raknet.Vector3(desired))
+		err = victim.placeArenaJump(readyAt.Add(-travel), plan.TargetPosition, destination, travel)
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("arenaRepulsionPosition: %w", err)
@@ -93,8 +95,8 @@ func (e heroRepulsionPulse) hitArenaLocked(peerSession gameplayPeerSession) ([][
 		reset := arenaRepulsionReset{registry: e.runtime.registry, gameID: peerSession.binding.GameID,
 			targetKey: key, generation: victim.generation, objectID: target.Plan.ObjectID,
 			motionRevision: victim.playerMotionRevision(), readyAt: readyAt,
-			timestamp: timestamp + uint64((travel+repulsionKnockbackOutro)/time.Millisecond)}
-		resetDelay := max(time.Millisecond, travel+repulsionKnockbackOutro)
+			timestamp: timestamp + uint64(travel/time.Millisecond)}
+		resetDelay := max(time.Millisecond, travel)
 		cancel, scheduleErr := e.runtime.registry.timer.Schedule(resetDelay, reset.finish)
 		if scheduleErr == nil && cancel == nil {
 			scheduleErr = errors.New("repulsion reset cancellation unavailable")
@@ -104,6 +106,7 @@ func (e heroRepulsionPulse) hitArenaLocked(peerSession gameplayPeerSession) ([][
 				cancel()
 			}
 			victim.heroKnockbackLanding = heroKnockbackLanding{}
+			victim.advanceJump(readyAt)
 			resetPacket, resetErr := npcraknet.ResetAnimation(target.Plan.ObjectID, timestamp)
 			if resetErr != nil {
 				e.runtime.registry.mutex.Unlock()
@@ -112,6 +115,7 @@ func (e heroRepulsionPulse) hitArenaLocked(peerSession gameplayPeerSession) ([][
 			movementPackets = append(movementPackets, resetPacket)
 		}
 		e.runtime.registry.sessions[key] = victim
+		e.runtime.registry.interruptArenaGravityLocked(victim)
 		packets = append(packets, movementPackets...)
 	}
 	results := make([]zoneability.AreaResult, 0)
@@ -166,7 +170,8 @@ func (e arenaRepulsionReset) finish() {
 		member.playerMotionRevision() != e.motionRevision || member.heroKnockbackLanding.readyAt != e.readyAt {
 		return
 	}
-	member.heroKnockbackLanding = heroKnockbackLanding{}
+	member.advanceJump(e.readyAt)
+	member.heroKnockbackLanding.isLanded = true
 	e.registry.sessions[e.targetKey] = member
 	packet, err := npcraknet.ResetAnimation(e.objectID, e.timestamp)
 	if err != nil {

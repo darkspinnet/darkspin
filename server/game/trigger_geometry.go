@@ -5,11 +5,71 @@ import (
 	"slices"
 )
 
-// A1C3F0 adds the offset in world space and passes half box dimensions and
-// the marker orientation to physics. Spawn trigger occupancy uses centers;
-// route contact supplies the moving actor's footprint separately.
-func campaignTriggerContains(trigger CampaignDirectorTrigger, position Vec3) bool {
-	return campaignVolumeContains(trigger.SpawnTrigger.TriggerVolume, trigger.Position, trigger.Rotation, position)
+// Build 103 A24F90 reports trigger overlap with the actor body created at A29870.
+func campaignBodyCrossed(volume *CampaignTriggerVolumeDefinition, center, rotation, previous, current Vec3, footprint *NavigationFootprint) bool {
+	if footprint != nil {
+		lower, upper, isValid := footprint.ProjectileBounds(1)
+		if isValid {
+			body := NewBoundingBox(lower, upper)
+			origin := center.Add(volume.Offset).Sub(body.Center)
+			start, end := previous.Sub(origin), current.Sub(origin)
+			switch volume.Shape {
+			case uint32(TriggerSphere):
+				return sweptSphereOverlapsBox(start, end, body.Extent, volume.SphereRadius)
+			case uint32(TriggerBox):
+				return sweptActorOverlapsTrigger(start, end, body.Extent, volume.BoxDimensions.Scale(0.5), rotation)
+			}
+		}
+	}
+	if previous == current {
+		return campaignVolumeContains(volume, center, rotation, current)
+	}
+	return campaignVolumeCrossed(volume, center, rotation, previous, current)
+}
+
+// Intersect the contact intervals on the two boxes' face normals and edge cross products.
+func sweptActorOverlapsTrigger(start, end, actorHalf, triggerHalf, rotation Vec3) bool {
+	basis := [3]Vec3{{X: 1}, {Y: 1}, {Z: 1}}
+	var actorAxes [3]Vec3
+	for i, axis := range basis {
+		actorAxes[i] = triggerLocalVector(axis, rotation)
+	}
+	start = triggerLocalVector(start, rotation)
+	travel := triggerLocalVector(end, rotation).Sub(start)
+	axes := [15]Vec3{}
+	copy(axes[:3], basis[:])
+	copy(axes[3:6], actorAxes[:])
+	for i, axis := range actorAxes {
+		axes[6+3*i] = Vec3{Y: axis.Z, Z: -axis.Y}
+		axes[7+3*i] = Vec3{X: -axis.Z, Z: axis.X}
+		axes[8+3*i] = Vec3{X: axis.Y, Y: -axis.X}
+	}
+	enter, leave := float64(0), float64(1)
+	for _, axis := range axes {
+		radius := math.Abs(float64(axis.X*triggerHalf.X)) + math.Abs(float64(axis.Y*triggerHalf.Y)) +
+			math.Abs(float64(axis.Z*triggerHalf.Z)) +
+			math.Abs(triggerDot(axis, actorAxes[0]))*float64(actorHalf.X) +
+			math.Abs(triggerDot(axis, actorAxes[1]))*float64(actorHalf.Y) +
+			math.Abs(triggerDot(axis, actorAxes[2]))*float64(actorHalf.Z)
+		offset, delta := triggerDot(start, axis), triggerDot(travel, axis)
+		if delta == 0 {
+			if math.Abs(offset) > radius {
+				return false
+			}
+			continue
+		}
+		first, last := (-radius-offset)/delta, (radius-offset)/delta
+		enter = max(enter, min(first, last))
+		leave = min(leave, max(first, last))
+		if enter > leave {
+			return false
+		}
+	}
+	return true
+}
+
+func triggerDot(a, b Vec3) float64 {
+	return float64(a.X)*float64(b.X) + float64(a.Y)*float64(b.Y) + float64(a.Z)*float64(b.Z)
 }
 
 func campaignVolumeContains(volume *CampaignTriggerVolumeDefinition, center Vec3, rotation Vec3, position Vec3) bool {
@@ -35,6 +95,10 @@ func campaignVolumeLocalPosition(volume *CampaignTriggerVolumeDefinition, center
 	if volume.Shape == uint32(TriggerSphere) {
 		return local
 	}
+	return triggerLocalVector(local, rotation)
+}
+
+func triggerLocalVector(local, rotation Vec3) Vec3 {
 	// Inverse of the authored degree Euler rotation (Rz * Ry * Rx).
 	sx, cx := math.Sincos(float64(rotation.X) * math.Pi / 180)
 	sy, cy := math.Sincos(float64(rotation.Y) * math.Pi / 180)

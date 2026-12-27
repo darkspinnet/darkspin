@@ -57,9 +57,10 @@ func (e campaignAbilityCommandRuntime) queueEquipmentShockLocked(member *gamepla
 			return
 		}
 	}
-	// The roll is authored, but both outcomes of the LT/JMP pair (PCs64–65)
-	// lead to the same assignment. Preserve the draw and the pending target.
-	random.Float64()
+	// Chunk 681's failed LT takes JMP +1 past the pending attacker assignment.
+	if random.Float64() >= float64(float32(0.05)) {
+		return
+	}
 	now := e.now()
 	if pending := member.equipmentShock; pending != nil && pending.objectID == member.deployedObjectID &&
 		pending.generation == member.generation && pending.key == key {

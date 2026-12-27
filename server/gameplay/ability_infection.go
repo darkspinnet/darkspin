@@ -27,8 +27,6 @@ type heroInfectionEntry struct {
 	modifierInstanceID uint32
 	rootInstanceID     uint32
 	rootExpiresAt      time.Time
-	age                uint32
-	tickCount          uint32
 	isPrimary          bool
 	expiresAt          time.Time
 	isConsumed         bool
@@ -71,7 +69,7 @@ func (e *heroInfectionRun) Stop() []heroInfectionEntry {
 
 func (e *heroInfectionRun) Add(entry heroInfectionEntry) bool {
 	if e == nil || entry.objectID == 0 || entry.modifierInstanceID == 0 ||
-		entry.tickCount == 0 {
+		entry.expiresAt.IsZero() {
 		return false
 	}
 	e.mutex.Lock()
@@ -103,21 +101,6 @@ func (e *heroInfectionRun) Entries() []heroInfectionEntry {
 		return entries[left].objectID < entries[right].objectID
 	})
 	return entries
-}
-
-func (e *heroInfectionRun) Advance(objectID uint32) (heroInfectionEntry, bool) {
-	if e == nil || objectID == 0 {
-		return heroInfectionEntry{}, false
-	}
-	e.mutex.Lock()
-	defer e.mutex.Unlock()
-	entry, isFound := e.infections[objectID]
-	if !isFound {
-		return heroInfectionEntry{}, false
-	}
-	entry.age++
-	e.infections[objectID] = entry
-	return entry, true
 }
 
 func (e *heroInfectionRun) Expire(objectID uint32) (heroInfectionEntry, bool) {
@@ -238,6 +221,7 @@ type heroInfectionSchedule struct {
 	sessionKey          string
 	generation          uint64
 	startedAt           time.Time
+	spreadDuration      time.Duration
 	sourceObjectID      uint32
 	creatureIndex       uint32
 	previousManaPoint   float32
@@ -279,9 +263,15 @@ func (e heroInfectionSchedule) tick(
 	transitions := make([]campaignDamageTransition, 0)
 	expired := make([]heroInfectionEntry, 0)
 	spreadCandidate := make(map[uint32]zonenpc.Snapshot)
-	for _, current := range e.run.Entries() {
-		entry, isAdvanced := e.run.Advance(current.objectID)
-		if !isAdvanced {
+	at := e.startedAt.Add(deadline)
+	for _, entry := range e.run.Entries() {
+		if deadline%e.definition.TickDuration != 0 {
+			if !entry.isConsumed && !at.Before(entry.expiresAt) {
+				removed, isRemoved := e.run.Expire(entry.objectID)
+				if isRemoved {
+					expired = append(expired, removed)
+				}
+			}
 			continue
 		}
 		target, isTargetFound := peerSession.zone.NPCs().NPC(entry.objectID)
@@ -313,7 +303,7 @@ func (e heroInfectionSchedule) tick(
 			continue
 		}
 		if !entry.isPrimary && e.run.npc.IsInfectionImmune(entry.objectID, e.runtime.now()) {
-			if entry.age >= entry.tickCount {
+			if !at.Before(entry.expiresAt) {
 				removed, isRemoved := e.run.Expire(entry.objectID)
 				if isRemoved {
 					expired = append(expired, removed)
@@ -368,16 +358,16 @@ func (e heroInfectionSchedule) tick(
 				if candidate.Faction != zonenpc.FactionNonPlayerAligned ||
 					candidate.Plan.ObjectID == entry.objectID ||
 					e.run.npc.IsInfectionSpreadBlocked(candidate.Plan.ObjectID, e.runtime.now()) ||
-					zonegeometry.Distance(
-						target.Plan.Position, candidate.Plan.Position,
-					) > e.definition.Radius {
+					!zonegeometry.ContainsSphereStrict(target.Plan.Position, candidate.Plan.Position,
+						e.definition.Radius+candidate.Plan.SpatialRadius()) {
 					continue
 				}
 				spreadCandidate[candidate.Plan.ObjectID] = candidate
 			}
 		}
-		if entry.age >= entry.tickCount {
-			if removed, isRemoved := e.run.Expire(entry.objectID); isRemoved {
+		if !at.Before(entry.expiresAt) {
+			removed, isRemoved := e.run.Expire(entry.objectID)
+			if isRemoved {
 				expired = append(expired, removed)
 			}
 		}
@@ -394,8 +384,7 @@ func (e heroInfectionSchedule) tick(
 		}
 		entry := heroInfectionEntry{
 			objectID: objectID, modifierInstanceID: instanceID,
-			tickCount: uint32(rootingPlagueSpreadDuration / e.definition.TickDuration),
-			expiresAt: e.runtime.now().Add(rootingPlagueSpreadDuration),
+			expiresAt: at.Add(e.spreadDuration),
 		}
 		if !e.run.Add(entry) {
 			_ = e.runtime.modifierPool.Release(instanceID)
@@ -421,7 +410,7 @@ func (e heroInfectionSchedule) tick(
 		packet, marshalErr := raknet.MarshalApplication(raknet.ModifierCreatedMessage{
 			TargetID: entry.objectID, ModifierGUID: e.definition.SpreadModifierID,
 			InstanceID:           entry.modifierInstanceID,
-			DurationMilliseconds: uint32(rootingPlagueSpreadDuration.Milliseconds()),
+			DurationMilliseconds: uint32(e.spreadDuration.Milliseconds()),
 			StackCount:           1,
 			StartMilliseconds: e.packet.SourceTime +
 				uint64(deadline/time.Millisecond),
@@ -558,6 +547,25 @@ func (r campaignAbilityCommandRuntime) handleHeroInfection(
 	if rootDuration <= 0 {
 		rootDuration = projected.Duration
 	}
+	spreadDuration := rootingPlagueSpreadDuration
+	if projected.Name == "RootingPlague" && peerSession.binding.Mode == game.ModeChain {
+		increase := creature.PartAttribute[equipmentDebuffDurationIncrease]
+		rootDuration, err = projectRecipientModifierDuration(rootDuration, 1<<5, game.GameplayCreature{}, increase)
+		if err != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("entangleDuration: %w", err)
+		}
+		projected.Duration, err = projectRecipientModifierDuration(projected.Duration, 36, game.GameplayCreature{}, increase)
+		if err != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("plagueDuration: %w", err)
+		}
+		spreadDuration, err = projectRecipientModifierDuration(spreadDuration, 36, game.GameplayCreature{}, increase)
+		if err != nil {
+			r.registry.mutex.Unlock()
+			return nil, fmt.Errorf("spreadDuration: %w", err)
+		}
+	}
 	rootDuration = zonenpc.CrowdControlDuration(target.Plan, rootDuration)
 	isRootAdmitted := true
 	var control zonenpc.PlayerControlAdmission
@@ -652,7 +660,7 @@ func (r campaignAbilityCommandRuntime) handleHeroInfection(
 	entry := heroInfectionEntry{
 		objectID: targetObjectID, modifierInstanceID: modifierInstanceID,
 		rootInstanceID: rootInstanceID, rootExpiresAt: rootExpiresAt,
-		tickCount: projected.NumberOfTicks, isPrimary: true,
+		isPrimary: true,
 		expiresAt: abilityStartTime.Add(projected.Duration),
 	}
 	run.infections[targetObjectID] = entry
@@ -668,7 +676,7 @@ func (r campaignAbilityCommandRuntime) handleHeroInfection(
 	schedule := heroInfectionSchedule{
 		runtime: r, packet: req.packet.Autonomous(), sessionKey: sessionKey,
 		generation: generation, sourceObjectID: req.command.Common.ObjectID,
-		startedAt:     abilityStartTime,
+		startedAt: abilityStartTime, spreadDuration: spreadDuration,
 		creatureIndex: creatureIndex, previousManaPoint: previousManaPoint,
 		creature: creature, definition: projected, binding: binding, run: run,
 		cooldownReservation: cooldownReservation,

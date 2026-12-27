@@ -33,6 +33,7 @@ func LoadPartCatalog(ctx context.Context, store lootRigblockStore) (*game.PartCa
 	for _, rigblock := range rigblocks {
 		definitions = append(definitions, game.PartDefinition{
 			RigblockID: rigblock.ID, CatalogOrdinal: rigblock.CatalogOrdinal,
+			ImageGroup: rigblock.ImageGroup, ImageInstance: rigblock.ImageInstance,
 			ContentFlags: rigblock.ContentFlags,
 			SlotType:     rigblock.SlotType,
 			ClassType:    rigblock.ClassType, ScienceType: rigblock.ScienceType,
@@ -105,6 +106,11 @@ func LoadPartCatalog(ctx context.Context, store lootRigblockStore) (*game.PartCa
 		tuning.SidekickGearRanges = append(tuning.SidekickGearRanges, game.SidekickGearRange{
 			Minimum: difficulty.MinimumGearScore, Maximum: difficulty.MaximumGearScore,
 		})
+	}
+	for _, science := range rewardTuning.ScienceWeights {
+		if science.Ordinal < uint32(len(tuning.ScienceWeights)) {
+			tuning.ScienceWeights[science.Ordinal] = science.Weight
+		}
 	}
 	tuning.SlotMinimumStages = make(map[string]uint32, len(rewardTuning.SlotWeights))
 	for _, slotWeight := range rewardTuning.SlotWeights {

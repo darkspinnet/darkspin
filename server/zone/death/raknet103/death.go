@@ -33,6 +33,9 @@ type Run struct {
 }
 
 type Target struct {
+	HitDirection           sim.Position
+	IsPeriodic             bool
+	LandingDelay           time.Duration
 	ObjectID               uint32
 	Position               sim.Position
 	OrdinaryDeathAnimation string
@@ -136,6 +139,7 @@ func NewRun(
 		ActorRole: enemyDeathActorRole, TargetRole: enemyDeathTargetRole,
 		Damage: damage, AnimationName: DeathAnimation(target.OrdinaryDeathAnimation),
 		CorpseFadeDelay:      target.CorpseFadeDelay,
+		LandingDelay:         target.LandingDelay,
 		GraphicsState:        target.GraphicsState,
 		PositionedEffectName: target.ExplosionEffectName,
 		Position:             target.Position,
@@ -173,6 +177,13 @@ func NewRun(
 			target.CorpseFadeDelay +
 				(ordinaryEnemyDeathDeadlines[1] - ordinaryEnemyDeathDeadlines[0]),
 		}
+	}
+	if target.LandingDelay > 0 {
+		shifted := []time.Duration{target.LandingDelay}
+		for _, deadline := range deadlines {
+			shifted = append(shifted, target.LandingDelay+deadline)
+		}
+		deadlines = shifted
 	}
 	run := &Run{
 		session: session, behavior: behavior, outbox: outbox,
@@ -421,6 +432,9 @@ func (o *enemyDeathOutbox) Damage(_ context.Context, _ sim.EventMeta, intent sim
 		return fmt.Errorf("damageIntent: %#v", intent)
 	}
 	flags := uint16(0x0005)
+	if o.target.IsPeriodic {
+		flags |= 0x200
+	}
 	if intent.IsCritical {
 		flags |= 0x0008
 	}
@@ -663,12 +677,22 @@ func (o *enemyDeathOutbox) Stop(_ context.Context, _ sim.EventMeta, intent sim.L
 	if intent.Role != enemyDeathTargetRole {
 		return fmt.Errorf("locomotionIntent: %#v", intent)
 	}
-	packet, err := raknet.MarshalApplication(raknet.ObjectPlayerMoveMessage{
+	move := raknet.ObjectPlayerMoveMessage{
 		ObjectID: o.target.ObjectID, GoalFlags: 0x20,
 		GoalPosition: raknet.Vector3{
 			X: o.target.Position.X, Y: o.target.Position.Y, Z: o.target.Position.Z,
 		},
-	})
+	}
+	if direction := o.target.HitDirection; direction != (sim.Position{}) {
+		move.GoalFlags = 0x42
+		move.Facing = raknet.Vector3{X: direction.X, Y: direction.Y, Z: direction.Z}
+		move.TargetPosition = raknet.Vector3{
+			X: o.target.Position.X + direction.X,
+			Y: o.target.Position.Y + direction.Y,
+			Z: o.target.Position.Z + direction.Z,
+		}
+	}
+	packet, err := raknet.MarshalApplication(move)
 	if err != nil {
 		return fmt.Errorf("locomotionMarshal: %w", err)
 	}

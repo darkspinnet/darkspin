@@ -96,7 +96,7 @@ type heroAfflictionBoltStep struct {
 func (e heroAfflictionBoltStep) scan() ([][]byte, error) {
 	e.schedule.runtime.registry.mutex.Lock()
 	peerSession, isFound := e.schedule.runtime.registry.sessions[e.schedule.sessionKey]
-	if !e.schedule.isCurrent(peerSession, isFound) {
+	if !e.schedule.isCurrent(peerSession, isFound) || (e.schedule.payment != nil && !e.schedule.payment.isPaid) {
 		e.schedule.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
@@ -142,7 +142,7 @@ func (e heroAfflictionBoltStep) scan() ([][]byte, error) {
 		if candidate.Plan.IsFixture || !candidate.IsPublished || candidate.IsDefeated ||
 			candidate.HitPoint <= 0 || candidate.Faction != zonenpc.FactionNonPlayerAligned ||
 			e.schedule.run.HasSplash(objectID) || peerSession.zone.NPCs().IsStealthed(objectID) ||
-			peerSession.zone.NPCs().CurseRemaining(objectID, now) > 0 {
+			peerSession.zone.NPCs().IsAfflicted(objectID, now) {
 			continue
 		}
 		if objectID != snapshot.TargetObjectID && (!isOwnerAlive ||
@@ -170,8 +170,7 @@ func (e heroAfflictionBoltStep) scan() ([][]byte, error) {
 			candidate.HitPoint <= 0 ||
 			candidate.Faction != zonenpc.FactionNonPlayerAligned ||
 			e.schedule.run.HasSplash(objectID) ||
-			peerSession.zone.NPCs().IsStealthed(objectID) ||
-			peerSession.zone.NPCs().CurseRemaining(objectID, now) > 0 ||
+			peerSession.zone.NPCs().IsAfflicted(objectID, now) ||
 			!zonegeometry.SegmentIntersectsSphere(
 				previousPosition, currentPosition, contactPosition,
 				e.schedule.definition.Radius,
@@ -179,19 +178,17 @@ func (e heroAfflictionBoltStep) scan() ([][]byte, error) {
 			continue
 		}
 		expiresAt := now.Add(e.schedule.definition.StatusDuration)
-		err := peerSession.zone.NPCs().ApplyCurse(objectID, expiresAt)
-		if err != nil {
-			e.schedule.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("afflictionCurse[%d]: %w", objectID, err)
+		if !peerSession.zone.NPCs().TryApplyAffliction(objectID, now, expiresAt) {
+			continue
 		}
 		instanceID, err := e.schedule.runtime.modifierPool.Allocate()
 		if err != nil {
-			peerSession.zone.NPCs().ClearCurse(objectID, expiresAt)
+			peerSession.zone.NPCs().ClearAffliction(objectID, expiresAt)
 			e.schedule.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("afflictionModifier[%d]: %w", objectID, err)
 		}
 		if !e.schedule.run.ApplySplash(objectID, instanceID, expiresAt) {
-			peerSession.zone.NPCs().ClearCurse(objectID, expiresAt)
+			peerSession.zone.NPCs().ClearAffliction(objectID, expiresAt)
 			_ = e.schedule.runtime.modifierPool.Release(instanceID)
 			continue
 		}
@@ -211,7 +208,7 @@ func (e heroAfflictionBoltStep) scan() ([][]byte, error) {
 			!isAimCenterFound ||
 			e.schedule.run.HasSplash(objectID) ||
 			peerSession.zone.NPCs().IsStealthed(objectID) ||
-			peerSession.zone.NPCs().CurseRemaining(objectID, now) > 0 {
+			peerSession.zone.NPCs().IsAfflicted(objectID, now) {
 			continue
 		}
 		// Build 103 keeps following a still-valid target. The owner leash

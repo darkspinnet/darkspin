@@ -157,7 +157,7 @@ func (e campaignNPCRootedHealSchedule) tick() ([][]byte, error) {
 		if candidate.HitPoint >= candidate.Plan.NPCProfile.HitPoint {
 			continue
 		}
-		projected, err := e.runtime.projectNPCHealing(peerSession, e.profile)
+		projected, err := e.runtime.projectNPCHealing(peerSession, e.sourceObjectID, e.profile)
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
 			e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.sourceObjectID, e.actionGeneration)
@@ -278,7 +278,7 @@ func (e campaignNPCHealSchedule) hit() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	projected, err := e.runtime.projectNPCHealing(peerSession, e.profile)
+	projected, err := e.runtime.projectNPCHealing(peerSession, e.sourceObjectID, e.profile)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		e.runtime.releaseAction(e.sessionKey, e.generation, e.sourceObjectID)

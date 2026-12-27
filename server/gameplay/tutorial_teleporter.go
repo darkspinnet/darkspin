@@ -47,6 +47,7 @@ func (e *gameplayPeerSession) tutorialTeleporterInitialState() ([][]byte, error)
 		return nil, fmt.Errorf("tutorialTeleporterState: %w", err)
 	}
 	e.isTutorialTeleporterActive = isActive
+	delete(e.campaignTeleporterTransitions, tutorialBossTeleporterSourceID)
 	return append([][]byte{anchorPacket}, packets...), nil
 }
 
@@ -63,13 +64,15 @@ func (e *gameplayPeerSession) activateTutorialTeleporter() ([][]byte, error) {
 	if !isFound {
 		return nil, nil
 	}
-	packets, err := securityraknet.State(
-		objectID, tutorialBossTeleport, isActive, isActive,
-	)
+	packets, err := e.beginCampaignTeleporterTransition(tutorialBossTeleporterSourceID, objectID, tutorialBossTeleport, isActive)
 	if err != nil {
 		return nil, fmt.Errorf("tutorialTeleporterActivate: %w", err)
 	}
 	e.isTutorialTeleporterActive = isActive
+	if e.campaignTeleporterStates == nil {
+		e.campaignTeleporterStates = make(map[uint32]bool)
+	}
+	e.campaignTeleporterStates[tutorialBossTeleporterSourceID] = isActive
 	e.isTutorialTeleporterPresentationPending = false
 	return packets, nil
 }
@@ -83,6 +86,7 @@ func (e *gameplayPeerSession) observeTutorialTeleporter(
 		return nil, false, fmt.Errorf("tutorialTeleporterObserve: %w", err)
 	}
 	if e.campaignTunnelTransfer != nil || !e.isTutorialTeleporterActive || e.isTutorialTeleporterUsed ||
+		e.campaignTeleporterTransitions[tutorialBossTeleporterSourceID] != nil ||
 		!isTutorialTeleporterContact(previous, current, e.deployedCampaignActorFootprintRadius()) {
 		return packets, false, nil
 	}

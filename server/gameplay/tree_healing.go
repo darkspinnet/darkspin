@@ -22,6 +22,10 @@ func (e treeOfLifeSchedule) healPartyLocked(
 	roll := heroHealingRoll{random: random, creature: e.creature, definition: e.definition,
 		tuning: e.runtime.program.Critical, difficulty: caster.binding.Difficulty,
 		minimum: pulse.HealingMinimum, maximum: pulse.HealingMaximum}
+	// Chunk 460 passes IsHoT only for the periodic HealDamage calls.
+	if pulse.IsFinalHealing {
+		roll.definition.DescriptorMask = 0
+	}
 	healings := make([]zoneSquadHealing, 0)
 	packets := make([][]byte, 0)
 	sessionKeys := make([]string, 0, len(e.runtime.registry.sessions))
@@ -38,9 +42,14 @@ func (e treeOfLifeSchedule) healPartyLocked(
 			continue
 		}
 		memberHealings := make([]zoneSquadHealing, 0)
-		if isInsideZoneTrigger(candidate.playerPosition, raknet.Vector3(pulse.Position), pulse.Radius) {
+		isCampaign := candidate.binding.Mode == game.ModeChain
+		isInRange := isInsideZoneTrigger(candidate.playerPosition, raknet.Vector3(pulse.Position), pulse.Radius)
+		if isCampaign {
+			isInRange = game.Vec3(candidate.playerPosition).Sub(game.Vec3(pulse.Position)).Length() < pulse.Radius+candidate.deployedSpatialRadius()
+		}
+		if isInRange {
 			var err error
-			memberHealings, err = candidate.healLivingZoneSquadScaled(0, &roll)
+			memberHealings, err = candidate.healLivingZoneSquadScaled(0, &roll, true)
 			if err != nil {
 				return nil, nil, fmt.Errorf("treeSquad: %w", err)
 			}
@@ -48,7 +57,7 @@ func (e treeOfLifeSchedule) healPartyLocked(
 		companionHealings := make([]zoneSquadHealing, 0)
 		if candidate.zone != nil {
 			var healErr error
-			companionHealings, healErr = candidate.healLivingZoneCompanions(roll, raknet.Vector3(pulse.Position), pulse.Radius)
+			companionHealings, healErr = candidate.healLivingZoneCompanions(roll, raknet.Vector3(pulse.Position), pulse.Radius, e.runtime.now())
 			if healErr != nil {
 				return nil, nil, fmt.Errorf("treeCompanions: %w", healErr)
 			}
@@ -93,6 +102,20 @@ func (e treeOfLifeSchedule) healPartyLocked(
 			}
 		}
 		healings = append(healings, memberHealings...)
+	}
+	if caster.binding.Mode == game.ModeArena {
+		companionHealings, healErr := e.runtime.registry.healArenaCompanionsLocked(e.runtime, *caster, game.Vec3(pulse.Position), pulse.Radius, roll)
+		if healErr != nil && e.runtime.logger != nil {
+			e.runtime.logger.Printf("Arena Tree of Life companions failed: %v", healErr)
+		}
+		for _, healed := range companionHealings {
+			healings = append(healings, healed.zoneSquadHealing)
+			packet, packetErr := arenaCompanionHealthPacket(healed.zoneSquadHealing)
+			if packetErr != nil {
+				return healings, packets, fmt.Errorf("arenaTreeCompanionResource: %w", packetErr)
+			}
+			packets = append(packets, packet)
+		}
 	}
 	return healings, packets, nil
 }

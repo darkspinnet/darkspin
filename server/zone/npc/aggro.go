@@ -76,8 +76,9 @@ func (e *Session) prepareFirstAggro(plan SpawnPlan) (SpawnPlan, error) {
 
 func authoredFirstAggroReaction(plan SpawnPlan, profile ActionProfile) ActionProfile {
 	ability := firstAggroAbility(plan)
+	isElementalPet := profile.AbilityName == "FireStream" || profile.AbilityName == "ChannelLightningCage"
 	if ability == nil || plan.IsIntroductionComplete || plan.IsFixture || plan.IsBoss ||
-		plan.OwnerObjectID != 0 || plan.Introduction == SpawnIntroductionFloorWarp ||
+		(plan.OwnerObjectID != 0 && !isElementalPet) || plan.Introduction == SpawnIntroductionFloorWarp ||
 		profile.FirstAggroCinematicDuration > 0 {
 		return profile
 	}

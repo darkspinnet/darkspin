@@ -14,7 +14,9 @@ type CampaignTriggerParticipant struct {
 	ObjectID        uint32
 	Position        Vec3
 	FootprintRadius float32
+	ActorFootprint  *NavigationFootprint
 	IsLevelBeaten   bool
+	IsFallen        bool
 }
 
 type CampaignTriggerRequest struct {
@@ -95,7 +97,7 @@ func (e *CampaignDirectorSession) AdvanceParticipants(
 			return nil, errors.New("invalid trigger participant")
 		}
 		slots[participant.Slot] = true
-		isRequestActorPresent = isRequestActorPresent || participant.ObjectID == req.ActorObjectID
+		isRequestActorPresent = isRequestActorPresent || (!participant.IsFallen && participant.ObjectID == req.ActorObjectID)
 	}
 	publications := make([]CampaignDirectorPublication, 0)
 	if isRequestActorPresent {
@@ -121,28 +123,33 @@ func (e *CampaignDirectorSession) AdvanceParticipants(
 		if req.Elapsed < state.SampledAt {
 			continue
 		}
+		// Build 103 0xa160e0 checks inside flags by player slot, even during hero replacement.
+		insideCount := 0
 		insideParticipants := make([]CampaignTriggerParticipant, 0, len(req.Participants))
 		isActorPresent := false
 		for _, participant := range req.Participants {
-			if participant.ObjectID == state.ActorObjectID {
+			if !participant.IsFallen && participant.ObjectID == state.ActorObjectID {
 				isActorPresent = true
 			}
 			if volume.IsTriggerIfNotBeaten && participant.IsLevelBeaten {
 				continue
 			}
-			isInside := campaignVolumeContains(volume, event.trigger.Position, event.trigger.Rotation, participant.Position)
-			if !isInside && volume.TimeToActivate == 0 &&
-				volume.TriggerActivationType == uint32(TriggerAnyObject) &&
+			previous := participant.Position
+			if volume.TimeToActivate == 0 && volume.TriggerActivationType == uint32(TriggerAnyObject) &&
 				participant.ObjectID == req.ActorObjectID {
-				isInside = campaignVolumeCrossed(volume, event.trigger.Position, event.trigger.Rotation, req.Previous, req.Current)
+				previous = req.Previous
 			}
-			if isInside {
-				insideParticipants = append(insideParticipants, participant)
+			if campaignBodyCrossed(volume, event.trigger.Position, event.trigger.Rotation,
+				previous, participant.Position, participant.ActorFootprint) {
+				insideCount++
+				if !participant.IsFallen {
+					insideParticipants = append(insideParticipants, participant)
+				}
 			}
 		}
 		isOccupied := len(insideParticipants) > 0
 		if volume.TriggerActivationType == uint32(TriggerAllPlayers) {
-			isOccupied = isOccupied && len(insideParticipants) == len(req.Participants)
+			isOccupied = isOccupied && insideCount == len(req.Participants)
 		}
 		// All authored campaign spawn triggers use first-player or all-player
 		// admission. Other trigger families retain their existing owner.

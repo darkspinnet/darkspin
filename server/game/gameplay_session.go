@@ -861,14 +861,10 @@ func equippedWeaponDamageRange(
 	minimum float32, maximum float32, weaponDamageModifier float32,
 	partAttribute [partAttributeCount]float32,
 ) (float32, float32) {
-	minimum = float32(int32(minimum * weaponDamageModifier))
-	maximum = float32(int32(maximum * weaponDamageModifier))
-	minimum += partAttribute[104]
-	maximum += partAttribute[105]
-	minimum *= max(float32(0), 1+partAttribute[106])
-	maximum *= max(float32(0), 1+partAttribute[107])
-	minimum = max(float32(0), float32(int32(minimum)))
-	maximum = max(minimum, float32(int32(maximum)))
+	// Build 103 0x4ce151 keeps both cached endpoints in floating point.
+	minimum = (minimum*weaponDamageModifier + partAttribute[104]) * (1 + partAttribute[106])
+	maximum = (maximum*weaponDamageModifier + partAttribute[105]) * (1 + partAttribute[107])
+	maximum = max(minimum, maximum)
 	return minimum, maximum
 }
 

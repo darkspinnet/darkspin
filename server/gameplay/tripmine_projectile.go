@@ -147,7 +147,7 @@ func (e tripMineLaunch) prepareLocked() (campaignNPCProjectileSchedule, [][]byte
 		return campaignNPCProjectileSchedule{}, nil, false, errors.New("trip mine source physics unavailable")
 	}
 	position := source.Plan.Position.Add(game.Vec3(physics.BoundMinimum).Add(game.Vec3(physics.BoundMaximum)).Scale(0.5))
-	position = position.Add(source.Facing.Scale(source.Plan.NPCProfile.FootprintRadius))
+	position = position.Add(source.Facing.Scale(source.Plan.ActorFootprintRadius()))
 	aim := target.Position
 	direction := aim.Sub(position)
 	length := direction.Length()

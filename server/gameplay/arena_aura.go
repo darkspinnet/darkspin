@@ -113,7 +113,7 @@ func (e heroAuraAreaSchedule) reconcileArenaSphereLocked(
 		if !isFound {
 			continue
 		}
-		if member.isHeroDebuffImmune(target.Plan.ObjectID) || member.isOverdriveActiveAt(e.runtime.now()) {
+		if member.isHeroDebuffImmune(target.Plan.ObjectID) {
 			e.runtime.registry.queueControlImmunityLocked(peerSession, e.sourceObjectID, target.Plan.ObjectID)
 			continue
 		}

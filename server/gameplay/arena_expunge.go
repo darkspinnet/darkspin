@@ -25,14 +25,19 @@ func (e campaignMeleeSchedule) expungeArena() ([][]byte, error) {
 		return nil, nil
 	}
 	probe := arenaAbilityTargets{runtime: e.runtime, source: source}
-	key, target, isFound := probe.member(e.targetObjectID)
-	if !isFound {
-		e.runtime.registry.mutex.Unlock()
-		return nil, nil
+	key, target, isHero := probe.member(e.targetObjectID)
+	activeStatuses := target.arenaHitStatuses
+	if !isHero {
+		snapshot, isEnemy := probe.NPC(e.targetObjectID)
+		if !isEnemy || snapshot.Plan.ObjectID != e.targetObjectID || match.abilityWorld == nil || probe.isIntangible(e.targetObjectID, e.runtime.now()) {
+			e.runtime.registry.mutex.Unlock()
+			return nil, nil
+		}
+		activeStatuses = match.abilityWorld.companionStatuses[e.targetObjectID]
 	}
 	finished := make([]arenaAbilityTargets, 0)
-	statuses := make([]*arenaHitStatus, 0, len(target.arenaHitStatuses))
-	for _, status := range target.arenaHitStatuses {
+	statuses := make([]*arenaHitStatus, 0, len(activeStatuses))
+	for _, status := range activeStatuses {
 		if status != nil {
 			statuses = append(statuses, status)
 		}
@@ -41,7 +46,7 @@ func (e campaignMeleeSchedule) expungeArena() ([][]byte, error) {
 		return cmp.Compare(left.instanceID, right.instanceID)
 	})
 	for _, status := range statuses {
-		if !status.matches(target) {
+		if isHero && !status.matches(target) || !isHero && !status.isCurrentCompanionLocked(match) {
 			continue
 		}
 		var remaining uint32
@@ -92,14 +97,24 @@ func (e campaignMeleeSchedule) expungeArena() ([][]byte, error) {
 			}
 			return nil, fmt.Errorf("arenaExpungeSelect: %w", err)
 		}
+		critical, err := resolveArenaPeriodicCritical(e.runtime, match, originalSource, creature, selected)
+		if err != nil {
+			e.runtime.registry.mutex.Unlock()
+			for _, pending := range finished {
+				pending.finish()
+			}
+			return nil, fmt.Errorf("arenaExpungeCritical: %w", err)
+		}
 		targets := arenaAbilityTargets{runtime: e.runtime, source: originalSource,
 			definition: expungeDefinition, timestamp: e.packet.SourceTime + 500,
 			hits: make(map[uint32]arenaAbilityHit)}
 		status.retire(&target)
-		e.runtime.registry.sessions[key] = target
+		if isHero {
+			e.runtime.registry.sessions[key] = target
+		}
 		result, err := targets.Hit(zonenpc.HitRequest{
 			SourceObjectID: status.sourceObjectID, TargetObjectID: status.objectID,
-			Damage: selected, Metadata: zoneability.NPCDamageMetadata(expungeDefinition),
+			Damage: critical.Damage, IsCritical: critical.IsCritical, Metadata: zoneability.NPCDamageMetadata(expungeDefinition),
 		})
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
@@ -108,7 +123,7 @@ func (e campaignMeleeSchedule) expungeArena() ([][]byte, error) {
 			}
 			return nil, fmt.Errorf("arenaExpungeHit: %w", err)
 		}
-		packets, err := targets.packets([]zoneability.AreaResult{{Damage: result, Definition: expungeDefinition}})
+		packets, err := targets.packets([]zoneability.AreaResult{{Damage: result, IsCritical: critical.IsCritical, Definition: expungeDefinition}})
 		if err != nil {
 			e.runtime.registry.mutex.Unlock()
 			for _, pending := range append(finished, targets) {
@@ -118,6 +133,9 @@ func (e campaignMeleeSchedule) expungeArena() ([][]byte, error) {
 		}
 		e.runtime.registry.queueArenaForcePulsePacketsLocked(source.binding.GameID, packets)
 		finished = append(finished, targets)
+		if !isHero {
+			continue
+		}
 		latest, isLatestFound := e.runtime.registry.sessions[key]
 		if !isLatestFound || latest.deployedHitPoint() <= 0 {
 			break

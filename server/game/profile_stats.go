@@ -1,6 +1,7 @@
 package game
 
 import (
+	"math"
 	"strconv"
 	"strings"
 
@@ -31,6 +32,16 @@ func profileStatsWithAttributes(
 			// gameplayCreatureStats already includes these equipment deltas.
 			continue
 		}
+		switch attributeIndex {
+		case 23:
+			amount = min(amount, MaximumAttackSpeed)
+		case 24:
+			amount = min(amount, MaximumCooldownReduction)
+		case 48:
+			amount = min(amount, 1)
+		case 92:
+			amount = min(amount, MaximumChannelReduction)
+		}
 		if isPercentagePartAttribute(attributeIndex) {
 			amount *= 100
 		}
@@ -51,6 +62,6 @@ func profileStatsWithAttributes(
 }
 
 func profileStatBonus(amount float32) string {
-	// Native statsToString converts each display component to an integer.
-	return strconv.FormatInt(int64(amount), 10)
+	// Build 103 0x4CE650 uses CVTSS2SI for both display components.
+	return strconv.FormatInt(int64(math.RoundToEven(float64(amount))), 10)
 }

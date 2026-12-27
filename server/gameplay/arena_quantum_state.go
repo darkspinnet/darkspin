@@ -183,8 +183,8 @@ func (e arenaQuantumStateReaction) areaLocked(owner gameplayPeerSession,
 	if err != nil {
 		return targets, fmt.Errorf("arenaQuantumAreaPackets: %w", err)
 	}
-	presentation, err := raknet.MarshalApplication(raknet.ServerEventMessage{
-		Asset: util.HashID(definition.ActivationEffectName), ObjectID: e.ownerObjectID})
+	presentation, err := raknet.MarshalApplication(raknet.DropPresentationMessage{
+		Asset: util.HashID(definition.ActivationEffectName), Position: raknet.Vector3(plan.Center)})
 	if err != nil {
 		return targets, fmt.Errorf("arenaQuantumAreaEffect: %w", err)
 	}
@@ -260,7 +260,7 @@ func (e arenaQuantumStateReaction) knockbackLocked(owner, target gameplayPeerSes
 	if err != nil {
 		return run.discard("arenaQuantumOutro", err)
 	}
-	err = current.placeTeleportedPlayer(now, raknet.Vector3(destination))
+	err = current.placeArenaJump(now, plan.TargetPosition, destination, travel)
 	if err != nil {
 		return run.discard("arenaQuantumPlacement", err)
 	}
@@ -279,6 +279,7 @@ func (e arenaQuantumStateReaction) knockbackLocked(owner, target gameplayPeerSes
 	run.motionRevision = current.playerMotionRevision()
 	current.arenaHitPushes[run.modifierID] = run
 	e.runtime.registry.sessions[key] = current
+	e.runtime.registry.interruptArenaGravityLocked(current)
 	e.runtime.registry.queueFieldMedicRealmPacketsLocked(nil, e.gameID,
 		append([][]byte{created}, jumpPackets...))
 	return nil

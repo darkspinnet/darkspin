@@ -52,6 +52,7 @@ type Snapshot struct {
 // Membership projects committed party ownership onto active user sessions.
 type Membership interface {
 	ClaimParty(int64, uint32) bool
+	JoinMatchParty(int64, uint32, uint32, uint32) bool
 	ReleaseParty(int64, uint32)
 }
 
@@ -138,8 +139,10 @@ func (e *Service) Create(ctx context.Context, req CreateRequest) (Snapshot, erro
 }
 
 type CreateResult struct {
-	Snapshot Snapshot
-	IsAdded  bool
+	BeforeLeave Snapshot
+	AfterLeave  Snapshot
+	Snapshot    Snapshot
+	IsAdded     bool
 }
 
 // CreateOrJoin reports whether this call added a member, including the creator.
@@ -154,13 +157,9 @@ func (e *Service) CreateOrJoin(ctx context.Context, req CreateRequest) (CreateRe
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if partyID := e.partyIDByUser[req.Actor.ID]; partyID != 0 {
-		party := e.parties[partyID]
-		if party == nil {
-			delete(e.partyIDByUser, req.Actor.ID)
-		} else {
-			return CreateResult{Snapshot: snapshot(party)}, nil
-		}
+	previous := e.parties[e.partyIDByUser[req.Actor.ID]]
+	if previous != nil && (req.GameID == 0 || previous.gameID == req.GameID) {
+		return CreateResult{Snapshot: snapshot(previous)}, nil
 	}
 	if group := e.parties[e.partyIDsByGame[req.GameID]]; req.GameID != 0 && group != nil {
 		if group.isCampaignRejoinBlocked(req.Actor.ID) {
@@ -169,14 +168,13 @@ func (e *Service) CreateOrJoin(ctx context.Context, req CreateRequest) (CreateRe
 		if len(group.members) >= MaximumMembers {
 			return CreateResult{}, fmt.Errorf("createCapacity: %w", ErrFull)
 		}
-		if group.joinControl == 0 {
-			return CreateResult{}, fmt.Errorf("createJoinControl: %w", ErrClosed)
+		// Build 103 uses JOIN=1 for matched players even when invitations are closed.
+		result, err := e.claimCreation(req, previous, group.id)
+		if err != nil {
+			return CreateResult{}, fmt.Errorf("createGameMember: %w", err)
 		}
-		partySnapshot, joinErr := e.addMember(group, req.Actor)
-		if joinErr != nil {
-			return CreateResult{}, fmt.Errorf("createGameMember: %w", joinErr)
-		}
-		return CreateResult{Snapshot: partySnapshot, IsAdded: true}, nil
+		result.Snapshot = e.addMember(group, req.Actor)
+		return result, nil
 	}
 
 	partyID := e.nextID
@@ -204,17 +202,39 @@ func (e *Service) CreateOrJoin(ctx context.Context, req CreateRequest) (CreateRe
 		members: map[int64]Member{member.ID: member}, invites: make(map[int64]invitation),
 		attributes: maps.Clone(req.Attributes),
 	}
-	if e.membership != nil {
-		if !e.membership.ClaimParty(member.ID, partyID) {
-			return CreateResult{}, fmt.Errorf("createClaim: %w", ErrProjectionFailed)
-		}
+	result, err := e.claimCreation(req, previous, partyID)
+	if err != nil {
+		return CreateResult{}, fmt.Errorf("createClaim: %w", err)
 	}
 	e.parties[partyID] = party
 	e.partyIDByUser[member.ID] = partyID
 	if req.GameID != 0 {
 		e.partyIDsByGame[req.GameID] = partyID
 	}
-	return CreateResult{Snapshot: snapshot(party), IsAdded: true}, nil
+	result.Snapshot = snapshot(party)
+	return result, nil
+}
+
+func (e *Service) claimCreation(req CreateRequest, previous *aggregate, partyID uint32) (CreateResult, error) {
+	result := CreateResult{IsAdded: true}
+	if req.GameID == 0 {
+		if e.membership != nil && !e.membership.ClaimParty(req.Actor.ID, partyID) {
+			return CreateResult{}, fmt.Errorf("partyClaim: %w", ErrProjectionFailed)
+		}
+		return result, nil
+	}
+	var previousID uint32
+	if previous != nil {
+		previousID = previous.id
+	}
+	if e.membership != nil && !e.membership.JoinMatchParty(req.Actor.ID, req.GameID, previousID, partyID) {
+		return CreateResult{}, fmt.Errorf("matchClaim: %w", ErrProjectionFailed)
+	}
+	if previous != nil {
+		result.BeforeLeave = snapshot(previous)
+		result.AfterLeave = e.detachMember(previous, req.Actor.ID)
+	}
+	return result, nil
 }
 
 // Invite records the authoritative deadline for a native direct invitation.
@@ -297,28 +317,22 @@ func (e *Service) Join(ctx context.Context, req JoinRequest) (Snapshot, error) {
 	if len(party.members) >= MaximumMembers {
 		return Snapshot{}, fmt.Errorf("joinCapacity: %w", ErrFull)
 	}
-	partySnapshot, err := e.addMember(party, req.Actor)
-	if err != nil {
-		return Snapshot{}, fmt.Errorf("joinMember: %w", err)
+	if e.membership != nil && !e.membership.ClaimParty(req.Actor.ID, party.id) {
+		return Snapshot{}, fmt.Errorf("joinClaim: %w", ErrProjectionFailed)
 	}
-	return partySnapshot, nil
+	return e.addMember(party, req.Actor), nil
 }
 
-func (e *Service) addMember(party *aggregate, member Member) (Snapshot, error) {
+func (e *Service) addMember(party *aggregate, member Member) Snapshot {
 	member.Attributes = maps.Clone(member.Attributes)
 	member.JoinOrdinal = party.nextOrdinal
 	member.JoinedAt = e.now()
-	if e.membership != nil {
-		if !e.membership.ClaimParty(member.ID, party.id) {
-			return Snapshot{}, fmt.Errorf("memberClaim: %w", ErrProjectionFailed)
-		}
-	}
 	party.nextOrdinal++
 	party.revision++
 	party.members[member.ID] = member
 	delete(party.invites, member.ID)
 	e.partyIDByUser[member.ID] = party.id
-	return snapshot(party), nil
+	return snapshot(party)
 }
 
 // Leave removes one actor and promotes the earliest surviving member.
@@ -344,6 +358,10 @@ func (e *Service) removeMember(party *aggregate, memberID int64) Snapshot {
 	if e.membership != nil {
 		e.membership.ReleaseParty(memberID, party.id)
 	}
+	return e.detachMember(party, memberID)
+}
+
+func (e *Service) detachMember(party *aggregate, memberID int64) Snapshot {
 	delete(party.members, memberID)
 	delete(e.partyIDByUser, memberID)
 	party.revision++

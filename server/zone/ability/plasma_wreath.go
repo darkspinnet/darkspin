@@ -67,14 +67,16 @@ func PlanRankedPlasmaWreathHit(
 	creature game.GameplayCreature, definition sim.AbilityDefinition,
 ) (BasicPlan, error) {
 	targetObjectID := uint32(0)
+	reach := PlasmaWreathRadius
 	if enemies != nil {
 		for _, target := range enemies.LiveSnapshots() {
 			if !target.IsPublished || target.HitPoint <= 0 ||
 				target.Faction != zonenpc.FactionNonPlayerAligned ||
-				positionDistance(sourcePosition, target.Plan.Position) > PlasmaWreathRadius {
+				positionDistance(sourcePosition, target.Plan.Position) >= PlasmaWreathRadius+target.Plan.SpatialRadius() {
 				continue
 			}
 			targetObjectID = target.Plan.ObjectID
+			reach += target.Plan.SpatialRadius()
 			break
 		}
 	}
@@ -83,7 +85,7 @@ func PlanRankedPlasmaWreathHit(
 	}
 	plan, err := PlanProjected(
 		enemies, sourceObjectID, targetObjectID, sourcePosition, creature,
-		definition, PlasmaWreathRadius,
+		definition, reach,
 	)
 	if err != nil {
 		return BasicPlan{}, fmt.Errorf("wreathTarget: %w", err)

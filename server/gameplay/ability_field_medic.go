@@ -3,6 +3,8 @@ package gameplay
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
@@ -141,6 +143,17 @@ func (e *fieldMedicActiveSchedule) applyHitLocked(peerSession gameplayPeerSessio
 	buffs := fieldMedicCapturedBuffs(peerSession, center, e.definition.Radius)
 	packets := make([][]byte, 0)
 	allyEffectTarget := make(map[uint32]bool)
+	for _, member := range e.runtime.registry.sessions {
+		if isActivePartyRecipient(member, peerSession) &&
+			fieldMedicAllyInRange(peerSession, member.deployedObjectID, center, e.definition.Radius) {
+			allyEffectTarget[member.deployedObjectID] = true
+		}
+	}
+	for _, actor := range peerSession.zone.Companion().Snapshots() {
+		if fieldMedicAllyInRange(peerSession, actor.ObjectID, center, e.definition.Radius) {
+			allyEffectTarget[actor.ObjectID] = true
+		}
+	}
 	for _, modifier := range debuffs.originals {
 		removed, removePackets, err := e.removeOriginalLocked(
 			peerSession.zone, modifier,
@@ -186,7 +199,7 @@ func (e *fieldMedicActiveSchedule) applyHitLocked(peerSession gameplayPeerSessio
 	for _, targetObjectID := range buffTargets {
 		allyEffectTarget[targetObjectID] = true
 	}
-	for targetObjectID := range allyEffectTarget {
+	for _, targetObjectID := range slices.Sorted(maps.Keys(allyEffectTarget)) {
 		packet, err := fieldMedicEffectPacket(
 			e.definition.AllyEffectName, targetObjectID,
 		)
@@ -238,6 +251,12 @@ func (e fieldMedicActiveSchedule) removeOriginalLocked(
 			return false, nil, fmt.Errorf("fieldMedicOriginalDelete: %w", err)
 		}
 		packets := [][]byte{packet}
+		if modifier.GUID == util.HashID("SilenceModifier") || modifier.GUID == util.HashID(nativeSilenceChild) {
+			packets, err = e.runtime.registry.appendSilenceAttributeLocked(packets, candidate.zone, modifier.TargetObjectID)
+			if err != nil {
+				return false, packets, fmt.Errorf("fieldMedicSilence: %w", err)
+			}
+		}
 		if modifier.AttackSpeed < 0 || modifier.MovementSpeedBuff < 0 {
 			attributePacket, attributeErr := candidate.marshalHeroSlowAttributes(
 				modifier.TargetObjectID, candidate.enemyAttackSpeed(), candidate.enemyMovementSpeedBuff(),
@@ -252,6 +271,11 @@ func (e fieldMedicActiveSchedule) removeOriginalLocked(
 	return false, nil, nil
 }
 
+func isFieldMedicEnemyInRange(target zonenpc.Snapshot, center game.Vec3, radius float32) bool {
+	return zoneability.IsHostileTarget(target) && !target.Plan.IsFixture && target.Plan.NPCProfile.IsTargetable &&
+		zonegeometry.Distance(center, target.Plan.Position) < radius+target.Plan.SpatialRadius()
+}
+
 func (e fieldMedicActiveSchedule) transferDebuffsLocked(
 	peerSession *gameplayPeerSession, center game.Vec3,
 	captured []zoneeffect.Modifier,
@@ -262,12 +286,9 @@ func (e fieldMedicActiveSchedule) transferDebuffsLocked(
 	}
 	packets := make([][]byte, 0)
 	for _, target := range peerSession.zone.NPCs().LiveSnapshots() {
-		if target.Faction != zonenpc.FactionNonPlayerAligned ||
-			target.Plan.IsFixture ||
-			zonegeometry.Distance(center, target.Plan.Position) > e.definition.Radius {
+		if !isFieldMedicEnemyInRange(target, center, e.definition.Radius) {
 			continue
 		}
-		isEffectAdded := false
 		for _, modifier := range captured {
 			transferPackets, isTransferred, err := e.transferDebuffLocked(
 				peerSession, target.Plan.ObjectID, modifier,
@@ -278,18 +299,17 @@ func (e fieldMedicActiveSchedule) transferDebuffsLocked(
 					target.Plan.ObjectID, modifier.GUID, err,
 				)
 			}
-			packets = append(packets, transferPackets...)
-			isEffectAdded = isEffectAdded || isTransferred
-		}
-		if isEffectAdded {
-			packet, err := fieldMedicEffectPacket(
-				e.definition.EnemyEffectName, target.Plan.ObjectID,
-			)
-			if err != nil {
-				return nil, fmt.Errorf("fieldMedicEnemyEffect: %w", err)
+			if isTransferred {
+				packets = append(packets, transferPackets...)
 			}
-			packets = append(packets, packet)
 		}
+		packet, err := fieldMedicEffectPacket(
+			e.definition.EnemyEffectName, target.Plan.ObjectID,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("fieldMedicEnemyEffect: %w", err)
+		}
+		packets = append(packets, packet)
 	}
 	return packets, nil
 }
@@ -299,6 +319,17 @@ func (e fieldMedicActiveSchedule) transferDebuffLocked(
 	modifier zoneeffect.Modifier,
 ) ([][]byte, bool, error) {
 	duration := modifier.Duration
+	switch modifier.GUID {
+	case util.HashID("VerdanthMeleeSlow"):
+		// Chunk 536 requests one new stack at the captured rank.
+		rank := min(max(modifier.Rank, 1), 3)
+		duration = time.Duration(rank+2) * time.Second
+		modifier.StackCount = 1
+		modifier.MovementSpeedBuff = [...]float32{-0.05, -0.075, -0.1}[rank-1]
+		modifier.AttackSpeed = modifier.MovementSpeedBuff
+	case util.HashID("CryosBossShock"):
+		duration = 2500 * time.Millisecond
+	}
 	if isFieldMedicSpeedTemplateStatus(modifier.GUID) {
 		// Syndrome Shift requests a fresh modifier at the captured rank.
 		// Chilled and Slow Nova both author five seconds before recipient scaling.
@@ -326,7 +357,7 @@ func (e fieldMedicActiveSchedule) transferDebuffLocked(
 	reaction := laserModifierReaction{}
 	isAdmitted := true
 	switch modifier.GUID {
-	case util.HashID("StalkerShock"), util.HashID("CitadelSpecialTwo_StunModifier"):
+	case util.HashID("StalkerShock"), util.HashID("CryosBossShock"), util.HashID("CitadelSpecialTwo_StunModifier"):
 		reaction, isAdmitted, err = e.runtime.registry.admitLaserControlModifierLocked(
 			peerSession, e.sourceObjectID, targetObjectID, run.instanceID, sim.AbilityStatusKindStun, e.runtime.now(), expiresAt)
 	case util.HashID("SilenceModifier"), util.HashID("CitadelSpecialTwo_SilenceModifier"):
@@ -526,11 +557,7 @@ func (r campaignAbilityCommandRuntime) handleFieldMedicActive(
 		r.registry.mutex.Unlock()
 		return req.reject("Field Medic Active cooldown unavailable")
 	}
-	cooldown, err := zoneability.ProjectCooldown(creature, projected)
-	if err != nil {
-		r.registry.mutex.Unlock()
-		return nil, fmt.Errorf("fieldMedicCooldown: %w", err)
-	}
+	cooldown := projected.Cooldown
 	start, err := abilityraknet.StartAreaBasic(abilityraknet.AreaBasicStartRequest{
 		SyncStamp: req.command.Common.Unknown[0], SourceID: req.command.Common.ObjectID,
 		AbilityID: ability.ID, AbilityIndex: req.command.Ability.Index,

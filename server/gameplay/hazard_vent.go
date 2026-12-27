@@ -79,13 +79,13 @@ func (e *gameplayPeerSession) pollFireVents(runtime campaignNPCActionRuntime, re
 			e.fireVentEruptions[objectID] = cycle
 			packets = append(packets, packet)
 			if e.deployedObjectID != 0 && e.deployedHitPoint() > 0 {
-				target, isFound := e.campaignNPCTarget(e.generation, e.deployedObjectID)
-				if isFound {
+				target, isFound := e.zone.NPCContactTarget(e.deployedObjectID)
+				if isFound && !runtime.isNPCTargetIntangibleLocked(e, target, now) {
 					target, sampleErr := e.sampleNPCTarget(target, now)
 					if sampleErr != nil {
 						return nil, stats, fmt.Errorf("ventPosition: %w", sampleErr)
 					}
-					if target.Position.Sub(vent.Plan.Position).Length() > 0.1+target.ActorFootprintRadius {
+					if target.Position.Sub(vent.Plan.Position).Length() >= 0.1+e.zone.NPCTargetSpatialRadius(target) {
 						continue
 					}
 					profile := zonenpc.ActionProfile{Family: zonenpc.ActionRetainedArea,
@@ -107,16 +107,16 @@ func (e *gameplayPeerSession) pollFireVents(runtime campaignNPCActionRuntime, re
 					}
 					packets = append(packets, hits...)
 					peerPackets := append([][]byte(nil), hits...)
-					stats.PVEDamageTaken += delta.PVEDamageTaken
 					if isApplied {
-						asset := uint32(0x78da313e)
-						packet, err = raknet.MarshalApplication(raknet.ServerEventContractMessage{SimpleSwarmEffectID: &asset, ObjectID: &target.ObjectID})
-						if err != nil {
-							return nil, stats, fmt.Errorf("ventHit: %w", err)
-						}
-						packets = append(packets, packet)
-						peerPackets = append(peerPackets, packet)
+						stats.PVEDamageTaken += delta.PVEDamageTaken
 					}
+					asset := uint32(0x78da313e)
+					packet, err = raknet.MarshalApplication(raknet.ServerEventContractMessage{SimpleSwarmEffectID: &asset, ObjectID: &target.ObjectID})
+					if err != nil {
+						return nil, stats, fmt.Errorf("ventHit: %w", err)
+					}
+					packets = append(packets, packet)
+					peerPackets = append(peerPackets, packet)
 					err = e.publishFireVentHitAfterCommit(runtime.registry, req, peerPackets)
 					if err != nil {
 						return nil, stats, fmt.Errorf("ventHitPublish: %w", err)
@@ -189,7 +189,7 @@ func (e *campaignFireVent) rest(member *gameplayPeerSession, now time.Time) {
 }
 
 func fireVentDeadlines(random *sim.SimulatorRandom, now time.Time) (time.Time, time.Time) {
-	rest := 3 + int(random.Float64()*3)
+	rest := 3 + int(random.Float64()*2)
 	warningAt := now.Add(time.Duration(rest) * time.Second)
 	return warningAt, warningAt.Add(fireVentWarningDuration)
 }

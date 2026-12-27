@@ -42,7 +42,7 @@ func (e campaignNPCActionRuntime) frogTossLanding(cast *nomadFrogCast, center ga
 		e.registry.mutex.RUnlock()
 		return nil, fmt.Errorf("frogLandingTargets: %w", sampleErr)
 	}
-	targets := campaignLobAreaTargets(samples, center, cast.child.Radius)
+	targets := campaignLobAreaTargets(member.zone, samples, center, cast.child.Radius)
 	current, isSourceFound := member.zone.NPCs().NPC(cast.plan.SourceObjectID)
 	if isSourceFound {
 		cast.source = current
@@ -51,24 +51,28 @@ func (e campaignNPCActionRuntime) frogTossLanding(cast *nomadFrogCast, center ga
 	sort.SliceStable(targets, func(i, j int) bool {
 		return targets[i].Position.Sub(center).LengthSquared() < targets[j].Position.Sub(center).LengthSquared()
 	})
-	for _, target := range targets {
-		if !target.IsHero || !e.canApplyOperativeCage(cast.sessionKey, cast.generation, zonenpc.AttackPlan{SourceObjectID: cast.plan.SourceObjectID, TargetObjectID: target.ObjectID}) {
-			continue
-		}
+	if len(targets) == 0 {
+		return nil, nil
+	}
+	// Build 103 chunk 835 chooses the nearest landing target before requesting
+	// the cage. A rejected cage must not move or suppress the poison pool.
+	target := targets[0]
+	var packets [][]byte
+	if target.IsHero {
 		plan := cast.plan
 		plan.Profile = cast.child
 		plan.TargetObjectID, plan.TargetPosition = target.ObjectID, target.Position
-		packets, err := e.applyCampaignNPCTimedModifier(cast.packet, cast.sessionKey, cast.generation, plan, timestamp)
+		var err error
+		packets, err = e.applyCampaignNPCTimedModifier(cast.packet, cast.sessionKey, cast.generation, plan, timestamp)
 		if err != nil {
 			return nil, fmt.Errorf("frogLandingCage: %w", err)
 		}
-		poolPackets, poolErr := e.startNomadFrogPool(cast, target.Position, timestamp)
-		if poolErr != nil {
-			return nil, fmt.Errorf("frogLandingPool: %w", poolErr)
-		}
-		return append(packets, poolPackets...), nil
 	}
-	return nil, nil
+	poolPackets, poolErr := e.startNomadFrogPool(cast, target.Position, timestamp)
+	if poolErr != nil {
+		return nil, fmt.Errorf("frogLandingPool: %w", poolErr)
+	}
+	return append(packets, poolPackets...), nil
 }
 
 func (e campaignNPCActionRuntime) startNomadFrogPool(cast *nomadFrogCast, center game.Vec3, timestamp uint64) ([][]byte, error) {
@@ -123,7 +127,7 @@ func (e *nomadFrogPool) produce() ([][]byte, error) {
 			e.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("frogPoolTargets: %w", sampleErr)
 		}
-		targets = campaignLobAreaTargets(samples, e.center, e.radius)
+		targets = campaignLobAreaTargets(member.zone, samples, e.center, e.radius)
 		e.tick++
 	}
 	e.runtime.registry.mutex.Unlock()

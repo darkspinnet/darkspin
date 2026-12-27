@@ -158,7 +158,7 @@ func (e arenaFireVent) eruptLocked(runtime campaignAbilityCommandRuntime, random
 	isSquadDefeated := false
 	for _, objectID := range objectIDs {
 		target, isFound := targets.NPC(objectID)
-		if !isFound || target.Plan.Position.Sub(plan.Position).Length() > 0.1+target.Plan.ActorFootprintRadius() {
+		if !isFound || target.Plan.Position.Sub(plan.Position).Length() >= 0.1+target.Plan.SpatialRadius() {
 			continue
 		}
 		damage, err := sim.SelectRankDamage(random, sim.DamageRange{Minimum: 10, Maximum: 20})
@@ -178,9 +178,6 @@ func (e arenaFireVent) eruptLocked(runtime campaignAbilityCommandRuntime, random
 			return packets, isSquadDefeated, fmt.Errorf("ventHitProject: %w", err)
 		}
 		packets = append(packets, hitPackets...)
-		if result.IsDamageImmune {
-			continue
-		}
 		asset := uint32(0x78da313e)
 		effect, err := raknet.MarshalApplication(raknet.ServerEventContractMessage{SimpleSwarmEffectID: &asset, ObjectID: &objectID})
 		if err != nil {

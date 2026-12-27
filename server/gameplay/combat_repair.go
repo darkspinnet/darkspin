@@ -251,23 +251,20 @@ func (e campaignReparatronSchedule) hit() ([][]byte, error) {
 }
 
 func reparatronRepairProfile(
-	nounName string,
+	plan zonenpc.SpawnPlan,
 ) (zonenpc.ActionProfile, uint32, uint32, bool) {
 	profile := zonenpc.ActionProfile{
 		Family: zonenpc.ActionResurrect, AbilityName: "Repair",
 		AnimationName: "zlm_minn_tc_2_rez", HitDelay: 3233334 * time.Microsecond,
 		ReleaseDelay: 3233334 * time.Microsecond, Range: zonenpc.RepairRadius,
 	}
-	switch strings.ToLower(nounName) {
-	case "zelembasicrepair.noun":
-		profile.HealFraction = 0.60
-		return profile, 2, 6, true
-	case "zelembasicrepair_2.noun":
-		profile.HealFraction = 0.70
-		return profile, 1, 4, true
-	case "zelembasicrepair_3.noun":
-		profile.HealFraction = 0.80
-		return profile, 1, 2, true
+	switch strings.ToLower(plan.NounName) {
+	case "zelembasicrepair.noun", "zelembasicrepair_2.noun", "zelembasicrepair_3.noun":
+		profile.AbilityRank = zonenpc.EffectiveNPCRank(plan)
+		index := profile.AbilityRank - 1
+		profile.HealFraction = [...]float32{0.60, 0.70, 0.80}[index]
+		// Build 103 chunk 763 revives non-minions on the first repair after filling their stacks.
+		return profile, [...]uint32{2, 1, 1}[index], [...]uint32{7, 5, 3}[index], true
 	default:
 		return zonenpc.ActionProfile{}, 0, 0, false
 	}
@@ -322,7 +319,7 @@ func (r campaignNPCActionRuntime) produceZelemBasicRepair(
 	}
 	source, isSourceFound := peerSession.zone.NPCs().NPC(objectID)
 	profile, minionThreshold, otherThreshold, isProfileFound := reparatronRepairProfile(
-		source.Plan.NounName,
+		source.Plan,
 	)
 	if !isSourceFound || !isProfileFound {
 		r.registry.mutex.Unlock()

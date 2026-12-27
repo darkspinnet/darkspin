@@ -9,6 +9,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
+	"github.com/darkspinnet/darkspin/server/zone"
 	zoneeffect "github.com/darkspinnet/darkspin/server/zone/effect"
 	effectraknet "github.com/darkspinnet/darkspin/server/zone/effect/raknet103"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
@@ -20,7 +21,8 @@ func (e gameplayPendingRuntime) pollNativeAllySilenceLocked(member *gameplayPeer
 		if actor.UserID != member.binding.UserID || actor.PeerGeneration != member.generation || actor.HitPoint <= 0 {
 			continue
 		}
-		childPackets, err := e.refreshNativeAllySilenceLocked(member, actor.ObjectID, actor.Position, false, timestamp)
+		radius := member.zone.NPCTargetSpatialRadius(zone.NPCTarget{ObjectID: actor.ObjectID, FootprintRadius: actor.FootprintRadius})
+		childPackets, err := e.refreshNativeAllySilenceLocked(member, actor.ObjectID, actor.PositionAt(e.now()), radius, false, timestamp)
 		if err != nil {
 			return packets, fmt.Errorf("companionSilence: %w", err)
 		}
@@ -36,7 +38,7 @@ func (e gameplayPendingRuntime) pollNativeAllySilenceLocked(member *gameplayPeer
 		if !actor.IsPublished || actor.IsDefeated || actor.HitPoint <= 0 || actor.Faction != zonenpc.FactionPlayerAligned {
 			continue
 		}
-		childPackets, err := e.refreshNativeAllySilenceLocked(member, actor.Plan.ObjectID, actor.Plan.Position, true, timestamp)
+		childPackets, err := e.refreshNativeAllySilenceLocked(member, actor.Plan.ObjectID, actor.Plan.Position, actor.Plan.SpatialRadius(), true, timestamp)
 		if err != nil {
 			return packets, fmt.Errorf("alignedNPCSilence: %w", err)
 		}
@@ -46,7 +48,7 @@ func (e gameplayPendingRuntime) pollNativeAllySilenceLocked(member *gameplayPeer
 }
 
 func (e gameplayPendingRuntime) refreshNativeAllySilenceLocked(member *gameplayPeerSession,
-	targetObjectID uint32, position game.Vec3, isNPC bool, timestamp uint64,
+	targetObjectID uint32, position game.Vec3, spatialRadius float32, isNPC bool, timestamp uint64,
 ) ([][]byte, error) {
 	now := e.now()
 	var current *campaignNPCModifierRun
@@ -64,7 +66,7 @@ func (e gameplayPendingRuntime) refreshNativeAllySilenceLocked(member *gameplayP
 		if candidate.IsPublished && !candidate.IsDefeated && candidate.HitPoint > 0 &&
 			!candidate.Plan.IsIntroductionHidden && candidate.Faction == zonenpc.FactionNonPlayerAligned &&
 			zonenpc.NativePassiveAura(candidate.Plan) == "CitadelSpecialTwo_SilenceAura" &&
-			candidate.Plan.Position.Sub(position).Length() <= 2 {
+			candidate.Plan.Position.Sub(position).Length() < 2+spatialRadius {
 			if source.Plan.ObjectID == 0 || (current != nil && current.record.SourceObjectID == candidate.Plan.ObjectID) {
 				source = candidate
 			}

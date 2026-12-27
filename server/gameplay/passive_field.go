@@ -18,12 +18,15 @@ type passiveFieldKey struct {
 // Server-projected bonuses retain their existing owner.
 func (e gameplayPendingRuntime) pollPassiveFieldsLocked(sessionKey string, member *gameplayPeerSession) error {
 	positions := make(map[uint32]game.Vec3)
+	footprints := make(map[uint32]*game.NavigationFootprint)
 	if member.deployedObjectID != 0 && member.deployedHitPoint() > 0 {
 		positions[member.deployedObjectID] = game.Vec3(member.playerPosition)
+		footprints[member.deployedObjectID] = member.heroAuraFootprint()
 	}
 	for _, actor := range member.zone.Companion().Snapshots() {
 		if actor.UserID == member.binding.UserID && actor.PeerGeneration == member.generation && actor.HitPoint > 0 {
 			positions[actor.ObjectID] = actor.Position
+			footprints[actor.ObjectID] = actor.ActorFootprint
 		}
 	}
 	targets := make(map[passiveFieldKey]bool)
@@ -40,9 +43,13 @@ func (e gameplayPendingRuntime) pollPassiveFieldsLocked(sessionKey string, membe
 				source.deployedCreatureIndex >= uint32(len(source.binding.Creatures)) {
 				continue
 			}
-			distance := position.Sub(game.Vec3(source.playerPosition)).Length()
-			if distance <= soulLinkChargeFieldRadius && source.hasSoulLinkPassive(chargeFieldID, at) {
-				targets[passiveFieldKey{objectID: objectID, assetID: critEffectID}] = true
+			distance := footprints[objectID].AuraDistance(game.Vec3(source.playerPosition), position, 1)
+			if distance <= soulLinkChargeFieldRadius && source.hasBorrowedPassive(chargeFieldID, at) {
+				borrowedEffectID := critEffectID
+				if source.isOverdriveActiveAt(at) {
+					borrowedEffectID = overdriveEffectID
+				}
+				targets[passiveFieldKey{objectID: objectID, assetID: borrowedEffectID}] = true
 			}
 			creature := source.projectPassiveCreature(source.deployedCreatureIndex, at)
 			if distance > creature.PassiveAuraRadius {
@@ -127,9 +134,7 @@ func (e *gameplayPeerSession) retirePassiveFields() {
 	if e == nil {
 		return
 	}
-	e.retireTargetLockGlow()
-	e.borrowedTargetLockScanner.Retire()
-	e.borrowedTargetLockScanner = nil
+	e.retireTargetLockPresentation()
 	e.graspingDeadAura.Retire()
 	e.graspingDeadAura = nil
 	e.retireFireRavagerGlow()

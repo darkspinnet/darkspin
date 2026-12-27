@@ -18,6 +18,58 @@ type NavigationFootprint struct {
 	Maximum   Vec3
 }
 
+// ProjectileCenterHeight follows build 103 GetCenterPoint (0x9d6d40).
+func (e NavigationFootprint) ProjectileCenterHeight(scale, fallback float32) float32 {
+	height := e.Maximum.Z
+	if e.SizeClass != 0 {
+		height = e.Extents.Z
+	}
+	center := height * scale * 0.5
+	if e.SizeClass > 17 || !isNavigationScalar(center) || center <= 0 {
+		return fallback
+	}
+	return center
+}
+
+// AuraDistance measures from a sphere trigger to the nearest point on the
+// build 103 actor box. Unknown bodies retain the center-distance fallback.
+func (e *NavigationFootprint) AuraDistance(center, position Vec3, scale float32) float32 {
+	offset := center.Sub(position)
+	if e == nil {
+		return offset.Length()
+	}
+	lower, upper, isValid := e.ProjectileBounds(scale)
+	if !isValid {
+		return offset.Length()
+	}
+	nearest := Vec3{
+		X: min(upper.X, max(lower.X, offset.X)),
+		Y: min(upper.Y, max(lower.Y, offset.Y)),
+		Z: min(upper.Z, max(lower.Z, offset.Z)),
+	}
+	return offset.Sub(nearest).Length()
+}
+
+// ProjectileBounds follows build 103's self-powered actor box (A29870).
+// Preset actors stand on the origin. Custom nouns retain their authored offset.
+func (e NavigationFootprint) ProjectileBounds(scale float32) (Vec3, Vec3, bool) {
+	if !isNavigationScalar(scale) || scale <= 0 || e.SizeClass > 17 {
+		return Vec3{}, Vec3{}, false
+	}
+	lower, upper := e.Minimum.Scale(scale), e.Maximum.Scale(scale)
+	if e.SizeClass != 0 {
+		halfWidth := e.Extents.X * scale * 0.5
+		lower = Vec3{X: -halfWidth, Y: -halfWidth}
+		upper = Vec3{X: halfWidth, Y: halfWidth, Z: e.Extents.Z * scale}
+	}
+	if !isNavigationScalar(lower.X) || !isNavigationScalar(lower.Y) || !isNavigationScalar(lower.Z) ||
+		!isNavigationScalar(upper.X) || !isNavigationScalar(upper.Y) || !isNavigationScalar(upper.Z) ||
+		lower.X >= upper.X || lower.Y >= upper.Y || lower.Z >= upper.Z {
+		return Vec3{}, Vec3{}, false
+	}
+	return lower, upper, true
+}
+
 func (e NavigationFootprint) SpawnRadius() (float32, error) {
 	if e.SizeClass > 17 {
 		return 0, errors.New("unsupported navigation size class")

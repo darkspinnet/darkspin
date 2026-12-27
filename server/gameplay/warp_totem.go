@@ -8,6 +8,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
+	"github.com/darkspinnet/darkspin/server/zone"
 	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
@@ -26,7 +27,7 @@ type warpTotemCycle struct {
 }
 
 func (e *warpTotemCycle) rest(random *sim.SimulatorRandom, now time.Time) {
-	e.warningAt = now.Add(time.Duration(5+int(random.Float64()*4)) * time.Second)
+	e.warningAt = now.Add(time.Duration(5+int(random.Float64()*3)) * time.Second)
 	e.dischargeAt = e.warningAt.Add(3 * time.Second)
 	e.cycle++
 }
@@ -136,7 +137,7 @@ func warpTotemEffect(objectID uint32, name string) ([]byte, error) {
 
 func (e gameplayPendingRuntime) beginWarpTotemTeleport(member *gameplayPeerSession, source game.Vec3, now time.Time, timestamp uint64) ([][]byte, error) {
 	if member.deployedObjectID == 0 || member.deployedHitPoint() <= 0 || member.isHeroSelectionPending ||
-		member.randomTeleport.objectID != 0 || member.isOperativeCaged(now) || e.damage.npc.isTargetStatusImmuneLocked(member, member.deployedObjectID) {
+		member.randomTeleport.objectID != 0 || member.isOperativeCaged(now) || e.damage.npc.isContactStatusImmuneLocked(member, member.deployedObjectID) {
 		return nil, nil
 	}
 	position := game.Vec3(member.playerPosition)
@@ -147,12 +148,12 @@ func (e gameplayPendingRuntime) beginWarpTotemTeleport(member *gameplayPeerSessi
 		}
 		position = game.Vec3(sampled)
 	}
-	if position.Sub(source).Length() > 8 {
+	target := zone.NPCTarget{ObjectID: member.deployedObjectID, IsHero: true, FootprintRadius: member.deployedCampaignFootprintRadius()}
+	if position.Sub(source).Length() >= 8+member.zone.NPCTargetSpatialRadius(target) {
 		return nil, nil
 	}
-	// RandomTeleport (chunk 77) chooses around the affected hero, not the
-	// totem, using the hero's footprint, four attempts and the 2/8/10 limits.
-	destination, isFound, err := zonenavigation.RandomTeleportDestination(member.zone.Navigation(), member.zone.NPCRandom(), zonenavigation.RandomTeleportRequest{
+	// Chunk 77 calls NavigationUtils around the affected hero.
+	destination, isFound, err := zonenavigation.RandomTargetTeleportDestination(member.zone.Navigation(), member.zone.NPCRandom(), position, zonenavigation.RandomTeleportRequest{
 		SourcePosition: position, FootprintRadius: member.deployedCampaignNavigationRadius(),
 		MinimumDistance: 2, NormalDistance: 8, MaximumDistance: 10,
 	})

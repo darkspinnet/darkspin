@@ -4,37 +4,35 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/darkspinnet/darkspin/server/raknet"
-	"github.com/darkspinnet/darkspin/server/util"
 	"github.com/darkspinnet/darkspin/server/zone"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
-func (e gameplayPendingRuntime) pollShadowEntranceEffectsLocked(world *zone.Zone) {
+func (e gameplayPendingRuntime) pollIntroductionEffectsLocked(world *zone.Zone) {
 	if world.NPCs() == nil || e.registry.isClosed {
 		return
 	}
-	for _, npc := range world.NPCs().SelectedSnapshots(zonenpc.SelectShadowEntranceEffect) {
-		err := e.registry.syncShadowEntranceEffectLocked(world, e.effectPool, npc.Plan.ObjectID)
+	for _, npc := range world.NPCs().SelectedSnapshots(zonenpc.SelectIntroductionEffect) {
+		err := e.registry.syncIntroductionEffectLocked(world, e.effectPool, npc.Plan.ObjectID)
 		if err != nil && e.logger != nil {
-			e.logger.Printf("NPC Shadow Spawn effect deferred object=%d: %v", npc.Plan.ObjectID, err)
+			e.logger.Printf("NPC entrance effect deferred object=%d: %v", npc.Plan.ObjectID, err)
 		}
 	}
 }
 
-func (e *gameplaySessionRegistry) syncShadowEntranceEffectLocked(
+func (e *gameplaySessionRegistry) syncIntroductionEffectLocked(
 	world *zone.Zone, pool *attachedEffectPool, objectID uint32,
 ) error {
 	npc, isFound := world.NPCs().NPC(objectID)
 	if !isFound {
 		return nil
 	}
-	asset := npc.ShadowEntranceEffect(time.Now())
+	asset := npc.IntroductionEffect(time.Now())
 	if asset == "" {
 		return nil
 	}
 	for _, effects := range e.channelEffects {
-		if effects.isShadowEntrance && effects.world == world && effects.slots[0].objectID == objectID {
+		if effects.isIntroAttachment && effects.world == world && effects.slots[0].objectID == objectID {
 			return nil
 		}
 	}
@@ -47,35 +45,24 @@ func (e *gameplaySessionRegistry) syncShadowEntranceEffectLocked(
 		err := member.queueCampaignPresentation(nil)
 		e.sessions[sessionKey] = member
 		if err != nil {
-			return fmt.Errorf("shadowIntroQueue: %w", err)
+			return fmt.Errorf("introEffectQueue: %w", err)
 		}
 	}
-	effects, err := e.allocateNPCPresentationLocked(world, pool, objectID)
+	effects, err := e.publishNPCAttachmentLocked(world, pool, objectID, asset)
 	if err != nil {
-		return fmt.Errorf("shadowIntroSlot: %w", err)
+		return fmt.Errorf("introEffectPublish: %w", err)
 	}
-	effects.isShadowEntrance = true
-	packet, err := raknet.MarshalApplication(raknet.AttachedEffectMessage{
-		Slot: effects.slots[0].slot + 1, ObjectID: objectID,
-		Asset: util.HashID(asset), IsForceAttached: true,
-	})
-	if err == nil {
-		err = e.publishChannelEffectsLocked(effects, [][]byte{packet})
-	}
-	if err != nil {
-		effects.Retire()
-		return fmt.Errorf("shadowIntroPublish: %w", err)
-	}
+	effects.isIntroAttachment = true
 	return nil
 }
 
-func (e *channelEffects) isShadowEntranceObsolete() bool {
-	if !e.isShadowEntrance {
+func (e *channelEffects) isIntroductionEffectObsolete() bool {
+	if !e.isIntroAttachment {
 		return false
 	}
 	if e.world.Context().Err() != nil {
 		return true
 	}
 	npc, isFound := e.world.NPCs().NPC(e.slots[0].objectID)
-	return !isFound || npc.ShadowEntranceEffect(time.Now()) == ""
+	return !isFound || npc.IntroductionEffect(time.Now()) == ""
 }

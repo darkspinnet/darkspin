@@ -8,7 +8,7 @@ import (
 	"fmt"
 )
 
-func writeHeroCriticalDeath(ctx context.Context, transaction *sql.Tx, payload []byte, nounInstance uint32, rigAnimations map[uint32][6]string, rigID uint32) error {
+func writeHeroCriticalDeath(ctx context.Context, transaction *sql.Tx, payload []byte, nounInstance uint32, rigAnimations map[uint32][12]string, rigID uint32) error {
 	noun, isPlayable := decodePlayerNoun(payload)
 	if !isPlayable {
 		return nil
@@ -16,7 +16,8 @@ func writeHeroCriticalDeath(ctx context.Context, transaction *sql.Tx, payload []
 	if nounInstance != hashID(noun.BaseName) {
 		return fmt.Errorf("heroCriticalNoun: %s does not match %#x", noun.BaseName, nounInstance)
 	}
-	animations := rigAnimations[rigID]
+	rig := rigAnimations[rigID]
+	animations := [6]string(rig[:6])
 	if animations == ([6]string{}) {
 		return nil
 	}

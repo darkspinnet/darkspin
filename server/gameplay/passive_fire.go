@@ -166,7 +166,8 @@ func (e fireTempestPassiveSchedule) isCurrent(
 	return isFound && peerSession.generation == e.generation &&
 		peerSession.deployedObjectID == e.objectID &&
 		peerSession.deployedCreatureIndex == e.creatureID &&
-		peerSession.fireTempestPassive == e.run
+		peerSession.fireTempestPassive == e.run &&
+		peerSession.hasActivePassive(util.HashID("FireTempestPassive"), e.runtime.now())
 }
 
 func (e fireTempestPassiveSchedule) chargeReady() ([][]byte, error) {
@@ -179,8 +180,8 @@ func (e fireTempestPassiveSchedule) chargeReady() ([][]byte, error) {
 		center := game.Vec3(peerSession.playerPosition)
 		for _, npc := range peerSession.zone.NPCs().LiveSnapshots() {
 			if npc.Faction != zonenpc.FactionNonPlayerAligned ||
-				npc.Plan.Position.Sub(center).Length() >
-					fireTempestPassiveDefinition.Radius {
+				npc.Plan.Position.Sub(center).Length() >=
+					fireTempestPassiveDefinition.Radius+npc.Plan.SpatialRadius() {
 				continue
 			}
 			isTargetFound = true
@@ -233,6 +234,12 @@ func (e fireTempestPassiveSchedule) hit() ([][]byte, error) {
 	now := e.runtime.now()
 	creature := peerSession.projectPassiveCreature(e.creatureID, now)
 	definition := peerSession.fireTempestDefinitionAt(now)
+	stunDuration, err := projectRecipientModifierDuration(fireTempestStunDuration, 1<<5,
+		game.GameplayCreature{}, creature.PartAttribute[equipmentDebuffDurationIncrease])
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("firePassiveDuration: %w", err)
+	}
 	center := game.Vec3(peerSession.playerPosition)
 	plan, err := zoneability.PlanFixedArea(
 		peerSession.zone.NPCs(), e.objectID, center, creature,
@@ -286,7 +293,7 @@ func (e fireTempestPassiveSchedule) hit() ([][]byte, error) {
 	}
 	stunPackets, err := e.runtime.damage.publishNPCStuns(
 		e.packet, e.sessionKey, e.generation, e.objectID, timestamp, results,
-		util.HashID("FireTempestStunModifier"), fireTempestStunDuration,
+		util.HashID("FireTempestStunModifier"), stunDuration,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("firePassiveStun: %w", err)
@@ -332,8 +339,7 @@ func (r fireTempestPassiveRuntime) start(
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
-	creature := peerSession.binding.Creatures[peerSession.deployedCreatureIndex]
-	if creature.PassiveAbility != util.HashID("FireTempestPassive") {
+	if !peerSession.hasActivePassive(util.HashID("FireTempestPassive"), r.now()) {
 		r.registry.mutex.Unlock()
 		return nil, nil
 	}
