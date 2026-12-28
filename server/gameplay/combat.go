@@ -3124,7 +3124,9 @@ func (s *gameplayPeerSession) applyCampaignDamageTransitionWithLifeSteal(
 	if bossTransition.IsComplete {
 		var packet []byte
 		var err error
-		if (isDefeatedNPCFound && defeatedNPC.IsCorruptorStageTwo && defeatedNPC.Plan.ObjectID == bossTransition.LeaderObjectID) ||
+		isCorruptorFinalDeath := isDefeatedNPCFound && defeatedNPC.IsCorruptorStageTwo &&
+			defeatedNPC.Plan.ObjectID == bossTransition.LeaderObjectID
+		if isCorruptorFinalDeath ||
 			s.zone.Boss().DisplayedBoss(bossTransition.LeaderObjectID) != bossTransition.LeaderObjectID {
 			packet, err = bossraknet.CompleteWithoutDisplayedBoss()
 		} else {
@@ -3136,7 +3138,7 @@ func (s *gameplayPeerSession) applyCampaignDamageTransitionWithLifeSteal(
 		deathPresentation, isDeathPresentationFound :=
 			zonenpc.DeathPresentationForNoun(defeatedNPC.Plan.NounName)
 		isDestructorDefeated := isDefeatedNPCFound &&
-			zoneboss.IsFinalBossNoun(defeatedNPC.Plan.NounName) &&
+			(isCorruptorFinalDeath || zoneboss.IsFinalBossNoun(defeatedNPC.Plan.NounName)) &&
 			isDeathPresentationFound && deathPresentation.PresentationDuration > 0
 		if isDestructorDefeated {
 			transition.bossCompletionPacket = packet
@@ -3284,6 +3286,19 @@ func (r campaignNPCActionRuntime) spawnLoot(
 		r.registry.mutex.Unlock()
 		return nil, fmt.Errorf("deathRewardClass: %w", rewardErr)
 	}
+	if r.deferDestructorLootLocked(peerSession, enemy, sourceTime) {
+		r.registry.mutex.Unlock()
+		return nil, nil
+	}
+	packets := r.spawnLootLocked(&peerSession, enemy, sourceTime)
+	r.registry.sessions[sessionKey] = peerSession
+	r.registry.mutex.Unlock()
+	return packets, nil
+}
+
+func (e campaignNPCActionRuntime) spawnLootLocked(
+	peerSession *gameplayPeerSession, enemy zonenpc.Snapshot, sourceTime uint64,
+) [][]byte {
 	isTutorial := peerSession.binding.Mode == game.ModeTutorial
 	isVerdanthTotem := zonenpc.IsVerdanthTotem(enemy.Plan)
 	equipmentPackets := make([][]byte, 0)
@@ -3292,23 +3307,23 @@ func (r campaignNPCActionRuntime) spawnLoot(
 	var orbErr error
 	if !isVerdanthTotem {
 		orbPackets, _, orbErr = peerSession.spawnCampaignNPCOrb(
-			enemy, sourceTime, r.now(), r.registry,
+			enemy, sourceTime, e.now(), e.registry,
 		)
 	}
 	crystalPackets := make([][]byte, 0)
 	var crystalErr error
 	if zoneunlock.AreCatalystDropsUnlocked(peerSession.binding) {
 		crystalPackets, _, crystalErr = peerSession.spawnCampaignNPCCrystal(
-			enemy, r.program.CrystalDefinitions,
-			r.program.CrystalLevelOffsets, sourceTime,
+			enemy, e.program.CrystalDefinitions,
+			e.program.CrystalLevelOffsets, sourceTime,
 		)
 		if crystalErr == nil {
-			for candidateSessionKey, candidate := range r.registry.sessions {
+			for candidateSessionKey, candidate := range e.registry.sessions {
 				if candidate.zone != peerSession.zone {
 					continue
 				}
 				candidate.campaignCrystalDropBag = peerSession.campaignCrystalDropBag
-				r.registry.sessions[candidateSessionKey] = candidate
+				e.registry.sessions[candidateSessionKey] = candidate
 			}
 		}
 	}
@@ -3316,46 +3331,43 @@ func (r campaignNPCActionRuntime) spawnLoot(
 	var dnaErr error
 	if !isTutorial && !isVerdanthTotem {
 		dnaPackets, _, dnaErr = peerSession.spawnCampaignNPCDNA(
-			enemy, sourceTime, r.now(),
+			enemy, sourceTime, e.now(),
 		)
 	}
 	if !isTutorial && !enemy.Plan.IsFixture {
 		equipmentPackets, _, equipmentErr = peerSession.spawnCampaignNPCEquipment(
-			enemy, r.gameplayJoin, sourceTime, false,
+			enemy, e.gameplayJoin, sourceTime, false,
 		)
 		if equipmentErr == nil {
-			for candidateSessionKey, candidate := range r.registry.sessions {
+			for candidateSessionKey, candidate := range e.registry.sessions {
 				if candidate.zone != peerSession.zone {
 					continue
 				}
 				candidate.campaignEquipmentDropBag = peerSession.campaignEquipmentDropBag
-				r.registry.sessions[candidateSessionKey] = candidate
+				e.registry.sessions[candidateSessionKey] = candidate
 			}
 		}
 	}
-	r.registry.sessions[sessionKey] = peerSession
-	r.registry.mutex.Unlock()
-
 	if equipmentErr != nil {
-		r.logger.Printf(
+		e.logger.Printf(
 			"RakNet campaign enemy loot not generated actor=%d: %v",
 			enemy.Plan.ObjectID, equipmentErr,
 		)
 	}
 	if orbErr != nil {
-		r.logger.Printf(
+		e.logger.Printf(
 			"RakNet campaign enemy orb not generated actor=%d: %v",
 			enemy.Plan.ObjectID, orbErr,
 		)
 	}
 	if crystalErr != nil {
-		r.logger.Printf(
+		e.logger.Printf(
 			"RakNet campaign enemy crystal not generated actor=%d: %v",
 			enemy.Plan.ObjectID, crystalErr,
 		)
 	}
 	if dnaErr != nil {
-		r.logger.Printf(
+		e.logger.Printf(
 			"RakNet campaign enemy DNA not generated actor=%d: %v",
 			enemy.Plan.ObjectID, dnaErr,
 		)
@@ -3363,7 +3375,7 @@ func (r campaignNPCActionRuntime) spawnLoot(
 	packets := append(orbPackets, crystalPackets...)
 	packets = append(packets, dnaPackets...)
 	packets = append(packets, equipmentPackets...)
-	return packets, nil
+	return packets
 }
 
 type campaignExperienceMember struct {

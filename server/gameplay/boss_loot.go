@@ -4,18 +4,106 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/navigation"
 	"github.com/darkspinnet/darkspin/server/sim"
+	"github.com/darkspinnet/darkspin/server/zone"
 	zoneboss "github.com/darkspinnet/darkspin/server/zone/boss"
 	zoneinteract "github.com/darkspinnet/darkspin/server/zone/interact"
 	zoneloot "github.com/darkspinnet/darkspin/server/zone/loot"
 	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
+
+type destructorLootStep struct {
+	runtime    campaignNPCActionRuntime
+	world      *zone.Zone
+	owner      gameplayMemberKey
+	enemy      zonenpc.Snapshot
+	sourceTime uint64
+}
+
+func (e campaignNPCActionRuntime) deferDestructorLootLocked(
+	member gameplayPeerSession, enemy zonenpc.Snapshot, sourceTime uint64,
+) bool {
+	if member.binding.Mode != game.ModeChain || member.zone == nil || e.timer == nil ||
+		enemy.Plan.OwnerObjectID != 0 || !enemy.Plan.IsBoss || enemy.Plan.IsCaptain {
+		return false
+	}
+	death, isFound := zonenpc.DeathPresentationForNoun(enemy.Plan.NounName)
+	if !isFound || death.AnimationDuration <= 0 {
+		return false
+	}
+	key := fmt.Sprintf("destructor-loot:%d", enemy.Plan.ObjectID)
+	timeline := member.zone.Timeline()
+	if slices.Contains(timeline.Keys(), key) {
+		return true
+	}
+	step := destructorLootStep{
+		runtime: e, world: member.zone, owner: gameplaySessionMemberKey(member),
+		enemy: enemy, sourceTime: sourceTime + uint64(death.AnimationDuration/time.Millisecond),
+	}
+	err := timeline.Schedule(key, death.AnimationDuration, step.execute, e.timer.Schedule)
+	if err != nil {
+		log.Printf("Destructor loot falling back to immediate drop actor=%d: %v", enemy.Plan.ObjectID, err)
+		return false
+	}
+	return true
+}
+
+func (e destructorLootStep) execute() {
+	registry := e.runtime.registry
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	if registry.isClosed || !e.world.IsActive() {
+		return
+	}
+	packets := e.spawnLocked()
+	if len(packets) == 0 {
+		return
+	}
+	for key, member := range registry.sessions {
+		if member.zone != e.world || member.isZoneTerminal() {
+			continue
+		}
+		member.queueCampaignPackets(packets)
+		registry.sessions[key] = member
+	}
+}
+
+func (e destructorLootStep) spawnLocked() [][]byte {
+	registry := e.runtime.registry
+	var sessionKey string
+	for key, member := range registry.sessions {
+		if member.zone != e.world || member.isZoneTerminal() {
+			continue
+		}
+		if gameplaySessionMemberKey(member) == e.owner {
+			sessionKey = key
+			break
+		}
+		if sessionKey == "" || member.binding.UserID < registry.sessions[sessionKey].binding.UserID {
+			sessionKey = key
+		}
+	}
+	member, isFound := registry.sessions[sessionKey]
+	if !isFound || gameplaySessionMemberKey(member) != e.owner {
+		retained := registry.retainedSessions[e.owner]
+		if retained != nil && retained.peerSession.zone == e.world && !retained.peerSession.isZoneTerminal() {
+			return e.runtime.spawnLootLocked(&retained.peerSession, e.enemy, e.sourceTime)
+		}
+	}
+	if !isFound {
+		return nil
+	}
+	packets := e.runtime.spawnLootLocked(&member, e.enemy, e.sourceTime)
+	registry.sessions[sessionKey] = member
+	return packets
+}
 
 func isCampaignDestructorLoot(plan zonenpc.SpawnPlan) bool {
 	return plan.OwnerObjectID == 0 && (zoneboss.IsFinalBossNoun(plan.NounName) ||
