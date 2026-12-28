@@ -4897,6 +4897,8 @@ int fang_install(const char* hostname, unsigned short port, unsigned short party
         trace_client_state("arsenal_holiday_hook", (unsigned int)is_installed);
     }
     {
+        int is_mission_dna_installed = fang_install_mission_dna(executable);
+        trace_client_state("mission_dna_hook", (unsigned int)is_mission_dna_installed);
         int is_shop_pricing_installed = fang_install_shop_pricing(executable);
         trace_client_state("shop_pricing_hook", (unsigned int)is_shop_pricing_installed);
         if (is_shop_pricing_installed) {

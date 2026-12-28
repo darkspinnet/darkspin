@@ -1,4 +1,6 @@
 #include "shop/shop.h"
+#include "client103/bootstrap.h"
+#include "client103/shop.h"
 #include "hook.h"
 
 #include <stdint.h>
@@ -7,6 +9,61 @@
 typedef unsigned char (FANG_THISCALL *shop_editor_part_fn)(void*, const BYTE*, int);
 static shop_editor_part_fn native_editor_part;
 static fang_hook_set inventory_hooks;
+
+typedef void (__cdecl *inventory_tick_fn)(BYTE*);
+static inventory_tick_fn native_inventory_tick;
+static controlled_player_fn inventory_player;
+static fang_hook_set mission_dna_hooks;
+
+static void refresh_mission_dna(BYTE* controller) {
+    // Build 103 selects vendor mode at 42F254. Its balance setter also writes the account.
+    if (!controller || !controller[0x08] || controller[0x0a] || !controller[0x578]) {
+        return;
+    }
+    const BYTE* player = (const BYTE*)inventory_player();
+    if (!readable_range(player, 0x124c) || !*(const uint32_t*)(player + 0x1238)) {
+        return;
+    }
+    // Build 103 registers LabsPlayer.mDNA at F3FA6D. Only dirty the inventory counter.
+    uint32_t dna = *(const uint32_t*)(player + 0x1248);
+    uint32_t* displayed = (uint32_t*)(controller + FANG_CLIENT103_SHOP_CONTROLLER_DNA);
+    if (*displayed != dna) {
+        *displayed = dna;
+        controller[0x0c] = 1;
+    }
+}
+
+static void __cdecl mission_inventory_tick(BYTE* controller) {
+    refresh_mission_dna(controller);
+    native_inventory_tick(controller);
+}
+
+int fang_install_mission_dna(HMODULE executable) {
+    static const BYTE counter_read[] = {0x8b, 0x46, 0x24, 0x50};
+    static const BYTE counter_dirty[] = {0x80, 0x7e, 0x0c, 0x00, 0x74, 0x07};
+    fang_client103_image image;
+    if (!fang_client103_image_open(executable, 0, &image) ||
+        !fang_client103_expect(&image, "missionDNA", "counterRead", 0x34f4d,
+            counter_read, sizeof(counter_read), "build103: inventory DNA formatter") ||
+        !fang_client103_expect(&image, "missionDNA", "counterDirty", 0x357d7,
+            counter_dirty, sizeof(counter_dirty), "build103: inventory redraw flag")) {
+        return 0;
+    }
+    inventory_player = (controlled_player_fn)fang_client103_at(&image, FANG103_ORIGINAL_CONTROLLED_PLAYER_RVA, 1);
+    native_inventory_tick = (inventory_tick_fn)fang_client103_at(&image, 0x37a60, 1);
+    if (!inventory_player || !native_inventory_tick) return 0;
+    fang_hook_begin(&mission_dna_hooks, "missionDNA");
+    if (!fang_hook_call(&mission_dna_hooks, "inventoryTick", image.base + 0x2ac88,
+            (void*)native_inventory_tick, (void*)mission_inventory_tick,
+            "build103: GameUI inventory update 0042AC88 -> 00437A60")) {
+        if (!fang_hook_rollback(&mission_dna_hooks)) {
+            trace_client_state("mission_dna_rollback_failed", 1);
+        }
+        return 0;
+    }
+    fang_hook_commit(&mission_dna_hooks);
+    return 1;
+}
 
 // Modifies: admits owned inventory entries to the native palette operation and rejects market entries.
 static unsigned char FANG_THISCALL shop_editor_part(void* palette,
