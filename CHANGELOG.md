@@ -2,6 +2,7 @@
 
 ### 2026-12-28
 
+- #307 Show the Grappling Pulsar’s beam during flight, send the grab animation with the pull, and prevent a rooted teammate from blocking another hero’s pull.
 - #306 Wraith’s Ghostform now dodges direct physical area attacks in campaign and Arena, including boss attacks such as Orcus’s Ground Slam.
 - #305 Let enemies killed during Andromeda’s Gravity Storm finish the slam and clear the lift effect without getting back up.
 - #304 Prevent a slain Dendrone from forcing Sage to redeploy and disrupting the mission timer and hero nameplate.

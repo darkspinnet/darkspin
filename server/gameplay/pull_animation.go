@@ -26,16 +26,16 @@ type campaignPullAnimation struct {
 
 func (e *gameplaySessionRegistry) startPullAnimationLocked(world *zone.Zone,
 	sourceObjectID, objectID uint32, name string, at time.Time, duration time.Duration,
-) error {
+) ([]byte, error) {
 	if world == nil || objectID == 0 || name == "" || duration <= 0 || e.timer == nil {
-		return errors.New("pull animation unavailable")
+		return nil, errors.New("pull animation unavailable")
 	}
 	key := campaignPullAnimationKey{world: world, objectID: objectID}
 	run := &campaignPullAnimation{registry: e, key: key, sourceObjectID: sourceObjectID,
 		state: util.HashID(name), expiresAt: at.Add(duration)}
 	packet, err := marshalPullAnimation(objectID, run.state)
 	if err != nil {
-		return fmt.Errorf("pullAnimationCreate: %w", err)
+		return nil, fmt.Errorf("pullAnimationCreate: %w", err)
 	}
 	run.cancel, err = e.timer.Schedule(duration, run.expire)
 	if err == nil && run.cancel == nil {
@@ -45,7 +45,7 @@ func (e *gameplaySessionRegistry) startPullAnimationLocked(world *zone.Zone,
 		if run.cancel != nil {
 			run.cancel()
 		}
-		return fmt.Errorf("pullAnimationSchedule: %w", err)
+		return nil, fmt.Errorf("pullAnimationSchedule: %w", err)
 	}
 	if previous := e.campaignPullAnimations[key]; previous != nil {
 		previous.cancel()
@@ -54,8 +54,7 @@ func (e *gameplaySessionRegistry) startPullAnimationLocked(world *zone.Zone,
 		e.campaignPullAnimations = make(map[campaignPullAnimationKey]*campaignPullAnimation)
 	}
 	e.campaignPullAnimations[key] = run
-	e.queuePullAnimationLocked(world, packet)
-	return nil
+	return packet, nil
 }
 
 func (e *campaignPullAnimation) expire() {

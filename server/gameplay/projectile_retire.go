@@ -28,6 +28,7 @@ type campaignProjectileRetirement struct {
 	packetBatches        [][][]byte
 	extraPackets         [][]byte
 	arcturusMissile      *campaignArcturusMissile
+	pullBeam             *campaignPullFlight
 	controlPacketBatches []timeBubbleControlBatch
 	ghostContacts        ghostFormProjectileContacts
 	isFlakSampled        bool
@@ -88,6 +89,7 @@ func (e *gameplaySessionRegistry) retireCampaignProjectileLocked(req *campaignPr
 		req.run.Stop()
 		return nil
 	}
+	e.stopPullFlightLocked(req)
 	for _, member := range e.sessions {
 		if !req.isMemberRealm(member) {
 			continue
@@ -233,6 +235,11 @@ func (e *gameplaySessionRegistry) queueCampaignProjectilePublicationLocked(
 		req.recordPublication(packets)
 		return
 	}
+	wasPublished := req.isPublished
+	req.recordPublication(packets)
+	if req.pullBeam != nil && wasPublished != req.isPublished {
+		packets = e.updatePullFlightLocked(req, packets)
+	}
 	presentations := gameplayPeerPresentationPackets(packets)
 	for sessionKey, member := range e.sessions {
 		if !req.isMemberRealm(member) {
@@ -251,7 +258,6 @@ func (e *gameplaySessionRegistry) queueCampaignProjectilePublicationLocked(
 		}
 		e.sessions[sessionKey] = member
 	}
-	req.recordPublication(packets)
 }
 
 // Track the queued wire lifetime rather than the simulator's active flag:

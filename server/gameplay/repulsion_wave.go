@@ -127,6 +127,7 @@ func (e heroRepulsionPulse) reflectProjectilesLocked(source *gameplayPeerSession
 			return nil, fmt.Errorf("repulsionFreeze[%d]: %w", owner.objectID, err)
 		}
 		registry.retireTimeBubbleProjectileLocked(retirement.originalZone, owner.objectID, owner.run, now)
+		registry.stopPullFlightLocked(retirement)
 		retirement.isRetired = true
 		delete(registry.projectileRetirements, owner.run)
 		registry.untrackRetiredProjectileLocked(retirement)

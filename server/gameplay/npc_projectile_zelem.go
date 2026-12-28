@@ -910,6 +910,12 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 			originalZone: peerSession.zone, generation: generation, objectID: projectileObjectID, run: projectileRun,
 		},
 	}
+	if isControlProjectile && r.effectPool != nil {
+		projectileSchedule.retirement.pullBeam = &campaignPullFlight{
+			sourceObjectID: objectID, effectName: profile.ForcedMovementEffectName,
+			run: campaignNPCPullEffectRun{pool: r.effectPool, targetObjectID: projectileObjectID},
+		}
+	}
 	producers := make([]raknet.ScheduledPacketProducer, 0, len(projectileDeadlines))
 	for _, scheduledDeadline := range projectileDeadlines {
 		producers = append(

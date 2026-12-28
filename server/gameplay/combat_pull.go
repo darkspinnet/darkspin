@@ -14,6 +14,49 @@ import (
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
+// Build 103 projectile template 38 links the caster to the flying tip.
+// Modifier 583 owns a separate link to the victim after contact.
+type campaignPullFlight struct {
+	sourceObjectID uint32
+	effectName     string
+	run            campaignNPCPullEffectRun
+}
+
+func (e *gameplaySessionRegistry) updatePullFlightLocked(req *campaignProjectileRetirement, packets [][]byte) [][]byte {
+	if !req.isPublished {
+		e.stopPullFlightLocked(req)
+		return packets
+	}
+	beam := req.pullBeam
+	packet, err := beam.run.attach(beam.sourceObjectID, req.objectID, beam.effectName)
+	if err != nil {
+		if e.logger != nil {
+			e.logger.Printf("Puller flight beam omitted projectile=%d: %v", req.objectID, err)
+		}
+		return packets
+	}
+	return append(packets, packet)
+}
+
+func (e *gameplaySessionRegistry) stopPullFlightLocked(req *campaignProjectileRetirement) {
+	if req.pullBeam == nil {
+		return
+	}
+	attachments, isReleased := req.pullBeam.run.release()
+	req.pullBeam = nil
+	if !isReleased {
+		return
+	}
+	packets, err := campaignNPCPullRemovalPackets(attachments)
+	if err != nil {
+		if e.logger != nil {
+			e.logger.Printf("Puller flight removal failed projectile=%d: %v", req.objectID, err)
+		}
+		return
+	}
+	e.queueProjectileRetirementForOwnerLocked(req, packets)
+}
+
 type campaignNPCPullEffectRun struct {
 	mutex          sync.Mutex
 	pool           *attachedEffectPool
@@ -326,10 +369,6 @@ func (r campaignNPCActionRuntime) applyGrapplingPulsarPull(
 		r.registry.mutex.Unlock()
 		return modifierPackets, nil
 	}
-	if liveTarget.IsHero && peerSession.isEnemyRootActive(r.now()) {
-		r.registry.mutex.Unlock()
-		return modifierPackets, nil
-	}
 	plan.SourcePosition = enemy.Plan.Position
 	plan.TargetPosition = liveTarget.Position
 	distance := zonegeometry.Distance(plan.SourcePosition, plan.TargetPosition)
@@ -368,10 +407,14 @@ func (r campaignNPCActionRuntime) applyGrapplingPulsarPull(
 	}
 	r.registry.sessions[sessionKey] = peerSession
 	if len(movementPackets) != 0 {
-		err = r.registry.startPullAnimationLocked(peerSession.zone, plan.SourceObjectID,
+		animationPacket, animationErr := r.registry.startPullAnimationLocked(peerSession.zone, plan.SourceObjectID,
 			liveTarget.ObjectID, plan.Profile.ForcedMovementReactionName, r.now(), plan.Profile.ForcedMovementDuration)
-		if err != nil && r.logger != nil {
-			r.logger.Printf("Pull animation omitted object=%d: %v", liveTarget.ObjectID, err)
+		if animationErr != nil {
+			if r.logger != nil {
+				r.logger.Printf("Pull animation omitted object=%d: %v", liveTarget.ObjectID, animationErr)
+			}
+		} else {
+			movementPackets = append(movementPackets, animationPacket)
 		}
 	}
 	r.registry.mutex.Unlock()
