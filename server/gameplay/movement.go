@@ -1111,9 +1111,11 @@ func (r campaignMovementCommandRuntime) handle(
 			peerSession.binding.UserID, commandSession.generation,
 		)
 		if len(namedBossPlans) != 0 {
+			bossState := peerSession.zone.Boss().Snapshot()
 			populationErr = peerSession.zone.PublishNPCSpawn(
 				zoneprojection.NPCSpawn{
 					Plans: namedBossPlans, TargetObjectID: peerSession.deployedObjectID,
+					IsBossAddPhase: bossState.IsLeaderDeferred,
 				},
 				peerSession.binding.UserID, commandSession.generation,
 			)
@@ -1122,7 +1124,6 @@ func (r campaignMovementCommandRuntime) handle(
 				return nil, fmt.Errorf("moveCampaignNearBossPublish: %w", populationErr)
 			}
 			if r.logger != nil {
-				bossState := peerSession.zone.Boss().Snapshot()
 				r.logger.Printf(
 					"Campaign boss admission stage=published level=%q marker_set=%q actors=%d leader=%d phase=%d deferred=%t source=proximity",
 					peerSession.binding.Level, namedBossPlans[0].MarkerSetName,
@@ -2329,7 +2330,12 @@ func (s *gameplayPeerSession) admitCampaignGenericBossNow(
 	if isOpeningWave {
 		livePlans = plans[1:]
 	}
-	packets, err := npcraknet.TargetedSpawns(livePlans, targetObjectID)
+	packets, err := marshalCampaignProjection(zoneprojection.Event{
+		Kind: zoneprojection.EventNPCSpawn,
+		Spawn: zoneprojection.NPCSpawn{
+			Plans: livePlans, TargetObjectID: targetObjectID, IsBossAddPhase: isOpeningWave,
+		},
+	})
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("genericBossMarshal: %w", err)
 	}

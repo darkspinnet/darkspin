@@ -54,7 +54,9 @@ func marshalNPCAttack(
 	}
 	// Build 103 resets the mover on teleport. Let an ordinary melee approach
 	// finish with AttackStart's position, stop/turn and animation instead.
-	isMeleeArrival := plan.Profile.Family == zonenpc.ActionMelee && !snapshot.Plan.IsBoss && !snapshot.Plan.IsCaptain
+	isMeleeArrival := (plan.Profile.Family == zonenpc.ActionMelee ||
+		plan.Profile.AbilityName == "NocturnaBasicStealthMelee") &&
+		!snapshot.Plan.IsBoss && !snapshot.Plan.IsCaptain
 	if !isMeleeArrival && plan.Profile.AbilityName != "StealthAttack" && !plan.Profile.IsNativeOrbitControlled {
 		posePacket, poseErr := npcraknet.RestorePose(
 			plan.SourceObjectID, plan.SourcePosition, snapshot.Facing,

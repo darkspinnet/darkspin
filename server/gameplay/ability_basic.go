@@ -502,6 +502,13 @@ func (r campaignAbilityCommandRuntime) handleBasic(
 			zoneability.HeroAbilityCooldown(activeAbilityID), abilityStartTime,
 		)
 	if isActiveCooldownReady && peerSession.basicAttack != nil {
+		// Payment waits for impact. Repeated inputs during the windup must
+		// not restart the same swing before it reaches its hit frame.
+		if isAttackPaymentDeferred(activeDefinition.Name, peerSession.binding.Mode) &&
+			peerSession.basicAttack.IsAbility(activeDefinition.Name) {
+			r.registry.mutex.Unlock()
+			return request.reject("melee ability already in progress")
+		}
 		interruptedBasic = peerSession.resetSharedActionAdmission()
 		r.registry.sessions[sessionKey] = peerSession
 	}
@@ -804,8 +811,8 @@ func (r campaignAbilityCommandRuntime) handleBasic(
 	actorFootprint := float32(0)
 	admissionRange := heroAbilityAdmissionRange(creature, definition)
 	maximumRange := admissionRange
-	// Charged Strike spends its cooldown on admission. The redirect allowance
-	// extends past both its build-103 melee arc and its start-range latch.
+	// The redirect allowance extends past Charged Strike's build-103 melee
+	// arc and its start-range latch.
 	if isPursuitRetry && definition.Name != "TechRandom3" {
 		// A target can advance between the scheduled arrival sample and the
 		// retried attack admission. Preserve the completed pursuit through one

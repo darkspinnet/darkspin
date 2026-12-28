@@ -141,6 +141,10 @@ func NewMeleeRun(input MeleeInput) (*MeleeRun, [][]byte, error) {
 	return run, packets, nil
 }
 
+func (e *MeleeRun) IsAbility(name string) bool {
+	return e != nil && e.outbox != nil && e.outbox.abilityName == name
+}
+
 func (r *MeleeRun) Advance(ctx context.Context, deadline time.Duration) ([][]byte, error) {
 	if r == nil || r.simulator == nil || r.session == nil || r.outbox == nil {
 		return nil, errors.New("nil timed melee run")

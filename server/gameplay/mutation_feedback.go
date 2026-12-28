@@ -7,16 +7,18 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
 	"github.com/darkspinnet/darkspin/server/zone"
+	zonehero "github.com/darkspinnet/darkspin/server/zone/hero"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
 type mutationFeedbackTarget struct {
-	objectID      uint32
-	userID        uint64
-	generation    uint64
-	deathRevision uint64
-	isHero        bool
-	isDefeated    bool
+	objectID           uint32
+	userID             uint64
+	generation         uint64
+	deathRevision      uint64
+	isHero             bool
+	isDefeated         bool
+	isRetiredCompanion bool
 }
 
 type mutationFeedbackHit struct {
@@ -88,8 +90,11 @@ func (e *gameplaySessionRegistry) queueMutationFeedbackLocked(world *zone.Zone, 
 		entry.isDefeated = target.HitPoint <= 0
 		if target.PreviousHitPoint > 0 && target.HitPoint <= 0 {
 			entry.deathRevision++
+			// Sage retires the Dendrone before feedback is queued. Its corpse
+			// still owns the death animation and delayed delete on this transport.
+			entry.isRetiredCompanion = !isFound && target.ObjectID >= zonehero.FirstSharedObjectID()
 		}
-		if !isFound || current.deathRevision != entry.deathRevision {
+		if !entry.isRetiredCompanion && (!isFound || current.deathRevision != entry.deathRevision) {
 			frame.areEffectsAllowed = false
 		}
 		frame.targets = append(frame.targets, entry)
@@ -140,6 +145,9 @@ func (e *gameplaySessionRegistry) mutationFeedbackHitsLocked(frame mutationDamag
 	areEffectsAllowed := frame.areEffectsAllowed
 	for _, target := range frame.targets {
 		actor, current, isFound := mutationFeedbackActor(frame.world, target.objectID)
+		if !isFound && target.isRetiredCompanion {
+			continue
+		}
 		if !isFound || actor.userID != target.userID || actor.generation != target.generation {
 			areEffectsAllowed = false
 			continue
@@ -161,11 +169,23 @@ func isMutationFeedbackLifeCurrent(frame mutationDamageFeedback, objectID uint32
 			continue
 		}
 		actor, current, isFound := mutationFeedbackActor(frame.world, objectID)
+		if target.isRetiredCompanion {
+			return !isFound
+		}
 		return isFound && actor.userID == target.userID && actor.generation == target.generation &&
 			current.deathRevision == target.deathRevision && (!target.isDefeated || current.hitPoint <= 0)
 	}
 	// Cleanup for separately owned objects is not a victim life transition.
 	return true
+}
+
+func (e mutationDamageFeedback) hasRetiredCompanion(objectID uint32) bool {
+	for _, target := range e.targets {
+		if target.objectID == objectID {
+			return target.isRetiredCompanion && isMutationFeedbackLifeCurrent(e, objectID)
+		}
+	}
+	return false
 }
 
 func mutationFeedbackLifePacket(frame mutationDamageFeedback, packet []byte) []byte {
@@ -230,6 +250,9 @@ func (e *gameplaySessionRegistry) refreshMutationFeedbackLocked(member *gameplay
 			// Replace captured resources with fresh authority. Preserve object
 			// create/delete and cleanup packets when a historical hit expires.
 			if raknet.PacketID(packet[0]) == raknet.CombatantDataUpdate {
+				if len(packet) >= 5 && next.hasRetiredCompanion(binary.LittleEndian.Uint32(packet[1:5])) {
+					packets = append(packets, packet)
+				}
 				continue
 			}
 			isHit := raknet.PacketID(packet[0]) == raknet.CombatEvent && len(packet) > 1 && packet[1] == 0x9b

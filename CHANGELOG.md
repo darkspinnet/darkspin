@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-28
+
+- #304 Prevent a slain Dendrone from forcing Sage to redeploy and disrupting the mission timer and hero nameplate.
+- #304 Keep repeated Charged Strike inputs from restarting the swing before it hits.
+- #304 Stop Invisible Slayers from teleporting at the start of each ordinary melee attack.
+- #304 Send the horde alert and music cue with the first wave of a captain encounter.
+
 ### 2026-12-27
 
 - #301 Prevent replay missions from spawning a planet’s boss before its story debut.
