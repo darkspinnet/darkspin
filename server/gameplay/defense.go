@@ -136,8 +136,8 @@ func (e gameplayPeerSession) rollDefense(random *sim.SimulatorRandom,
 	if e.isHeroDamageImmune(time.Now()) {
 		return 0, nil
 	}
-	if req.Damage > 0 && !req.IsPeriodic && e.isGhostFormActive() &&
-		(req.IsProjectileContact || (req.IsDirectAttack && !req.IsArea && req.IsSourceKnown && req.DamageSource == physicalDamageSource)) {
+	isPhysicalStrike := req.IsDirectAttack && req.IsSourceKnown && req.DamageSource == physicalDamageSource
+	if req.Damage > 0 && !req.IsPeriodic && e.isGhostFormActive() && (req.IsProjectileContact || isPhysicalStrike) {
 		return 0x20, nil
 	}
 	isAvoided, err := combat.RollAvoidance(random, e.equipmentDefense(), req,

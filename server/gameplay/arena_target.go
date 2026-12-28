@@ -204,7 +204,7 @@ func (e *arenaAbilityTargets) hitLocked(req zonenpc.HitRequest) (zonenpc.DamageR
 		Damage: req.Damage, DamageSource: uint8(req.Metadata.DamageSource), DamageType: uint8(req.Metadata.DamageType),
 		IsSourceKnown: e.definition.IsDamageSourceFound, IsTypeKnown: e.definition.IsDamageTypeFound,
 		IsArea: req.IsArea, IsPeriodic: req.IsPeriodic,
-		IsDirectAttack:      req.SourceObjectID != 0 && req.SourcePosition != nil && req.Metadata.DescriptorMask&(4|8|1<<18) == 0,
+		IsDirectAttack:      req.SourceObjectID != 0 && req.SourcePosition != nil && req.Metadata.DescriptorMask&(4|1<<18) == 0,
 		IsProjectileContact: !req.IsArea && req.Metadata.DescriptorMask&4 == 0 && isGhostFormProjectile(e.definition),
 	}
 	flags, err := target.rollDefense(match.random, defenseReq, e.runtime.program.Critical)
