@@ -13,6 +13,8 @@ import (
 	zoneeffect "github.com/darkspinnet/darkspin/server/zone/effect"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
+	zoneobject "github.com/darkspinnet/darkspin/server/zone/object"
+	objectraknet "github.com/darkspinnet/darkspin/server/zone/object/raknet103"
 )
 
 const corruptorDeathJobNoun = "ScaldronBoss_Stage2DeathJob.Noun"
@@ -114,7 +116,37 @@ func (e campaignNPCActionRuntime) startCorruptorDeath(run *corruptorDeathRun, ti
 	if len(displayPacket) != 0 {
 		run.queueLocked([][]byte{displayPacket})
 	}
+	death, isFound := zonenpc.DeathPresentationForNoun(campaignCorruptorStageTwoNounName)
+	if isFound && death.AnimationDuration > 0 {
+		// The hidden cleanup job can retire before the boss animation ends.
+		err = run.world.Timeline().Schedule(run.key()+":mask", death.AnimationDuration, run.publishMask, e.timer.Schedule)
+		if err != nil {
+			e.logger.Printf("Corruptor mask scheduling failed: %v", err)
+		}
+	}
 	return nil
+}
+
+func (e *corruptorDeathRun) publishMask() {
+	e.runtime.registry.mutex.Lock()
+	defer e.runtime.registry.mutex.Unlock()
+	if e.runtime.registry.isClosed || !e.world.IsActive() {
+		return
+	}
+	objectID, err := e.world.ReserveObjectIDs(1)
+	if err != nil {
+		e.runtime.logger.Printf("Corruptor mask allocation failed: %v", err)
+		return
+	}
+	mask := zoneobject.CorruptorMask(objectID, e.job.Position)
+	packets, err := objectraknet.Scenery(mask)
+	if err != nil {
+		e.runtime.logger.Printf("Corruptor mask presentation failed: %v", err)
+		return
+	}
+	if e.world.RetainCorruptorMask(mask) {
+		e.queueLocked(packets)
+	}
 }
 
 func (e *corruptorDeathRun) scheduleLocked(at time.Time) error {

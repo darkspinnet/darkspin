@@ -2,6 +2,7 @@
 
 ### 2026-12-28
 
+- #315 Leave The Corruptor’s mask on the ground after the final death animation.
 - #314 Delay destructor loot until the death animation ends and wait for The Corruptor’s final animation before showing Return to Ship.
 - #313 Let The Corruptor attack when a target moves into range during Virulent Vines, while keeping the boss rooted.
 - #312 Prevent a newer area attack from blocking Kinetic Wave’s input release in campaign missions.

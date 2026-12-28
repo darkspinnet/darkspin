@@ -186,6 +186,7 @@ type NPCTargetDamage struct {
 // Zone owns the state shared by every peer participating in one campaign
 // run. Connection-local presentation and transport state remain outside it.
 type Zone struct {
+	corruptorMask          *zoneobject.SceneryPlan
 	cryosGeysers           map[uint32]CryosGeyser
 	nextCryosGeyserCycle   uint64
 	treeOfLife             *zoneability.TreeOfLifePresentationSession
@@ -3072,11 +3073,28 @@ func (e *Zone) ScriptObjectPlans() []zoneobject.ScriptPlan {
 	return append([]zoneobject.ScriptPlan(nil), e.info.ScriptObjectPlans...)
 }
 
+// RetainCorruptorMask keeps the final death prop available to rejoining players.
+func (e *Zone) RetainCorruptorMask(mask zoneobject.SceneryPlan) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.state != StateActive || e.corruptorMask != nil {
+		return false
+	}
+	e.corruptorMask = &mask
+	return true
+}
+
 func (e *Zone) SceneryPlans() []zoneobject.SceneryPlan {
 	if e == nil {
 		return nil
 	}
-	return append([]zoneobject.SceneryPlan(nil), e.info.SceneryPlans...)
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	plans := append([]zoneobject.SceneryPlan(nil), e.info.SceneryPlans...)
+	if e.corruptorMask != nil {
+		plans = append(plans, *e.corruptorMask)
+	}
+	return plans
 }
 
 func (e *Zone) SceneryDeleteObjectIDs() []uint32 {
