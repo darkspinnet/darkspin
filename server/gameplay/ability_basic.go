@@ -687,7 +687,7 @@ func (r campaignAbilityCommandRuntime) handleBasic(
 			(isActiveRequest || definition.BonusDamageMultiplier > 0)
 	if isAreaBasic {
 		return r.handleAreaBasic(
-			request, peerSession, creature, definition, targetObjectID,
+			ctx, request, peerSession, creature, definition, targetObjectID,
 			activeAbilityID, isBasicHeldRepeat, isBasicHeldInput,
 			sessionKey, abilityStartTime,
 		)
@@ -1272,6 +1272,7 @@ type campaignAreaReleaseStep struct {
 	sessionKey     string
 	generation     uint64
 	areaGeneration uint64
+	kineticWaveKey *gameplayActionLeaseKey
 	packet         []byte
 }
 
@@ -1374,11 +1375,27 @@ func (e *campaignTeleportAreaStep) produce() ([][]byte, error) {
 
 func (e campaignAreaReleaseStep) produce() ([][]byte, error) {
 	e.registry.mutex.RLock()
+	defer e.registry.mutex.RUnlock()
 	current, isFound := e.registry.sessions[e.sessionKey]
-	isCurrent := isFound && current.generation == e.generation &&
-		current.areaBasicGeneration == e.areaGeneration
-	e.registry.mutex.RUnlock()
-	if !isCurrent {
+	if !isFound || current.generation != e.generation {
+		return nil, nil
+	}
+	// Build 103 releases by input token. A newer area attack owns the pose,
+	// but Kinetic Wave still owes its original token a release.
+	if e.kineticWaveKey != nil {
+		key := *e.kineticWaveKey
+		lease, isPending := e.registry.actionLeases[key]
+		if !isPending || !isActionSessionCurrent(current, key) ||
+			current.deployedObjectID != lease.command.Common.ObjectID {
+			return nil, nil
+		}
+		for other := range e.registry.actionLeases {
+			if other.sessionKey == key.sessionKey && other.transportGeneration == key.transportGeneration &&
+				other.syncStamp == key.syncStamp && other.actionGeneration > key.actionGeneration {
+				return nil, nil
+			}
+		}
+	} else if current.areaBasicGeneration != e.areaGeneration {
 		return nil, nil
 	}
 	return [][]byte{e.packet}, nil
@@ -1908,6 +1925,7 @@ func (e campaignAreaScheduleFailure) handle(scheduleErr error) {
 }
 
 func (r campaignAbilityCommandRuntime) handleAreaBasic(
+	ctx context.Context,
 	request campaignCharacterAbilityRequest, peerSession gameplayPeerSession,
 	creature game.GameplayCreature, definition sim.AbilityDefinition, targetObjectID uint32,
 	activeAbilityID uint32, isBasicHeldRepeat bool, isBasicHeldInput bool, sessionKey string,
@@ -2299,6 +2317,12 @@ func (r campaignAbilityCommandRuntime) handleAreaBasic(
 	releaseStep := campaignAreaReleaseStep{
 		registry: r.registry, sessionKey: sessionKey, generation: generation,
 		areaGeneration: areaGeneration, packet: start.Release,
+	}
+	if definition.Name == binarySentinelSupportName && binding.Mode == game.ModeChain {
+		disposition, isFound := ctx.Value(gameplayActionDispositionKey{}).(*gameplayActionDisposition)
+		if isFound && disposition.key.actionGeneration != 0 {
+			releaseStep.kineticWaveKey = &disposition.key
+		}
 	}
 	if definition.Kind == sim.AbilityKindTeleportArea && definition.TeleportDelay > 0 {
 		hitStep.teleport = &campaignTeleportAreaStep{

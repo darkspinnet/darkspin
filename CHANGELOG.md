@@ -2,6 +2,7 @@
 
 ### 2026-12-28
 
+- #312 Prevent a newer area attack from blocking Kinetic Wave’s input release in campaign missions.
 - #311 Apply Webbed Lightning’s Shock on bolt impact and stop the stunned enemy’s movement and attack animation in campaign.
 - #310 Make enemies grow to their elite size when a Mutation Agent promotes them.
 - #309 Show the current DNA balance in the mission inventory as players collect DNA.

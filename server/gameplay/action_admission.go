@@ -8,6 +8,7 @@ type gameplayActionDispositionKey struct{}
 // basic input can retain an already accepted cycle without starting an action
 // or sending a native rejection that would clear that cycle.
 type gameplayActionDisposition struct {
+	key             gameplayActionLeaseKey
 	isBasicRetained bool
 }
 

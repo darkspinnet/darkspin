@@ -367,7 +367,7 @@ func (r gameplayActionRuntime) handleCommand(
 			r.registry.mutex.Unlock()
 		}()
 	}
-	disposition := &gameplayActionDisposition{}
+	disposition := &gameplayActionDisposition{key: key}
 	ability := r.globalCooldownAbility(peerSession, command)
 	policy := ability.Definition.GlobalCooldown
 	activationTime := r.now()
