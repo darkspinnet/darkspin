@@ -2174,10 +2174,68 @@ static void trace_locomotion_snapshot(const char* phase,
     trace_hex_line(header, length, locomotion, 440, suffix);
 }
 
+static int bar_read(uintptr_t base, size_t offset, void* output, size_t size) {
+    SIZE_T copied = 0;
+    if (!base || offset > UINTPTR_MAX - base || size > UINTPTR_MAX - base - offset) {
+        return 0;
+    }
+    return ReadProcessMemory(GetCurrentProcess(), (const void*)(base + offset),
+        output, size, &copied) && copied == size;
+}
+
+// Build 103 resolves the entire handle at 0x7B7DF0. A reused slot can belong to another hero.
+static const char* bar_lookup(uintptr_t object, unsigned int object_id,
+    unsigned int* handle, unsigned int* entry) {
+    uintptr_t component, game_ui, hud, pool;
+    unsigned int layout[6];
+    unsigned int slot;
+    if (!bar_read(object, 0x2cc, &component, sizeof(component))) return "unreadable";
+    if (!component) return "no_component";
+    if (!bar_read(component, 0x3c, handle, sizeof(*handle))) return "unreadable";
+    if (!*handle) return "no_handle";
+    if (!bar_read((uintptr_t)executable_module, 0xdbec40, &game_ui, sizeof(game_ui)) ||
+        !bar_read(game_ui, 0x6b4, &hud, sizeof(hud)) ||
+        !bar_read(hud, 0x68, &pool, sizeof(pool)) ||
+        !bar_read(pool, 0, layout, sizeof(layout))) return "pool_unavailable";
+    slot = *handle & 0xffffu;
+    if (layout[5] != 0xb0 || slot >= layout[4]) return "invalid_slot";
+    if (!bar_read(layout[0], slot * layout[5], entry, 0xb0)) return "unreadable";
+    if (entry[0] != *handle) return "stale_handle";
+    if (entry[1] != object_id) return "owner_mismatch";
+    return "matched";
+}
+
+// Build 103 caches visibility requests at 0x42D980 and 0x42D940, independently of hero HP.
+static void bar_snapshot(char* fields, size_t capacity, const BYTE* object, unsigned int object_id) {
+    unsigned int entry[0xb0 / sizeof(unsigned int)];
+    unsigned int handle = 0;
+    uintptr_t descriptor;
+    BYTE flag;
+    int eligibility_flag = -1;
+    char visibility[160] = "";
+    const char* status;
+    if (!object[0x5c]) return;
+    if (bar_read((uintptr_t)object, 0x2b0, &descriptor, sizeof(descriptor)) &&
+        bar_read(descriptor, 0x578, &flag, sizeof(flag))) {
+        eligibility_flag = flag;
+    }
+    status = bar_lookup((uintptr_t)object, object_id, &handle, entry);
+    if (strcmp(status, "matched") == 0) {
+        snprintf(visibility, sizeof(visibility),
+            ",\"bar_flash_type\":%u,\"name_flash_type\":%u,\"bars_visible\":%u,\"name_visible\":%u",
+            entry[0x5c / 4] & 0x8fu, entry[0x8c / 4] & 0x8fu,
+            (unsigned int)((BYTE*)entry)[0xa8], (unsigned int)((BYTE*)entry)[0xa9]);
+    }
+    snprintf(fields, capacity,
+        "\"health_bar\":{\"status\":\"%s\",\"handle\":%u,\"eligibility_flag\":%d%s},",
+        status, handle, eligibility_flag, visibility);
+}
+
 // Reads/modifies: reads validated client object spans and writes bounded diagnostics.
 static void trace_client_object_memory(
     unsigned int object_id, const BYTE* object) {
-    char header[512];
+    char header[1024];
+    char bar_fields[320] = "";
     char render_position[96] = "null";
     const BYTE* render;
     const char suffix[] = "\"}\r\n";
@@ -2196,6 +2254,7 @@ static void trace_client_object_memory(
             *(const unsigned int*)(render + 24));
     }
     network_object_id = mapped_network_object_id(object_id);
+    bar_snapshot(bar_fields, sizeof(bar_fields), object, object_id);
     length = snprintf(header, sizeof(header),
         "{\"time_ms\":%llu,\"protocol\":\"client_state\","
         "\"kind\":\"object_memory\",\"phase\":\"snapshot_boundary\","
@@ -2203,7 +2262,7 @@ static void trace_client_object_memory(
         "\"frame_delta_bits\":%lu,\"frame_time_ms\":%lu,\"object_id\":%u,"
         "\"network_object_id\":%u,"
         "\"position_bits\":[%u,%u,%u],\"render_position_bits\":%s,\"object_size\":668,"
-        "\"object_hex\":\"",
+        "%s\"object_hex\":\"",
         (unsigned long long)GetTickCount64(),
         (unsigned long)GetCurrentThreadId(),
         (unsigned long)InterlockedCompareExchange(&snapshot_frame_sequence, 0, 0),
@@ -2211,7 +2270,7 @@ static void trace_client_object_memory(
         (unsigned long)InterlockedCompareExchange(&snapshot_frame_time_ms, 0, 0),
         object_id, network_object_id, *(const unsigned int*)(object + 24),
         *(const unsigned int*)(object + 28),
-        *(const unsigned int*)(object + 32), render_position);
+        *(const unsigned int*)(object + 32), render_position, bar_fields);
     if (length <= 0 || (size_t)length >= sizeof(header)) {
         return;
     }
