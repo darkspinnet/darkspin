@@ -538,13 +538,17 @@ func (r campaignNPCPursuitRuntime) produceStep(
 			return nil, nil
 		}
 	}
+	isRootBlocking := npcSession.RootRemaining(objectID, advancedAt) > 0
+	if isRootBlocking && enemy.IsCorruptorAttackAllowedInVines(profile.Family, advancedAt) &&
+		zonegeometry.Distance(enemy.Plan.Position, targetPosition) < stopDistance {
+		isRootBlocking = false
+	}
 	isMovementDisabled := movementSpeed <= 0 ||
 		(enemy.IsShieldActive && profile.Family == zonenpc.ActionNomadDrone) ||
 		peerSession.campaignNPCShielderShieldSetups[objectID] ||
 		peerSession.campaignNPCShielderShields[objectID] != nil ||
 		npcSession.StunRemaining(objectID, advancedAt) > 0 ||
-		npcSession.SleepRemaining(objectID, advancedAt) > 0 ||
-		npcSession.RootRemaining(objectID, advancedAt) > 0
+		npcSession.SleepRemaining(objectID, advancedAt) > 0 || isRootBlocking
 	if isMovementDisabled {
 		if isLandingExpired {
 			r.registry.sessions[sessionKey] = peerSession

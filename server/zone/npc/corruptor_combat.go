@@ -49,6 +49,12 @@ func IsCorruptorNoun(nounName string) bool {
 	return scaldronBossRank(nounName) != 0
 }
 
+// Virulent Vines restricts movement. Cinematic holds and charges still require waiting.
+func (e Snapshot) IsCorruptorAttackAllowedInVines(family ActionFamily, at time.Time) bool {
+	return at.Before(e.status.bioEntangleExpiresAt) && IsCorruptorNoun(e.Plan.NounName) &&
+		family != ActionCharge && !at.Before(e.cinematic.immobilizedUntil)
+}
+
 func (e *Session) SelectCorruptorAction(req CorruptorActionRequest) (Snapshot, bool) {
 	if e == nil {
 		return Snapshot{}, false
