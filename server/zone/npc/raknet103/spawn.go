@@ -19,7 +19,7 @@ const permanentModifierStartMilliseconds = 1
 
 // Build 103 9E3351 reflects marker scale plus the BodyScale attribute.
 func BodyScale(plan zonenpc.SpawnPlan, bonus float32) ([][]byte, error) {
-	scale := plan.RuntimeObjectScale() + bonus
+	scale := plan.ReflectedObjectScale(bonus)
 	attribute, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
 		ObjectID: plan.ObjectID, Value: map[uint8]float32{uint8(game.AttributeBodyScale): bonus},
 	})
@@ -381,7 +381,7 @@ func spawnWithAnimation(plan zonenpc.SpawnPlan, isRemnant, isLiving bool, reflec
 		})
 	}
 	// Use the same post-create scale update as live elite promotion and /scale.
-	runtimeScale := plan.RuntimeObjectScale() + plan.BodyScaleAttribute(0)
+	runtimeScale := plan.ReflectedObjectScale(plan.BodyScaleAttribute(0))
 	if runtimeScale != initialScale {
 		messages = append(messages, raknet.ObjectUpdateContractMessage{
 			ObjectID: plan.ObjectID, Object: raknet.ObjectReflection{Scale: &runtimeScale},

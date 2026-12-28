@@ -307,7 +307,7 @@ func (e *gameplaySessionRegistry) snapshotSession(
 		object.IsEliteModifierApplied = npc.Plan.IsEliteModifierApplied()
 		object.IsCaptain = npc.Plan.IsCaptain
 		object.BodyScaleBonus = npc.BodyScaleAt(capturedAt)
-		objectScale := npc.Plan.RuntimeObjectScale()
+		objectScale := npc.Plan.ReflectedObjectScale(object.BodyScaleBonus)
 		if object.IsEliteModifierApplied || object.BodyScaleBonus != 0 || objectScale != 1 {
 			object.ObjectScale = objectScale
 		}

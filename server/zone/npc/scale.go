@@ -49,6 +49,11 @@ func (e Snapshot) BodyScaleAt(at time.Time) float32 {
 	return e.Plan.BodyScaleAttribute(0.1*float32(e.status.oozeGrowthStack) + e.RagetuskEnrage(at).BodyScale())
 }
 
+// ReflectedObjectScale follows build 103 9E3351, adding BodyScale to the base model scale.
+func (e SpawnPlan) ReflectedObjectScale(bodyScale float32) float32 {
+	return e.RuntimeObjectScale() + bodyScale
+}
+
 // RuntimeObjectScale adds an optional developer preview to the normal spawn size.
 func (e SpawnPlan) RuntimeObjectScale() float32 {
 	objectScale := e.SpawnObjectScale()

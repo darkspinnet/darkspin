@@ -92,10 +92,6 @@ func (e SpawnPlan) permanentHealthMultiplier() float32 {
 	return multiplier
 }
 
-func (e Snapshot) MutationBodyScale() float32 {
-	return e.Plan.BodyScaleAttribute(0.1 * float32(e.status.oozeGrowthStack))
-}
-
 // beginMutationTransform is called with Session.mu held by the mutation
 // lifecycle. The target owns its one-second modifier after acceptance.
 func (e *Session) beginMutationTransform(targetID, sourceID uint32, at time.Time) bool {

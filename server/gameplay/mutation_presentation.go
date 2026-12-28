@@ -28,14 +28,15 @@ type mutationEliteFrame struct {
 	isPrepared       bool
 }
 
-func currentMutationElite(npc zonenpc.Snapshot) mutationEliteSnapshot {
+func (e *gameplaySessionRegistry) currentMutationElite(npc zonenpc.Snapshot) mutationEliteSnapshot {
 	affixID := uint32(0)
 	if name := npc.Plan.EliteModifierAffixName(); name != "" {
 		affixID = util.HashID(name)
 	}
+	bodyScale := npc.BodyScaleAt(e.now())
 	return mutationEliteSnapshot{
 		hitPoint: npc.HitPoint, maximumHitPoint: npc.Plan.NPCProfile.HitPoint,
-		bodyScale: npc.MutationBodyScale(), objectScale: npc.Plan.RuntimeObjectScale(),
+		bodyScale: bodyScale, objectScale: npc.Plan.ReflectedObjectScale(bodyScale),
 		affixID:    affixID,
 		isDefeated: npc.IsDefeated || npc.HitPoint <= 0,
 	}
@@ -132,7 +133,7 @@ func (e *gameplaySessionRegistry) refreshMutationElitesLocked(member *gameplayPe
 			continue
 		}
 		next := *pending
-		next.snapshot = currentMutationElite(npc)
+		next.snapshot = e.currentMutationElite(npc)
 		next.isPrepared = true
 		packets, err := marshalMutationElite(next, next.snapshot)
 		if err != nil {
@@ -179,7 +180,7 @@ func (e *gameplaySessionRegistry) repairMutationDeliveryLocked(member *gameplayP
 		if !isFound || !npc.IsPublished || !npc.Plan.IsEliteModifierApplied() {
 			continue
 		}
-		if frame.snapshot != currentMutationElite(npc) {
+		if frame.snapshot != e.currentMutationElite(npc) {
 			frame.isModifierNeeded = false
 			frame.isPrepared = false
 			member.queueMutationElite(frame)
