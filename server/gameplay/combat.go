@@ -580,20 +580,6 @@ func (r campaignDamageRuntime) publishNPCStunsLocked(
 	return packets, nil
 }
 
-func (r campaignDamageRuntime) admitNPCStun(
-	packet raknet.Packet, sessionKey string, generation uint64,
-	sourceObjectID uint32, timestamp uint64, targetID uint32,
-	modifierID uint32, duration time.Duration,
-) (createPacket []byte, err error) {
-	r.registry.mutex.Lock()
-	defer r.registry.mutex.Unlock()
-	createPacket, err = r.admitNPCStunLocked(packet, sessionKey, generation, sourceObjectID, timestamp, targetID, modifierID, duration)
-	if err != nil {
-		return nil, fmt.Errorf("stunAdmit: %w", err)
-	}
-	return createPacket, nil
-}
-
 func (r campaignDamageRuntime) admitNPCStunLocked(
 	packet raknet.Packet, sessionKey string, generation uint64,
 	sourceObjectID uint32, timestamp uint64, targetID uint32,

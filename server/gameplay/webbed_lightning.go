@@ -11,6 +11,7 @@ import (
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
+	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
 // Build 103 chunk 840 uses the arc targets only to aim. Piercing contacts
@@ -155,7 +156,7 @@ func (e heroBurstStep) sweepWebbedLocked(member gameplayPeerSession) ([][]byte, 
 		}
 		packets = append(packets, hits...)
 		for _, result := range results {
-			packets = append(packets, e.webbedStatusPackets(result.Damage)...)
+			packets = append(packets, e.arenaWebbedStatusPackets(result.Damage)...)
 		}
 		return packets, nil
 	}
@@ -173,6 +174,16 @@ func (e heroBurstStep) sweepWebbedLocked(member gameplayPeerSession) ([][]byte, 
 		transitions = append(transitions, transition)
 	}
 	s.runtime.registry.sessions[s.sessionKey] = member
+	// Build 103 chunks 840 and 38 request Shock on contact. Keep damage and
+	// stun admission under one lock so a pending attack cannot land between them.
+	for _, result := range results {
+		shock, shockErr := e.webbedShockLocked(result, timestamp, at)
+		packets = append(packets, shock...)
+		if shockErr != nil && s.runtime.logger != nil {
+			s.runtime.logger.Printf("Webbed Lightning shock failed source=%d target=%d: %v",
+				s.sourceObjectID, result.Damage.ObjectID, shockErr)
+		}
+	}
 	s.runtime.registry.mutex.Unlock()
 	impact := campaignPointBlankImpact{
 		assetName: s.definition.ImpactEffectName, attackerID: s.sourceObjectID, source: raknet.Vector3(s.sourcePosition),
@@ -182,9 +193,62 @@ func (e heroBurstStep) sweepWebbedLocked(member gameplayPeerSession) ([][]byte, 
 	if err != nil {
 		return packets, fmt.Errorf("webbedPublish: %w", err)
 	}
-	packets = append(packets, hits...)
-	for _, result := range results {
-		packets = append(packets, e.webbedStatusPackets(result.Damage)...)
+	return append(packets, hits...), nil
+}
+
+func (e heroBurstStep) canShock(damage zonenpc.DamageResult) bool {
+	definition := e.schedule.definition
+	return definition.Name == "PlasmaRandom_WebbedLightning" &&
+		definition.RootModifierID != 0 && definition.StatusDuration > 0 &&
+		!damage.IsDamageImmune && !damage.IsDefeated && damage.Damage > 0
+}
+
+func (e heroBurstStep) webbedShockLocked(result zoneability.AreaResult, timestamp uint64, at time.Time) ([][]byte, error) {
+	if !e.canShock(result.Damage) {
+		return nil, nil
 	}
-	return packets, nil
+	s := e.schedule
+	duration, err := projectRecipientModifierDuration(s.definition.StatusDuration, 1<<5,
+		game.GameplayCreature{}, s.creature.PartAttribute[equipmentDebuffDurationIncrease])
+	if err != nil {
+		return nil, fmt.Errorf("shockDuration: %w", err)
+	}
+	targetID := result.Damage.ObjectID
+	creation, err := s.runtime.damage.admitNPCStunLocked(s.packet, s.sessionKey, s.generation,
+		s.sourceObjectID, timestamp, targetID, s.definition.RootModifierID, duration)
+	if err != nil {
+		return nil, fmt.Errorf("shockAdmission: %w", err)
+	}
+	if len(creation) == 0 {
+		return nil, nil
+	}
+	// Chunk 721 immobilizes on activation. Forced travel owns its landing pose.
+	if result.Snapshot.IsJumping() || result.Snapshot.IsHeldByGravityStorm(at) {
+		return [][]byte{creation}, nil
+	}
+	stop, err := npcraknet.InterruptForShock(targetID, result.Snapshot.Plan.Position, timestamp)
+	if err != nil {
+		return [][]byte{creation}, fmt.Errorf("shockStop: %w", err)
+	}
+	return append(stop, creation), nil
+}
+
+func (e heroBurstStep) arenaWebbedStatusPackets(damage zonenpc.DamageResult) [][]byte {
+	if !e.canShock(damage) {
+		return nil
+	}
+	s := e.schedule
+	increase := s.creature.PartAttribute[equipmentDebuffDurationIncrease]
+	plan := zoneability.AreaPlan{
+		SourceObjectID: s.sourceObjectID, AbilityID: s.plan.AbilityID,
+		Definition: s.definition, InitiatorDebuffDurationIncrease: &increase,
+	}
+	timestamp := s.packet.SourceTime + uint64(e.deadline/time.Millisecond)
+	packets, err := s.runtime.applyArenaTargetStatus(s.sessionKey, s.generation, s.sourceObjectID,
+		timestamp, plan, []uint32{damage.ObjectID})
+	if err != nil && s.runtime.logger != nil {
+		s.runtime.logger.Printf("Webbed Lightning shock failed source=%d target=%d: %v",
+			s.sourceObjectID, damage.ObjectID, err)
+	}
+	return packets
 }

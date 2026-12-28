@@ -2,6 +2,7 @@
 
 ### 2026-12-28
 
+- #311 Apply Webbed Lightning’s Shock on bolt impact and stop the stunned enemy’s movement and attack animation in campaign.
 - #310 Make enemies grow to their elite size when a Mutation Agent promotes them.
 - #309 Show the current DNA balance in the mission inventory as players collect DNA.
 - #307 Show the Grappling Pulsar’s beam during flight, send the grab animation with the pull, and prevent a rooted teammate from blocking another hero’s pull.

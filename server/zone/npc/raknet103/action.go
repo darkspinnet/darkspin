@@ -779,6 +779,17 @@ func StationaryCastStart(
 	}, "stationaryCastStart")
 }
 
+// InterruptForShock stops the current presentation without changing visibility or teleporting the actor.
+func InterruptForShock(objectID uint32, position game.Vec3, timestamp uint64) ([][]byte, error) {
+	if objectID == 0 || !isFiniteVec3(position) {
+		return nil, errors.New("npc shock interruption invalid")
+	}
+	return marshalMessages([]raknet.ApplicationMessage{
+		raknet.ObjectPlayerMoveMessage{ObjectID: objectID, GoalFlags: 0x20, GoalPosition: vector(position)},
+		raknet.SetAnimationStateMessage{ObjectID: objectID, Timestamp: timestamp, Scale: 1},
+	}, "shockInterrupt")
+}
+
 func CancelAction(
 	objectID uint32, position game.Vec3, timestamp uint64,
 ) ([][]byte, error) {

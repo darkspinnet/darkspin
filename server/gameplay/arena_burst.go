@@ -165,7 +165,7 @@ func (e heroBurstStep) produceArenaBurstImpact(member gameplayPeerSession) ([][]
 		packets = append(packets, ghostSpeedPackets...)
 	}
 	for _, result := range results {
-		packets = append(packets, e.webbedStatusPackets(result.Damage)...)
+		packets = append(packets, e.arenaWebbedStatusPackets(result.Damage)...)
 	}
 	return packets, nil
 }

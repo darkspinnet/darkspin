@@ -797,56 +797,6 @@ func (e heroBurstSchedule) hasSpentWebbedHit(targetObjectID uint32) bool {
 	return e.definition.Name == "PlasmaRandom_WebbedLightning" && e.hitCounts[targetObjectID] != 0
 }
 
-// Build-103 StandardDamage (chunk 38) requests the modifier during each
-// successful Webbed Lightning contact (chunk 840).
-func (e heroBurstStep) webbedStatusPackets(damage zonenpc.DamageResult) [][]byte {
-	schedule := e.schedule
-	if schedule.definition.Name != "PlasmaRandom_WebbedLightning" ||
-		schedule.definition.RootModifierID == 0 || schedule.definition.StatusDuration <= 0 ||
-		damage.IsDamageImmune || damage.IsDefeated || damage.Damage <= 0 {
-		return nil
-	}
-	timestamp := schedule.packet.SourceTime + uint64(e.deadline/time.Millisecond)
-	var packets [][]byte
-	var err error
-	initiatorDurationIncrease := schedule.creature.PartAttribute[equipmentDebuffDurationIncrease]
-	if schedule.binding.Mode == game.ModeArena {
-		plan := zoneability.AreaPlan{
-			SourceObjectID:                  schedule.sourceObjectID,
-			AbilityID:                       schedule.plan.AbilityID,
-			Definition:                      schedule.definition,
-			InitiatorDebuffDurationIncrease: &initiatorDurationIncrease,
-		}
-		packets, err = schedule.runtime.applyArenaTargetStatus(
-			schedule.sessionKey, schedule.generation, schedule.sourceObjectID,
-			timestamp, plan, []uint32{damage.ObjectID},
-		)
-	} else {
-		duration, durationErr := projectRecipientModifierDuration(schedule.definition.StatusDuration, 1<<5,
-			game.GameplayCreature{}, initiatorDurationIncrease)
-		if durationErr != nil {
-			if schedule.runtime.logger != nil {
-				schedule.runtime.logger.Printf("Webbed Lightning shock duration failed source=%d target=%d: %v",
-					schedule.sourceObjectID, damage.ObjectID, durationErr)
-			}
-			return nil
-		}
-		var packet []byte
-		packet, err = schedule.runtime.damage.admitNPCStun(
-			schedule.packet, schedule.sessionKey, schedule.generation, schedule.sourceObjectID,
-			timestamp, damage.ObjectID, schedule.definition.RootModifierID, duration,
-		)
-		if len(packet) != 0 {
-			packets = append(packets, packet)
-		}
-	}
-	if err != nil && schedule.runtime.logger != nil {
-		schedule.runtime.logger.Printf("Webbed Lightning shock failed source=%d target=%d: %v",
-			schedule.sourceObjectID, damage.ObjectID, err)
-	}
-	return packets
-}
-
 func (e heroBurstStep) produceRadialImpact(
 	peerSession gameplayPeerSession,
 ) ([][]byte, error) {
@@ -980,7 +930,7 @@ func (e heroBurstStep) produceRadialImpact(
 		return nil, fmt.Errorf("heroBurstRadialPublish[%d]: %w", e.index, err)
 	}
 	packets = append(packets, resultPackets...)
-	return append(packets, e.webbedStatusPackets(result.Damage)...), nil
+	return packets, nil
 }
 
 const webbedLightningCastDelay = 800 * time.Millisecond
