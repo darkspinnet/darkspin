@@ -24,10 +24,11 @@ const gravityStormEffectShutdownDelay = 75 * time.Millisecond
 const gravityStormEffectDeleteDelay = 2 * time.Second
 
 type heroChannelAreaTarget struct {
-	snapshot    zonenpc.Snapshot
-	instanceID  uint32
-	expiresAt   time.Time
-	isPublished bool
+	isFinishingOnDeath bool
+	snapshot           zonenpc.Snapshot
+	instanceID         uint32
+	expiresAt          time.Time
+	isPublished        bool
 }
 
 type heroChannelAreaRun struct {
@@ -46,6 +47,7 @@ type heroChannelAreaRun struct {
 	isAdmitted            bool
 	isSlamStarted         bool // Protected by the session registry lock.
 	isGettingUp           bool
+	slamEndsAt            time.Time
 	sourceTime            uint64
 	startedAt             time.Time
 	registry              *gameplaySessionRegistry
@@ -628,6 +630,7 @@ func (r campaignAbilityCommandRuntime) handleHeroChannelArea(
 		return nil, fmt.Errorf("channelAreaCommit: %w", err)
 	}
 	run := &heroChannelAreaRun{
+		slamEndsAt: abilityStartTime.Add(releaseAt),
 		cast:       cast,
 		sourceTime: req.packet.SourceTime, startedAt: abilityStartTime,
 		registry: r.registry, zone: peerSession.zone, timer: r.npc.timer,

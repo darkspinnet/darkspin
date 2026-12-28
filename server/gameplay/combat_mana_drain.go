@@ -388,7 +388,8 @@ func (r campaignNPCActionRuntime) publishNPCSelfDeath(
 	publication, err := marshalZoneNPCDamage(
 		definition,
 		zoneNPCDamageResult{
-			hitPoint: result.HitPoint, isDefeated: true, isFound: true,
+			landingDelay: r.registry.gravityLandingDelay(sessionKey, generation, source.Plan.ObjectID),
+			hitPoint:     result.HitPoint, isDefeated: true, isFound: true,
 		},
 		source.Plan.ObjectID, result.Damage, false, timestamp, r.effectPool,
 	)

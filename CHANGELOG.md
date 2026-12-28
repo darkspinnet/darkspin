@@ -2,6 +2,7 @@
 
 ### 2026-12-28
 
+- #305 Let enemies killed during Andromeda’s Gravity Storm finish the slam and clear the lift effect without getting back up.
 - #304 Prevent a slain Dendrone from forcing Sage to redeploy and disrupting the mission timer and hero nameplate.
 - #304 Keep repeated Charged Strike inputs from restarting the swing before it hits.
 - #304 Stop Invisible Slayers from teleporting at the start of each ordinary melee attack.

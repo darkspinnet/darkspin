@@ -786,7 +786,9 @@ func (r campaignDamageRuntime) publishAreaResults(
 				zoneNPCDamageResult{
 					hitPoint:     result.Damage.HitPoint,
 					hitDirection: result.Damage.HitDirection,
-					isPeriodic:   result.Damage.IsPeriodic, landingDelay: result.Snapshot.LandingDelay(),
+					isPeriodic:   result.Damage.IsPeriodic,
+					landingDelay: max(result.Snapshot.LandingDelay(),
+						r.registry.gravityLandingDelay(sessionKey, generation, result.Damage.ObjectID)),
 					isDefeated: true, isFound: true,
 				},
 				sourceObjectID, result.Damage.ResolvedDamage, result.IsCritical,

@@ -12,13 +12,45 @@ import (
 
 const gravityStormDropDuration = 966667 * time.Microsecond
 
+// Build 103 modifier 352 finishes the slam on death but skips get-up.
+func (e *gameplaySessionRegistry) gravityLandingDelay(sessionKey string, generation uint64, objectID uint32) time.Duration {
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
+	member, isFound := e.sessions[sessionKey]
+	if !isFound || member.generation != generation || member.zone == nil {
+		return 0
+	}
+	var delay time.Duration
+	at := e.now()
+	for _, owner := range e.sessions {
+		if owner.zone != member.zone {
+			continue
+		}
+		for _, storm := range []*heroChannelAreaRun{owner.heroChannelArea, owner.heroGravitySlam} {
+			if storm == nil || !storm.slamEndsAt.After(at) {
+				continue
+			}
+			storm.mutex.Lock()
+			for index, target := range storm.targets {
+				if target.isPublished && target.snapshot.Plan.ObjectID == objectID {
+					storm.targets[index].isFinishingOnDeath = true
+					delay = max(delay, storm.slamEndsAt.Sub(at))
+				}
+			}
+			storm.mutex.Unlock()
+		}
+	}
+	return delay
+}
+
 // The packaged modifier animates the target itself; creating its HUD modifier
 // does not execute the server-side Lua animation callbacks on the client.
 func (e heroChannelAreaSchedule) animateTargetsLocked(animationName string, deadline time.Duration) error {
 	packets := make([][]byte, 0)
 	for _, target := range e.run.Targets() {
 		npc, isFound := e.run.npc.NPC(target.snapshot.Plan.ObjectID)
-		if !isFound || npc.IsDefeated || npc.HitPoint <= 0 {
+		if !isFound || (npc.IsDefeated || npc.HitPoint <= 0) &&
+			(!target.isFinishingOnDeath || animationName != "gravitystorm_target_slam") {
 			continue
 		}
 		packet, err := npcraknet.AnimationState(npc.Plan.ObjectID,
@@ -46,6 +78,18 @@ func (e heroChannelAreaSchedule) getUp() ([][]byte, error) {
 	e.run.mutex.Lock()
 	e.run.isGettingUp = true
 	e.run.mutex.Unlock()
+	for _, target := range e.run.Targets() {
+		if !target.isFinishingOnDeath {
+			continue
+		}
+		packet, retireErr := e.run.retireCorpseLocked(target.snapshot.Plan.ObjectID)
+		if retireErr != nil {
+			return nil, fmt.Errorf("slamRetire: %w", retireErr)
+		}
+		if packet != nil {
+			e.runtime.registry.queueChannelRemovalsLocked(e.run.zone, [][]byte{packet})
+		}
+	}
 	return nil, nil
 }
 
@@ -56,7 +100,10 @@ func (e *heroChannelAreaRun) targetRetirementPacketsLocked() ([][]byte, error) {
 	timestamp := e.sourceTime + uint64(max(time.Duration(0), e.registry.now().Sub(e.startedAt))/time.Millisecond)
 	for _, target := range e.targets {
 		npc, isFound := e.npc.NPC(target.snapshot.Plan.ObjectID)
-		if !target.isPublished || !isFound || npc.IsDefeated || npc.HitPoint <= 0 {
+		if !target.isPublished || !isFound {
+			continue
+		}
+		if (npc.IsDefeated || npc.HitPoint <= 0) && (!target.isFinishingOnDeath || e.isSlamStarted) {
 			continue
 		}
 		packet, err := npcraknet.ResetAnimation(npc.Plan.ObjectID, timestamp)

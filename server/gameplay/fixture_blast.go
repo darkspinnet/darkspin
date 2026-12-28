@@ -304,7 +304,8 @@ func (e campaignFixtureBlastStep) publishDamage(
 			return packets, fmt.Errorf("fixtureDeathDefinition: %w", err)
 		}
 		publication, err := marshalZoneNPCDamage(definition, zoneNPCDamageResult{
-			hitPoint: damage.HitPoint, isDefeated: true, isFound: true, isPeriodic: damage.IsPeriodic,
+			landingDelay: r.registry.gravityLandingDelay(e.sessionKey, e.generation, target.Plan.ObjectID),
+			hitPoint:     damage.HitPoint, isDefeated: true, isFound: true, isPeriodic: damage.IsPeriodic,
 		}, e.source.Plan.ObjectID, damage.ResolvedDamage, false, e.timestamp, r.effectPool)
 		if err != nil {
 			return packets, fmt.Errorf("fixtureDeathMarshal: %w", err)

@@ -122,7 +122,7 @@ func (e *heroChannelAreaRun) retireCorpseLocked(objectID uint32) ([]byte, error)
 	e.mutex.Lock()
 	defer e.mutex.Unlock()
 	for index, target := range e.targets {
-		if target.snapshot.Plan.ObjectID != objectID {
+		if target.snapshot.Plan.ObjectID != objectID || (target.isFinishingOnDeath && !e.isGettingUp) {
 			continue
 		}
 		var packet []byte
