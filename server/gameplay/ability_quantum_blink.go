@@ -116,10 +116,11 @@ func (e heroQuantumBlinkSchedule) isCurrent(
 }
 
 func (e heroQuantumBlinkSchedule) selectTarget(
-	npc *zonenpc.Session, strikeIndex uint32,
-) (zonenpc.Snapshot, bool) {
+	member *gameplayPeerSession, strikeIndex uint32,
+) (zonenpc.Snapshot, raknet.Vector3, bool, error) {
+	npc := member.zone.NPCs()
 	if npc == nil || len(e.targetObjectIDs) == 0 || e.initialTargetIndex < 0 {
-		return zonenpc.Snapshot{}, false
+		return zonenpc.Snapshot{}, e.initialDestination, false, nil
 	}
 	start := e.run.nextTargetIndex
 	count := len(e.targetObjectIDs)
@@ -130,14 +131,33 @@ func (e heroQuantumBlinkSchedule) selectTarget(
 	for offset := range count {
 		index := (start + offset) % len(e.targetObjectIDs)
 		target, isFound := npc.NPC(e.targetObjectIDs[index])
-		if isFound && zoneability.IsDamageableTarget(target) {
-			if strikeIndex > 0 {
-				e.run.nextTargetIndex = (index + 1) % len(e.targetObjectIDs)
-			}
-			return target, true
+		if !isFound || !zoneability.IsDamageableTarget(target) {
+			continue
 		}
+		if strikeIndex == 0 {
+			return target, e.initialDestination, true, nil
+		}
+		// Build 103 chunk 577 teleports to the target. A destructible's center can be inside its own collider.
+		destination := target.Plan.Position
+		mesh := member.zone.Navigation()
+		radius := member.deployedCampaignNavigationRadius()
+		err := zonenavigation.ValidateTeleport(mesh, destination, radius)
+		if err != nil {
+			landing, isProjected, projectErr := zonenavigation.MeleeTeleportDestination(
+				mesh, game.Vec3(member.playerPosition), destination, radius, e.definition.Radius,
+			)
+			if projectErr != nil {
+				return zonenpc.Snapshot{}, e.initialDestination, false, fmt.Errorf("blinkContact: %w", projectErr)
+			}
+			if !isProjected {
+				continue
+			}
+			destination = landing
+		}
+		e.run.nextTargetIndex = (index + 1) % len(e.targetObjectIDs)
+		return target, raknet.Vector3(destination), true, nil
 	}
-	return zonenpc.Snapshot{}, false
+	return zonenpc.Snapshot{}, e.initialDestination, false, nil
 }
 
 func (e heroQuantumBlinkSchedule) animate(
@@ -192,7 +212,11 @@ func (e heroQuantumBlinkSchedule) strike(
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	target, isTargetFound := e.selectTarget(peerSession.zone.NPCs(), strikeIndex)
+	target, destination, isTargetFound, err := e.selectTarget(&peerSession, strikeIndex)
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("blinkTarget[%d]: %w", strikeIndex, err)
+	}
 	if strikeIndex > 0 && !isTargetFound {
 		packets, err := e.finishLocked(peerSession, deadline)
 		e.runtime.registry.mutex.Unlock()
@@ -217,10 +241,6 @@ func (e heroQuantumBlinkSchedule) strike(
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return nil, fmt.Errorf("quantumBlinkPose[%d]: %w", strikeIndex, err)
-	}
-	destination := e.initialDestination
-	if isTargetFound && strikeIndex > 0 {
-		destination = raknet.Vector3(target.Plan.Position)
 	}
 	err = peerSession.teleportPlayer(e.runtime.now(), destination)
 	if err != nil {
