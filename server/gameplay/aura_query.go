@@ -122,8 +122,25 @@ func (e heroAuraWorld) RequestAuraModifier(req sim.LuaAuraModifierRequest) (uint
 		return 0, nil
 	}
 	// Retain the accepted handle before returning to any fallible Lua call.
-	e.run.targets[objectID] = heroAuraAreaTarget{instanceID: instanceID, expiresAt: e.expiresAt}
+	target := heroAuraAreaTarget{instanceID: instanceID, expiresAt: e.expiresAt}
+	e.run.targets[objectID] = target
 	e.schedule.queueNPCMembershipLocked(e.member, packets, true)
+	// Build 103 chunk 425 binds status_silenced to the modifier's statusHeadEffect.
+	if asset := e.schedule.definition.HitEffectName; asset != "" {
+		registry := e.schedule.runtime.registry
+		effects, effectErr := registry.publishNPCAttachmentLocked(
+			e.run.originalZone, e.schedule.runtime.effectPool, objectID, asset,
+		)
+		*e.member = registry.sessions[e.schedule.sessionKey]
+		if effectErr != nil {
+			if e.schedule.runtime.logger != nil {
+				e.schedule.runtime.logger.Printf("Psychic Storm icon unavailable target=%d: %v", objectID, effectErr)
+			}
+		} else {
+			target.headEffects = effects
+			e.run.targets[objectID] = target
+		}
+	}
 	if len(reaction.packets) != 0 {
 		e.schedule.queueNPCMembershipLocked(e.member, reaction.packets, false)
 	}
@@ -196,6 +213,7 @@ func (e *heroAuraAreaRun) clearAuraTargetStatus(objectID uint32, target heroAura
 		return
 	}
 	if e.isLuaAura {
+		target.headEffects.Retire()
 		e.npc.ClearAuraSilence(objectID, target.instanceID)
 		return
 	}

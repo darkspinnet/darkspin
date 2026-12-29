@@ -22,9 +22,10 @@ const heroAuraAreaScanInterval = 250 * time.Millisecond
 const timeBubbleAbilityName = "SpacetimeRandom2"
 
 type heroAuraAreaTarget struct {
-	sleep      *sim.LuaSleepingCloudModifier
-	instanceID uint32
-	expiresAt  time.Time
+	sleep       *sim.LuaSleepingCloudModifier
+	headEffects *channelEffects
+	instanceID  uint32
+	expiresAt   time.Time
 }
 
 type heroAuraAreaProjectile struct {

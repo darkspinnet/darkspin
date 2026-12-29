@@ -15,7 +15,7 @@ func (e heroAuraAreaSchedule) prepareNPCMembership(objectID, instanceID uint32, 
 		StackCount: 1, NPCAffixAssetID: 0,
 		StartMilliseconds: e.packet.SourceTime + uint64(deadline/time.Millisecond),
 	}}
-	if e.definition.HitEffectName != "" && !e.run.isTimeBubble {
+	if e.definition.HitEffectName != "" && !e.run.isTimeBubble && !e.run.isLuaAura {
 		messages = append(messages, raknet.ServerEventMessage{Asset: util.HashID(e.definition.HitEffectName), ObjectID: objectID})
 	}
 	packets := make([][]byte, 0, len(messages))

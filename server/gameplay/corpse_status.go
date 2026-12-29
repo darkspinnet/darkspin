@@ -114,6 +114,13 @@ func (e campaignDamageRuntime) retireCorpseStatuses(
 		}
 		e.registry.sessions[key] = owner
 	}
+	isAuraRetired, err := e.registry.retireTargetAuraModifiersLocked(member.zone, objectID)
+	if err != nil {
+		return packets, fmt.Errorf("corpseAura: %w", err)
+	}
+	if isAuraRetired {
+		e.registry.commitChannelRemovalsLocked()
+	}
 	npc.ClearCorpseStatuses(objectID)
 	return packets, nil
 }
