@@ -79,17 +79,19 @@ func (e zoneMutationConfiguration) fixedWaves() [][]game.ZoneHordeEnemy {
 }
 
 type zoneBossConfiguration struct {
-	OpeningAddsPerAnchor    uint32 `json:"opening_adds_per_anchor"`
-	InitialBossAddCount     uint32 `json:"initial_boss_add_count"`
-	CaptainDelayMillisecond uint32 `json:"captain_delay_millisecond"`
+	OpeningAddsPerAnchor          uint32 `json:"opening_adds_per_anchor"`
+	InitialBossAddCount           uint32 `json:"initial_boss_add_count"`
+	CaptainDelayMillisecond       uint32 `json:"captain_delay_millisecond"`
+	ReinforcementDelayMillisecond uint32 `json:"reinforcement_delay_millisecond"`
 }
 
 type zoneRuleConfiguration struct {
-	EnemiesPerSection uint32                      `json:"enemies_per_section"`
-	EnemyPopulation   zonePopulationConfiguration `json:"enemy_population"`
-	AllyAlert         *zoneAllyAlertConfiguration `json:"ally_alert,omitempty"`
-	BossSpawning      zoneBossConfiguration       `json:"boss_spawning"`
-	MutationAgent     *zoneMutationConfiguration  `json:"mutation_agent,omitempty"`
+	EnemiesPerSection     uint32                      `json:"enemies_per_section"`
+	LieutenantsPerSection uint32                      `json:"lieutenants_per_section"`
+	EnemyPopulation       zonePopulationConfiguration `json:"enemy_population"`
+	AllyAlert             *zoneAllyAlertConfiguration `json:"ally_alert,omitempty"`
+	BossSpawning          zoneBossConfiguration       `json:"boss_spawning"`
+	MutationAgent         *zoneMutationConfiguration  `json:"mutation_agent,omitempty"`
 }
 
 func (e zoneRuleConfiguration) rules(key string) game.ZoneRules {
@@ -97,8 +99,10 @@ func (e zoneRuleConfiguration) rules(key string) game.ZoneRules {
 	boss.OpeningAddsPerAnchor = e.BossSpawning.OpeningAddsPerAnchor
 	boss.InitialBossAddCount = e.BossSpawning.InitialBossAddCount
 	boss.CaptainDelayMillisecond = e.BossSpawning.CaptainDelayMillisecond
+	boss.ReinforcementDelayMillisecond = e.BossSpawning.ReinforcementDelayMillisecond
 	rules := game.ZoneRules{
 		Key: key, EnemyTargetPerSection: e.EnemiesPerSection,
+		LieutenantTargetPerSection: e.LieutenantsPerSection,
 		EnemyPopulation: game.EnemyPopulationRules{
 			AgentSelection: e.EnemyPopulation.AgentSelection, AgentsPerSection: e.EnemyPopulation.AgentsPerSection,
 			RosterSelection: e.EnemyPopulation.RosterSelection, ExternalRosterWeightPercent: e.EnemyPopulation.ExternalRosterWeightPercent,

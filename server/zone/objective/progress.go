@@ -101,6 +101,23 @@ func (p *Progress) RecordDeath(
 	return events, true
 }
 
+// DefeatCountIncluding accounts for loot rolling before the current enemy's
+// death reaches the objective tracker. Pass zero for recorded deaths alone.
+func (e *Progress) DefeatCountIncluding(objectID uint32) int {
+	if e == nil {
+		return 0
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	count := len(e.defeatedObjectIDs)
+	_, isTracked := e.npcObjectIDs[objectID]
+	_, isRecorded := e.defeatedObjectIDs[objectID]
+	if isTracked && !isRecorded {
+		count++
+	}
+	return count
+}
+
 func (p *Progress) KillPercent() float64 {
 	if p == nil {
 		return 0

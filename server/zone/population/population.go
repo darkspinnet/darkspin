@@ -816,9 +816,8 @@ func planCampaignFloor(
 		selectedElite = append(selectedElite, firstElite)
 	}
 	for len(selectedElite) < min(eliteTarget, len(elitePosition)) {
-		selectedElite = append(selectedElite,
-			furthestCampaignPositionFromGroup(elitePosition, selectedElite),
-		)
+		index := furthestCampaignPositionIndex(elitePosition, selectedElite)
+		selectedElite = append(selectedElite, elitePosition[index])
 	}
 	available := append([]candidate(nil), minionCandidate...)
 	plans := make([]candidate, 0, 4)
@@ -963,12 +962,12 @@ func nearestCampaignCandidates(
 	return ordered[:count], ordered[count:]
 }
 
-func furthestCampaignPositionFromGroup(
+func furthestCampaignPositionIndex(
 	positions, origins []game.Vec3,
-) game.Vec3 {
-	selected := positions[0]
+) int {
+	selected := 0
 	selectedDistance := float32(-1)
-	for _, position := range positions {
+	for i, position := range positions {
 		nearestDistance := float32(math.MaxFloat32)
 		for _, origin := range origins {
 			deltaX := position.X - origin.X
@@ -978,7 +977,7 @@ func furthestCampaignPositionFromGroup(
 			nearestDistance = min(nearestDistance, distance)
 		}
 		if nearestDistance > selectedDistance {
-			selected = position
+			selected = i
 			selectedDistance = nearestDistance
 		}
 	}

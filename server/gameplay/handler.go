@@ -4232,7 +4232,7 @@ func marshalCampaignProjection(event zoneprojection.Event) ([][]byte, error) {
 		}
 		// Live arena wave publication reaches all zone subscribers. Rejoin uses
 		// the retained state projection and must not replay this transient alert.
-		if spawn.IsBossAddPhase || (spawn.IsBossActive && !spawn.IsFinalBoss) {
+		if spawn.IsBossAddPhase || spawn.IsBossReinforcement || (spawn.IsBossActive && !spawn.IsFinalBoss) {
 			alertPacket, alertErr := raknet.MarshalApplication(raknet.ClientEventMessage{
 				ClientEventID: tutorialHordeIncomingClientEventID,
 			})

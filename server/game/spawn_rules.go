@@ -62,11 +62,12 @@ func (e EnemyPopulationRules) Resolved() EnemyPopulationRules {
 
 // BossSpawnRules controls reconstructed encounter policy, not authored NPC stats.
 type BossSpawnRules struct {
-	OpeningAddsPerAnchor    uint32
-	InitialBossAddCount     uint32
-	CaptainDelayMillisecond uint32
-	LeaderSelection         string
-	ReplayLeaderSelection   string
+	OpeningAddsPerAnchor          uint32
+	InitialBossAddCount           uint32
+	CaptainDelayMillisecond       uint32
+	ReinforcementDelayMillisecond uint32
+	LeaderSelection               string
+	ReplayLeaderSelection         string
 }
 
 func DefaultBossSpawnRules() BossSpawnRules {
@@ -83,7 +84,7 @@ func (e BossSpawnRules) Validate() error {
 	}
 	if e.OpeningAddsPerAnchor < 1 || e.OpeningAddsPerAnchor > 4 ||
 		e.InitialBossAddCount < 1 || e.InitialBossAddCount > 12 ||
-		e.CaptainDelayMillisecond > 30000 {
+		e.CaptainDelayMillisecond > 30000 || e.ReinforcementDelayMillisecond > 30000 {
 		return errors.New("boss spawn settings outside allowed ranges")
 	}
 	return nil
@@ -95,6 +96,9 @@ func (e BossSpawnRules) Resolved() BossSpawnRules {
 	}
 	if e.LeaderSelection == "" {
 		e.LeaderSelection = "current_campaign"
+	}
+	if e.ReinforcementDelayMillisecond == 0 {
+		e.ReinforcementDelayMillisecond = e.CaptainDelayMillisecond
 	}
 	if e.ReplayLeaderSelection == "" {
 		e.ReplayLeaderSelection = "eligible_captain"

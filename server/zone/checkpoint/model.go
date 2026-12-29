@@ -82,6 +82,14 @@ type ExperienceAward struct {
 	MemberAwards   map[uint64]uint32
 }
 
+// ResurrectionGate stores the deadline in mission time so offline time
+// cannot satisfy the wait when a checkpoint resumes.
+type ResurrectionGate struct {
+	ReadyAfter     time.Duration
+	DefeatBaseline int
+	DropCount      int
+}
+
 type Snapshot struct {
 	ZoneRules                  game.ZoneRules
 	IsZoneRuleSnapshotSet      bool
@@ -130,6 +138,7 @@ type Snapshot struct {
 	DropRandom                 sim.RandomSnapshot
 	IsDropRandomSet            bool
 	CapsuleRandom              sim.CapsuleRandomSnapshot
+	ResurrectionGate           ResurrectionGate
 	IsCapsuleRandomSet         bool
 
 	IsNPCSpawnCommandUsed bool

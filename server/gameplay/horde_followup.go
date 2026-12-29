@@ -23,7 +23,7 @@ type campaignHordeFollowupKey struct {
 
 // The registry owns these records across transport departure. Admission and
 // publication have separate receipts so a projection failure cannot add actors
-// twice. The deadline is fixed when retained and never shortened by a retry.
+// twice. Only an early captain defeat can advance the reinforcement deadline.
 type campaignHordeFollowup struct {
 	runtime     campaignDamageRuntime
 	key         campaignHordeFollowupKey
@@ -74,10 +74,12 @@ func (e campaignDamageRuntime) retainHordeFollowup(transition campaignDamageTran
 func (e campaignDamageRuntime) retainBossFollowup(current *zone.Zone, transition zoneboss.Transition) {
 	e.registry.mutex.Lock()
 	defer e.registry.mutex.Unlock()
-	e.scheduleBossWaveLocked(current, transition.LeaderObjectID, transition.NextWaveOrdinal)
+	e.scheduleBossWaveLocked(current, transition.LeaderObjectID, transition.NextWaveOrdinal, false)
 }
 
-func (e campaignDamageRuntime) scheduleBossWaveLocked(current *zone.Zone, leaderID uint32, ordinal int) {
+func (e campaignDamageRuntime) scheduleBossWaveLocked(
+	current *zone.Zone, leaderID uint32, ordinal int, isCaptainEntry bool,
+) {
 	if e.registry.isClosed || !current.IsActive() || ordinal == 0 ||
 		current.Boss().PendingWaveOrdinal(leaderID) != ordinal {
 		return
@@ -86,12 +88,25 @@ func (e campaignDamageRuntime) scheduleBossWaveLocked(current *zone.Zone, leader
 	if e.registry.hordeFollowups == nil {
 		e.registry.hordeFollowups = make(map[campaignHordeFollowupKey]*campaignHordeFollowup)
 	}
-	if e.registry.hordeFollowups[key] != nil {
-		return
-	}
 	rules := current.DirectorDefinition().BossSpawnRules.Resolved()
 	delay := time.Duration(rules.CaptainDelayMillisecond) * time.Millisecond
-	run := &campaignHordeFollowup{runtime: e, key: key, readyAt: e.registry.now().Add(delay)}
+	if isCaptainEntry {
+		delay = time.Duration(rules.ReinforcementDelayMillisecond) * time.Millisecond
+	}
+	readyAt := e.registry.now().Add(delay)
+	if pending := e.registry.hordeFollowups[key]; pending != nil {
+		if !readyAt.Before(pending.readyAt) {
+			return
+		}
+		pending.readyAt = readyAt
+		if pending.timer != nil && !pending.timer.Stop() {
+			return
+		}
+		pending.timer = nil
+		pending.scheduleLocked(delay)
+		return
+	}
+	run := &campaignHordeFollowup{runtime: e, key: key, readyAt: readyAt}
 	e.registry.hordeFollowups[key] = run
 	run.scheduleLocked(delay)
 }
@@ -184,6 +199,7 @@ func (e *campaignHordeFollowup) execute() {
 			spawn.IsBossActive = e.plans[0].IsBoss
 			spawn.IsFinalBoss = spawn.IsBossActive && zoneboss.IsFinalBossNoun(e.plans[0].NounName)
 			spawn.IsBossAddPhase = !spawn.IsBossActive && !e.key.zone.Boss().Snapshot().IsSecondWaveAdmitted
+			spawn.IsBossReinforcement = !spawn.IsBossActive && !spawn.IsBossAddPhase
 		}
 		err = e.key.zone.PublishNPCSpawn(spawn, 0, 0)
 		if err == nil {
@@ -203,7 +219,7 @@ func (e *campaignHordeFollowup) execute() {
 	// retained queue. Ordinary idle-action recovery supplies current transport
 	// ownership after that queue drains.
 	if e.key.bossLeaderID != 0 && e.plans[0].IsBoss {
-		e.runtime.scheduleBossWaveLocked(e.key.zone, e.key.bossLeaderID, e.key.waveOrdinal+1)
+		e.runtime.scheduleBossWaveLocked(e.key.zone, e.key.bossLeaderID, e.key.waveOrdinal+1, true)
 	}
 	delete(registry.hordeFollowups, e.key)
 	registry.mutex.Unlock()

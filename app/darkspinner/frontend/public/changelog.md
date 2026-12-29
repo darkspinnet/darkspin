@@ -1,7 +1,27 @@
 # Changelog
 
+### 2026-12-29
+
+- Doubled captain add groups on campaign missions 2-3, 3-3 and 5-2 and matched mid-level hordes to the walkthrough’s three to five waves.
+- Announce the final captain reinforcements in campaign and replay and delay them up to 25 seconds, with a two-second wait at most after an early captain defeat.
+- Limited campaign and replay resurrection capsules to three drops per mission, requiring more than 30 seconds and at least 21 enemy defeats after a hero falls or another capsule drops.
+- Increased lieutenant encounters in campaign and replay by replacing some ordinary enemies, with higher targets on routes where the walkthroughs showed more lieutenants.
+- Raised the default campaign and replay enemy target from 25 to 35 per section, with 40–45 on seven busier campaign missions.
+- [#326](https://github.com/darkspinnet/darkspin/issues/326) Let campaign AI companions use Meditron’s squad heal at a distance, prioritize critically injured players and avoid doubling up on the same hero.
+- [#325](https://github.com/darkspinnet/darkspin/issues/325) Campaign AI companions with Enrage now cast it on themselves or nearby allies during combat.
+
 ### 2026-12-28
 
+- [#324](https://github.com/darkspinnet/darkspin/issues/324) AI companions prioritize healing and dodging, then rescue captured teammates before fleeing. Operatives randomly choose among nearby eligible players and bots.
+- [#288](https://github.com/darkspinnet/darkspin/issues/288) Keep mission loot and cash-out rewards over capacity so players can choose what to sell on return to the ship.
+- [#323](https://github.com/darkspinnet/darkspin/issues/323) Remove Revenant’s Psychic Storm silence icons when enemies die or the debuff ends.
+- [#322](https://github.com/darkspinnet/darkspin/issues/322) Keep Maldri’s Quantum Superposition striking when a target’s center is blocked by scenery.
+- [#321](https://github.com/darkspinnet/darkspin/issues/321) Reset campaign AI companions’ knockback animations on landing and prevent enemy pursuit from stopping a jump in midair.
+- [#320](https://github.com/darkspinnet/darkspin/issues/320) Clear Plasmic Howler energy vulnerability and Pterodyne physical vulnerability when switching heroes.
+- [#319](https://github.com/darkspinnet/darkspin/issues/319) Skip planet introductions and the campaign epilogue after randomized replays.
+- [#317](https://github.com/darkspinnet/darkspin/issues/317) Pause campaign AI companions during boss introductions so they wait until the entrance finishes before attacking.
+- [#318](https://github.com/darkspinnet/darkspin/issues/318) Fix Soul Link playing its cast animation without activating on all five Necro variants that use it.
+- [#316](https://github.com/darkspinnet/darkspin/issues/316) Keep campaign AI companions closer to the player when choosing enemies and skip targets when terrain blocks their basic shots.
 - [#315](https://github.com/darkspinnet/darkspin/issues/315) Leave The Corruptor’s mask on the ground after the final death animation.
 - [#314](https://github.com/darkspinnet/darkspin/issues/314) Delay destructor loot until the death animation ends and wait for The Corruptor’s final animation before showing Return to Ship.
 - [#313](https://github.com/darkspinnet/darkspin/issues/313) Let The Corruptor attack when a target moves into range during Virulent Vines, while keeping the boss rooted.

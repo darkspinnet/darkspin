@@ -8,12 +8,13 @@ import (
 // ZoneRules is a mission-owned snapshot. File and launcher representations are
 // adapter concerns; these rules remain fixed throughout a zone's lifetime.
 type ZoneRules struct {
-	Key                   string
-	EnemyTargetPerSection uint32
-	EnemyPopulation       EnemyPopulationRules
-	BossSpawning          BossSpawnRules
-	AllyAlert             ZoneAllyAlertRules
-	MutationAgent         ZoneMutationAgentRules
+	Key                        string
+	EnemyTargetPerSection      uint32
+	LieutenantTargetPerSection uint32
+	EnemyPopulation            EnemyPopulationRules
+	BossSpawning               BossSpawnRules
+	AllyAlert                  ZoneAllyAlertRules
+	MutationAgent              ZoneMutationAgentRules
 }
 
 type ZoneAllyAlertRules struct {
@@ -78,6 +79,9 @@ func DefaultZoneRules(binding GameplayBinding) ZoneRules {
 func (e ZoneRules) Validate() error {
 	if e.Key == "" || e.EnemyTargetPerSection < 1 || e.EnemyTargetPerSection > 1000 {
 		return errors.New("zone identity or population target invalid")
+	}
+	if e.LieutenantTargetPerSection > e.EnemyTargetPerSection {
+		return errors.New("lieutenant target exceeds section population")
 	}
 	err := e.EnemyPopulation.Validate()
 	if err != nil {

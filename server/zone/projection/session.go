@@ -38,13 +38,14 @@ const (
 )
 
 type NPCSpawn struct {
-	Plans          []zonenpc.SpawnPlan
-	TargetObjectID uint32
-	IsBossAddPhase bool
-	IsBossActive   bool
-	BossObjectID   uint32
-	IsFinalBoss    bool
-	IsDormant      bool
+	Plans               []zonenpc.SpawnPlan
+	TargetObjectID      uint32
+	IsBossAddPhase      bool
+	IsBossReinforcement bool
+	IsBossActive        bool
+	BossObjectID        uint32
+	IsFinalBoss         bool
+	IsDormant           bool
 }
 
 type HeroResource struct {

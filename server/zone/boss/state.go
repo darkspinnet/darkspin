@@ -307,6 +307,10 @@ func (s *Session) ObserveDamage(
 		}
 		return transition, nil
 	}
+	if transition.IsLeaderDefeated && s.isLeaderDeferred && !s.isFinalWaveAdmitted {
+		transition.NextWaveActorCount = s.finalWaveCount()
+		transition.NextWaveOrdinal = s.preWaveCount + 2
+	}
 	if (!s.isLeaderDeferred || s.isFinalWaveAdmitted) &&
 		s.leaderHitPoint == 0 && len(s.liveObjectIDs) == 0 {
 		s.phase = PhaseComplete

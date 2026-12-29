@@ -3,6 +3,7 @@ package population
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/darkspinnet/darkspin/server/game"
@@ -133,6 +134,7 @@ func applyCampaignSectionPopulation(
 		if err != nil {
 			return nil, fmt.Errorf("sectionFloor[%d]: %w", section, err)
 		}
+		fillSectionLieutenants(floorPlans, specials, int(director.ZoneRules.LieutenantTargetPerSection))
 		plans = append(plans, floorPlans...)
 	}
 	for _, candidate := range candidates {
@@ -144,6 +146,44 @@ func applyCampaignSectionPopulation(
 		return addSecondChainEntryPopulation(plans, candidates, director)
 	}
 	return plans, nil
+}
+
+// Keep the authored ambush groups intact and spread extra lieutenants among
+// existing wanderers without consuming any more layout random draws.
+func fillSectionLieutenants(plans []candidate, specials []game.CampaignDirectorEntry, target int) {
+	if target == 0 {
+		return
+	}
+	var nouns []string
+	for _, entry := range specials {
+		// Build 103 nNPCType.Lieutenant is 1. Some special entries are minions.
+		if entry.NPCProfile.NPCType == 1 {
+			nouns = append(nouns, entry.NounName)
+		}
+	}
+	if len(nouns) == 0 {
+		return
+	}
+	var anchors, positions []game.Vec3
+	var wandererIndexes []int
+	for i, plan := range plans {
+		if plan.isAmbush {
+			if slices.Contains(nouns, plan.provisionalNounNames[0]) {
+				anchors = append(anchors, plan.positions[0])
+			}
+			continue
+		}
+		position := plan.positions[0]
+		positions = append(positions, position)
+		wandererIndexes = append(wandererIndexes, i)
+	}
+	for len(anchors) < target && len(positions) > 0 {
+		index := furthestCampaignPositionIndex(positions, anchors)
+		plans[wandererIndexes[index]].provisionalNounNames[0] = nouns[len(anchors)%len(nouns)]
+		anchors = append(anchors, positions[index])
+		positions = slices.Delete(positions, index, index+1)
+		wandererIndexes = slices.Delete(wandererIndexes, index, index+1)
+	}
 }
 
 func sectionEntries(entries []game.CampaignDirectorEntry, nouns []string) []game.CampaignDirectorEntry {

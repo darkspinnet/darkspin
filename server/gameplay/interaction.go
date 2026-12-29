@@ -1726,7 +1726,8 @@ func (s *gameplayPeerSession) spawnCampaignResourceOrb(
 			isDeadSquadMemberFound = true
 		}
 	}
-	isResurrectionEnabled = isResurrectionEnabled && isDeadSquadMemberFound
+	isResurrectionEnabled = isResurrectionEnabled && isDeadSquadMemberFound &&
+		s.zone.CanDropResurrection(now, invocation.TargetObjectID)
 	if isResurrectionEnabled {
 		for _, orb := range s.zone.Orbs().Orbs() {
 			if orb.Request.Kind == sim.ResurrectionOrbDrop {
@@ -1893,6 +1894,13 @@ func (s *gameplayPeerSession) spawnCampaignNPCOrb(
 	if err != nil {
 		rollbackErr := s.rollbackCampaignOrbs(objectIDs)
 		return nil, nil, fmt.Errorf("enemyOrbCommit: %w", errors.Join(err, rollbackErr))
+	}
+	for _, objectID := range objectIDs {
+		orb, isFound := s.zone.Orbs().Orb(objectID)
+		if isFound && orb.Request.Kind == sim.ResurrectionOrbDrop {
+			s.zone.RecordResurrectionDrop(now, enemy.Plan.ObjectID)
+			break
+		}
 	}
 	return packets, objectIDs, nil
 }

@@ -222,6 +222,7 @@ type Zone struct {
 	clearedSpawnGroups     map[uint32]struct{}
 	checkpointHeroes       map[uint64]zonecheckpoint.Hero
 	checkpointSquads       map[uint64]zonecheckpoint.Squad
+	resurrectionGate       zonecheckpoint.ResurrectionGate
 	campaignBots           map[uint16]zonecheckpoint.CampaignBot
 	isPopulationPrimed     bool
 	isPickupSweepStarted   bool
@@ -795,6 +796,7 @@ func (e *Zone) leave(userID uint64, peerGeneration uint64, isPlayerDeparted bool
 	delete(e.unlocks, userID)
 	delete(e.checkpointHeroes, userID)
 	delete(e.checkpointSquads, userID)
+	e.syncResurrectionGateLocked()
 	delete(e.experienceTotals, userID)
 	delete(e.missionDNAAwards, userID)
 	delete(e.experienceCommits, userID)
@@ -2388,6 +2390,7 @@ func (e *Zone) restoreCheckpoint(snapshot zonecheckpoint.Snapshot) error {
 	if snapshot.Elapsed > 0 {
 		e.startedAt = time.Now().Add(-snapshot.Elapsed)
 	}
+	e.resurrectionGate = snapshot.ResurrectionGate
 	e.isPopulationPrimed = len(npcStates) != 0 ||
 		len(snapshot.ClearedSpawnGroupIDs) != 0
 	e.isRestored = true
@@ -2417,6 +2420,7 @@ func (e *Zone) SetCheckpointSquad(
 	e.checkpointSquads[userID] = zonecheckpoint.Squad{
 		UserID: userID, Position: position, State: state,
 	}
+	e.syncResurrectionGateLocked()
 	if state.IsGameOver && !member.IsServerBot {
 		e.forfeitMissionEquipment(userID)
 	}
@@ -2663,6 +2667,7 @@ func (e *Zone) SaveCheckpoint(reason zonecheckpoint.Reason) {
 	introCapturedAt := time.Now()
 	dropRandom := e.info.DropRandom.Snapshot()
 	capsuleRandom := e.info.CapsuleRandom.Snapshot()
+	resurrectionGate := e.resurrectionGate
 	placedDoors := e.placedDoorStatesLocked()
 	occupiedPressureSwitchIDs := e.info.Director.OccupiedPressureSwitchIDs()
 	e.mu.Unlock()
@@ -2779,6 +2784,7 @@ func (e *Zone) SaveCheckpoint(reason zonecheckpoint.Reason) {
 		ClearedSpawnGroupIDs: clearedSpawnGroupIDs,
 		DropRandom:           dropRandom, IsDropRandomSet: true,
 		CapsuleRandom: capsuleRandom, IsCapsuleRandomSet: true,
+		ResurrectionGate: resurrectionGate,
 	}
 	if e.info.Population != nil {
 		snapshot.PopulationRandom = e.info.Population.Random().Snapshot()

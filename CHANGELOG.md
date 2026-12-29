@@ -2,6 +2,11 @@
 
 ### 2026-12-29
 
+- Doubled captain add groups on campaign missions 2-3, 3-3 and 5-2 and matched mid-level hordes to the walkthrough’s three to five waves.
+- Announce the final captain reinforcements in campaign and replay and delay them up to 25 seconds, with a two-second wait at most after an early captain defeat.
+- Limited campaign and replay resurrection capsules to three drops per mission, requiring more than 30 seconds and at least 21 enemy defeats after a hero falls or another capsule drops.
+- Increased lieutenant encounters in campaign and replay by replacing some ordinary enemies, with higher targets on routes where the walkthroughs showed more lieutenants.
+- Raised the default campaign and replay enemy target from 25 to 35 per section, with 40–45 on seven busier campaign missions.
 - #326 Let campaign AI companions use Meditron’s squad heal at a distance, prioritize critically injured players and avoid doubling up on the same hero.
 - #325 Campaign AI companions with Enrage now cast it on themselves or nearby allies during combat.
 
