@@ -2,6 +2,8 @@
 
 ### 2026-12-29
 
+- #328 Preserve movement slows such as Strangling Briars when enemies strafe or their Swift bonus changes.
+- #328 Send Invincitron’s position during chase turns to reduce sudden jumps when it reaches its target.
 - Doubled captain add groups on campaign missions 2-3, 3-3 and 5-2 and matched mid-level hordes to the walkthrough’s three to five waves.
 - Announce the final captain reinforcements in campaign and replay and delay them up to 25 seconds, with a two-second wait at most after an early captain defeat.
 - Limited campaign and replay resurrection capsules to three drops per mission, requiring more than 30 seconds and at least 21 enemy defeats after a hero falls or another capsule drops.

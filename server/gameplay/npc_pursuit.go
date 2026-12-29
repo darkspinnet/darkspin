@@ -730,6 +730,18 @@ func (r campaignNPCPursuitRuntime) produceStep(
 			stepPackets = append(stepPackets, waypointPackets...)
 			isCorridorActive = true
 		} else {
+			// Build 103 can stall at a turn while still accepting goal updates.
+			// Bound Invincitron's drift without restarting its mover.
+			interval := uint64(campaignPursuitRedirectInterval / time.Millisecond)
+			if enemy.Plan.IsCaptain && profile.Family == zonenpc.ActionNomadDrone &&
+				timestamp/interval > lastPublicationTimestamp/interval {
+				positionPacket, positionErr := npcraknet.Position(objectID, step.Position)
+				if positionErr != nil {
+					npcSession.ReleaseActionGeneration(objectID, owner, actionGeneration)
+					return nil, fmt.Errorf("enemyWaypointPosition: %w", positionErr)
+				}
+				stepPackets = append(stepPackets, positionPacket)
+			}
 			waypointPacket, waypointErr := npcraknet.MovementGoalUpdate(objectID, partialGoal)
 			if waypointErr != nil {
 				npcSession.ReleaseActionGeneration(objectID, owner, actionGeneration)
