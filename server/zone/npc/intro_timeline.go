@@ -44,6 +44,17 @@ func (e Snapshot) IsIntroductionPending() bool {
 	return !e.introduction.startedAt.IsZero() && !e.introduction.isComplete
 }
 
+// IsIntroductionActive checks the live actor's entrance without refreshing combat stats.
+func (e *Session) IsIntroductionActive(objectID uint32, now time.Time) bool {
+	if e == nil || objectID == 0 {
+		return false
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	actor, isFound := e.npcs[objectID]
+	return isFound && !actor.IsDefeated && actor.HitPoint > 0 && actor.IntroductionCombatDelay(now) > 0
+}
+
 func (e Snapshot) IntroductionEffect(at time.Time) string {
 	intro := e.introduction
 	if !e.IsPublished || e.IsBirthPending || e.IsDefeated || e.HitPoint <= 0 || !intro.isCommitted ||

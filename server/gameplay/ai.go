@@ -216,6 +216,15 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 	member.playerAI.survival.observe(*member, now)
 	member.playerAI.syncStamp++
 	command.Common.Unknown[0] = member.playerAI.syncStamp
+	if member.binding.IsServerBot && member.binding.Mode == game.ModeChain && member.zone != nil {
+		leader, isLeaderFound := member.zone.Boss().LeaderPlan()
+		if isLeaderFound && member.zone.NPCs().IsIntroductionActive(leader.ObjectID, now) {
+			if member.deployedHitPoint() <= 0 {
+				return command, false, nil
+			}
+			return playerAIMove(member, command, member.playerPosition)
+		}
+	}
 	if member.deployedHitPoint() <= 0 {
 		for index, character := range member.squad.State().Characters {
 			if character.IsAvailable && character.HitPoints > 0 {
