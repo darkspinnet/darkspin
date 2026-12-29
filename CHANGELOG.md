@@ -2,6 +2,7 @@
 
 ### 2026-12-29
 
+- #326 Let campaign AI companions use Meditron’s squad heal at a distance, prioritize critically injured players and avoid doubling up on the same hero.
 - #325 Campaign AI companions with Enrage now cast it on themselves or nearby allies during combat.
 
 ### 2026-12-28

@@ -99,6 +99,7 @@ func (e gameplayPendingRuntime) planPlayerAISupportLocked(
 	bestTarget := gameplayPeerSession{}
 	bestTiming := sim.AbilityDefinition{}
 	bestPosition := raknet.Vector3{}
+	isCampaignBot := member.binding.IsServerBot && member.binding.Mode == game.ModeChain
 	for _, skill := range e.playerAISkills(*member) {
 		isHeal := playerAIIsHeal(skill.definition)
 		isDefense := !isRescue && playerAIIsDefense(skill.definition)
@@ -108,6 +109,10 @@ func (e gameplayPendingRuntime) planPlayerAISupportLocked(
 			(isDefense && member.heroModifier(skill.definition.RootModifierID) != nil) {
 			continue
 		}
+		isMedic := isCampaignBot && skill.definition.Name == "FieldMedicSupport"
+		if isMedic {
+			skill.creature = e.registry.projectPassiveCreature(*member, member.deployedCreatureIndex, now)
+		}
 		cost, err := game.ResolveAbilityManaCost(skill.definition.ManaCost, skill.creature.DamageProfile.PrimaryAttribute,
 			skill.definition.ManaCoefficient, member.isOverdriveActiveAt(now))
 		if err != nil {
@@ -116,7 +121,12 @@ func (e gameplayPendingRuntime) planPlayerAISupportLocked(
 		if cost > member.deployedManaPoint() {
 			continue
 		}
-		timing, err := zoneability.ProjectTiming(skill.creature, skill.definition)
+		var timing sim.AbilityDefinition
+		if isMedic {
+			timing, err = zoneability.ProjectHealingChannelTiming(skill.creature, skill.definition)
+		} else {
+			timing, err = zoneability.ProjectTiming(skill.creature, skill.definition)
+		}
 		if err != nil {
 			return command, false, fmt.Errorf("supportTiming: %w", err)
 		}
@@ -141,6 +151,11 @@ func (e gameplayPendingRuntime) planPlayerAISupportLocked(
 			if !isSelf {
 				candidateDistance := zonegeometry.Distance(game.Vec3(member.playerPosition), game.Vec3(candidate.playerPosition))
 				admissionRange := heroAbilityAdmissionRange(skill.creature, skill.definition)
+				// Build 103 searches around the selected point. An unset cast
+				// range should not require the two heroes to overlap.
+				if isMedic && admissionRange <= 0 {
+					admissionRange = playerAIAllyLeash
+				}
 				if isAreaHeal && admissionRange <= 0 {
 					if candidateDistance > skill.definition.Radius {
 						continue
@@ -171,6 +186,15 @@ func (e gameplayPendingRuntime) planPlayerAISupportLocked(
 			if ratio <= 0.30 {
 				score += 50
 			}
+			if isMedic {
+				if candidate.isHeroIntangible(now) || !isActivePartyRecipient(candidate, *member) ||
+					e.isMedicTargetLocked(member, candidate.deployedObjectID, now) {
+					continue
+				}
+				if ratio <= 0.30 && !candidate.binding.IsServerBot {
+					score += 100
+				}
+			}
 			if isHeal {
 				healing, healErr := zoneability.ProjectHealing(skill.creature, skill.definition, skill.definition.MinimumHealingPerTick)
 				if healErr != nil {
@@ -195,6 +219,9 @@ func (e gameplayPendingRuntime) planPlayerAISupportLocked(
 				if isHighPower {
 					minimumMissing = max(maximum*0.05, healing*0.10)
 				}
+				if isMedic && ratio <= 0.30 {
+					minimumMissing = 0
+				}
 				if healing <= 0 || maximum-candidate.deployedHitPoint() < minimumMissing {
 					continue
 				}
@@ -209,6 +236,10 @@ func (e gameplayPendingRuntime) planPlayerAISupportLocked(
 		return command, false, nil
 	}
 	delay := playerAICastDelay(bestTiming)
+	if isCampaignBot && bestSkill.definition.Name == "FieldMedicSupport" {
+		member.playerAI.medicTargetID = bestTarget.deployedObjectID
+		member.playerAI.medicPendingUntil = now.Add(playerAIInterval)
+	}
 	member.playerAI.nextDecisionAt = now.Add(delay)
 	member.playerAI.nextAttackAt = now.Add(delay)
 	member.playerAI.nextAbilityAt = now.Add(playerAIAbilityIntervalFor(*member))
@@ -221,4 +252,20 @@ func (e gameplayPendingRuntime) planPlayerAISupportLocked(
 	command.Ability = &raknet.ActionAbilityData{Index: bestSkill.index, Rank: 1,
 		TargetID: bestTarget.deployedObjectID, CursorPosition: bestPosition, TargetPosition: bestPosition}
 	return command, true, nil
+}
+
+func (e gameplayPendingRuntime) isMedicTargetLocked(member *gameplayPeerSession, targetID uint32, now time.Time) bool {
+	for _, caster := range e.registry.sessions {
+		if caster.zone != member.zone {
+			continue
+		}
+		run := caster.heroHealingTicks
+		if run != nil && run.isChanneled && run.targetObjectID == targetID {
+			return true
+		}
+		if caster.playerAI.medicTargetID == targetID && now.Before(caster.playerAI.medicPendingUntil) {
+			return true
+		}
+	}
+	return false
 }

@@ -24,6 +24,7 @@ type heroHealingTicksRun struct {
 	isStopped      bool
 	isCommitted    bool
 	isChanneled    bool
+	targetObjectID uint32
 	isPaid         bool
 	sourceObjectID uint32
 	sourceTime     uint64
@@ -631,7 +632,8 @@ func (r campaignAbilityCommandRuntime) handleHeroHealingTicks(
 		return nil, fmt.Errorf("healingTicksCommit: %w", err)
 	}
 	run := &heroHealingTicksRun{
-		isChanneled: isFieldMedicSupport, sourceObjectID: req.command.Common.ObjectID,
+		targetObjectID: target.objectID,
+		isChanneled:    isFieldMedicSupport, sourceObjectID: req.command.Common.ObjectID,
 		sourceTime: req.packet.SourceTime, startedAt: abilityStartTime,
 		releasePacket: start.Release,
 	}

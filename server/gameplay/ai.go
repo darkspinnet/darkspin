@@ -22,6 +22,8 @@ const playerAISwapAdvantage = float32(0.20)
 const playerAIFleeHealthRatio = float32(0.15)
 
 type playerAIState struct {
+	medicTargetID      uint32
+	medicPendingUntil  time.Time
 	isEnabled          bool
 	isMoving           bool
 	nextDecisionAt     time.Time
