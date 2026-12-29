@@ -68,12 +68,7 @@ func (e *UserManager) CommitMissionLoot(ctx context.Context, userID int64, req M
 	previousParts := append([]Part(nil), user.Parts...)
 	previousEvents := append([]UserEvent(nil), user.Events...)
 	previousAccount := user.Account
-	previousStats := user.Stats
-	awardErr := user.awardMissionParts(parts, time.Unix(now, 0))
-	if awardErr != nil {
-		user.mu.Unlock()
-		return fmt.Errorf("lootAward: %w", awardErr)
-	}
+	user.Parts = append(user.Parts, parts...)
 	if req.IsLimitedEditionPending {
 		user.Account.LimitedEditionMissCount = req.LimitedEditionPity.MissCount
 		user.Account.LimitedEditionUsedMask = req.LimitedEditionPity.UsedMask
@@ -89,7 +84,6 @@ func (e *UserManager) CommitMissionLoot(ctx context.Context, userID int64, req M
 		user.Parts = previousParts
 		user.Events = previousEvents
 		user.Account = previousAccount
-		user.Stats = previousStats
 		user.mu.Unlock()
 		return fmt.Errorf("lootSave: %w", err)
 	}

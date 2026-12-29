@@ -19,7 +19,7 @@ func campaignMissionInventoryStatus(
 	inventory := current.MissionEquipment(userID)
 	status.OwnedCount = uint32(min(uint64(^uint32(0)),
 		uint64(status.OwnedCount)+uint64(len(inventory.Equipments))))
-	// Mission loot can exceed free slots until settlement sells the excess.
+	// Build 103 checks for excess equipment on ship return (0x455748).
 	status.IsFull = status.Capacity == 0 ||
 		inventory.IsForfeited || inventory.IsCommitted
 	return status

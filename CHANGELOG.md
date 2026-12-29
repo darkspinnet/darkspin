@@ -2,6 +2,7 @@
 
 ### 2026-12-28
 
+- #288 Keep mission loot and cash-out rewards over capacity so players can choose what to sell on return to the ship.
 - #323 Remove Revenant’s Psychic Storm silence icons when enemies die or the debuff ends.
 - #322 Keep Maldri’s Quantum Superposition striking when a target’s center is blocked by scenery.
 - #321 Reset campaign AI companions’ knockback animations on landing and prevent enemy pursuit from stopping a jump in midair.
