@@ -1,6 +1,7 @@
 package npc
 
 import (
+	"math"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
@@ -29,10 +30,26 @@ func (e SpawnPlan) SpawnObjectScale() float32 {
 // EliteModifier grants the permanent scale bonus. Build 103 CaptainModifier
 // (BB81DBBE) sets scaleBonus to zero.
 func (e SpawnPlan) PermanentBodyScale() float32 {
-	if e.IsElite || e.IsBoss || e.BossIdentity.HasModifier(EliteModifierName) {
-		return EliteBonusForType(e.NPCProfile.NPCType).BodyScale
+	if !e.IsElite && !e.IsBoss && !e.BossIdentity.HasModifier(EliteModifierName) {
+		return 0
 	}
-	return 0
+	bonus := EliteBonusForType(e.NPCProfile.NPCType).BodyScale
+	if e.IsBoss || e.IsCaptain || e.IsArena || !isGroundNavigationBirth(e) || e.NPCProfile.ActorFootprint == nil {
+		return bonus
+	}
+
+	// Build 103 projects radii above tuning 5 onto the sparse giant layer
+	// even when the elite was created at its original size (#334).
+	const maxRadius float32 = 1.77
+	radius := e.ActorFootprintRadius()
+	if radius <= 0 || radius > maxRadius {
+		return bonus
+	}
+	limit := e.InitialObjectScale() * (maxRadius/radius - 1)
+	if limit >= bonus {
+		return bonus
+	}
+	return float32(math.Floor(float64(limit)*100)) / 100
 }
 
 // BodyScaleAttribute follows build 103 9E2F2F. Ordinary NPCs are exempt from
