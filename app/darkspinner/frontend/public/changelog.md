@@ -1,7 +1,38 @@
 # Changelog
 
+### 2026-12-28
+
+- [#315](https://github.com/darkspinnet/darkspin/issues/315) Leave The Corruptor’s mask on the ground after the final death animation.
+- [#314](https://github.com/darkspinnet/darkspin/issues/314) Delay destructor loot until the death animation ends and wait for The Corruptor’s final animation before showing Return to Ship.
+- [#313](https://github.com/darkspinnet/darkspin/issues/313) Let The Corruptor attack when a target moves into range during Virulent Vines, while keeping the boss rooted.
+- [#312](https://github.com/darkspinnet/darkspin/issues/312) Prevent a newer area attack from blocking Kinetic Wave’s input release in campaign missions.
+- [#311](https://github.com/darkspinnet/darkspin/issues/311) Apply Webbed Lightning’s Shock on bolt impact and stop the stunned enemy’s movement and attack animation in campaign.
+- [#310](https://github.com/darkspinnet/darkspin/issues/310) Make enemies grow to their elite size when a Mutation Agent promotes them.
+- [#309](https://github.com/darkspinnet/darkspin/issues/309) Show the current DNA balance in the mission inventory as players collect DNA.
+- [#307](https://github.com/darkspinnet/darkspin/issues/307) Show the Grappling Pulsar’s beam during flight, send the grab animation with the pull, and prevent a rooted teammate from blocking another hero’s pull.
+- [#306](https://github.com/darkspinnet/darkspin/issues/306) Wraith’s Ghostform now dodges direct physical area attacks in campaign and Arena, including boss attacks such as Orcus’s Ground Slam.
+- [#305](https://github.com/darkspinnet/darkspin/issues/305) Let enemies killed during Andromeda’s Gravity Storm finish the slam and clear the lift effect without getting back up.
+- [#304](https://github.com/darkspinnet/darkspin/issues/304) Prevent a slain Dendrone from forcing Sage to redeploy and disrupting the mission timer and hero nameplate.
+- [#304](https://github.com/darkspinnet/darkspin/issues/304) Keep repeated Charged Strike inputs from restarting the swing before it hits.
+- [#304](https://github.com/darkspinnet/darkspin/issues/304) Stop Invisible Slayers from teleporting at the start of each ordinary melee attack.
+- [#304](https://github.com/darkspinnet/darkspin/issues/304) Send the horde alert and music cue with the first wave of a captain encounter.
+
 ### 2026-12-27
 
+- [#301](https://github.com/darkspinnet/darkspin/issues/301) Prevent replay missions from spawning a planet’s boss before its story debut.
+- [#300](https://github.com/darkspinnet/darkspin/issues/300) Restore the snare effect on campaign enemies slowed by Sage’s Strangling Briars.
+- [#299](https://github.com/darkspinnet/darkspin/issues/299) Apply Meteor Strike’s campaign stun at impact so pending enemy attacks cannot land between damage and stun processing.
+- [#298](https://github.com/darkspinnet/darkspin/issues/298) Prevent horde Mutation Agents from repeating their spawn animation and sound while alive.
+- [#297](https://github.com/darkspinnet/darkspin/issues/297) Reset Nashira’s position to the center of her Dark Portal before her entrance animation begins.
+- [#296](https://github.com/darkspinnet/darkspin/issues/296) Prioritize shorter enemy detours around obstacles and pause blocked charges and secondary attacks for half a second before retrying.
+- [#296](https://github.com/darkspinnet/darkspin/issues/296) Restore normal collision and damage vulnerability when an obstacle interrupts a Ghostly Tracker or Shade Drifter charge.
+- [#294](https://github.com/darkspinnet/darkspin/issues/294) Apply Ride the Lightning’s Shock at impact and interrupt pending campaign projectile attacks even if a brief stun wears off before launch.
+- [#293](https://github.com/darkspinnet/darkspin/issues/293) Have AI companions follow players through portals and caves so arriving first no longer leaves bots immobilized and stalls enemy waves.
+- [#292](https://github.com/darkspinnet/darkspin/issues/292) Start Robo-bomber grenades on the ground to prevent premature explosions when the bomber stands above the launch surface.
+- [#291](https://github.com/darkspinnet/darkspin/issues/291) Remove Andromeda’s Gravity Storm capture effect when a trapped enemy dies, even if another player lands the killing blow.
+- [#290](https://github.com/darkspinnet/darkspin/issues/290) Stop AI companions from duplicating equipment pickup notices, Recently Acquired entries, and ground drop messages.
+- [#289](https://github.com/darkspinnet/darkspin/issues/289) Keep Arcturus’s airstrike and landing active through hero switches so he can resume attacking.
+- [#289](https://github.com/darkspinnet/darkspin/issues/289) Match Arcturus’s falling missile trajectory to the original client script.
 - [#286](https://github.com/darkspinnet/darkspin/issues/286) Fix a gameplay freeze and repeated disconnects when Lumin’s Charge Field or its Overdrive variant activates.
 - [#286](https://github.com/darkspinnet/darkspin/issues/286) Prevent Mutation Agent beam events from blocking mission checkpoints.
 - [#286](https://github.com/darkspinnet/darkspin/issues/286) Prevent Scarab chases from aborting when a hero moves during a server update.

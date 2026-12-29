@@ -2,6 +2,7 @@
 
 ### 2026-12-28
 
+- #316 Keep campaign AI companions closer to the player when choosing enemies and skip targets when terrain blocks their basic shots.
 - #315 Leave The Corruptor’s mask on the ground after the final death animation.
 - #314 Delay destructor loot until the death animation ends and wait for The Corruptor’s final animation before showing Return to Ship.
 - #313 Let The Corruptor attack when a target moves into range during Virulent Vines, while keeping the boss rooted.

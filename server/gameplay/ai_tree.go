@@ -42,7 +42,7 @@ func (e gameplayPendingRuntime) playerAITreeGoalLocked(
 	}
 	if member.playerAI.survival.recentLoss(now) > 0 {
 		threat := playerAITreeRangedThreat(member, attackReach)
-		if threat.objectID != 0 {
+		if threat.objectID != 0 && !e.isBotShotBlocked(&member, threat) {
 			return raknet.Vector3{}, false, threat
 		}
 	}

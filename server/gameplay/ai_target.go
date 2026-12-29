@@ -7,12 +7,12 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/sim"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 )
 
 const playerAIEngagementDistance = float32(20)
 const playerAIAllyLeash = float32(30)
-const playerAICampaignBotEngagementDistance = float32(24)
 const playerAITankScanDistance = float32(20)
 const playerAITankPursuitDistance = float32(28)
 
@@ -110,10 +110,6 @@ func (e gameplayPendingRuntime) playerAITargetLocked(
 	choices := make([]playerAITargetChoice, 0, len(targets))
 	isTankBot := member.binding.IsServerBot && member.binding.Mode == game.ModeChain && isAllyFound &&
 		strings.EqualFold(member.binding.Creatures[member.deployedCreatureIndex].ClassType, "sentinel")
-	engagementDistance := playerAIEngagementDistance
-	if isCampaignBot {
-		engagementDistance = playerAICampaignBotEngagementDistance
-	}
 	for _, target := range targets {
 		distance := zonegeometry.Distance(game.Vec3(member.playerPosition), game.Vec3(target.position))
 		allyDistance := float32(0)
@@ -122,11 +118,18 @@ func (e gameplayPendingRuntime) playerAITargetLocked(
 		}
 		isTankScanTarget := isTankBot && allyDistance <= playerAITankScanDistance &&
 			distance <= playerAITankPursuitDistance
-		if member.binding.Mode != game.ModeArena && distance > engagementDistance && !isTankScanTarget {
+		if member.binding.Mode != game.ModeArena && distance > playerAIEngagementDistance && !isTankScanTarget {
 			continue
 		}
-		if member.binding.Mode != game.ModeArena && isAllyFound && !isCampaignBot &&
-			allyDistance > playerAIAllyLeash {
+		isAssisting := isAllyFound && ally.assistTargetObjectID == target.objectID && now.Sub(ally.assistTargetAt) < 8*time.Second
+		isDefending := isAllyFound && target.aggroTargetID == ally.deployedObjectID
+		if member.binding.Mode != game.ModeArena && isAllyFound && allyDistance > playerAIAllyLeash {
+			continue
+		}
+		if isCampaignBot && allyDistance > playerAIEngagementDistance && !isAssisting && !isDefending {
+			continue
+		}
+		if isCampaignBot && e.isBotShotBlocked(member, target) {
 			continue
 		}
 		score := distance
@@ -136,14 +139,14 @@ func (e gameplayPendingRuntime) playerAITargetLocked(
 		if target.healthRatio <= 0.20 && distance <= 10 {
 			score -= 15
 		}
-		isUrgent := isAllyFound && target.aggroTargetID == ally.deployedObjectID &&
+		isUrgent := isDefending &&
 			ally.deployedHitPoint() < ally.characterHitPointMaximum(ally.deployedCreatureIndex)*0.40
 		if isUrgent {
 			score -= 100
 		}
-		if isAllyFound && ally.assistTargetObjectID == target.objectID && now.Sub(ally.assistTargetAt) < 8*time.Second {
+		if isAssisting {
 			score -= 100
-		} else if isAllyFound && target.aggroTargetID == ally.deployedObjectID {
+		} else if isDefending {
 			score -= 50
 		} else if member.assistTargetObjectID == target.objectID {
 			score -= 10
@@ -183,6 +186,39 @@ func (e gameplayPendingRuntime) playerAITargetLocked(
 	member.playerAI.targetObjectID = selected.objectID
 	member.playerAI.targetUntil = now.Add(2 * time.Second)
 	return selected, selected.objectID != 0
+}
+
+func (e *gameplayPendingRuntime) isBotShotBlocked(member *gameplayPeerSession, target playerAITarget) bool {
+	ability := &e.action.ability
+	creature := member.binding.Creatures[member.deployedCreatureIndex]
+	basic := ability.program.PlayerBasicAbility[creature.Noun]
+	if basic.Kind != sim.AbilityKindProjectile || member.zone.Navigation() == nil {
+		return false
+	}
+	volume := ability.program.ProjectileDefinition(basic.ProjectileNoun, 0).OtherVolume
+	if volume.Kind == sim.ProjectileVolumeNone {
+		return false
+	}
+	npc, isFound := member.zone.NPCs().NPC(target.objectID)
+	if !isFound || npc.IsDefeated {
+		return true
+	}
+	geometry, isFallback, err := campaignTargetProjectileGeometry(ability.program, npc)
+	if err != nil {
+		e.logger.Printf("Bot shot geometry target=%d: %v", target.objectID, err)
+		return false
+	}
+	origin := game.Vec3(member.playerPosition)
+	footprint := member.deployedCampaignActorFootprintRadius()
+	origin.Z += ability.heroProjectileHeight(creature.Noun, footprint)
+	aim := campaignProjectileAimPosition(npc.Plan.Position, npc.Plan.NPCProfile.FootprintRadius, geometry)
+	origin = campaignProjectileLaunchPosition(origin, aim, footprint)
+	contact, isBlocked, err := projectileWorldContact(member.zone.Navigation(), origin, sim.Position(aim), volume)
+	if err != nil {
+		e.logger.Printf("Bot shot obstacle target=%d fallback=%t: %v", target.objectID, isFallback, err)
+		return false
+	}
+	return isBlocked && zonegeometry.Distance(game.Vec3(contact), aim) > target.radius
 }
 
 func (e gameplayPendingRuntime) playerAIRescueSourcesLocked(
