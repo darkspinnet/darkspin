@@ -22,28 +22,31 @@ const playerAISwapAdvantage = float32(0.20)
 const playerAIFleeHealthRatio = float32(0.15)
 
 type playerAIState struct {
-	isEnabled        bool
-	isMoving         bool
-	nextDecisionAt   time.Time
-	nextAbilityAt    time.Time
-	nextAttackAt     time.Time
-	abilityIndex     uint32
-	syncStamp        uint8
-	nextRepositionAt time.Time
-	nextDodgeAt      time.Time
-	nextFleeAt       time.Time
-	survival         playerAISurvival
-	moveUntil        time.Time
-	combatGoal       raknet.Vector3
-	isStrafeLeft     bool
-	nextRoleCheckAt  time.Time
-	nextIdleWanderAt time.Time
-	idleWanderUntil  time.Time
-	idleWanderGoal   raknet.Vector3
-	isIdleWandering  bool
-	isTreeHealing    bool
-	targetObjectID   uint32
-	targetUntil      time.Time
+	isEnabled          bool
+	isMoving           bool
+	nextDecisionAt     time.Time
+	nextAbilityAt      time.Time
+	nextAttackAt       time.Time
+	abilityIndex       uint32
+	syncStamp          uint8
+	nextRepositionAt   time.Time
+	nextDodgeAt        time.Time
+	enrageTargetID     uint32
+	enragePendingUntil time.Time
+	nextFleeAt         time.Time
+	survival           playerAISurvival
+	moveUntil          time.Time
+	isDodgeMove        bool
+	combatGoal         raknet.Vector3
+	isStrafeLeft       bool
+	nextRoleCheckAt    time.Time
+	nextIdleWanderAt   time.Time
+	idleWanderUntil    time.Time
+	idleWanderGoal     raknet.Vector3
+	isIdleWandering    bool
+	isTreeHealing      bool
+	targetObjectID     uint32
+	targetUntil        time.Time
 }
 
 func (e *gameplaySessionRegistry) cancelPlayerAI(sessionKey string, transportGeneration uint64) {
@@ -197,8 +200,6 @@ func (e gameplayPendingRuntime) pollPlayerAI(ctx context.Context, packet raknet.
 func (e gameplayPendingRuntime) planPlayerAILocked(
 	member *gameplayPeerSession, now time.Time,
 ) (raknet.ActionCommandData, bool, error) {
-	// The shared GOAP-style priority order is survive/swap, engage a live target,
-	// maintain the hero's range, then use an available skill or basic attack.
 	command := raknet.ActionCommandData{Common: raknet.ActionCommon{
 		ObjectID: member.deployedObjectID, Orientation: raknet.Quaternion{W: 1},
 	}}
@@ -240,9 +241,8 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 		member.isEnemyStunActive(now) || member.isEnemySleepActive(now) || member.isEnemyFearActive(now) {
 		return command, false, nil
 	}
-	// Healing is checked on every decision tick, independently of the slower
-	// offensive skill timer, so a newly injured teammate can be helped promptly.
-	supportCommand, isSupportReady, supportErr := e.planPlayerAISupportLocked(member, command, now)
+	target := e.playerAIRescueTargetLocked(member, now)
+	supportCommand, isSupportReady, supportErr := e.planPlayerAISupportLocked(member, command, now, target.isRescue)
 	if supportErr != nil {
 		return command, false, fmt.Errorf("aiSupport: %w", supportErr)
 	}
@@ -253,28 +253,29 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 		incoming := member.playerAI.survival.recentLoss(now) *
 			member.characterHitPointMaximum(member.deployedCreatureIndex) / float32(playerAIDamageWindow.Seconds())
 		if member.deployedHitPoint() > incoming*1.5 {
-			// Preserve a useful healing channel; another attack or swap would
-			// cancel the recovery that the survival planner just paid for.
+			// Attacking or swapping would cancel the healing channel.
 			return command, false, nil
 		}
 	}
-	switchIndex, swapChance := playerAISurvivalSwap(*member, now)
-	isSwap := false
-	if switchIndex >= 0 && !now.Before(member.squad.Snapshot().DeployCooldownEnd) &&
-		!now.Before(member.playerAI.survival.nextRollAt) {
-		member.playerAI.survival.nextRollAt = now.Add(2 * time.Second)
-		random, randomErr := e.registry.abilityRandomLocked(*member)
-		if randomErr != nil {
-			return command, false, fmt.Errorf("aiSurvivalRandom: %w", randomErr)
+	if !target.isRescue {
+		switchIndex, swapChance := playerAISurvivalSwap(*member, now)
+		isSwap := false
+		if switchIndex >= 0 && !now.Before(member.squad.Snapshot().DeployCooldownEnd) &&
+			!now.Before(member.playerAI.survival.nextRollAt) {
+			member.playerAI.survival.nextRollAt = now.Add(2 * time.Second)
+			random, randomErr := e.registry.abilityRandomLocked(*member)
+			if randomErr != nil {
+				return command, false, fmt.Errorf("aiSurvivalRandom: %w", randomErr)
+			}
+			isSwap = random.Float64() < float64(swapChance)
 		}
-		isSwap = random.Float64() < float64(swapChance)
-	}
-	if isSwap {
-		command.Common.Type = raknet.ActionSwitchCharacter
-		command.Value = uint32(switchIndex)
-		member.playerAI.isMoving = false
-		member.playerAI.nextDecisionAt = now.Add(time.Second)
-		return command, true, nil
+		if isSwap {
+			command.Common.Type = raknet.ActionSwitchCharacter
+			command.Value = uint32(switchIndex)
+			member.playerAI.isMoving = false
+			member.playerAI.nextDecisionAt = now.Add(time.Second)
+			return command, true, nil
+		}
 	}
 	ally, isAllyFound := e.playerAIAllyLocked(*member)
 	creature := member.binding.Creatures[member.deployedCreatureIndex]
@@ -288,21 +289,22 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 		supportRetreatRatio = 0.65
 		supportApproachRatio = 0.75
 	}
-	target, isTargetFound := e.playerAITargetLocked(member, ally, isAllyFound, now)
 	attackRange := heroAbilityAdmissionRange(creature, definition)
-	var treeGoal raknet.Vector3
-	isTreeHealing := false
+	isTargetFound := target.isRescue
 	if !target.isRescue {
-		var rangedThreat playerAITarget
-		treeGoal, isTreeHealing, rangedThreat = e.playerAITreeGoalLocked(*member, now,
-			attackRange+member.deployedCampaignActorFootprintRadius())
-		if rangedThreat.objectID != 0 {
-			target, isTargetFound = rangedThreat, true
-		}
+		target, isTargetFound = e.playerAITargetLocked(member, ally, isAllyFound, now)
+	}
+	treeGoal, isTreeHealing, rangedThreat := e.playerAITreeGoalLocked(*member, now,
+		attackRange+member.deployedCampaignActorFootprintRadius())
+	if !target.isRescue && rangedThreat.objectID != 0 {
+		target, isTargetFound = rangedThreat, true
 	}
 	member.playerAI.isTreeHealing = isTreeHealing
 	distance := zonegeometry.Distance(game.Vec3(member.playerPosition), game.Vec3(target.position))
 	attackRange += member.deployedCampaignActorFootprintRadius() + target.radius
+	if target.isRescue && isRanged && distance <= attackRange && e.isBotShotBlocked(member, target) {
+		attackRange = min(attackRange, target.radius+member.deployedCampaignActorFootprintRadius()+1)
+	}
 	if isTreeHealing {
 		member.playerAI.isIdleWandering = false
 		member.playerAI.nextIdleWanderAt = time.Time{}
@@ -323,6 +325,9 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 		distance <= max(float32(1), attackRange*0.9) &&
 		!now.Before(member.playerAI.nextAttackAt) &&
 		(member.basicSequence == nil || member.basicSequence.IsReady(now))
+	if target.isRescue && !member.playerAI.isDodgeMove {
+		member.playerAI.moveUntil = time.Time{}
+	}
 	if !isTreeHealing && isRanged && !member.isEnemyRootActive(now) {
 		goal, isThreatened := e.playerAIDodgeGoalLocked(*member, now)
 		// Allow one evasive command before a ready shot, then reserve the next
@@ -330,6 +335,7 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 		if isThreatened && (!isAttackReady || !now.Before(member.playerAI.nextDodgeAt)) {
 			member.playerAI.combatGoal = goal
 			member.playerAI.moveUntil = now.Add(600 * time.Millisecond)
+			member.playerAI.isDodgeMove = true
 			member.playerAI.nextDodgeAt = now.Add(time.Second)
 			member.playerAI.nextRepositionAt = now.Add(2 * time.Second)
 			return e.playerAIMoveLocked(member, command, goal)
@@ -361,19 +367,31 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 		return command, false, nil
 	}
 	currentMaximum := member.characterHitPointMaximum(member.deployedCreatureIndex)
-	if !isTreeHealing && currentMaximum > 0 && member.deployedHitPoint()/currentMaximum <= playerAIFleeHealthRatio &&
-		!member.isEnemyRootActive(now) && !now.Before(member.playerAI.nextFleeAt) {
+	isFreeToReposition := !target.isRescue && !isTreeHealing && !member.isEnemyRootActive(now)
+	if isFreeToReposition && currentMaximum > 0 && member.deployedHitPoint()/currentMaximum <= playerAIFleeHealthRatio &&
+		!now.Before(member.playerAI.nextFleeAt) {
 		goal := playerAIFlee(member.playerPosition, target.position, 7)
 		member.playerAI.nextFleeAt = now.Add(4 * time.Second)
 		member.playerAI.combatGoal = goal
 		member.playerAI.moveUntil = now.Add(750 * time.Millisecond)
+		member.playerAI.isDodgeMove = false
 		return e.playerAIMoveLocked(member, command, goal)
+	}
+	if !target.isRescue && !isTreeHealing && member.binding.IsServerBot && member.binding.Mode == game.ModeChain &&
+		!now.Before(member.playerAI.nextAbilityAt) && !now.Before(member.playerAI.nextAttackAt) {
+		buff, isReady, err := e.planAIEnrageLocked(member, command, target, now)
+		if err != nil {
+			return command, false, fmt.Errorf("aiEnrage: %w", err)
+		}
+		if isReady {
+			return buff, true, nil
+		}
 	}
 	retreatRatio := float32(0.55)
 	if isSupportRanged {
 		retreatRatio = supportRetreatRatio
 	}
-	if !isTreeHealing && isRanged && distance < attackRange*retreatRatio && !member.isEnemyRootActive(now) &&
+	if isFreeToReposition && isRanged && distance < attackRange*retreatRatio &&
 		!now.Before(member.playerAI.nextRepositionAt) {
 		retreatDistance := attackRange*0.7 - distance
 		if isSupportRanged {
@@ -382,6 +400,7 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 		goal := playerAIFlee(member.playerPosition, target.position, retreatDistance)
 		member.playerAI.combatGoal = goal
 		member.playerAI.moveUntil = now.Add(500 * time.Millisecond)
+		member.playerAI.isDodgeMove = false
 		repositionDelay := 1500 * time.Millisecond
 		if isSupportRanged {
 			repositionDelay = 2 * time.Second
@@ -403,11 +422,12 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 	if member.playerAI.isMoving && (!isRanged || !isAttackReady) {
 		return e.playerAIMoveLocked(member, command, member.playerPosition)
 	}
-	if !isTreeHealing && isRanged && !isAttackReady && !member.isEnemyRootActive(now) && !now.Before(member.playerAI.nextRepositionAt) {
+	if isFreeToReposition && isRanged && !isAttackReady && !now.Before(member.playerAI.nextRepositionAt) {
 		member.playerAI.isStrafeLeft = !member.playerAI.isStrafeLeft
 		goal := playerAIStrafeGoal(member.playerPosition, target.position, member.playerAI.isStrafeLeft)
 		member.playerAI.combatGoal = goal
 		member.playerAI.moveUntil = now.Add(500 * time.Millisecond)
+		member.playerAI.isDodgeMove = false
 		member.playerAI.nextRepositionAt = now.Add(2500 * time.Millisecond)
 		return e.playerAIMoveLocked(member, command, goal)
 	}
@@ -441,7 +461,7 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 				active.StatusKind == sim.AbilityStatusKindFear || (target.isRescue && active.StatusKind == sim.AbilityStatusKindSilence)) &&
 				(target.isRescue || (isAllyFound && target.aggroTargetID == ally.deployedObjectID &&
 					ally.deployedHitPoint() < ally.characterHitPointMaximum(ally.deployedCreatureIndex)*0.40))
-			if !isFound || !isActive || (!isOffensive && !isControl) ||
+			if !isFound || !isActive || (!isOffensive && !isControl) || (target.isRescue && active.Kind == sim.AbilityKindModifier) ||
 				distance > heroAbilityAdmissionRange(creature, active) ||
 				!member.abilityCooldownSession().IsReady(zoneability.HeroAbilityCooldown(abilityID), now) {
 				continue

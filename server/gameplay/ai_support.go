@@ -89,7 +89,9 @@ func (e gameplayPendingRuntime) playerAIManaReserve(member gameplayPeerSession, 
 	return reserve, nil
 }
 
-func (e gameplayPendingRuntime) planPlayerAISupportLocked(member *gameplayPeerSession, command raknet.ActionCommandData, now time.Time) (raknet.ActionCommandData, bool, error) {
+func (e gameplayPendingRuntime) planPlayerAISupportLocked(
+	member *gameplayPeerSession, command raknet.ActionCommandData, now time.Time, isRescue bool,
+) (raknet.ActionCommandData, bool, error) {
 	isHighPower := member.binding.IsServerBot && member.binding.Mode == game.ModeChain &&
 		playerAIPowerRatio(*member) >= 0.80
 	bestScore := float32(0)
@@ -99,7 +101,7 @@ func (e gameplayPendingRuntime) planPlayerAISupportLocked(member *gameplayPeerSe
 	bestPosition := raknet.Vector3{}
 	for _, skill := range e.playerAISkills(*member) {
 		isHeal := playerAIIsHeal(skill.definition)
-		isDefense := playerAIIsDefense(skill.definition)
+		isDefense := !isRescue && playerAIIsDefense(skill.definition)
 		if (!isHeal && !isDefense) ||
 			!member.abilityCooldownSession().IsReady(zoneability.HeroAbilityCooldown(skill.id), now) ||
 			(isHeal && (member.heroHealingTicks != nil || member.treeOfLifeRun != nil)) ||

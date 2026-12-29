@@ -463,6 +463,7 @@ func (e operativeCageSchedule) retry() ([][]byte, error) {
 		return e.runtime.abortOperativeCage(e.sessionKey, e.generation, e.state)
 	}
 	delete(member.operativeChannels, e.state.plan.SourceObjectID)
+	delete(member.operativeTargets, e.state.plan.SourceObjectID)
 	e.runtime.registry.sessions[e.sessionKey] = member
 	e.runtime.registry.mutex.Unlock()
 	timestamp := e.timestamp + uint64(max(e.runtime.now().Sub(e.state.startedAt), 0)/time.Millisecond)

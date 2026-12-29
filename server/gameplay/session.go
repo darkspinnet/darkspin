@@ -354,6 +354,7 @@ type controlledHeroState struct {
 	enemyStunTargetObjectID       uint32
 	operativeCage                 *campaignNPCModifierRun
 	operativeChannels             map[uint32]*operativeCageState
+	operativeTargets              map[uint32]operativeTarget
 	agentBlinkStates              map[uint32]*spacetimeBlinkStep
 	agentSupports                 map[uint32]*agentSupportState
 	droneFollows                  map[uint32]*campaignDroneFollowStep
@@ -1814,6 +1815,7 @@ func (s *gameplayPeerSession) resetRetainedTransportState() {
 	s.retireArenaHitStatuses()
 	s.operativeCage = nil
 	s.operativeChannels = nil
+	s.operativeTargets = nil
 	passiveErr := s.retireAgentPassiveEffectsLocked(0)
 	if passiveErr != nil {
 		log.Printf("NPC passive reconnect cleanup failed: %v", passiveErr)

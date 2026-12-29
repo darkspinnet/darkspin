@@ -9,6 +9,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/sim"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
+	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
 const playerAIEngagementDistance = float32(20)
@@ -72,35 +73,15 @@ func (e gameplayPendingRuntime) playerAITargetLocked(
 				healthRatio: candidate.deployedHitPoint() / max(float32(1), candidate.characterHitPointMaximum(candidate.deployedCreatureIndex))})
 		}
 	} else if member.zone != nil && member.zone.NPCs() != nil {
-		var rescueSourceIDs map[uint32]bool
-		if isCampaignBot {
-			rescueSourceIDs = e.playerAIRescueSourcesLocked(member, now)
-		}
-		rescueTarget := playerAITarget{}
-		rescueDistance := float32(0)
 		for _, npc := range member.zone.NPCs().TargetSnapshots() {
 			target := playerAITarget{objectID: npc.ObjectID,
 				position: raknet.Vector3(npc.Position), radius: npc.Radius, aggroTargetID: npc.TargetObjectID,
 				healthRatio: npc.HealthRatio, isPriority: npc.IsPriority}
-			if rescueSourceIDs[target.objectID] {
-				distance := zonegeometry.Distance(game.Vec3(member.playerPosition), npc.Position)
-				if rescueTarget.objectID == 0 || distance < rescueDistance ||
-					(distance == rescueDistance && target.objectID < rescueTarget.objectID) {
-					target.isPriority = true
-					target.isRescue = true
-					rescueTarget = target
-					rescueDistance = distance
-				}
-				continue
-			}
 			if member.binding.IsServerBot && npc.IsDestructible &&
 				(npc.TargetObjectID != member.deployedObjectID || member.playerAI.survival.recentLoss(now) <= 0) {
 				continue
 			}
 			targets = append(targets, target)
-		}
-		if rescueTarget.isRescue {
-			return rescueTarget, true
 		}
 	}
 	selected := playerAITarget{}
@@ -221,21 +202,36 @@ func (e *gameplayPendingRuntime) isBotShotBlocked(member *gameplayPeerSession, t
 	return isBlocked && zonegeometry.Distance(game.Vec3(contact), aim) > target.radius
 }
 
-func (e gameplayPendingRuntime) playerAIRescueSourcesLocked(
+func (e gameplayPendingRuntime) playerAIRescueTargetLocked(
 	member *gameplayPeerSession, now time.Time,
-) map[uint32]bool {
-	var sources map[uint32]bool
+) playerAITarget {
+	var selected playerAITarget
+	if !member.binding.IsServerBot || member.binding.Mode != game.ModeChain || member.zone == nil {
+		return selected
+	}
+	var closest float32
 	for _, teammate := range e.registry.sessions {
 		if teammate.zone != member.zone || teammate.binding.UserID == member.binding.UserID ||
 			!teammate.stage.IsDungeon() || teammate.isRejoinPending || !teammate.isOperativeCaged(now) {
 			continue
 		}
-		if sources == nil {
-			sources = make(map[uint32]bool)
+		sourceID := teammate.operativeCage.record.SourceObjectID
+		npc, isLive := member.zone.NPCs().LiveNPC(sourceID)
+		if !isLive || npc.Faction != zonenpc.FactionNonPlayerAligned || npc.IsSpawnStealthActive ||
+			!npc.Plan.NPCProfile.IsTargetable {
+			continue
 		}
-		sources[teammate.operativeCage.record.SourceObjectID] = true
+		distance := zonegeometry.Distance(game.Vec3(member.playerPosition), npc.Plan.Position)
+		if selected.isRescue && (distance > closest || distance == closest && sourceID >= selected.objectID) {
+			continue
+		}
+		closest = distance
+		selected = playerAITarget{objectID: sourceID, position: raknet.Vector3(npc.Plan.Position),
+			radius: npc.Plan.ActorFootprintRadius(), aggroTargetID: npc.TargetObjectID,
+			healthRatio: npc.HitPoint / max(float32(1), npc.Plan.NPCProfile.HitPoint),
+			isPriority:  true, isRescue: true}
 	}
-	return sources
+	return selected
 }
 
 func playerAIApproach(source raknet.Vector3, target raknet.Vector3, stopDistance float32) raknet.Vector3 {

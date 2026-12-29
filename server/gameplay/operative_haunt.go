@@ -4,12 +4,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
-	zone "github.com/darkspinnet/darkspin/server/zone"
-
-	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
 
@@ -123,89 +119,6 @@ func (e operativeCageSchedule) tickHaunt(producer *operativeCageProducer) ([][]b
 	return packets, nil
 }
 
-// Build-103 chunks804/733 select the greatest sum of allied distances while
-// stealthed (radius50), then the closest hostile within30 after revealing.
-func (e campaignNPCActionRuntime) selectHauntTarget(sessionKey string, generation uint64, objectID uint32) error {
-	e.registry.mutex.Lock()
-	defer e.registry.mutex.Unlock()
-	member, isFound := e.registry.sessions[sessionKey]
-	if !isFound || !member.isCampaignNPCSourceActive(generation, objectID) {
-		return nil
-	}
-	enemy, isEnemyFound := member.zone.NPCs().NPC(objectID)
-	if !isEnemyFound {
-		return nil
-	}
-	profile, isHaunt := zonenpc.HauntLockdownProfile(enemy.Plan.NounName)
-	if !isHaunt || profile.AbilityName != "NocturnaSpecialHauntLockdown" {
-		return nil
-	}
-	targets := member.zone.LiveNPCTargets()
-	allies := append([]zone.NPCTarget(nil), targets...)
-	for _, observer := range e.registry.sessions {
-		if observer.zone == member.zone && observer.deployedObjectID != 0 && observer.deployedHitPoint() <= 0 {
-			allies = append(allies, zone.NPCTarget{ObjectID: observer.deployedObjectID, Position: game.Vec3(observer.playerPosition), IsHero: true})
-		}
-	}
-	for _, companion := range member.zone.Companion().Snapshots() {
-		if companion.HitPoint <= 0 {
-			allies = append(allies, zone.NPCTarget{ObjectID: companion.ObjectID, Position: companion.Position})
-		}
-	}
-	selectedObjectID := uint32(0)
-	isStealthed := member.zone.NPCs().IsStealthed(objectID)
-	if isStealthed {
-		maximumScore := float32(0)
-		for _, target := range targets {
-			if !target.IsHero || target.HitPoint <= 0 || enemy.Plan.Position.Sub(target.Position).Length() >= 50+member.zone.NPCTargetSpatialRadius(target) ||
-				!e.canCageTargetLocked(member, objectID, target.ObjectID) {
-				continue
-			}
-			score := float32(0)
-			for _, ally := range allies {
-				if ally.ObjectID == target.ObjectID {
-					continue
-				}
-				distance := target.Position.Sub(ally.Position).Length()
-				if distance < 50+member.zone.NPCTargetSpatialRadius(ally) {
-					score += distance
-				}
-			}
-			if score >= maximumScore {
-				maximumScore = score
-				selectedObjectID = target.ObjectID
-			}
-		}
-	}
-	if selectedObjectID == 0 {
-		closestDistance := float32(30)
-		for _, target := range targets {
-			if !target.IsHero || target.HitPoint <= 0 || !e.canCageTargetLocked(member, objectID, target.ObjectID) {
-				continue
-			}
-			distance := enemy.Plan.Position.Sub(target.Position).Length()
-			if distance < 30+member.zone.NPCTargetSpatialRadius(target) && (selectedObjectID == 0 || distance <= closestDistance) {
-				closestDistance = distance
-				selectedObjectID = target.ObjectID
-			}
-		}
-	}
-	if selectedObjectID == 0 || selectedObjectID == enemy.TargetObjectID {
-		return nil
-	}
-	selected, isTargetFound := member.campaignNPCTarget(generation, selectedObjectID)
-	if !isTargetFound {
-		return nil
-	}
-	replaced, isReplaced, err := member.zone.NPCs().Retarget(objectID, zonenpc.Target{ObjectID: selectedObjectID, Position: selected.Position, FootprintRadius: selected.ActorFootprintRadius, Faction: zonenpc.FactionPlayerAligned, Owner: zonenpc.ActionOwner{UserID: selected.UserID, PeerGeneration: selected.PeerGeneration}, IsAlive: true})
-	if err != nil {
-		return fmt.Errorf("hauntRetarget: %w", err)
-	}
-	if !isReplaced || replaced.TargetObjectID != selectedObjectID {
-		return nil
-	}
-	return nil
-}
 func (e operativeCageSchedule) healHauntAlliesLocked(member gameplayPeerSession, damage float32) ([][]byte, error) {
 	source, isSourceFound := member.zone.NPCs().NPC(e.state.plan.SourceObjectID)
 	if !isSourceFound || damage <= 0 {

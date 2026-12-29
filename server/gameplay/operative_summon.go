@@ -41,32 +41,6 @@ func (e campaignNPCActionRuntime) produceAgentPetAction(packet raknet.Packet, se
 		}
 		return packets, true, nil
 	}
-	if family == "nomadlightningpet" {
-		nearestDistance := float32(1e20)
-		selectedObjectID := uint32(0)
-		for _, target := range member.zone.LiveNPCTargets() {
-			distance := enemy.Plan.Position.Sub(target.Position).Length()
-			if target.IsHero && target.HitPoint > 0 && distance < nearestDistance {
-				selectedObjectID = target.ObjectID
-				nearestDistance = distance
-			}
-		}
-		if selectedObjectID != 0 && selectedObjectID != enemy.TargetObjectID {
-			target, isTargetFound := member.campaignNPCTarget(generation, selectedObjectID)
-			if isTargetFound {
-				replaced, isReplaced, retargetErr := member.zone.NPCs().Retarget(objectID, zonenpc.Target{ObjectID: target.ObjectID, Position: target.Position, FootprintRadius: target.ActorFootprintRadius, Faction: zonenpc.FactionPlayerAligned, Owner: zonenpc.ActionOwner{UserID: target.UserID, PeerGeneration: target.PeerGeneration}, IsAlive: true})
-				if retargetErr != nil {
-					e.registry.mutex.Unlock()
-					return nil, true, fmt.Errorf("lightningPetRetarget: %w", retargetErr)
-				}
-				if isReplaced {
-					enemy = replaced
-				}
-			}
-		}
-		e.registry.mutex.Unlock()
-		return nil, false, nil
-	}
 	if family != "nomadpets" {
 		e.registry.mutex.Unlock()
 		return nil, false, nil

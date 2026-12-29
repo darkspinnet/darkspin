@@ -79,9 +79,9 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 		return supportPackets, nil
 	}
 	if !isSilenced {
-		targetErr := r.selectHauntTarget(sessionKey, generation, objectID)
+		targetErr := r.selectOperativeTarget(sessionKey, generation, objectID)
 		if targetErr != nil {
-			return nil, fmt.Errorf("hauntTarget: %w", targetErr)
+			return nil, fmt.Errorf("operativeTarget: %w", targetErr)
 		}
 		petPackets, isPetHandled, petErr := r.produceAgentPetAction(packet, sessionKey, generation, objectID, timestamp)
 		if petErr != nil {

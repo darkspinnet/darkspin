@@ -41,7 +41,6 @@ func (e campaignNPCActionRuntime) produceNomadFrogAction(packet raknet.Packet, s
 	}
 	source, isSourceFound := member.zone.NPCs().NPC(objectID)
 	profile, isFrog := zonenpc.NomadSpecialFourProfile(source.Plan.NounName)
-	target, isTargetFound := member.campaignNPCTarget(generation, source.TargetObjectID)
 	e.registry.mutex.RUnlock()
 	if !isSourceFound || !isFrog {
 		return nil, false, nil
@@ -60,6 +59,16 @@ func (e campaignNPCActionRuntime) produceNomadFrogAction(packet raknet.Packet, s
 	if e.isSilenced(sessionKey, generation, objectID) {
 		return nil, true, step.schedule(time.Second, step.retry)
 	}
+	targetErr := e.selectOperativeTarget(sessionKey, generation, objectID)
+	if targetErr != nil {
+		return nil, true, fmt.Errorf("frogTarget: %w", targetErr)
+	}
+	source, isSourceFound = member.zone.NPCs().NPC(objectID)
+	if !isSourceFound || source.ActionGeneration != step.plan.ActionGeneration {
+		return nil, true, nil
+	}
+	step.source = source
+	target, isTargetFound := member.campaignNPCTarget(generation, source.TargetObjectID)
 	if !isTargetFound || !target.IsHero || !e.canApplyOperativeCage(sessionKey, generation, zonenpc.AttackPlan{SourceObjectID: objectID, TargetObjectID: target.ObjectID}) {
 		err := step.schedule(time.Second, step.retry)
 		return nil, true, err
@@ -79,6 +88,12 @@ func (e campaignNPCActionRuntime) produceNomadFrogAction(packet raknet.Packet, s
 	if err != nil {
 		return nil, true, fmt.Errorf("frogChargeStart: %w", err)
 	}
+	e.registry.mutex.Lock()
+	current := e.registry.sessions[sessionKey]
+	if current.generation == generation && current.operativeTargets[objectID].generation == source.ActionGeneration {
+		delete(current.operativeTargets, objectID)
+	}
+	e.registry.mutex.Unlock()
 	err = step.schedule(profile.ReleaseDelay, step.release)
 	if err != nil {
 		return nil, true, fmt.Errorf("frogChargeSchedule: %w", err)

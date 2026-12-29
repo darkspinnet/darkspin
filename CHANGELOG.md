@@ -1,7 +1,12 @@
 # Changelog
 
+### 2026-12-29
+
+- #325 Campaign AI companions with Enrage now cast it on themselves or nearby allies during combat.
+
 ### 2026-12-28
 
+- #324 AI companions prioritize healing and dodging, then rescue captured teammates before fleeing. Operatives randomly choose among nearby eligible players and bots.
 - #288 Keep mission loot and cash-out rewards over capacity so players can choose what to sell on return to the ship.
 - #323 Remove Revenant’s Psychic Storm silence icons when enemies die or the debuff ends.
 - #322 Keep Maldri’s Quantum Superposition striking when a target’s center is blocked by scenery.
