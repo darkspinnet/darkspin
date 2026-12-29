@@ -2211,12 +2211,13 @@ func loadHeroKits(
 			// hitEffect otherwise classifies it as melee, losing its self animation,
 			// muzzle effect, and Enrage modifier identity.
 			// NecroRandom's protective modifier likewise masks its drain channel.
+			// Build 103 stores Soul Link's duration and effect on the modifier.
 			cooldownPolicy := definition.GlobalCooldown
 			isTemplateRadiusScaled := definition.IsAreaRadiusScaled
 			isTargetedAreaTemplate := definition.IsTargetedAreaTemplate
 			switch active.assetName {
 			case "BinarySentinelActive", "BinarySentinelSupport", "TCShieldedSentinelSupport",
-				"CastEnrage", "RootingPlague", "Sporogenesis", "FieldMedicSupport", "FireTempestActive",
+				"CastEnrage", "CastSoulLink", "RootingPlague", "Sporogenesis", "FieldMedicSupport", "FireTempestActive",
 				"Psistorm", "SleepingCloud", "SoulRavagerActive", "SpacetimeRandom2", "NecroRandom",
 				"Terrify", "TimeRavagerSupport", "TurretTrap", "RepulsionWave",
 				"GravityStorm", "QuantumBlink", "QuantumState",
