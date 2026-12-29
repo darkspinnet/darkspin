@@ -464,8 +464,24 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 				(target.isRescue || (isAllyFound && target.aggroTargetID == ally.deployedObjectID &&
 					ally.deployedHitPoint() < ally.characterHitPointMaximum(ally.deployedCreatureIndex)*0.40))
 			if !isFound || !isActive || (!isOffensive && !isControl) || (target.isRescue && active.Kind == sim.AbilityKindModifier) ||
-				distance > heroAbilityAdmissionRange(creature, active) ||
 				!member.abilityCooldownSession().IsReady(zoneability.HeroAbilityCooldown(abilityID), now) {
+				continue
+			}
+			if member.binding.Mode == game.ModeChain && active.Kind == sim.AbilityKindCone {
+				// Build 103 aims cones by direction. Their radius determines reach.
+				radius := active.Radius
+				if active.IsAreaRadiusScaled {
+					scaledRadius, radiusErr := zoneability.ProjectAreaRadius(creature, radius)
+					if radiusErr != nil {
+						return command, false, fmt.Errorf("aiConeRadius: %w", radiusErr)
+					}
+					radius = scaledRadius
+				}
+				enemy, isLive := member.zone.NPCs().LiveNPC(target.objectID)
+				if !isLive || distance <= 0 || distance >= radius+enemy.Plan.SpatialRadius() {
+					continue
+				}
+			} else if distance > heroAbilityAdmissionRange(creature, active) {
 				continue
 			}
 			manaCost, manaErr := game.ResolveAbilityManaCost(active.ManaCost,
