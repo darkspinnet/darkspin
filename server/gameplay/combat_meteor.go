@@ -37,9 +37,9 @@ func (e campaignNPCAttackSchedule) sampleNomadDragMeteor() ([][]byte, error) {
 	runtime := e.request.runtime
 	runtime.registry.mutex.RLock()
 	peerSession, isFound := runtime.registry.sessions[e.request.sessionKey]
-	isCurrent := isFound && peerSession.isCampaignNPCAttackActiveAt(
+	isCurrent := isFound && peerSession.isCampaignNPCAttackGenerationActiveAt(
 		e.request.generation, e.request.objectID, e.plan.TargetObjectID,
-		runtime.now(),
+		e.plan.ActionGeneration, runtime.now(),
 	)
 	target, isTargetFound := peerSession.campaignNPCTarget(
 		e.request.generation, e.plan.TargetObjectID,
@@ -57,8 +57,8 @@ func (e campaignNPCAttackSchedule) hitNomadDragMeteor() ([][]byte, error) {
 	runtime := req.runtime
 	runtime.registry.mutex.Lock()
 	peerSession, isFound := runtime.registry.sessions[req.sessionKey]
-	isCurrent := isFound && peerSession.isCampaignNPCAttackActiveAt(
-		req.generation, req.objectID, e.plan.TargetObjectID, runtime.now(),
+	isCurrent := isFound && peerSession.isCampaignNPCAttackGenerationActiveAt(
+		req.generation, req.objectID, e.plan.TargetObjectID, e.plan.ActionGeneration, runtime.now(),
 	)
 	if !isCurrent {
 		runtime.registry.mutex.Unlock()

@@ -2,6 +2,7 @@
 
 ### 2026-12-29
 
+- #333 Prevent an interrupted Dimensionist Meteor from targeting or damaging heroes after the Dimensionist starts another action.
 - #332 Let campaign AI companions use Magnos’s Gravity Well and Kinetic Wave when enemies are within their cone radius.
 - #331 Clear timed Physical Vulnerability when switching heroes so its icon cannot linger at zero seconds.
 - #330 Trace Laser Tank beams straight across terrain so bends in walking routes no longer shorten them. Obstacles still block the beam and its damage.
