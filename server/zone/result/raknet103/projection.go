@@ -87,7 +87,7 @@ func VoteWithCountdown(snapshot zoneresult.Snapshot, seconds float32) ([]byte, e
 		continuationLimit = 0
 	}
 	presentation := zonepreview.CampaignPresentation(
-		snapshot.CompletedIndex, true,
+		snapshot.CompletedIndex, !snapshot.IsReplayRandomized,
 	)
 	// Build 103 sub_448F70 plays record+0x45 when progression equals
 	// record+4 minus one. Narration therefore introduces the offered level;

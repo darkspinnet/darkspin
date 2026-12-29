@@ -2,6 +2,7 @@
 
 ### 2026-12-28
 
+- #319 Skip planet introductions and the campaign epilogue after randomized replays.
 - #317 Pause campaign AI companions during boss introductions so they wait until the entrance finishes before attacking.
 - #318 Fix Soul Link playing its cast animation without activating on all five Necro variants that use it.
 - #316 Keep campaign AI companions closer to the player when choosing enemies and skip targets when terrain blocks their basic shots.

@@ -42,7 +42,7 @@ const campaignEpilogueMovieName = "cam_fmv_08_epilogue"
 // maps without replaying the first-pass planet introductions. The epilogue is
 // offered only after the first-pass finale has completed.
 func CampaignPresentation(
-	chainLevelIndex uint32, isCompleted bool,
+	chainLevelIndex uint32, isStoryCompletion bool,
 ) Presentation {
 	presentation := Presentation{}
 	if chainLevelIndex == 0 || chainLevelIndex > 24 {
@@ -57,14 +57,14 @@ func CampaignPresentation(
 				presentation.CurrentVoice = util.HashID(scene.voiceName)
 			}
 		}
-		if scene.chainLevelIndex == chainLevelIndex+1 && scene.movieName != "" {
+		if isStoryCompletion && scene.chainLevelIndex == chainLevelIndex+1 && scene.movieName != "" {
 			presentation.NextMovie = util.HashID(scene.movieName)
 			if scene.returnMovieName != "" {
 				presentation.NextMovie = util.HashID(scene.returnMovieName)
 			}
 		}
 	}
-	if isCompleted && chainLevelIndex == 24 {
+	if isStoryCompletion && chainLevelIndex == 24 {
 		presentation.NextMovie = util.HashID(campaignEpilogueMovieName)
 	}
 	return presentation
@@ -79,7 +79,5 @@ func CampaignEntryPresentation(
 	if chainLevelIndex == 0 || chainProgression >= chainLevelIndex {
 		return Presentation{}
 	}
-	presentation := CampaignPresentation(chainLevelIndex, false)
-	presentation.NextMovie = 0
-	return presentation
+	return CampaignPresentation(chainLevelIndex, false)
 }
