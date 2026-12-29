@@ -130,6 +130,11 @@ func (e gameplayPendingRuntime) pollKnockbackLanding(packet raknet.Packet) ([][]
 		return nil, fmt.Errorf("landingMarshal: %w", err)
 	}
 	packets := [][]byte{landingPacket}
+	if member.binding.IsServerBot {
+		// The bot has no owner socket. Its human host also receives the peer reset.
+		e.registry.queuePeerPresentation(gameplayProducerIdentityFromSession(sessionKey, member, true), packets)
+		return nil, nil
+	}
 	err = publishCampaignPeersAfterCommit(e.registry, packet, packets)
 	if err != nil {
 		return nil, fmt.Errorf("landingPublish: %w", err)

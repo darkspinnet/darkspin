@@ -2,6 +2,7 @@
 
 ### 2026-12-28
 
+- #321 Reset campaign AI companions’ knockback animations on landing and prevent enemy pursuit from stopping a jump in midair.
 - #320 Clear Plasmic Howler energy vulnerability and Pterodyne physical vulnerability when switching heroes.
 - #319 Skip planet introductions and the campaign epilogue after randomized replays.
 - #317 Pause campaign AI companions during boss introductions so they wait until the entrance finishes before attacking.

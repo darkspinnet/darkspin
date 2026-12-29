@@ -3721,7 +3721,7 @@ func (e *Zone) PublishNPCActionAll(action zonenpc.ActionEvent) {
 }
 
 func (e *Zone) PublishNPCMovementPause(npc zonenpc.Snapshot) {
-	if !npc.IsActionStarted || npc.IsIntroductionPending() {
+	if !npc.IsActionStarted || npc.IsIntroductionPending() || npc.IsJumping() {
 		return
 	}
 	e.PublishNPCActionAll(zonenpc.ActionEvent{

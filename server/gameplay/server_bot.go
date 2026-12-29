@@ -305,11 +305,19 @@ func (e gameplayPendingRuntime) pollServerBots(ctx context.Context, packet rakne
 	slices.SortFunc(members, func(first, second gameplayPeerSession) int { return int(first.binding.Slot) - int(second.binding.Slot) })
 	packets := make([][]byte, 0)
 	for _, member := range members {
+		botPacket := serverBotPacket(packet, member)
+		if member.binding.Mode == game.ModeChain && member.heroKnockbackLanding.objectID != 0 {
+			landingPackets, landingErr := e.pollKnockbackLanding(botPacket)
+			if landingErr != nil {
+				return nil, fmt.Errorf("botLanding: %w", landingErr)
+			}
+			packets = append(packets, landingPackets...)
+		}
 		err := e.refreshServerBotControl(member)
 		if err != nil {
 			return nil, fmt.Errorf("botControl: %w", err)
 		}
-		botPackets, err := e.pollPlayerAI(ctx, serverBotPacket(packet, member))
+		botPackets, err := e.pollPlayerAI(ctx, botPacket)
 		if err != nil {
 			return nil, fmt.Errorf("botPoll: %w", err)
 		}

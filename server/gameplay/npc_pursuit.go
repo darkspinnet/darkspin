@@ -559,7 +559,7 @@ func (r campaignNPCPursuitRuntime) produceStep(
 		// Stop once at the retained server pose, then keep polling so early
 		// dispels and overlapping holds use the current authoritative status.
 		var pausePackets [][]byte
-		if !isMovementPaused {
+		if !isMovementPaused && !enemy.IsJumping() {
 			var pauseErr error
 			pausePackets, pauseErr = npcraknet.MovementPause(
 				objectID, enemy.Plan.Position, enemy.Facing,
