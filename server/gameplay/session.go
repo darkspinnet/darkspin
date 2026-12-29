@@ -5185,8 +5185,9 @@ func (r gameplaySwitchRuntime) handle(
 	}
 	peerSession.resetTCShield(previousCreatureIndex)
 	r.registry.retirePlasmaWreathLocked(&peerSession)
-	infectionPackets := peerSession.takeHeroInfections()
-	departurePackets = append(departurePackets, infectionPackets...)
+	debuffPackets := peerSession.takeHeroInfections()
+	debuffPackets = append(debuffPackets, r.clearSwitchVulnerabilitiesLocked(&peerSession, sourceObjectID)...)
+	departurePackets = append(departurePackets, debuffPackets...)
 	interruptedBasic = peerSession.resetHeroAbilityAdmission(peerSession.binding.Mode == game.ModeChain)
 	peerSession.ghostSpeed = nil
 	peerSession.borrowedEffects = borrowedPassiveEffects{}
@@ -5575,7 +5576,7 @@ func (r gameplaySwitchRuntime) handle(
 		return append(departurePackets, arrivalPackets...), nil
 	}
 	step := gameplaySwitchArrivalStep{
-		runtime: r, packet: packet.Autonomous(), packets: append(infectionPackets, switchPackets...),
+		runtime: r, packet: packet.Autonomous(), packets: append(debuffPackets, switchPackets...),
 		sessionKey:     packet.Address.String(),
 		generation:     commandSession.generation,
 		targetObjectID: targetObjectID,

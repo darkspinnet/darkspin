@@ -2,6 +2,7 @@
 
 ### 2026-12-28
 
+- #320 Clear Plasmic Howler energy vulnerability and Pterodyne physical vulnerability when switching heroes.
 - #319 Skip planet introductions and the campaign epilogue after randomized replays.
 - #317 Pause campaign AI companions during boss introductions so they wait until the entrance finishes before attacking.
 - #318 Fix Soul Link playing its cast animation without activating on all five Necro variants that use it.
