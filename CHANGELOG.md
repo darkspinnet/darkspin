@@ -2,6 +2,7 @@
 
 ### 2026-12-29
 
+- #330 Trace Laser Tank beams straight across terrain so bends in walking routes no longer shorten them. Obstacles still block the beam and its damage.
 - #328 Preserve movement slows such as Strangling Briars when enemies strafe or their Swift bonus changes.
 - #328 Send Invincitron’s position during chase turns to reduce sudden jumps when it reaches its target.
 - Doubled captain add groups on campaign missions 2-3, 3-3 and 5-2 and matched mid-level hordes to the walkthrough’s three to five waves.

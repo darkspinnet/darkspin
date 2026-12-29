@@ -1,6 +1,7 @@
 package gameplay
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -117,17 +118,24 @@ func (e campaignConeSchedule) startPersistentLaserZone() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
-	// Build 103 probes the 40-unit endpoint with FindBallRollPosition before adding beam height.
+	// Build 103 probes along the 40-unit beam before adding height and falls
+	// back to the target if FindBallRollPosition fails.
 	origin := source.Plan.Position
 	mesh := member.zone.Navigation()
-	endpoint, isProjected, clipErr := navigationClippedMovementDestination(mesh, origin,
-		origin.Add(direction.Scale(40/distance)), source.NavigationRadius(), source.Navigation)
-	if clipErr != nil {
-		e.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("laserEndpoint: %w", clipErr)
-	}
-	if !isProjected || mesh == nil {
-		endpoint = primary.Position
+	endpoint := primary.Position
+	if mesh != nil {
+		layer, isLayerFound := mesh.ActorLayer(source.NavigationRadius(), source.Navigation)
+		if isLayerFound {
+			reach := 40 * float32(math.Hypot(float64(direction.X), float64(direction.Y))) / distance
+			probe, probeErr := mesh.Probe(navigation.Vec3(origin), navigation.Vec3(direction), reach, layer)
+			if probeErr != nil && !errors.Is(probeErr, navigation.ErrProjectionUnavailable) {
+				e.runtime.registry.mutex.Unlock()
+				return nil, fmt.Errorf("laserEndpoint: %w", probeErr)
+			}
+			if probeErr == nil {
+				endpoint = game.Vec3(probe.Position)
+			}
+		}
 	}
 	if fraction, isBlocked := mesh.FirstObstacleContact(navigation.Vec3(origin), navigation.Vec3(endpoint)); isBlocked {
 		endpoint = origin.Add(endpoint.Sub(origin).Scale(fraction))
