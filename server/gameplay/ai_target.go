@@ -25,6 +25,7 @@ type playerAITarget struct {
 	healthRatio   float32
 	isPriority    bool
 	isRescue      bool
+	isGroupFight  bool
 }
 
 type playerAITargetChoice struct {
@@ -141,8 +142,10 @@ func (e gameplayPendingRuntime) playerAITargetLocked(
 	if !isCampaignBot || selected.objectID == 0 {
 		return selected, selected.objectID != 0
 	}
+	isGroupFight := len(choices) >= 3
 	botCount, _ := e.campaignBotFormationLocked(*member)
 	if botCount < 2 {
+		selected.isGroupFight = isGroupFight
 		return selected, true
 	}
 	// A recent choice stays put briefly, unless a much better nearby threat appears.
@@ -150,6 +153,7 @@ func (e gameplayPendingRuntime) playerAITargetLocked(
 		for _, choice := range choices {
 			if choice.target.objectID == member.playerAI.targetObjectID &&
 				(choice.score <= bestScore+3 || (!isBestUrgent && choice.distance <= bestDistance+3)) {
+				choice.target.isGroupFight = isGroupFight
 				return choice.target, true
 			}
 		}
@@ -166,6 +170,7 @@ func (e gameplayPendingRuntime) playerAITargetLocked(
 	}
 	member.playerAI.targetObjectID = selected.objectID
 	member.playerAI.targetUntil = now.Add(2 * time.Second)
+	selected.isGroupFight = isGroupFight
 	return selected, selected.objectID != 0
 }
 

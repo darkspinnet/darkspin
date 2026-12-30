@@ -3469,11 +3469,18 @@ func (r campaignDamageRuntime) publishExperience(
 	killerSession, isKillerFound := r.registry.sessions[sessionKey]
 	if isKillerFound && killerSession.generation == generation &&
 		killerSession.zone == source.zone {
-		overdriveEnergy, isOverdriveRecharged = killerSession.rechargeOverdrive(
-			killerSession.overdriveKillCharge(objectID), time.Now(),
-		)
+		charge := killerSession.overdriveKillCharge(objectID)
+		now := time.Now()
+		overdriveEnergy, isOverdriveRecharged = killerSession.rechargeOverdrive(charge, now)
 		if isOverdriveRecharged {
 			r.registry.sessions[sessionKey] = killerSession
+		}
+		if killerSession.binding.Mode == game.ModeChain && charge > 0 {
+			err = r.registry.rechargeTeammatesLocked(killerSession, charge, now)
+			if err != nil {
+				r.registry.mutex.Unlock()
+				return nil, fmt.Errorf("teamOverdrive: %w", err)
+			}
 		}
 	}
 	r.registry.mutex.Unlock()

@@ -271,7 +271,7 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 			return command, false, nil
 		}
 	}
-	if !target.isRescue {
+	if !target.isRescue && !member.isOverdriveActiveAt(now) {
 		switchIndex, swapChance := playerAISurvivalSwap(*member, now)
 		isSwap := false
 		if switchIndex >= 0 && !now.Before(member.squad.Snapshot().DeployCooldownEnd) &&
@@ -455,6 +455,14 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 	if now.Before(member.playerAI.nextAttackAt) ||
 		(member.basicSequence != nil && !member.basicSequence.IsReady(now)) {
 		return command, false, nil
+	}
+	if member.binding.IsServerBot && member.binding.Mode == game.ModeChain &&
+		!target.isRescue && !isTreeHealing && (target.isPriority || target.isGroupFight) &&
+		member.isOverdriveReady(now) {
+		command.Common.Type = raknet.ActionOverdrive
+		member.playerAI.isMoving = false
+		member.playerAI.moveUntil = time.Time{}
+		return command, true, nil
 	}
 	abilityIndex := uint32(0)
 	isSelfCast := false

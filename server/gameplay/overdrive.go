@@ -15,7 +15,7 @@ import (
 const campaignOverdriveMaximumEnergy = game.OverdriveMaximumEnergy
 const campaignOverdriveBaseDrainPerSecond = game.OverdriveDrainPerSecond
 
-func (e gameplayPeerSession) overdriveKillCharge(objectID uint32) uint32 {
+func (e gameplayPeerSession) overdriveKillCharge(objectID uint32) float32 {
 	if e.zone == nil || e.zone.NPCs() == nil {
 		return 0
 	}
@@ -38,6 +38,14 @@ type campaignOverdriveRuntime struct {
 	logger   *log.Logger
 }
 
+func (e *gameplayPeerSession) isOverdriveReady(now time.Time) bool {
+	return e.stage.IsDungeon() && e.binding.IsOverdriveUnlocked &&
+		e.deployedHitPoint() > 0 && e.isAbilityReleaseReady(now) &&
+		!e.isHeroArrivalProtected(now) && !e.isOverdriveSpent &&
+		e.overdriveEnergy >= float32(campaignOverdriveMaximumEnergy) &&
+		!e.isOverdriveActiveAt(now)
+}
+
 func (r campaignOverdriveRuntime) handle(
 	packet raknet.Packet, command raknet.ActionCommandData,
 ) ([][]byte, error) {
@@ -48,15 +56,8 @@ func (r campaignOverdriveRuntime) handle(
 	now := r.now()
 	r.registry.mutex.Lock()
 	peerSession, isFound := r.registry.sessions[sessionKey]
-	isAccepted := isFound && peerSession.stage.IsDungeon() &&
-		peerSession.binding.IsOverdriveUnlocked &&
-		command.Common.ObjectID == peerSession.deployedObjectID &&
-		peerSession.deployedHitPoint() > 0 &&
-		peerSession.isAbilityReleaseReady(now) &&
-		!peerSession.isHeroArrivalProtected(now) &&
-		!peerSession.isOverdriveSpent &&
-		peerSession.overdriveEnergy >= float32(campaignOverdriveMaximumEnergy) &&
-		!peerSession.isOverdriveActiveAt(now)
+	isAccepted := isFound && command.Common.ObjectID == peerSession.deployedObjectID &&
+		peerSession.isOverdriveReady(now)
 	if !isAccepted {
 		r.registry.mutex.Unlock()
 		return nil, errors.New("overdrive unavailable")
@@ -274,8 +275,36 @@ func (e *campaignOverdriveMeterStep) commit() {
 	}
 }
 
+func (e *gameplaySessionRegistry) rechargeTeammatesLocked(
+	killer gameplayPeerSession, charge float32, now time.Time,
+) error {
+	for sessionKey, player := range e.sessions {
+		if player.zone != killer.zone || player.binding.UserID == killer.binding.UserID ||
+			player.isRejoinPending || !player.stage.IsDungeon() || !player.isCampaignPresentationAvailable() {
+			continue
+		}
+		energy, isRecharged := player.rechargeOverdrive(charge, now)
+		if !isRecharged {
+			continue
+		}
+		if player.binding.IsServerBot {
+			e.sessions[sessionKey] = player
+			continue
+		}
+		packet, err := raknet.MarshalApplication(raknet.LabsPlayerOverdriveEnergyMessage{
+			Slot: uint8(player.binding.Slot), Energy: energy,
+		})
+		if err != nil {
+			return fmt.Errorf("shareMarshal: %w", err)
+		}
+		player.queuePackets([][]byte{packet})
+		e.sessions[sessionKey] = player
+	}
+	return nil
+}
+
 func (e *gameplayPeerSession) rechargeOverdrive(
-	baseEnergy uint32, now time.Time,
+	baseEnergy float32, now time.Time,
 ) (float32, bool) {
 	if e == nil || baseEnergy == 0 || !e.binding.IsOverdriveUnlocked {
 		return 0, false
@@ -293,7 +322,7 @@ func (e *gameplayPeerSession) rechargeOverdrive(
 		bonus += 1.5
 	}
 	// Base charge is independent of difficulty-scaled experience rewards.
-	recharge := float32(baseEnergy) * (1 + bonus)
+	recharge := baseEnergy * (1 + bonus)
 	if recharge <= 0 {
 		return 0, false
 	}

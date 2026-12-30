@@ -154,7 +154,7 @@ func (e gameplayPendingRuntime) playerAIRoleSwapLocked(member *gameplayPeerSessi
 	command raknet.ActionCommandData, now time.Time,
 ) (raknet.ActionCommandData, bool) {
 	if !member.binding.IsServerBot || member.binding.Mode != game.ModeChain || member.squad == nil ||
-		now.Before(member.playerAI.nextRoleCheckAt) || !member.squad.IsDeployReady(now) ||
+		member.isOverdriveActiveAt(now) || now.Before(member.playerAI.nextRoleCheckAt) || !member.squad.IsDeployReady(now) ||
 		member.playerAI.survival.recentLoss(now) > 0 || member.heroHealingTicks != nil ||
 		member.playerAI.isTreeHealing || (member.basicSequence != nil && !member.basicSequence.IsReady(now)) {
 		return command, false
