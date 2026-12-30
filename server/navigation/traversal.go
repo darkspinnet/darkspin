@@ -10,6 +10,7 @@ import (
 // TraversalLink is an ordered authored trigger-to-destination transition.
 // It is separate from fence collision geometry and never supplies a walk edge.
 type TraversalLink struct {
+	HordeMarkerSet     string
 	MarkerID           uint32
 	Source             Vec3
 	Destination        Vec3
@@ -252,6 +253,64 @@ func (e *Mesh) TraverseSegment(start Vec3, end Vec3) Traversal {
 		}
 	}
 	return best
+}
+
+// HordeGateContact also handles a fence closing around an actor after it
+// passed the entrance trigger, when there is no remaining walkable approach.
+func (e *Mesh) HordeGateContact(position Vec3, actor ActorNavigation) Traversal {
+	if e == nil || !actor.IsPresent || int(actor.PlanLayer) >= len(e.layers) {
+		return Traversal{}
+	}
+	isGateActive := false
+	for _, link := range e.links {
+		if !link.IsHordeGate || link.IsPlayerOnly || !link.isEnabled.Load() {
+			continue
+		}
+		isGateActive = true
+		if link.overlapsFootprint(position, actor.Radius) {
+			return Traversal{MarkerID: link.MarkerID, Source: position, Destination: link.Destination,
+				IsEnabled: true, IsHordeGate: true}
+		}
+	}
+	if !isGateActive {
+		return Traversal{}
+	}
+	layer := e.layers[actor.PlanLayer].info
+	for index := range e.obstacles {
+		box := &e.obstacles[index]
+		if box.HordeMarkerSet == "" || !box.intersects(position, position, layer.Radius, layer.Height) {
+			continue
+		}
+		best := Traversal{}
+		nearest := float32(math.Inf(1))
+		for _, link := range e.links {
+			if link.HordeMarkerSet != box.HordeMarkerSet || !link.IsHordeGate || link.IsPlayerOnly || !link.isEnabled.Load() {
+				continue
+			}
+			separation := distance(box.Position, link.Source)
+			if separation < nearest {
+				nearest = separation
+				best = Traversal{MarkerID: link.MarkerID, Source: position, Destination: link.Destination,
+					IsEnabled: true, IsHordeGate: true}
+			}
+		}
+		return best
+	}
+	return Traversal{}
+}
+
+func (e TraversalLink) overlapsFootprint(position Vec3, radius float32) bool {
+	local := e.local(position)
+	if e.IsSphere {
+		return distance(local, Vec3{}) <= e.SphereRadius+radius
+	}
+	half := scale(e.BoxDimensions, 0.5)
+	closest := Vec3{
+		X: min(half.X, max(-half.X, local.X)),
+		Y: min(half.Y, max(-half.Y, local.Y)),
+		Z: min(half.Z, max(-half.Z, local.Z)),
+	}
+	return distance(local, closest) <= radius
 }
 
 func (e *Mesh) IsInsideTraversal(markerID uint32, position Vec3) bool {

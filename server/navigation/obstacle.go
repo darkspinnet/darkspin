@@ -12,6 +12,7 @@ import (
 // Obstacle is a collision box in game coordinates. The
 // selected layout owns these boxes; the cached terrain mesh remains immutable.
 type Obstacle struct {
+	HordeMarkerSet            string
 	MarkerID                  uint32
 	Position                  Vec3
 	Minimum                   Vec3

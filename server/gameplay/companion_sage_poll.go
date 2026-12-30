@@ -237,6 +237,7 @@ func (e *sagePassivePoll) advance(member *gameplayPeerSession, at time.Time) ([]
 		}
 		delete(e.spawnReleases, objectID)
 	}
+	e.zone.Companion().ResolveSageGateContacts(e.ownerObjectID, at)
 	actors := make(map[uint32]zonecompanion.Actor)
 	for _, snapshot := range e.zone.Companion().MotionSnapshots(at) {
 		actors[snapshot.Actor.ObjectID] = snapshot.Actor

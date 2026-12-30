@@ -256,6 +256,43 @@ type NavigationTeleport struct {
 	IsHordeGate bool
 }
 
+// ResolveSageGateContacts catches stationary Dendrones missed by path sampling.
+func (e *Session) ResolveSageGateContacts(ownerObjectID uint32, at time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.navigationMesh == nil {
+		return
+	}
+	for objectID, actor := range e.actors {
+		if !actor.IsSageCompanion || actor.OwnerObjectID != ownerObjectID || actor.HitPoint <= 0 ||
+			actor.IsAbilityControlled || actor.IsStationary || actor.isForcedPursuit ||
+			actor.isForcedJumpActive(at) || actor.IsCinematicImmobilized(at) || at.Before(actor.SpawnMovementEndsAt) {
+			continue
+		}
+		actor = e.refreshMovementModifiersLocked(actor, at)
+		e.actors[objectID] = actor
+		gate := e.navigationMesh.HordeGateContact(navigation.Vec3(actor.Position), actor.Navigation)
+		if gate.MarkerID == 0 || gate.MarkerID == actor.hordeGateContactMarkerID {
+			continue
+		}
+		sample := actor.sampleTraversal(gate, actor.Position, 0, true)
+		if sample.position == actor.Position {
+			continue
+		}
+		landing := e.navigationMesh.HordeGateContact(navigation.Vec3(sample.position), actor.Navigation)
+		if landing.MarkerID != 0 {
+			continue
+		}
+		actor.Position = sample.position
+		actor.clearFollow()
+		actor.clearPursuit()
+		actor.FollowRevision = e.nextFollowRevision()
+		e.motionRevision++
+		e.recordNavigationTraversals(&actor, sample.traversals)
+		e.actors[objectID] = actor
+	}
+}
+
 func (e *Session) DrainNavigationTeleports() []NavigationTeleport {
 	if e == nil {
 		return nil

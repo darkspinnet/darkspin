@@ -35,7 +35,8 @@ func (e *Session) ConfigureNavigation(director game.CampaignDirector, mesh *navi
 		boxes := sets[markerSetName]
 		for _, box := range boxes {
 			obstacles = append(obstacles, navigation.Obstacle{
-				MarkerID: box.MarkerID, Position: navigation.Vec3(box.Position),
+				HordeMarkerSet: markerSetName,
+				MarkerID:       box.MarkerID, Position: navigation.Vec3(box.Position),
 				Minimum: navigation.Vec3(box.Minimum), Maximum: navigation.Vec3(box.Maximum),
 				Yaw: box.Yaw, IsInitiallyDisabled: true, IsBoundaryProjectionEnabled: true,
 			})
@@ -59,7 +60,8 @@ func (e *Session) ConfigureNavigation(director game.CampaignDirector, mesh *navi
 				return nil, fmt.Errorf("navigationTrigger[%d]: unsupported shape", marker.MarkerID)
 			}
 			links = append(links, navigation.TraversalLink{
-				MarkerID: marker.MarkerID, Source: navigation.Vec3(link.Route.Source),
+				HordeMarkerSet: set.Name,
+				MarkerID:       marker.MarkerID, Source: navigation.Vec3(link.Route.Source),
 				Destination: navigation.Vec3(link.Route.Destination), Rotation: navigation.Vec3(link.Route.Rotation),
 				Offset: navigation.Vec3(volume.Offset), BoxDimensions: navigation.Vec3(volume.BoxDimensions),
 				SphereRadius: volume.SphereRadius, IsSphere: volume.Shape == uint32(game.TriggerSphere),

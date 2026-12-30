@@ -2,6 +2,7 @@
 
 ### 2026-12-30
 
+- #345 Move Sage’s Dendrones through active horde gates when they touch the trigger or get caught in a closing fence.
 - #343 Pull heroes and companions toward Grappling Pulsars over one second instead of teleporting them on beam contact.
 - #341 Match Homing Blaster collision paths to the client's pauses and turns toward heroes.
 - #341 Prevent the normal corpse timer from sending a second removal after a Carrion Muncher consumes an enemy.
