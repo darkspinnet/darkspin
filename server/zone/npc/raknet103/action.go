@@ -1521,11 +1521,6 @@ func ChargeCleanup(
 	positionVector := vector(position)
 	facingVector := vector(facing.Scale(1 / facing.Length()))
 	return marshalMessages([]raknet.ApplicationMessage{
-		raknet.ObjectUpdateMessage{
-			ObjectID: objectID, PositionX: position.X,
-			PositionY: position.Y, PositionZ: position.Z,
-			IsVisible: true,
-		},
 		raknet.ObjectPlayerMoveMessage{
 			ObjectID: objectID, GoalFlags: 0x06,
 			GoalPosition: positionVector, Facing: facingVector,

@@ -834,7 +834,7 @@ func (r campaignNPCPursuitRuntime) produceStep(
 		var stopPackets [][]byte
 		var stopErr error
 		switch profile.AbilityName {
-		case "NoctGhostCharge", "VerdanthBasicPicky", "CryosBasicCharge", "Flee":
+		case "NoctGhostCharge", "NocturnaSpecialDriftCharge", "VerdanthBasicPicky", "CryosBasicCharge", "Flee":
 			// These moves already run on the client. Finish with the native
 			// stop command so the accepted endpoint isn't presented as a teleport.
 			stopPacket, marshalErr := raknet.MarshalApplication(raknet.ObjectPlayerMoveMessage{

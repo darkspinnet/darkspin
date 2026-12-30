@@ -218,7 +218,11 @@ func (e campaignChargeSchedule) move() ([][]byte, error) {
 		if baseSpeed <= 0 && 1+baseBuff > 0 {
 			baseSpeed = e.plan.Profile.MovementSpeed / (1 + baseBuff)
 		}
-		movementProfile.MovementSpeed = baseSpeed * (1 + ghostMovementBuff)
+		// Build 103 advanced about 0.8 m in three frames despite attribute 48 being +60.
+		movementProfile.MovementSpeed = min(baseSpeed*(1+ghostMovementBuff), 16)
+	} else if isProtectedCharge {
+		// The Drifter advanced about 0.7 m in two frames before the position correction.
+		movementProfile.MovementSpeed = min(movementProfile.MovementSpeed, 20)
 	}
 	if isProtectedCharge {
 		expiresAt := e.runtime.now().Add(8 * time.Second)
@@ -464,14 +468,31 @@ func noctGhostChargeDestination(
 }
 
 func noctGhostChargeMovementDestination(
-	mesh *basenavigation.Mesh, source game.Vec3, target game.Vec3,
-	sourceFootprintRadius float32, targetFootprintRadius float32,
+	mesh *basenavigation.Mesh, enemy zonenpc.Snapshot, target game.Vec3, targetFootprintRadius float32,
 ) (game.Vec3, bool, error) {
+	source := enemy.Plan.Position
 	desired := noctGhostChargeDestination(
-		source, target, sourceFootprintRadius, targetFootprintRadius,
+		source, target, enemy.Plan.ActorFootprintRadius(), targetFootprintRadius,
 	)
+	radius := enemy.NavigationRadius()
+	if mesh != nil {
+		layer, isFound := mesh.ActorLayer(radius, enemy.Navigation)
+		if !isFound {
+			return source, false, nil
+		}
+		delta := desired.Sub(source)
+		length := float32(math.Hypot(float64(delta.X), float64(delta.Y)))
+		// A straight charge can cross terrain seams even when the pathfinder chooses a bend.
+		probe, err := mesh.Probe(basenavigation.Vec3(source), basenavigation.Vec3(delta), length, layer)
+		if err == nil {
+			return game.Vec3(probe.Position), probe.Distance > 0.1, nil
+		}
+		if !errors.Is(err, basenavigation.ErrProjectionUnavailable) {
+			return source, false, fmt.Errorf("chargeProbe: %w", err)
+		}
+	}
 	destination, isDestinationFound, err := navigationClippedMovementDestination(
-		mesh, source, desired, sourceFootprintRadius,
+		mesh, source, desired, radius, enemy.Navigation,
 	)
 	if err != nil {
 		return game.Vec3{}, false, fmt.Errorf("ghostDestinationClip: %w", err)
@@ -1252,15 +1273,9 @@ func (r campaignNPCActionRuntime) produceEnemyCharge(
 	}
 	// Build 103 chunks 342 and 359 clip the endpoint before the startup wait.
 	switch profile.AbilityName {
-	case "NoctGhostCharge":
+	case "NoctGhostCharge", "NocturnaSpecialDriftCharge":
 		schedule.destination, schedule.isDestinationFound, err = noctGhostChargeMovementDestination(
-			peerSession.zone.Navigation(), plan.SourcePosition, plan.TargetPosition,
-			enemy.Plan.ActorFootprintRadius(), target.ActorFootprintRadius)
-	case "NocturnaSpecialDriftCharge":
-		desired := noctGhostChargeDestination(plan.SourcePosition, plan.TargetPosition,
-			enemy.Plan.ActorFootprintRadius(), target.ActorFootprintRadius)
-		schedule.destination, schedule.isDestinationFound, err = navigationClippedMovementDestination(
-			peerSession.zone.Navigation(), plan.SourcePosition, desired, enemy.NavigationRadius(), enemy.Navigation)
+			peerSession.zone.Navigation(), enemy, plan.TargetPosition, target.ActorFootprintRadius)
 	}
 	if err != nil {
 		return schedule.fail("chargeDestination", err)
