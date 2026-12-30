@@ -69,6 +69,17 @@ func (e Snapshot) IsIntroductionBossActive() bool {
 	return e.introduction.startedAt.IsZero() || e.introduction.isBossActive
 }
 
+// BossActiveDelay starts the director cue at reveal or, for Orcus, the delayed entrance animation.
+func (e ActionProfile) BossActiveDelay(combatDelay time.Duration) time.Duration {
+	if e.FirstAggroRevealDelay > 0 {
+		return e.FirstAggroRevealDelay
+	}
+	if e.FirstAggroAnimationDelay > 0 && e.FirstAggroAnimationName != "" {
+		return e.FirstAggroAnimationDelay
+	}
+	return combatDelay
+}
+
 // CanRetainIntroduction admits recovered, timed entrances independently of
 // whether they also request a camera hold. Floor warps and owned summons keep
 // their separate spawn lifecycles.
@@ -150,10 +161,7 @@ func (e *Session) StartIntroduction(objectID uint32, owner ActionOwner, generati
 		intro.isTimestampPending = false
 		npc.introduction = intro
 	}
-	activeDelay := intro.profile.FirstAggroDelay
-	if intro.profile.FirstAggroRevealDelay > 0 {
-		activeDelay = intro.profile.FirstAggroRevealDelay
-	}
+	activeDelay := intro.profile.BossActiveDelay(intro.profile.FirstAggroDelay)
 	timing := IntroductionTiming{
 		Delay:          max(intro.profile.FirstAggroDelay-elapsed, 0),
 		RevealDelay:    max(intro.profile.FirstAggroRevealDelay-elapsed, 0),
@@ -239,9 +247,7 @@ func (e *Session) CommitPublishedIntroduction(objectID uint32, generation uint64
 		if intro.isBossActive {
 			return false
 		}
-		if intro.profile.FirstAggroRevealDelay > 0 {
-			deadline = intro.profile.FirstAggroRevealDelay
-		}
+		deadline = intro.profile.BossActiveDelay(deadline)
 	case IntroductionComplete:
 		if intro.isComplete {
 			return false

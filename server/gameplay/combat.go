@@ -6504,10 +6504,7 @@ func (r campaignNPCActionRuntime) scheduleFirstActionsWithIntroductions(
 			})
 		}
 		if isFirstAction && isCampaignBossIntroDelayed(plan) && (!isRetainedIntroduction || introTiming.IsActivePending) {
-			bossIntroDelay := firstAggroDelay
-			if action.Profile.FirstAggroRevealDelay > 0 {
-				bossIntroDelay = action.Profile.FirstAggroRevealDelay
-			}
+			bossIntroDelay := action.Profile.BossActiveDelay(firstAggroDelay)
 			if isRetainedIntroduction {
 				bossIntroDelay = introTiming.ActiveDelay
 			}

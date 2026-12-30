@@ -2,6 +2,7 @@
 
 ### 2026-12-30
 
+- #350 Start Orcus’s boss music cue when his entrance animation begins, about 7.6 seconds earlier.
 - #349 Open Campaign and 1v1 leaderboards with all players shown by default. The friends-only filter remains available.
 - #348 Refresh Molten Crawler’s burn without duplicating fire icons and clear the flames when the burn expires.
 - #347 Let co-op AI Zrin cast Pain Hounds and use Plasma Column when enemies are within its radius.
