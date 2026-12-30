@@ -98,6 +98,13 @@ func (e campaignProjectileStep) produceWaveFlight(
 		// Template chunk38 records this BEFORE the child hit callback, including
 		// a callback returning false because the wave is still too narrow.
 		schedule.wave.attemptedTargets[contact.target.Plan.ObjectID] = struct{}{}
+		// A previous hit in this sweep can kill a Doppler and retire its clone before the clone's turn.
+		if peerSession.binding.Mode != game.ModeArena && len(results) > 0 {
+			target, isFound := enemies.NPC(contact.target.Plan.ObjectID)
+			if !isFound || !zoneability.IsHostileTarget(target) {
+				continue
+			}
+		}
 		if arenaTargets, isArena := enemies.(*arenaAbilityTargets); isArena && arenaTargets.isGhostFormTarget(contact.target.Plan.ObjectID) {
 			packet, err := ghostFormPassthroughPacket(contact.target.Plan.ObjectID)
 			if err != nil {
