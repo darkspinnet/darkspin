@@ -457,6 +457,7 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 		return command, false, nil
 	}
 	abilityIndex := uint32(0)
+	isSelfCast := false
 	if !isTreeHealing && !now.Before(member.playerAI.nextAbilityAt) {
 		member.playerAI.nextAbilityAt = now.Add(playerAIAbilityIntervalFor(*member))
 		abilityCount := uint32(2)
@@ -482,27 +483,33 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 				active.StatusKind == sim.AbilityStatusKindFear || (target.isRescue && active.StatusKind == sim.AbilityStatusKindSilence)) &&
 				(target.isRescue || (isAllyFound && target.aggroTargetID == ally.deployedObjectID &&
 					ally.deployedHitPoint() < ally.characterHitPointMaximum(ally.deployedCreatureIndex)*0.40))
-			isMight := member.binding.IsServerBot && member.binding.Mode == game.ModeChain &&
+			isCampaignBot := member.binding.IsServerBot && member.binding.Mode == game.ModeChain
+			isMight := isCampaignBot &&
 				active.Name == "ArborealMight" && !target.isRescue && member.heroModifier(active.RootModifierID) == nil
-			if !isFound || !isActive || (!isOffensive && !isControl && !isMight) || (target.isRescue && active.Kind == sim.AbilityKindModifier) ||
+			isPainHounds := isCampaignBot && active.Name == "PlasmaSentinelActive" && !target.isRescue &&
+				(member.plasmaSentinelActive == nil || !member.plasmaSentinelActive.isShieldActive)
+			isPlasmaColumn := isCampaignBot && active.Name == "PlasmaSentinelSupport"
+			if !isFound || !isActive || (!isOffensive && !isControl && !isMight && !isPainHounds) ||
+				(target.isRescue && active.Kind == sim.AbilityKindModifier) || (isPlasmaColumn && member.heroTimedArea != nil) ||
 				!member.abilityCooldownSession().IsReady(zoneability.HeroAbilityCooldown(abilityID), now) {
 				continue
 			}
-			if member.binding.Mode == game.ModeChain && active.Kind == sim.AbilityKindCone {
-				// Build 103 aims cones by direction. Their radius determines reach.
+			isCone := member.binding.Mode == game.ModeChain && active.Kind == sim.AbilityKindCone
+			if isCone || isPlasmaColumn {
+				// Build 103 uses radius for directional cones and Zrin's caster-centered ticks.
 				radius := active.Radius
 				if active.IsAreaRadiusScaled {
 					scaledRadius, radiusErr := zoneability.ProjectAreaRadius(creature, radius)
 					if radiusErr != nil {
-						return command, false, fmt.Errorf("aiConeRadius: %w", radiusErr)
+						return command, false, fmt.Errorf("aiAreaRadius: %w", radiusErr)
 					}
 					radius = scaledRadius
 				}
 				enemy, isLive := member.zone.NPCs().LiveNPC(target.objectID)
-				if !isLive || distance <= 0 || distance >= radius+enemy.Plan.SpatialRadius() {
+				if !isLive || (isCone && distance <= 0) || distance >= radius+enemy.Plan.SpatialRadius() {
 					continue
 				}
-			} else if !isMight && distance > heroAbilityAdmissionRange(creature, active) {
+			} else if !isMight && !isPainHounds && distance > heroAbilityAdmissionRange(creature, active) {
 				continue
 			}
 			manaCost, manaErr := game.ResolveAbilityManaCost(active.ManaCost,
@@ -518,6 +525,7 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 				(!(member.binding.IsServerBot && member.binding.Mode == game.ModeChain) &&
 					target.healthRatio <= 0.15 && member.deployedManaPoint() >= manaCost) {
 				abilityIndex, definition = candidateIndex, active
+				isSelfCast = active.Kind == sim.AbilityKindModifier || isPainHounds || isPlasmaColumn
 				break
 			}
 		}
@@ -541,7 +549,7 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 	}
 	command.Ability = &raknet.ActionAbilityData{TargetID: target.objectID,
 		CursorPosition: target.position, TargetPosition: target.position, Index: abilityIndex, Rank: 1}
-	if abilityIndex != 0 && definition.Kind == sim.AbilityKindModifier {
+	if isSelfCast {
 		command.Ability.TargetID = member.deployedObjectID
 		command.Ability.CursorPosition = member.playerPosition
 		command.Ability.TargetPosition = member.playerPosition
