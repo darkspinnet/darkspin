@@ -548,9 +548,15 @@ func (r campaignAbilityCommandRuntime) handleBasic(
 		basicCycleRemaining := peerSession.basicSequenceSession().CooldownEnd().Sub(
 			abilityStartTime,
 		)
-		if isSessionCurrent && !isActiveRequest && !isBasicHeldRepeat && !isFistTaunt &&
+		isBasicWaiting := isSessionCurrent && !isActiveRequest && !isBasicHeldRepeat && !isFistTaunt &&
 			isBasicHeldCurrent &&
-			(peerSession.basicAttack != nil || basicCycleRemaining > 0) {
+			(peerSession.basicAttack != nil || basicCycleRemaining > 0)
+		storm := peerSession.heroChannelArea
+		isCometWaiting := isActiveCooldownReady && activeDefinition.Name == "SpacetimeRandom3" &&
+			!isPendingBasic && !isFistTaunt && storm != nil && storm.isSlamStarted &&
+			storm.slamEndsAt.After(abilityStartTime) && storm.slamEndsAt.Sub(abilityStartTime) <= 200*time.Millisecond &&
+			peerSession.abilityReleaseSession().Snapshot().End.Equal(storm.slamEndsAt)
+		if isBasicWaiting || isCometWaiting {
 			// Targetless native repeats also predict a new action token. Merely
 			// refreshing held aim leaves that prediction unanswered after release.
 			pending := &campaignPendingBasic{
@@ -562,6 +568,11 @@ func (r campaignAbilityCommandRuntime) handleBasic(
 			}
 			delay := pendingBasicDelay(peerSession, abilityStartTime)
 			pending.expiresAt = abilityStartTime.Add(delay + 2*time.Second)
+			if isCometWaiting {
+				pending.isComet = true
+				delay = storm.slamEndsAt.Sub(abilityStartTime) + time.Millisecond
+				pending.expiresAt = storm.slamEndsAt.Add(200 * time.Millisecond)
+			}
 			pendingErr := peerSession.cancelPendingBasic()
 			if pendingErr != nil {
 				r.registry.mutex.Unlock()

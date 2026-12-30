@@ -10,10 +10,9 @@ import (
 	actionraknet "github.com/darkspinnet/darkspin/server/zone/action/raknet103"
 )
 
-// campaignPendingBasic owns a native repeat until the preceding
-// attack has released. Replacing this pointer coalesces repeats without
-// canceling the preceding attack's remaining hits or borrowing its sync token.
+// A buffered input keeps its own native sync token until admission or cancellation.
 type campaignPendingBasic struct {
+	isComet             bool
 	runtime             campaignAbilityCommandRuntime
 	packet              raknet.Packet
 	command             raknet.ActionCommandData
@@ -96,7 +95,7 @@ func (e *campaignPendingBasic) produce() ([][]byte, error) {
 		return nil, nil
 	}
 	now := e.runtime.now()
-	if now.Before(e.expiresAt) && (session.basicAttack != nil ||
+	if !e.isComet && now.Before(e.expiresAt) && (session.basicAttack != nil ||
 		!session.basicSequenceSession().IsReady(now) || !session.isAbilityReleaseReady(now)) {
 		delay := pendingBasicDelay(session, now)
 		e.runtime.registry.mutex.Unlock()
@@ -118,6 +117,16 @@ func (e *campaignPendingBasic) produce() ([][]byte, error) {
 		return e.reject(errors.New("pending basic action runtime unavailable"))
 	}
 	packets, err := e.runtime.actionRuntime.handleCommand(ctx, packet, command, false)
+	if e.isComet {
+		// A control lock can reject the command before handleBasic consumes it.
+		e.runtime.registry.mutex.Lock()
+		current := e.runtime.registry.sessions[e.sessionKey]
+		if current.pendingBasic == e {
+			current.pendingBasic = nil
+			e.runtime.registry.sessions[e.sessionKey] = current
+		}
+		e.runtime.registry.mutex.Unlock()
+	}
 	if err != nil {
 		return packets, fmt.Errorf("pendingAdmission: %w", err)
 	}
