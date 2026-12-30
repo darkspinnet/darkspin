@@ -137,7 +137,8 @@ func (r campaignNPCActionRuntime) applyEnemyProjectileDamage(
 	result.Damage, vulnerabilityRun = peerSession.preparePhysicalVulnerability(
 		plan.TargetObjectID, result.Damage, plan.Profile.DamageSource,
 	)
-	result.Damage = peerSession.applyCampaignNPCEnergyVulnerability(
+	energyOwner := energyVulnerabilityOwner(peerSession, targetSession)
+	result.Damage = energyOwner.applyCampaignNPCEnergyVulnerability(
 		plan.TargetObjectID, result.Damage, plan.Profile.DamageSource,
 	)
 	distribution := soulLinkDistribution{activeDamage: result.Damage}
@@ -287,7 +288,7 @@ func (r campaignNPCActionRuntime) applyEnemyProjectileDamage(
 	energyVulnerabilityPackets := [][]byte(nil)
 	if damage.IsDefeated {
 		energyVulnerabilityPackets, err =
-			peerSession.retireCampaignNPCEnergyVulnerability(
+			energyOwner.retireCampaignNPCEnergyVulnerability(
 				plan.TargetObjectID, r.modifierPool,
 			)
 		if err != nil {

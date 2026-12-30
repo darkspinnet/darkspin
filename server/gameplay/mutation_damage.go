@@ -445,7 +445,8 @@ func (e campaignNPCActionRuntime) finishEnemyDamage(peerSession *gameplayPeerSes
 	}
 	if receipt.Phase == 1 {
 		if damage.IsDefeated {
-			packets, err := peerSession.retireCampaignNPCEnergyVulnerability(plan.TargetObjectID, e.modifierPool)
+			owner := energyVulnerabilityOwner(peerSession, targetSession)
+			packets, err := owner.retireCampaignNPCEnergyVulnerability(plan.TargetObjectID, e.modifierPool)
 			if err != nil {
 				return nil, sporenet.PlayerStatDelta{}, true, fmt.Errorf("damageEnergy: %w", err)
 			}

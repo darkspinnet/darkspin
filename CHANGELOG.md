@@ -2,6 +2,7 @@
 
 ### 2026-12-29
 
+- #336 Keep Plasmic Howler’s Energy Vulnerability on one stack counter per hero across co-op attacks.
 - #335 Prevent duplicate Operative grab events from keeping the music playing after a rescue in missions with AI companions.
 - #334 Limit elite size increases that would snap ground enemies onto distant paths and let them attack from the wrong position.
 - #333 Prevent an interrupted Dimensionist Meteor from targeting or damaging heroes after the Dimensionist starts another action.
