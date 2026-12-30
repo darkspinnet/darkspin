@@ -463,7 +463,9 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 				active.StatusKind == sim.AbilityStatusKindFear || (target.isRescue && active.StatusKind == sim.AbilityStatusKindSilence)) &&
 				(target.isRescue || (isAllyFound && target.aggroTargetID == ally.deployedObjectID &&
 					ally.deployedHitPoint() < ally.characterHitPointMaximum(ally.deployedCreatureIndex)*0.40))
-			if !isFound || !isActive || (!isOffensive && !isControl) || (target.isRescue && active.Kind == sim.AbilityKindModifier) ||
+			isMight := member.binding.IsServerBot && member.binding.Mode == game.ModeChain &&
+				active.Name == "ArborealMight" && !target.isRescue && member.heroModifier(active.RootModifierID) == nil
+			if !isFound || !isActive || (!isOffensive && !isControl && !isMight) || (target.isRescue && active.Kind == sim.AbilityKindModifier) ||
 				!member.abilityCooldownSession().IsReady(zoneability.HeroAbilityCooldown(abilityID), now) {
 				continue
 			}
@@ -481,7 +483,7 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 				if !isLive || distance <= 0 || distance >= radius+enemy.Plan.SpatialRadius() {
 					continue
 				}
-			} else if distance > heroAbilityAdmissionRange(creature, active) {
+			} else if !isMight && distance > heroAbilityAdmissionRange(creature, active) {
 				continue
 			}
 			manaCost, manaErr := game.ResolveAbilityManaCost(active.ManaCost,
@@ -489,7 +491,7 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 			if manaErr != nil {
 				return command, false, fmt.Errorf("aiSkillCost: %w", manaErr)
 			}
-			reserve, reserveErr := e.playerAIManaReserve(*member, now, target.isPriority)
+			reserve, reserveErr := e.playerAIManaReserve(*member, now, target.isPriority, isMight)
 			if reserveErr != nil {
 				return command, false, fmt.Errorf("aiManaReserve: %w", reserveErr)
 			}

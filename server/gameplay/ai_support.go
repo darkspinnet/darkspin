@@ -9,6 +9,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/sim"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	zonecontent "github.com/darkspinnet/darkspin/server/zone/content"
+	zoneeffect "github.com/darkspinnet/darkspin/server/zone/effect"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 )
 
@@ -60,10 +61,18 @@ func playerAIPowerRatio(member gameplayPeerSession) float32 {
 	return min(float32(1), member.deployedManaPoint()/maximum)
 }
 
-func (e gameplayPendingRuntime) playerAIManaReserve(member gameplayPeerSession, now time.Time, isPriorityTarget bool) (float32, error) {
+func (e gameplayPendingRuntime) playerAIManaReserve(member gameplayPeerSession, now time.Time, isPriorityTarget, isMight bool) (float32, error) {
 	if member.binding.IsServerBot && member.binding.Mode == game.ModeChain {
 		maximum := member.characterResourceMaximums(member.deployedCreatureIndex).manaPoint
 		for _, skill := range e.playerAISkills(member) {
+			if isMight && skill.definition.Name == "TreeOfLife" {
+				cost, err := game.ResolveAbilityManaCost(skill.definition.ManaCost, skill.creature.DamageProfile.PrimaryAttribute,
+					skill.definition.ManaCoefficient, member.isOverdriveActiveAt(now))
+				if err != nil {
+					return 0, fmt.Errorf("treeReserve: %w", err)
+				}
+				return cost, nil
+			}
 			if playerAIIsHeal(skill.definition) {
 				return maximum * 0.80, nil
 			}
@@ -89,6 +98,35 @@ func (e gameplayPendingRuntime) playerAIManaReserve(member gameplayPeerSession, 
 	return reserve, nil
 }
 
+func (e gameplayPendingRuntime) hasSyndromeShiftTargetLocked(member gameplayPeerSession, radius float32) bool {
+	if member.zone == nil || member.zone.Effect() == nil || radius <= 0 {
+		return false
+	}
+	center := game.Vec3(member.playerPosition)
+	for _, ally := range e.registry.sessions {
+		id := ally.deployedObjectID
+		if ally.zone != member.zone || !isPlayerAISession(ally) || !fieldMedicAllyInRange(member, id, center, radius) {
+			continue
+		}
+		if ally.campaignNPCEnergyVulnerabilities[id] != nil || ally.campaignNPCPhysicalVulnerabilities[id] != nil ||
+			ally.campaignNPCFears[id] != nil || ally.campaignNPCSilences[id] != nil {
+			return true
+		}
+		for key, run := range ally.campaignNPCPoisons {
+			if key.targetObjectID == id && run != nil {
+				return true
+			}
+		}
+	}
+	for _, modifier := range member.zone.Effect().Snapshot() {
+		if modifier.Kind == zoneeffect.ModifierKindDebuff && !modifier.IsChannel &&
+			fieldMedicAllyInRange(member, modifier.TargetObjectID, center, radius) {
+			return true
+		}
+	}
+	return false
+}
+
 func (e gameplayPendingRuntime) planPlayerAISupportLocked(
 	member *gameplayPeerSession, command raknet.ActionCommandData, now time.Time, isRescue bool,
 ) (raknet.ActionCommandData, bool, error) {
@@ -103,14 +141,17 @@ func (e gameplayPendingRuntime) planPlayerAISupportLocked(
 	for _, skill := range e.playerAISkills(*member) {
 		isHeal := playerAIIsHeal(skill.definition)
 		isDefense := !isRescue && playerAIIsDefense(skill.definition)
-		if (!isHeal && !isDefense) ||
+		isShift := isCampaignBot && !isRescue && skill.definition.Name == "FieldMedicActive" &&
+			member.heroHealingTicks == nil && !member.isEnemySilenceActive(now)
+		isTree := isCampaignBot && skill.definition.Name == "TreeOfLife"
+		if (!isHeal && !isDefense && !isShift) ||
 			!member.abilityCooldownSession().IsReady(zoneability.HeroAbilityCooldown(skill.id), now) ||
 			(isHeal && (member.heroHealingTicks != nil || member.treeOfLifeRun != nil)) ||
 			(isDefense && member.heroModifier(skill.definition.RootModifierID) != nil) {
 			continue
 		}
 		isMedic := isCampaignBot && skill.definition.Name == "FieldMedicSupport"
-		if isMedic {
+		if isMedic || isShift || isTree {
 			skill.creature = e.registry.projectPassiveCreature(*member, member.deployedCreatureIndex, now)
 		}
 		cost, err := game.ResolveAbilityManaCost(skill.definition.ManaCost, skill.creature.DamageProfile.PrimaryAttribute,
@@ -129,6 +170,12 @@ func (e gameplayPendingRuntime) planPlayerAISupportLocked(
 		}
 		if err != nil {
 			return command, false, fmt.Errorf("supportTiming: %w", err)
+		}
+		if isShift {
+			if bestScore < 40 && e.hasSyndromeShiftTargetLocked(*member, skill.definition.Radius) {
+				bestScore, bestSkill, bestTarget, bestTiming, bestPosition = 40, skill, *member, timing, member.playerPosition
+			}
+			continue
 		}
 		for _, candidate := range e.registry.sessions {
 			if !isPlayerAISession(candidate) || candidate.deployedHitPoint() <= 0 ||
@@ -173,7 +220,7 @@ func (e gameplayPendingRuntime) planPlayerAISupportLocked(
 			pressure := candidate.playerAI.survival.recentLoss(now)
 			isCleanse := isSelf && skill.definition.Name == "TechRandom2" && candidate.isEnemyRootActive(now)
 			healThreshold := float32(0.60)
-			if isHighPower && isHeal {
+			if (isHighPower && isHeal) || isTree {
 				healThreshold = 0.90
 			}
 			if !isCleanse && (ratio > healThreshold || (isDefense && (pressure <= 0 || (ratio > 0.30 && pressure < 0.15)))) {
@@ -216,7 +263,7 @@ func (e gameplayPendingRuntime) planPlayerAISupportLocked(
 					continue
 				}
 				minimumMissing := healing * 0.75
-				if isHighPower {
+				if isHighPower || isTree {
 					minimumMissing = max(maximum*0.05, healing*0.10)
 				}
 				if isMedic && ratio <= 0.30 {
