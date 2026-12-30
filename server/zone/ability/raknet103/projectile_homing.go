@@ -73,8 +73,12 @@ func (e *ProjectileRun) SetDeferredHomingTarget(now time.Time, objectID uint32, 
 	}
 	e.motionMutex.Lock()
 	defer e.motionMutex.Unlock()
+	validationAt := e.launchAt
+	if !e.isHomingBlaster() {
+		validationAt = validationAt.Add(e.homingDelay)
+	}
 	if !e.isHoming || !e.isCollisionSampled || e.isFinished || e.isGravityDeflected ||
-		now.Before(e.launchAt.Add(e.homingDelay)) || now.Before(e.frozenUntil) {
+		now.Before(validationAt) || now.Before(e.frozenUntil) {
 		return nil, nil
 	}
 	e.advanceMotionLocked(now)
@@ -93,7 +97,7 @@ func (e *ProjectileRun) SetDeferredHomingTarget(now time.Time, objectID uint32, 
 	e.targetObjectID = objectID
 	if objectID != 0 {
 		e.targetPosition = target
-		if e.homingMotion == nil {
+		if e.homingMotion == nil && !e.isHomingBlaster() {
 			// Native A30450 defaults to pi radians per second when no
 			// turn rate is authored on the projectile.
 			e.homingMotion = &homingMotion{turnRate: math.Pi}
@@ -101,6 +105,35 @@ func (e *ProjectileRun) SetDeferredHomingTarget(now time.Time, objectID uint32, 
 	}
 	e.checkpointHomingMotionLocked()
 	return packet, nil
+}
+
+func (e *ProjectileRun) isHomingBlaster() bool {
+	return e.homingDelay > 0 && e.ability.Name == "ZelemBasicRangedHomingProjectile"
+}
+
+func (e *ProjectileRun) isBlasterTracking() bool {
+	return e.isHomingBlaster() && e.retargetID != 0 && !e.isGravityDeflected
+}
+
+// Build 103 A3069D counts the delay only with a target, alternating
+// straight flight and a pause before locking the next heading.
+func (e *ProjectileRun) advanceBlasterLocked(start, now time.Time) {
+	for start.Before(now) && e.motionRemaining > 0 {
+		isPaused := e.blasterPhase >= e.homingDelay
+		step := min(now.Sub(start), e.homingDelay-e.blasterPhase%e.homingDelay)
+		end := start.Add(step)
+		if isPaused {
+			e.motionUpdated = end
+		} else {
+			e.advanceLinearLocked(start, end)
+		}
+		e.blasterPhase += step
+		if e.blasterPhase == 2*e.homingDelay {
+			e.blasterPhase = 0
+			e.steerHomingLocked(e.targetPosition)
+		}
+		start = end
+	}
 }
 
 func marshalHomingTargetUpdate(objectID, targetObjectID uint32, target sim.Position) ([]byte, error) {

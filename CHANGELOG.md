@@ -2,6 +2,8 @@
 
 ### 2026-12-30
 
+- #341 Match Homing Blaster collision paths to the client's pauses and turns toward heroes.
+- #341 Prevent the normal corpse timer from sending a second removal after a Carrion Muncher consumes an enemy.
 - Matched Classic Holiday’s navigation, server status, and Crogenitor picker to Classic and improved text contrast over the winter artwork.
 - Updated In-Game with the Helix profile layout and active Local or Modded squad portraits, and added Mission Select to show the highest unlocked campaign stage.
 - Matched the Crogenitor panel to the Classic frame, restored the upper-right server status, and removed the extra PLAY outline on both Classic skins.

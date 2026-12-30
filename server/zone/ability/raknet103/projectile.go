@@ -86,6 +86,7 @@ type ProjectileRun struct {
 	timeBubbleLeases   map[*ProjectileTimeBubbleLease]struct{}
 	isCollisionSampled bool
 	homingDelay        time.Duration
+	blasterPhase       time.Duration
 	isHoming           bool
 	motionSegments     []sim.ProjectileMotionSegment
 	frozenUntil        time.Time
@@ -379,6 +380,9 @@ func (r *ProjectileRun) snapshotLocked(now time.Time) ProjectileSnapshot {
 	speed := motionSpeed
 	isFrozen := now.Before(r.frozenUntil)
 	remainingDuration := time.Duration(0)
+	if r.isBlasterTracking() && r.blasterPhase >= r.homingDelay {
+		speed = 0
+	}
 	if isFrozen {
 		remainingDuration = r.frozenUntil.Sub(now)
 		speed = 0
@@ -421,6 +425,14 @@ func (r *ProjectileRun) advanceMotionLocked(now time.Time) {
 		r.motionUpdated = now
 		return
 	}
+	if r.isBlasterTracking() {
+		r.advanceBlasterLocked(startedAt, now)
+		return
+	}
+	r.advanceLinearLocked(startedAt, now)
+}
+
+func (r *ProjectileRun) advanceLinearLocked(startedAt, now time.Time) {
 	duration := float32(now.Sub(startedAt).Seconds())
 	distance := (r.speed*duration + 0.5*r.acceleration*duration*duration) *
 		r.effectiveSpeedScaleLocked()
@@ -568,7 +580,19 @@ func (e *ProjectileRun) remainingMotionDurationLocked() time.Duration {
 		return 0
 	}
 	finalSpeed := math.Sqrt(speed*speed + 2*acceleration*float64(e.motionRemaining))
-	return time.Duration(math.Ceil(2 * float64(e.motionRemaining) / (speed + finalSpeed) * float64(time.Second)))
+	travel := time.Duration(math.Ceil(2 * float64(e.motionRemaining) / (speed + finalSpeed) * float64(time.Second)))
+	if !e.isBlasterTracking() || travel <= 0 {
+		return travel
+	}
+	var currentPause time.Duration
+	elapsedFlight := e.blasterPhase
+	if elapsedFlight >= e.homingDelay {
+		currentPause = 2*e.homingDelay - elapsedFlight
+		elapsedFlight = 0
+	}
+	// A shot ending exactly at the end of a leg needs no further pause.
+	pauseCount := (elapsedFlight + travel - time.Nanosecond) / e.homingDelay
+	return currentPause + travel + pauseCount*e.homingDelay
 }
 
 func (r *ProjectileRun) Retarget(

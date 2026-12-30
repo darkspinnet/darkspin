@@ -310,25 +310,20 @@ func (e campaignConsumeSchedule) hit() ([][]byte, error) {
 func (e campaignConsumeSchedule) fade() ([][]byte, error) {
 	e.runtime.registry.mutex.RLock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
-	isFading := isFound && peerSession.generation == e.generation &&
-		peerSession.zone.NPCs().StartCorpseFadePublication(e.corpseObjectID)
-	e.runtime.registry.mutex.RUnlock()
-	packets := make([][]byte, 0, 1)
-	if isFading {
-		packet, err := raknet.MarshalApplication(raknet.ObjectDeleteMessage{
-			ObjectID: []uint32{e.corpseObjectID},
-		})
-		if err != nil {
-			return e.fail("consumeCorpseDelete", err)
-		}
-		packets = append(packets, packet)
+	if isFound && peerSession.generation == e.generation &&
+		peerSession.zone.NPCs().StartCorpseFadePublication(e.corpseObjectID) {
+		// Share deletion tracking with the normal corpse deadline.
+		peerSession.zone.PublishNPCDeath([]zonenpc.DeathEvent{{
+			Kind: zonenpc.DeathDelete, TargetObjectID: e.corpseObjectID,
+		}}, 0, 0)
 	}
+	e.runtime.registry.mutex.RUnlock()
 	e.timestamp += uint64(e.profile.ReleaseDelay / time.Millisecond)
 	nextPackets, err := e.next()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("consumeNext: %w", err)
 	}
-	return append(packets, nextPackets...), nil
+	return nextPackets, nil
 }
 
 func (r campaignNPCActionRuntime) stopCarrionMunch(

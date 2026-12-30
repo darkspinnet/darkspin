@@ -107,6 +107,8 @@ Never use .cache, instead put it in bin/cache/
 - Do not insert blank lines between changelog entries within the same daily section. Keep one blank line after each daily heading and between daily sections.
 - Reuse the current day's heading when multiple completed tasks land on the
   same date; do not create duplicate headings for that date.
+- For issue-related changes, start each changelog entry with the issue number
+  immediately after the bullet, as in `- #341 Fix ...`. Never put it at the end.
 - Keep each change to one brief `- ` line. Describe meaningful transitions as
   `from X to Y` where that context makes the result clearer.
 - Name abilities by their full in-game name in changelog entries. Do not use
