@@ -12,6 +12,7 @@ import (
 )
 
 type LauncherLanguageConfiguration struct {
+	Skin    string         `json:"skin"`
 	Locale  string         `json:"locale"`
 	Locales []ClientLocale `json:"locales"`
 }
@@ -62,7 +63,17 @@ func (e *App) GetLauncherLanguageConfiguration() (LauncherLanguageConfiguration,
 			return LauncherLanguageConfiguration{}, fmt.Errorf("languageMigrate: %w", err)
 		}
 	}
-	return LauncherLanguageConfiguration{Locale: code, Locales: locales}, nil
+	skin := settings.Skin
+	if skin == "" && settings.IsGameSkinEnabled != nil {
+		skin = "default"
+		if *settings.IsGameSkinEnabled {
+			skin = "game"
+		}
+	}
+	if !isLauncherSkin(skin) {
+		skin = "suggested"
+	}
+	return LauncherLanguageConfiguration{Locale: code, Locales: locales, Skin: skin}, nil
 }
 
 func previousSharedLocale(configPath string) (string, error) {

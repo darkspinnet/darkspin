@@ -203,6 +203,18 @@ Windows launchers check for a newer version and verify the executable's SHA-256 
 
 The original `darkspinner-update.json` and `darkspinner-update-unstable` endpoints remain x86 aliases. `DARKSPIN_BUILD_VERSION` and `DARKSPINNER_UPDATE_URL` are build-time overrides.
 
+Darkspinner uses **Server Suggested** under **Config → Skin** until a player chooses a specific skin. The release suggestion is `holiday` (Classic Holiday), set by `releaseSuggestedSkin` in `app/darkspinner/skin.go`. Builds configured with `DARKRUN_PATCH_URL` can override that suggestion with a top-level field in the existing YAML patch manifest, even when there are no downloads.
+
+```yaml
+suggested_skin: holiday
+```
+
+Use `default`, `game`, `classic`, `holiday`, `squad`, `planetary`, `holographic`, `armory`, `nemesis`, `invasion`, or `nebula`. To pin artwork, append a number as in `planetary-3`. Classic supports 1–9, Planetary 1–7, Armory and Nemesis 1–5, and Nebula 1–3. Without a number these skins choose artwork randomly on startup.
+
+Squad Showcase (`squad`) features a random hero from the selected Local or Modded Crogenitor’s active PvE squad. Select a thumbnail to change the featured hero. Server profiles and empty squads use the holographic backdrop.
+
+The next successful patch check uses the new suggestion. Missing or unknown names use the release suggestion. Players who choose a specific skin keep it until they select Server Suggested again. The manifest only selects installed artwork.
+
 Artifacts are also available from the successful run's Artifacts section or through authenticated GitHub CLI downloads:
 
 ```powershell

@@ -102,6 +102,10 @@ export function FilterRemoteControlHistory(arg1, arg2, arg3) {
   return window['go']['main']['App']['FilterRemoteControlHistory'](arg1, arg2, arg3);
 }
 
+export function GetGameSkinAssets(arg1) {
+  return window['go']['main']['App']['GetGameSkinAssets'](arg1);
+}
+
 export function GetInstallationStatus() {
   return window['go']['main']['App']['GetInstallationStatus']();
 }
@@ -196,6 +200,10 @@ export function GetRemoteProfiles() {
 
 export function GetServerConfiguration() {
   return window['go']['main']['App']['GetServerConfiguration']();
+}
+
+export function GetSquadPortraits(arg1, arg2) {
+  return window['go']['main']['App']['GetSquadPortraits'](arg1, arg2);
 }
 
 export function GetSquadSnapshot(arg1) {
@@ -384,6 +392,10 @@ export function SetIdentity(arg1) {
 
 export function SetLauncherLocale(arg1) {
   return window['go']['main']['App']['SetLauncherLocale'](arg1);
+}
+
+export function SetLauncherSkin(arg1) {
+  return window['go']['main']['App']['SetLauncherSkin'](arg1);
 }
 
 export function SetLocalServicesRequired(arg1) {

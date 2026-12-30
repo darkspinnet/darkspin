@@ -17,6 +17,8 @@ var launcherConfigMu sync.Mutex
 
 // launcherSettings lives in [launcher] and its subtables in darkspin.toml.
 type launcherSettings struct {
+	Skin                    string               `toml:"skin"`
+	IsGameSkinEnabled       *bool                `toml:"is_game_skin_enabled"`
 	Locale                  string               `toml:"locale"`
 	IsAutoPatchEnabled      *bool                `toml:"is_auto_patch_enabled"`
 	IsAutoPlayEnabled       *bool                `toml:"is_auto_play_enabled"`
@@ -159,6 +161,9 @@ func (e launcherLineEdit) apply(contents []byte) ([]byte, error) {
 				sectionStart = index
 			}
 			continue
+		}
+		if sectionStart >= 0 && e.key == "skin" && keyIndex < 0 && isLauncherConfigKeyLine(trimmed, "is_game_skin_enabled") {
+			keyIndex = index
 		}
 		if sectionStart >= 0 && isLauncherConfigKeyLine(trimmed, e.key) {
 			keyIndex = index

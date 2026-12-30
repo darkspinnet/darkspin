@@ -1,7 +1,26 @@
 # Changelog
 
+### 2026-12-30
+
+- Config → Skin defaults to Server Suggested for new players, Choosing a specific skin keeps it across patches.
+
 ### 2026-12-29
 
+- Campaign matchmaking now starts on the selected mission and includes one earlier mission every 7.5 seconds within the same major threat when search settings allow it.
+- [#302](https://github.com/darkspinnet/darkspin/issues/302) Continue after 18-4 into Endless Mode. Each star brings tougher enemies and a random map with its planet’s boss, including the Corruptor on Scaldron. Profiles and leaderboards show personal bests.
+- [#340](https://github.com/darkspinnet/darkspin/issues/340) Keep Titan walking into placement range when repeated Proximity Mine requests report an outdated position.
+- [#339](https://github.com/darkspinnet/darkspin/issues/339) Queue Celestial Comet when pressed during the final 200 ms of Andromeda’s Gravity Storm slam so it can fire on release.
+- [#338](https://github.com/darkspinnet/darkspin/issues/338) Let co-op bosses and wave enemies pick nearby heroes, including AI companions, instead of all targeting the player who triggered the encounter.
+- [#337](https://github.com/darkspinnet/darkspin/issues/337) Let campaign AI companions cleanse nearby allies with Syndrome Shift, cast Tree of Life sooner and use Arboreal Might in combat.
+- [#336](https://github.com/darkspinnet/darkspin/issues/336) Keep Plasmic Howler’s Energy Vulnerability on one stack counter per hero across co-op attacks.
+- [#335](https://github.com/darkspinnet/darkspin/issues/335) Prevent duplicate Operative grab events from keeping the music playing after a rescue in missions with AI companions.
+- [#334](https://github.com/darkspinnet/darkspin/issues/334) Limit elite size increases that would snap ground enemies onto distant paths and let them attack from the wrong position.
+- [#333](https://github.com/darkspinnet/darkspin/issues/333) Prevent an interrupted Dimensionist Meteor from targeting or damaging heroes after the Dimensionist starts another action.
+- [#332](https://github.com/darkspinnet/darkspin/issues/332) Let campaign AI companions use Magnos’s Gravity Well and Kinetic Wave when enemies are within their cone radius.
+- [#331](https://github.com/darkspinnet/darkspin/issues/331) Clear timed Physical Vulnerability when switching heroes so its icon cannot linger at zero seconds.
+- [#330](https://github.com/darkspinnet/darkspin/issues/330) Trace Laser Tank beams straight across terrain so bends in walking routes no longer shorten them. Obstacles still block the beam and its damage.
+- [#328](https://github.com/darkspinnet/darkspin/issues/328) Preserve movement slows such as Strangling Briars when enemies strafe or their Swift bonus changes.
+- [#328](https://github.com/darkspinnet/darkspin/issues/328) Send Invincitron’s position during chase turns to reduce sudden jumps when it reaches its target.
 - Doubled captain add groups on campaign missions 2-3, 3-3 and 5-2 and matched mid-level hordes to the walkthrough’s three to five waves.
 - Announce the final captain reinforcements in campaign and replay and delay them up to 25 seconds, with a two-second wait at most after an early captain defeat.
 - Limited campaign and replay resurrection capsules to three drops per mission, requiring more than 30 seconds and at least 21 enemy defeats after a hero falls or another capsule drops.

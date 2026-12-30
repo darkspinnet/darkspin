@@ -132,9 +132,8 @@ func (e *Manager) endlessDestination(runSeed uint64, star uint32) (CampaignDesti
 		if !isFound || len(variant) != 1 || variant[0] < '1' || variant[0] > '4' {
 			continue
 		}
-		// Scaldron's finale is the Corruptor. Endless requires a Destructor.
 		switch planet {
-		case "zelems", "nocturna", "verdanth", "cryos", "infinity":
+		case "zelems", "nocturna", "verdanth", "cryos", "infinity", "scaldron":
 			levels = append(levels, level)
 		}
 	}

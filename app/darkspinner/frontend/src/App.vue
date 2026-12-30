@@ -19,6 +19,8 @@ import RemoteConnection from '@/components/RemoteConnection.vue'
 import RemoteControlPanel from '@/components/RemoteControlPanel.vue'
 import { RefreshCw } from '@lucide/vue'
 import { setLauncherLocale, translate } from './localization'
+import { GetGameSkinAssets, GetSquadPortraits, SetLauncherSkin } from './platform'
+import SkinScene from '@/components/SkinScene.vue'
 import { remoteErrorText, remoteUsernameError, remotePasswordError } from './remote'
 import { GetLauncherLanguageConfiguration, SetElevatedLaunchAllowed, SetLauncherLocale } from './platform'
 import { campaignDetailFor, campaignLabelFor, profileCreateDate, profileLastPlayedDate, profileLastPlayedTime } from './profile'
@@ -97,6 +99,26 @@ const configuredLocale = ref('en-us')
 const launcherLanguageConfiguration = ref({ locale:'en-us', locales:[] })
 const configuredLauncherLocale = ref('en-us')
 const isLauncherLanguageLoaded = ref(false)
+const configuredSkin = ref('')
+const suggestedSkin = computed(() => status.value.suggestedSkin || 'holiday')
+const skinLabels = {
+  suggested:'Server Suggested', default:'Darkspinner', game:'In-Game', classic:'Classic Launcher', holiday:'Classic Holiday',
+  squad:'Squad Showcase', planetary:'Planetary', holographic:'Holographic', armory:'Armory', nemesis:'Nemesis', invasion:'Invasion', nebula:'Nebula',
+}
+const suggestedSkinLabel = computed(() => {
+  const [theme, painting] = suggestedSkin.value.split('-')
+  const label = translate(skinLabels[theme])
+  return painting ? label + ' · ' + translate('Artwork {0}', [painting]) : label
+})
+const skinTheme = computed(() => configuredSkin.value.split('-')[0])
+const isSquadSkin = computed(() => (skinTheme.value === 'suggested' ? suggestedSkin.value : skinTheme.value) === 'squad')
+const squadPortraits = ref([])
+const featuredMember = ref(0)
+const loadedSkins = new Map([['default', { count:0 }]])
+const textureURLs = new Map()
+const artworkCount = computed(() => loadedSkins.get(skinTheme.value)?.count || 0)
+const isSkinBusy = ref(false)
+const skinError = ref('')
 const configuredSnapshotMode = ref('auto')
 const configuredCampaignMatchmakingBotSize = ref('1')
 const isMatchmakingConfigurationLoaded = ref(false)
@@ -604,6 +626,7 @@ async function initializeLauncherView() {
 }
 
 onBeforeUnmount(() => {
+  for (const url of textureURLs.values()) URL.revokeObjectURL(url)
   window.removeEventListener('keydown', updateShiftKey)
   window.removeEventListener('keyup', updateShiftKey)
   window.removeEventListener('blur', clearShiftKey)
@@ -781,8 +804,145 @@ async function refreshLauncherLanguageConfiguration() {
     configuredLauncherLocale.value = launcherLanguageConfiguration.value.locale
     setLauncherLocale(configuredLauncherLocale.value)
     isLauncherLanguageLoaded.value = true
+    const skin = launcherLanguageConfiguration.value.skin
+    if (!isSkinBusy.value && skin !== configuredSkin.value) {
+      await applyLauncherSkin(skin, false)
+    }
   }
   catch (error) { serverConfigurationError.value = visibleLauncherText(error) }
+}
+
+watch(suggestedSkin, () => {
+  if (configuredSkin.value === 'suggested') void applyLauncherSkin('suggested', false)
+})
+
+const showcaseLogin = computed(() => {
+  if (!isSquadSkin.value || !status.value.isContentReady || launchPage.value === 'remote') return ''
+  return launchPage.value === 'mod' ? selectedModProfile.value : selectedProfileRecord.value?.loginName
+})
+watch([showcaseLogin, launchPage, () => status.value.state === 'running' || isSelectedProfileRunning.value],
+  async ([login, page, isRunning], previous, onCleanup) => {
+    if (login !== previous[0] || page !== previous[1]) squadPortraits.value = []
+    if (!login || isRunning) return
+    let isStale = false
+    onCleanup(() => { isStale = true })
+    try {
+      const sources = await GetSquadPortraits(login, page === 'mod') || []
+      if (isStale) return
+      const portraits = (await Promise.all(sources.map(centerSquadPortrait))).filter(Boolean)
+      if (isStale) return
+      squadPortraits.value = portraits
+      featuredMember.value = Math.floor(Math.random() * portraits.length)
+    }
+    catch (error) {
+      if (!isStale) {
+        squadPortraits.value = []
+        console.warn('Squad Showcase', error)
+      }
+    }
+  })
+
+// Editor portraits can have uneven transparent margins around the creature.
+async function centerSquadPortrait(source) {
+  const image = new Image()
+  image.src = source
+  try { await image.decode() }
+  catch { return '' }
+  const width = image.naturalWidth
+  const height = image.naturalHeight
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const context = canvas.getContext('2d')
+  if (!context) return source
+  context.drawImage(image, 0, 0)
+  const pixels = context.getImageData(0, 0, width, height)
+  let left = width, top = height, right = -1, bottom = -1
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (pixels.data[(y * width + x) * 4 + 3] < 12) continue
+      left = Math.min(left, x)
+      top = Math.min(top, y)
+      right = Math.max(right, x)
+      bottom = y
+    }
+  }
+  if (right < left) return ''
+  if (Math.abs(left + right + 1 - width) < 6 && Math.abs(top + bottom + 1 - height) < 6) return source
+  canvas.width = right - left + 1
+  canvas.height = bottom - top + 1
+  context.putImageData(pixels, -left, -top)
+  return canvas.toDataURL()
+}
+
+async function loadSkinTextures(theme) {
+  const assets = await GetGameSkinAssets(theme)
+  const pendingURLs = new Map()
+  try {
+    for (const [name, payload] of Object.entries(assets)) {
+      if (textureURLs.has(name)) continue
+      // Full HD data URLs exceed the browser's CSS custom property limit.
+      const binary = atob(payload)
+      const bytes = new Uint8Array(binary.length)
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+      pendingURLs.set(name, URL.createObjectURL(new Blob([bytes], { type:'image/png' })))
+    }
+    await Promise.all(Array.from(pendingURLs.values(), url => {
+      const image = new Image()
+      image.src = url
+      return image.decode()
+    }))
+  }
+  catch (error) {
+    for (const url of pendingURLs.values()) URL.revokeObjectURL(url)
+    throw error
+  }
+  for (const [name, url] of pendingURLs) {
+    textureURLs.set(name, url)
+    document.documentElement.style.setProperty('--skin-' + name, 'url("' + url + '")')
+  }
+  const count = Object.keys(assets).filter(name => name.startsWith(theme) && /\d$/.test(name)).length
+  loadedSkins.set(theme, { count, random:1 + Math.floor(Math.random() * count) })
+}
+
+async function applyLauncherSkin(skin, isSaving = true) {
+  if (isSkinBusy.value) return
+  isSkinBusy.value = true
+  skinError.value = ''
+  const root = document.documentElement
+  const suggestion = suggestedSkin.value
+  const [theme, painting] = (skin === 'suggested' ? suggestion : skin).split('-')
+  try {
+    if (!loadedSkins.has(theme)) await loadSkinTextures(theme)
+    if (isSaving) await SetLauncherSkin(skin)
+    root.classList.toggle('game-skin', theme === 'game')
+    root.classList.toggle('classic-skin', theme === 'classic' || theme === 'holiday')
+    root.classList.toggle('holiday-skin', theme === 'holiday')
+    root.classList.toggle('scene-skin', ['squad','planetary','holographic','armory','nemesis','invasion','nebula'].includes(theme))
+    root.dataset.skin = theme
+    const artwork = loadedSkins.get(theme)
+    if (artwork.count) {
+      root.dataset.artwork = painting || artwork.random
+      root.style.setProperty('--skin-painting', 'var(--skin-' + theme + root.dataset.artwork + ')')
+    } else {
+      delete root.dataset.artwork
+      root.style.removeProperty('--skin-painting')
+    }
+    configuredSkin.value = skin
+  }
+  catch (error) {
+    console.error(error)
+    if (!isSaving) configuredSkin.value = skin
+    skinError.value = !loadedSkins.has(theme)
+      ? 'Could not load the game skin. Check your game installation.'
+      : 'Could not save the launcher skin.'
+  }
+  finally {
+    isSkinBusy.value = false
+    if (configuredSkin.value === 'suggested' && suggestion !== suggestedSkin.value) {
+      void applyLauncherSkin('suggested', false)
+    }
+  }
 }
 
 async function saveLauncherLanguage() {
@@ -1869,6 +2029,7 @@ async function copyLauncherFailure() {
       <Tabs v-model="configTab" :unmount-on-hide="false" class="config-tabs">
         <TabsList :aria-label='$t("Configuration sections")'>
           <TabsTrigger value="general">{{ $t("General") }}</TabsTrigger>
+          <TabsTrigger value="skin">{{ $t("Skin") }}</TabsTrigger>
           <TabsTrigger value="server">{{ $t("Server") }}</TabsTrigger>
           <TabsTrigger value="advanced">{{ $t("Advanced") }}</TabsTrigger>
         </TabsList>
@@ -1906,6 +2067,36 @@ async function copyLauncherFailure() {
             <SporeConfiguration />
           </div>
           <p v-if="serverConfigurationError" class="management-message configuration-error" role="alert">{{ $t(serverConfigurationError) }}</p>
+        </TabsContent>
+        <TabsContent value="skin">
+          <div class="config-general-grid">
+            <Card class="management-card config-port-card">
+              <label class="config-locale" for="config-launcher-skin"><strong>{{ $t("LAUNCHER SKIN") }}<ConfigHelp text="Game skins load artwork from your installed game." /></strong></label>
+              <Select :model-value="skinTheme" :disabled="isSkinBusy || !isLauncherLanguageLoaded" @update:model-value="applyLauncherSkin">
+                <SelectTrigger id="config-launcher-skin" class="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent position="item-aligned">
+                  <SelectItem v-for="(label, key) in skinLabels" :key="key" :value="key">{{ $t(label) }}</SelectItem>
+                </SelectContent>
+              </Select>
+              <small v-if="skinTheme === 'suggested'" class="mt-2">{{ $t("Currently suggested: {0}. Choose a specific skin to keep it across patches.", [suggestedSkinLabel]) }}</small>
+              <small v-if="isSquadSkin" class="mt-2">{{ $t("Features a random hero from your active Local or Modded PvE squad. Select a portrait to switch heroes.") }}</small>
+              <template v-if="artworkCount">
+                <label class="config-locale" for="config-launcher-art"><strong>{{ $t("LAUNCHER ARTWORK") }}</strong></label>
+                <Select :key="skinTheme" :model-value="configuredSkin" :disabled="isSkinBusy" @update:model-value="applyLauncherSkin">
+                  <SelectTrigger id="config-launcher-art" class="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent position="item-aligned">
+                    <SelectItem :value="skinTheme">{{ $t("Random on startup") }}</SelectItem>
+                    <SelectItem v-for="number in artworkCount" :key="number" :value="skinTheme + '-' + number">
+                      <span class="painting-preview" aria-hidden="true" :style="{ backgroundImage: 'var(--skin-' + skinTheme + number + ')' }"></span>
+                      {{ $t("Artwork {0}", [number]) }}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </template>
+              <p v-if="skinError" class="management-message configuration-error" role="alert">{{ $t(skinError) }}</p>
+            </Card>
+            <SkinScene v-model="featuredMember" :portraits="squadPortraits" />
+          </div>
         </TabsContent>
         <TabsContent value="server">
           <p v-if="launchPage === 'remote'" class="management-message">{{ $t("Server settings are only available for non-remote Crogenitors.") }}</p>
@@ -1983,6 +2174,7 @@ async function copyLauncherFailure() {
     </section></TabsContent>
 
     <TabsContent v-else-if="activePage === 'play'" value="play" as-child><section class="command-frame launch-command-frame">
+      <SkinScene v-model="featuredMember" :portraits="squadPortraits" />
       <RemoteControlPanel ref="localControlPanel" :profile="selectedProfileRecord" is-local :is-deletion-disabled="isProfileActionDisabled" @delete="requestDeleteProfile" @interact="handleLauncherInteraction" />
       <div class="launch-main">
         <Card class="bay launcher-bay">
@@ -2001,7 +2193,9 @@ async function copyLauncherFailure() {
     </section></TabsContent>
 
 
-    <TabsContent v-if="!isInstallationRequired && !luaConsole.isSelected" v-show="activePage === 'mod'" value="mod" force-mount as-child><ModPage ref="modPage" :status="status" :is-active="activePage === 'mod'" @configure="configTab = 'general'; showPage('config')" @profiles="modProfiles = $event" @selection="selectedModProfile = $event" @busy="isModBusy = $event" @readiness="isModPlayReady = $event" @launch="activeClientRoute = 'mod'"><template #picker><LaunchCrogenitorPicker :is-shift-held="isShiftHeld" :profiles="launchProfiles" :selected-key="selectedLaunchKey" :is-creation-disabled="isBusy" :is-disabled="isRemoteBusy || (activePage === 'mod' && isModBusy)" :is-action-disabled="isProfileActionDisabled" :is-mod="activePage === 'mod'" @select="chooseLaunchProfile" @create="createLaunchProfile" @control-panel="activePage === 'remote' ? controlPanel?.open() : localControlPanel?.open()" @edit="modPage?.editProfile()" @reset-display="requestResetProfileDisplay(activePage === 'remote' ? selectedRemoteProfile : selectedProfileRecord)" @delete="activePage === 'remote' ? requestRemoteProfileDelete($event) : requestDeleteProfile()" /></template></ModPage></TabsContent>
+    <TabsContent v-if="!isInstallationRequired && !luaConsole.isSelected" v-show="activePage === 'mod'" value="mod" force-mount as-child><ModPage ref="modPage" :status="status" :is-active="activePage === 'mod'" @configure="configTab = 'general'; showPage('config')" @profiles="modProfiles = $event" @selection="selectedModProfile = $event" @busy="isModBusy = $event" @readiness="isModPlayReady = $event" @launch="activeClientRoute = 'mod'">
+      <template #scene><SkinScene v-if="isSquadSkin" v-model="featuredMember" :portraits="squadPortraits" /></template>
+      <template #picker><LaunchCrogenitorPicker :is-shift-held="isShiftHeld" :profiles="launchProfiles" :selected-key="selectedLaunchKey" :is-creation-disabled="isBusy" :is-disabled="isRemoteBusy || (activePage === 'mod' && isModBusy)" :is-action-disabled="isProfileActionDisabled" :is-mod="activePage === 'mod'" @select="chooseLaunchProfile" @create="createLaunchProfile" @control-panel="activePage === 'remote' ? controlPanel?.open() : localControlPanel?.open()" @edit="modPage?.editProfile()" @reset-display="requestResetProfileDisplay(activePage === 'remote' ? selectedRemoteProfile : selectedProfileRecord)" @delete="activePage === 'remote' ? requestRemoteProfileDelete($event) : requestDeleteProfile()" /></template></ModPage></TabsContent>
     </Tabs>
 
     <footer v-if="!status.isStartupBlocked && !isInstallationRequired" class="launch-footer">

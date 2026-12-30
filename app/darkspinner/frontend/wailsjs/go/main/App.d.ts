@@ -52,6 +52,8 @@ export function DownloadRemoteControlDiagnostic(arg1:string,arg2:string,arg3:str
 
 export function FilterRemoteControlHistory(arg1:string,arg2:string,arg3:main.RemoteControlHistoryFilter):Promise<main.RemoteControlHistory>;
 
+export function GetGameSkinAssets(arg1:string):Promise<Record<string, string>>;
+
 export function GetInstallationStatus():Promise<main.InstallationStatus>;
 
 export function GetInterruptedMission(arg1:string):Promise<main.InterruptedMission>;
@@ -99,6 +101,8 @@ export function GetRemoteControlUpdate(arg1:string,arg2:string):Promise<main.Rem
 export function GetRemoteProfiles():Promise<Array<main.RemoteProfile>>;
 
 export function GetServerConfiguration():Promise<main.ServerConfiguration>;
+
+export function GetSquadPortraits(arg1:string,arg2:boolean):Promise<Array<string>>;
 
 export function GetSquadSnapshot(arg1:Array<string>):Promise<main.squadShareSnapshot>;
 
@@ -193,6 +197,8 @@ export function SetElevatedLaunchAllowed(arg1:boolean):Promise<void>;
 export function SetIdentity(arg1:string):Promise<main.LauncherStatus>;
 
 export function SetLauncherLocale(arg1:string):Promise<void>;
+
+export function SetLauncherSkin(arg1:string):Promise<void>;
 
 export function SetLocalServicesRequired(arg1:boolean):Promise<void>;
 

@@ -67,6 +67,7 @@ type App struct {
 }
 
 type LauncherStatus struct {
+	SuggestedSkin         string                 `json:"suggestedSkin"`
 	AutomaticClientReport *AutomaticClientReport `json:"automaticClientReport,omitempty"`
 
 	State                     string `json:"state"`
@@ -134,6 +135,7 @@ func NewApp(arguments []string) *App {
 		authURL:                  authServiceURL,
 		presentation:             wailsPresentation{},
 		status: LauncherStatus{
+			SuggestedSkin:       releaseSuggestedSkin,
 			State:               "starting",
 			Message:             "Starting DarkSpinner",
 			Identity:            identity,
@@ -390,7 +392,7 @@ func (a *App) Check() error {
 		if err != nil {
 			return fmt.Errorf("integrityRecord: %w", err)
 		}
-		plan, err := buildModPatchPlan(ctx, a.gameDirectory())
+		plan, err := a.buildModPatchPlan(ctx, a.gameDirectory())
 		if err != nil {
 			return fmt.Errorf("patchPlan: %w", err)
 		}
@@ -432,7 +434,7 @@ func (a *App) runPatch(ctx context.Context) (err error) {
 	if err != nil {
 		return fmt.Errorf("integrityRecord: %w", err)
 	}
-	plan, err := buildModPatchPlan(ctx, a.gameDirectory())
+	plan, err := a.buildModPatchPlan(ctx, a.gameDirectory())
 	if err != nil {
 		return fmt.Errorf("patchPlan: %w", err)
 	}
@@ -449,7 +451,7 @@ func (a *App) runPatch(ctx context.Context) (err error) {
 	return nil
 }
 
-func buildModPatchPlan(ctx context.Context, root string) (*patcher.Plan, error) {
+func (e *App) buildModPatchPlan(ctx context.Context, root string) (*patcher.Plan, error) {
 	if strings.TrimSpace(patchManifestURL) == "" {
 		return nil, nil
 	}
@@ -460,6 +462,13 @@ func buildModPatchPlan(ctx context.Context, root string) (*patcher.Plan, error) 
 	if err != nil {
 		return nil, fmt.Errorf("planBuild: %w", err)
 	}
+	skin := plan.SuggestedSkin()
+	if !isLauncherSkin(skin) {
+		skin = releaseSuggestedSkin
+	}
+	e.mu.Lock()
+	e.status.SuggestedSkin = skin
+	e.mu.Unlock()
 	return plan, nil
 }
 

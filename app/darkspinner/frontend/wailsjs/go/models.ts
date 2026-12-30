@@ -155,6 +155,7 @@ export namespace main {
 	    }
 	}
 	export class LauncherLanguageConfiguration {
+	    skin: string;
 	    locale: string;
 	    locales: ClientLocale[];
 	
@@ -164,6 +165,7 @@ export namespace main {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.skin = source["skin"];
 	        this.locale = source["locale"];
 	        this.locales = this.convertValues(source["locales"], ClientLocale);
 	    }
@@ -187,6 +189,7 @@ export namespace main {
 		}
 	}
 	export class LauncherStatus {
+	    suggestedSkin: string;
 	    automaticClientReport?: AutomaticClientReport;
 	    state: string;
 	    message: string;
@@ -248,6 +251,7 @@ export namespace main {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.suggestedSkin = source["suggestedSkin"];
 	        this.automaticClientReport = this.convertValues(source["automaticClientReport"], AutomaticClientReport);
 	        this.state = source["state"];
 	        this.message = source["message"];

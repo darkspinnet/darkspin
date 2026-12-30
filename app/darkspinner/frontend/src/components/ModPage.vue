@@ -162,6 +162,7 @@ watch(() => props.status?.isProfileStoreReady && props.status?.isContentReady, i
 
 <template>
   <section class="command-frame launch-command-frame">
+    <slot name="scene" />
     <div class="launch-main">
       <Card class="bay launcher-bay">
         <div class="launch-pane">

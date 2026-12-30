@@ -18,6 +18,7 @@ import (
 )
 
 type patchManifest struct {
+	SuggestedSkin  string      `yaml:"suggested_skin"`
 	Version        string      `yaml:"version"`
 	DownloadPrefix string      `yaml:"downloadprefix"`
 	Downloads      []patchFile `yaml:"downloads"`
@@ -71,11 +72,12 @@ func (f DispatchFunc) Dispatch(event Event) {
 
 // Plan contains the immutable filesystem operations selected from a manifest.
 type Plan struct {
-	root         string
-	baseURL      string
-	client       *http.Client
-	downloads    []patchFile
-	downloadByte int64
+	suggestedSkin string
+	root          string
+	baseURL       string
+	client        *http.Client
+	downloads     []patchFile
+	downloadByte  int64
 }
 
 // Build fetches a manifest and selects the required filesystem operations.
@@ -104,7 +106,7 @@ func Build(ctx context.Context, options Options) (*Plan, error) {
 	if err != nil {
 		return nil, fmt.Errorf("rootResolve: %w", err)
 	}
-	plan := &Plan{root: root, baseURL: baseURL, client: client}
+	plan := &Plan{root: root, baseURL: baseURL, client: client, suggestedSkin: strings.TrimSpace(manifest.SuggestedSkin)}
 	for index, entry := range manifest.Downloads {
 		err = ctx.Err()
 		if err != nil {
@@ -121,6 +123,11 @@ func Build(ctx context.Context, options Options) (*Plan, error) {
 		plan.downloadByte += normalizedPatchSize(entry.Size)
 	}
 	return plan, nil
+}
+
+// SuggestedSkin returns the optional launcher preference from this manifest.
+func (e *Plan) SuggestedSkin() string {
+	return e.suggestedSkin
 }
 
 // DownloadCount reports how many files require downloading.

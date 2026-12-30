@@ -33,9 +33,6 @@ func campaignEndingLeader(director game.CampaignDirector, stage uint32) (string,
 	case "sentios.levelconfig":
 		family = "citadelboss"
 	case "scaldron.levelconfig":
-		if director.StarLevel != 0 {
-			return "", false
-		}
 		family = "scaldronboss"
 	default:
 		return "", false

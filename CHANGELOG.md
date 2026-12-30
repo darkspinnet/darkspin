@@ -1,9 +1,13 @@
 # Changelog
 
+### 2026-12-30
+
+- Config → Skin defaults to Server Suggested for new players, Choosing a specific skin keeps it across patches.
+
 ### 2026-12-29
 
 - Campaign matchmaking now starts on the selected mission and includes one earlier mission every 7.5 seconds within the same major threat when search settings allow it.
-- #302 Continue after 18-4 to face a planet-specific Destructor on a random map each star, with tougher enemies and personal bests on profiles and leaderboards.
+- #302 Continue after 18-4 into Endless Mode. Each star brings tougher enemies and a random map with its planet’s boss, including the Corruptor on Scaldron. Profiles and leaderboards show personal bests.
 - #340 Keep Titan walking into placement range when repeated Proximity Mine requests report an outdated position.
 - #339 Queue Celestial Comet when pressed during the final 200 ms of Andromeda’s Gravity Storm slam so it can fire on release.
 - #338 Let co-op bosses and wave enemies pick nearby heroes, including AI companions, instead of all targeting the player who triggered the encounter.

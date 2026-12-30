@@ -1,0 +1,255 @@
+.skin-scene { display: none; }
+.scene-skin:root {
+  --background: #060b14;
+  --card: #0a101bf5;
+  --popover: #0b1420;
+  --foreground: #f0f6fc;
+  --muted: #192432;
+  --muted-foreground: #b3c1d1;
+  --primary: var(--signal);
+  --primary-foreground: #050c12;
+  --ring: var(--signal);
+  --border: color-mix(in srgb, var(--signal) 24%, #202c3c);
+  --input: color-mix(in srgb, var(--signal) 38%, #1a2330);
+  --accent: color-mix(in srgb, var(--signal) 18%, #09121b);
+  --accent-foreground: white;
+  --halo: color-mix(in srgb, var(--signal) 20%, transparent);
+  --radius: 6px;
+}
+.scene-skin body {
+  background: linear-gradient(#03070ed9, transparent 26%, transparent 68%, #02060dee),
+    var(--backdrop) center / cover no-repeat, #03070e;
+}
+.scene-skin .workspace-wordmark { letter-spacing: .025em; text-shadow: 0 0 16px var(--halo); }
+.scene-skin .workspace-wordmark span { color: #e6f3ff; }
+.scene-skin [data-slot="tabs-list"] { background: #040a13b8; border-radius: var(--radius); }
+.scene-skin [data-slot="tabs-trigger"][data-state="active"] {
+  color: var(--primary);
+  background: linear-gradient(transparent, var(--halo));
+}
+.scene-skin [data-slot="button"][data-variant="outline"],
+.scene-skin .profile-select-trigger { background: #09121eeb; color: #e2edf8; border-color: var(--border); }
+.scene-skin [data-slot="button"][data-variant="outline"]:hover,
+.scene-skin .profile-select-trigger:hover { background: var(--accent); border-color: var(--input); }
+.scene-skin .spinner-shell:not(.remote-accent,.mod-accent) .play-action {
+  background: var(--signal);
+  color: #030b14;
+  border-color: transparent;
+  font-weight: 750;
+  letter-spacing: .12em;
+}
+.scene-skin .play-action:hover { filter: brightness(1.12); }
+.scene-skin .launch-footer { background: #040a13d9; margin: 0 -24px -16px; padding: 12px 24px 16px; }
+.scene-skin .launch-command-frame:not(.remote-command-frame) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(412px, 59%);
+  align-items: center;
+  gap: 16px;
+}
+.scene-skin .launch-command-frame:not(.remote-command-frame) .launch-main { height: auto; min-width: 0; }
+.scene-skin .launch-command-frame:not(.remote-command-frame) .launcher-bay {
+  padding: 0;
+  background: none;
+  border: none;
+  box-shadow: none;
+}
+.scene-skin .profile-info-card {
+  background: linear-gradient(115deg, var(--halo), transparent 55%), #060d17ed;
+  border-color: var(--input);
+  border-radius: var(--radius);
+  gap: 14px;
+  padding: 16px;
+  box-shadow: 0 12px 28px #0005;
+}
+.scene-skin .profile-info-content { gap: 10px; }
+.scene-skin .profile-progress > span { grid-template-columns: auto auto 1fr; }
+.scene-skin .profile-progress :is(small, strong, em) { padding-inline: 7px; }
+.scene-skin .selected-profile-avatar {
+  width: clamp(72px, 10vw, 110px);
+  height: auto;
+  aspect-ratio: 1;
+  border-color: var(--primary);
+  border-radius: var(--radius);
+  box-shadow: 0 0 16px var(--halo);
+}
+.scene-skin .profile-level-badge { border-color: var(--primary); }
+.scene-skin .skin-scene {
+  display: block;
+  position: relative;
+  pointer-events: none;
+  width: 100%;
+  height: 100%;
+  max-height: 480px;
+  container-type: size;
+  isolation: isolate;
+}
+.scene-skin .config-general-grid .skin-scene { height: clamp(160px, 35vh, 350px); }
+.scene-skin .skin-scene::before, .scene-skin .skin-scene::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: center / contain no-repeat;
+}
+
+[data-skin="planetary"] { --signal: #ffce68; --backdrop: var(--skin-orbit); }
+[data-skin="planetary"][data-artwork="2"] { --signal: #ff9555; }
+[data-skin="planetary"][data-artwork="3"] { --signal: #f59be1; }
+[data-skin="planetary"][data-artwork="4"] { --signal: #c199ff; }
+[data-skin="planetary"][data-artwork="5"] { --signal: #5cebd5; }
+[data-skin="planetary"][data-artwork="6"] { --signal: #9be7a2; }
+[data-skin="planetary"][data-artwork="7"] { --signal: #bde96d; }
+[data-skin="planetary"] .skin-scene::before {
+  inset: 0;
+  margin: auto;
+  height: 96cqmin;
+  width: 96cqmin;
+  border-radius: 50%;
+  border: 1px solid var(--halo);
+  background: radial-gradient(circle, var(--halo) 45%, transparent 70%);
+  box-shadow: inset 0 0 28px var(--halo);
+}
+[data-skin="planetary"] .skin-scene::after {
+  inset: 10%;
+  background-image: var(--skin-painting);
+  filter: drop-shadow(0 0 18px var(--halo));
+}
+
+:is([data-skin="holographic"], [data-skin="squad"]) { --signal: #62f2f9; --backdrop: var(--skin-radar); }
+[data-skin="squad"] .skin-scene::before {
+  background-image: var(--skin-globe);
+  filter: drop-shadow(0 0 12px var(--halo));
+}
+[data-skin="squad"] .skin-scene:has(.showcase-hero)::before {
+  opacity: .28;
+  inset: 0 0 15%;
+}
+[data-skin="squad"] .skin-scene::after {
+  margin: auto;
+  width: 82cqmin;
+  height: 82cqmin;
+  bottom: 15%;
+  border: 1px dashed #82faff66;
+  border-radius: 50%;
+  background: radial-gradient(circle, #0b364ea8, transparent 70%);
+  z-index: -1;
+}
+.showcase-hero {
+  position: absolute;
+  inset: 0 0 15%;
+  margin: auto;
+  width: min(82cqmin, 310px);
+  height: 82cqmin;
+  object-fit: contain;
+  filter: drop-shadow(0 6px 8px #000a) drop-shadow(0 0 12px var(--halo));
+}
+.showcase-members {
+  position: absolute;
+  inset: auto 0 2%;
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+.showcase-members button {
+  pointer-events: auto;
+  cursor: pointer;
+  width: clamp(28px, 15cqmin, 52px);
+  aspect-ratio: 1;
+  padding: 3px;
+  border: 1px solid var(--input);
+  border-radius: 6px;
+  background: #06121fee;
+}
+.showcase-members button:hover, .showcase-members button[aria-pressed="true"] {
+  border-color: var(--signal);
+  background: #10445b;
+  box-shadow: 0 0 12px var(--halo);
+}
+.showcase-members img { width: 100%; height: 100%; object-fit: contain; }
+[data-skin="squad"] .remote-command-frame { background: var(--skin-globe) center / contain no-repeat; }
+[data-skin="holographic"] .skin-scene::before {
+  background-image: var(--skin-globe);
+  filter: drop-shadow(0 0 14px #4ffbff60);
+}
+[data-skin="holographic"] .skin-scene::after {
+  inset: 10% 0;
+  background: linear-gradient(transparent 40%, #2efaff1a 49%, #a6ffffb3 50%, transparent 51%) center / 100% 200% no-repeat;
+  mask-image: linear-gradient(90deg, transparent, black 33%, black 67%, transparent);
+  animation: hologram-sweep 5s ease-in-out infinite alternate;
+}
+@keyframes hologram-sweep {
+  from { background-position-y: 100%; }
+  to { background-position-y: 0%; }
+}
+[data-skin="holographic"] .profile-info-card {
+  background: repeating-linear-gradient(#4cfaff08 0 1px, transparent 1px 4px), #001b22e8;
+  border-radius: 2px;
+  box-shadow: inset 0 0 24px #40ffff14;
+}
+
+[data-skin="armory"] { --signal: #a7bdff; --backdrop: radial-gradient(ellipse at 25% 50%, #182440, #04070f 72%); }
+[data-skin="armory"] .skin-scene { mask-image: linear-gradient(90deg, transparent, black 9% 91%, transparent); }
+[data-skin="armory"] .skin-scene::before {
+  margin: auto;
+  width: 99cqmin;
+  height: 99cqmin;
+  background-position: center bottom;
+  background-image: var(--skin-platform);
+  mask-image: linear-gradient(transparent 51%, black 70% 90%, transparent 99%);
+}
+[data-skin="armory"] .skin-scene::after {
+  margin: auto;
+  width: 99cqmin;
+  height: 99cqmin;
+  background-position: center 24%;
+  background-image: var(--skin-painting);
+  mix-blend-mode: screen;
+  mask-image: linear-gradient(transparent 4%, black 17% 58%, transparent 78%);
+}
+[data-skin="armory"] .profile-info-card { border-block: 2px solid var(--input); border-radius: 18px 3px; }
+
+[data-skin="nemesis"] { --signal: #ff8279; --backdrop: var(--skin-honeycomb); }
+[data-skin="nemesis"][data-artwork="2"] { --signal: #68cbff; }
+[data-skin="nemesis"][data-artwork="3"] { --signal: #c7a4ff; }
+[data-skin="nemesis"][data-artwork="4"] { --signal: #a0ef6c; }
+[data-skin="nemesis"][data-artwork="5"] { --signal: #ffdd61; }
+[data-skin="nemesis"] .skin-scene::before {
+  inset: 10% 4%;
+  background: repeating-linear-gradient(115deg, var(--halo) 0 3px, transparent 3px 12px);
+  transform: skew(-10deg);
+  border-inline: 2px solid var(--input);
+  mask-image: linear-gradient(transparent, black 20% 80%, transparent);
+}
+[data-skin="nemesis"] .skin-scene::after {
+  background-image: var(--skin-painting);
+  filter: drop-shadow(0 0 20px var(--halo));
+  mask-image: linear-gradient(90deg, transparent, black 8% 92%, transparent);
+}
+[data-skin="nemesis"] .profile-info-card { border-left: 3px solid var(--signal); border-radius: 2px; }
+
+[data-skin="invasion"] { --signal: #ff985c; --backdrop: var(--skin-battle); }
+[data-skin="invasion"] body { background-position: center, left center; }
+[data-skin="invasion"] .profile-info-card { border-radius: 2px 18px; border-bottom: 2px solid #ef773e; }
+[data-skin="invasion"] .config-general-grid:has(.skin-scene) .management-card { grid-column: 2; }
+[data-skin="invasion"] .config-general-grid .skin-scene { display: none; }
+
+[data-skin="nebula"] { --signal: #70efc3; --backdrop: var(--skin-painting); }
+[data-skin="nebula"][data-artwork="2"] { --signal: #dba2ff; --backdrop: var(--skin-nebula3); --clouds: var(--skin-painting); }
+[data-skin="nebula"][data-artwork="3"] { --signal: #8abdff; }
+[data-skin="nebula"] body {
+  background: linear-gradient(#03070eb3, transparent 30% 65%, #03070ecf),
+    radial-gradient(ellipse at 25% 42%, var(--halo), transparent 58%),
+    var(--clouds, var(--skin-scanlines)) center / cover, var(--backdrop) center / cover, #060b14;
+  background-blend-mode: normal, screen, screen, normal;
+}
+[data-skin="nebula"] .launch-command-frame:not(.remote-command-frame) { grid-template-columns: minmax(0, 550px); justify-content: center; }
+[data-skin="nebula"] .skin-scene { display: none; }
+[data-skin="nebula"] .profile-info-card { border-radius: 16px; background: #080e20bb; backdrop-filter: blur(8px); }
+
+@media (max-width: 720px) {
+  .scene-skin .launch-footer { margin-inline: -16px; padding-inline: 16px; }
+  .scene-skin .config-general-grid .skin-scene { display: none; }
+  [data-skin="invasion"] .config-general-grid:has(.skin-scene) .management-card { grid-column: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-skin="holographic"] .skin-scene::after { animation: none; }
+}

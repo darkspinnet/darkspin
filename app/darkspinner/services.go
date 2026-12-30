@@ -412,11 +412,11 @@ func (a *App) preparePatch(ctx context.Context, gamePath, configPath string) err
 		a.setSubsystem("Patch", "Update available", false)
 		return nil
 	}
-	plan, err := buildModPatchPlan(ctx, gamePath)
+	plan, err := a.buildModPatchPlan(ctx, gamePath)
 	if err != nil {
 		return fmt.Errorf("modPatchPlan: %w", err)
 	}
-	if plan != nil {
+	if plan != nil && plan.DownloadCount() > 0 {
 		a.setSubsystem("Patch", "Update available", false)
 		return nil
 	}
