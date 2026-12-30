@@ -2,6 +2,14 @@
 
 ### 2026-12-30
 
+- [#349](https://github.com/darkspinnet/darkspin/issues/349) Open Campaign and 1v1 leaderboards with all players shown by default. The friends-only filter remains available.
+- [#348](https://github.com/darkspinnet/darkspin/issues/348) Refresh Molten Crawler’s burn without duplicating fire icons and clear the flames when the burn expires.
+- [#347](https://github.com/darkspinnet/darkspin/issues/347) Let co-op AI Zrin cast Pain Hounds and use Plasma Column when enemies are within its radius.
+- [#346](https://github.com/darkspinnet/darkspin/issues/346) Route co-op AI companions through active horde gates so they can join the fight when a fence closes behind a player.
+- [#345](https://github.com/darkspinnet/darkspin/issues/345) Move Sage’s Dendrones through active horde gates when they touch the trigger or get caught in a closing fence.
+- [#343](https://github.com/darkspinnet/darkspin/issues/343) Pull heroes and companions toward Grappling Pulsars over one second instead of teleporting them on beam contact.
+- [#341](https://github.com/darkspinnet/darkspin/issues/341) Match Homing Blaster collision paths to the client's pauses and turns toward heroes.
+- [#341](https://github.com/darkspinnet/darkspin/issues/341) Prevent the normal corpse timer from sending a second removal after a Carrion Muncher consumes an enemy.
 - Matched Classic Holiday’s navigation, server status, and Crogenitor picker to Classic and improved text contrast over the winter artwork.
 - Updated In-Game with the Helix profile layout and active Local or Modded squad portraits, and added Mission Select to show the highest unlocked campaign stage.
 - Matched the Crogenitor panel to the Classic frame, restored the upper-right server status, and removed the extra PLAY outline on both Classic skins.

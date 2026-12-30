@@ -901,6 +901,31 @@ static int queue_sporenet_static_script(void* request, const wchar_t* script) {
     return 1;
 }
 
+// Build 103 resets the friends button immediately before requesting the first page.
+static void queue_leaderboard_default(void* request) {
+    static const wchar_t script[] =
+        L"(function(){var attempts=0;"
+        L"function install(){try{"
+        L"var helix=window.frames['FRAME3'],board=helix&&helix.frames['Tab_3_Frame'];"
+        L"if(!board||typeof board.resetfriendstogglebutton!=='function')return false;"
+        L"if(board.__darkspinGlobalBoard)return true;"
+        L"var doc=board.document,button=doc.getElementById('Toggle_Friends_Button'),"
+        L"center=doc.getElementById('Toggle_Centered_Button'),label=doc.getElementById('Toggle_Centered_Text');"
+        L"if(!button||!center||!label)return false;"
+        L"var reset=board.resetfriendstogglebutton;"
+        L"board.resetfriendstogglebutton=function(){"
+        L"reset.call(board);board.showingfriendboard=false;board.showingcentered=false;"
+        L"button.style.backgroundImage='url(images/radiobuttonoff.png)';"
+        L"center.style.display=label.style.display='block';};"
+        L"board.__darkspinGlobalBoard=true;return true;"
+        L"}catch(e){return false;}}"
+        L"if(!install()){var timer=setInterval(function(){"
+        L"if(install()||++attempts>=200)clearInterval(timer);},50);}})();";
+    if (!queue_sporenet_static_script(request, script)) {
+        trace_client_state("leaderboard_default_queued", 0);
+    }
+}
+
 // Reads/modifies: checks account access and schedules the owned-account UI refresh.
 static int queue_owned_account_refresh(void* request, void* response) {
     static const char callback_name[] = "accountinfocallback";
@@ -1131,6 +1156,7 @@ static void FANG_THISCALL hooked_sporenet_callback(void* request, void* response
         int is_refresh_queued;
         trace_sporenet_callback(request, response, "dispatch");
         is_profile_queued = queue_sporenet_profile_callback(request, response);
+        queue_leaderboard_default(request);
         is_refresh_queued = queue_owned_account_refresh(request, response);
         InterlockedExchange(&jwt_login_completed, 1);
         trace_client_state("sporenet_profile_queued", (unsigned int)is_profile_queued);
