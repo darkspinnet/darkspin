@@ -185,9 +185,10 @@ func (e campaignNPCFearExpiryStep) destination(member gameplayPeerSession, posit
 		}
 		return goal, isFound, nil
 	}
+	// Build 103 receives the same goal and partial goal here, so a server-only detour can cause a snap at expiry.
 	destination, isFound, err := authoredFearDestination(position, member.zone.NPCRandom().Float64,
 		func(candidate game.Vec3) (game.Vec3, bool, error) {
-			return zonenavigation.ReachableTeleportDestination(member.zone.Navigation(), position, candidate, member.deployedCampaignNavigationRadius())
+			return zonenavigation.DirectMovementDestination(member.zone.Navigation(), position, candidate, member.deployedCampaignNavigationRadius())
 		})
 	if err != nil {
 		return game.Vec3{}, false, fmt.Errorf("fearRandomDestination: %w", err)

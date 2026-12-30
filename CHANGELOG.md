@@ -2,6 +2,7 @@
 
 ### 2026-12-30
 
+- #351 Choose directly walkable destinations for random Fear movement in campaign to reduce sudden hero position changes when Fear ends.
 - #350 Start Orcus’s boss music cue when his entrance animation begins, about 7.6 seconds earlier.
 - #349 Open Campaign and 1v1 leaderboards with all players shown by default. The friends-only filter remains available.
 - #348 Refresh Molten Crawler’s burn without duplicating fire icons and clear the flames when the burn expires.
