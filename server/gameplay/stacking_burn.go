@@ -73,6 +73,21 @@ func (e campaignNPCActionRuntime) refreshStackingBurnLocked(packet raknet.Packet
 	sessionKey string, generation uint64, run *campaignNPCPoisonRun,
 	plan zonenpc.AttackPlan, timestamp uint64,
 ) ([][]byte, error) {
+	if plan.Profile.ModifierName == "RuptionBurn" {
+		// Build 103 modifier 809 inherits CasterUnique. Overlapping pools from one caster share a single burn.
+		updated, err := raknet.MarshalApplication(raknet.ModifierUpdatedMessage{
+			TargetID: run.plan.TargetObjectID, InstanceID: run.modifier.instanceID,
+			StartMilliseconds: int64(timestamp), StackCount: run.stackCount,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("ruptionUpdate: %w", err)
+		}
+		err = e.scheduleStackingBurnExpiryLocked(packet, sessionKey, generation, run, timestamp)
+		if err != nil {
+			return nil, fmt.Errorf("ruptionExpiry: %w", err)
+		}
+		return [][]byte{updated}, nil
+	}
 	if plan.Profile.ModifierName == "NoctFlyerPoison" || plan.Profile.ModifierName == "CryosBasicFieryBurn" ||
 		plan.Profile.ModifierName == "ScaldronBasicFirebomb_FirebombDot" {
 		// The live DOT increments its own stack and resets its duration.

@@ -2,6 +2,7 @@
 
 ### 2026-12-30
 
+- #348 Refresh Molten Crawler’s burn without duplicating fire icons and clear the flames when the burn expires.
 - #347 Let co-op AI Zrin cast Pain Hounds and use Plasma Column when enemies are within its radius.
 - #346 Route co-op AI companions through active horde gates so they can join the fight when a fence closes behind a player.
 - #345 Move Sage’s Dendrones through active horde gates when they touch the trigger or get caught in a closing fence.
