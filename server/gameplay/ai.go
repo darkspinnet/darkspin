@@ -155,6 +155,18 @@ func (e gameplayPendingRuntime) pollPlayerAI(ctx context.Context, packet raknet.
 		return packets, nil
 	}
 	member.playerAI.nextDecisionAt = now.Add(playerAIInterval)
+	if member.binding.IsServerBot && member.binding.Mode == game.ModeChain {
+		gatePackets, gateErr := member.pollBotHordeGate(now)
+		if gateErr != nil || len(gatePackets) > 0 {
+			e.registry.sessions[packet.Address.String()] = member
+			e.registry.mutex.Unlock()
+			if gateErr != nil {
+				return nil, fmt.Errorf("botGate: %w", gateErr)
+			}
+			e.registry.queuePeerPresentation(gameplayProducerIdentityFromSession(packet.Address.String(), member, true), gatePackets)
+			return nil, nil
+		}
+	}
 	command, isCommandReady, err := e.planPlayerAILocked(&member, now)
 	e.registry.sessions[packet.Address.String()] = member
 	e.registry.mutex.Unlock()
@@ -280,6 +292,13 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 		}
 	}
 	ally, isAllyFound := e.playerAIAllyLocked(*member)
+	if isAllyFound && member.binding.IsServerBot && member.binding.Mode == game.ModeChain &&
+		!member.isEnemyRootActive(now) && member.zone != nil && member.zone == ally.zone {
+		goal, isGateAhead := member.botHordeGateApproach(game.Vec3(ally.playerPosition))
+		if isGateAhead {
+			return playerAIMove(member, command, goal)
+		}
+	}
 	creature := member.binding.Creatures[member.deployedCreatureIndex]
 	definition, isBasicFound := e.action.ability.program.PlayerBasicAbility[creature.Noun]
 	isRanged := isBasicFound && definition.Kind != sim.AbilityKindMelee && definition.Range > 5

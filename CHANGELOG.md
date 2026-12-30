@@ -2,6 +2,7 @@
 
 ### 2026-12-30
 
+- #346 Route co-op AI companions through active horde gates so they can join the fight when a fence closes behind a player.
 - #345 Move Sage’s Dendrones through active horde gates when they touch the trigger or get caught in a closing fence.
 - #343 Pull heroes and companions toward Grappling Pulsars over one second instead of teleporting them on beam contact.
 - #341 Match Homing Blaster collision paths to the client's pauses and turns toward heroes.
