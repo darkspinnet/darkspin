@@ -642,7 +642,13 @@ func (r campaignAbilityCommandRuntime) handleBasic(
 		command.Ability.Index, command.Common.Unknown[0],
 	)
 	reportedPosition := command.Common.Position
-	if isPursuitRetry && peerSession.fearRecovery.pursuitGeneration != 0 &&
+	previousPursuit := pursuitAdmission.pursuit
+	if definition.Name == "ClaymoreTrap" && previousPursuit.IsGround &&
+		previousPursuit.SourceObjectID == command.Common.ObjectID &&
+		previousPursuit.AbilityIndex == command.Ability.Index {
+		// Build 103 repeats the pre-walk pose even when a mine retry changes the aim point.
+		reportedPosition = raknet.Vector3{}
+	} else if isPursuitRetry && peerSession.fearRecovery.pursuitGeneration != 0 &&
 		peerSession.fearRecovery.pursuitGeneration == peerSession.campaignPlayerPursuitSession().Snapshot().Generation {
 		// Held attacks can repeat the fear endpoint and rewind every pursuit tick.
 		reportedPosition = raknet.Vector3{}

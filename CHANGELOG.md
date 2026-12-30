@@ -2,6 +2,7 @@
 
 ### 2026-12-29
 
+- #340 Keep Titan walking into placement range when repeated Proximity Mine requests report an outdated position.
 - #339 Queue Celestial Comet when pressed during the final 200 ms of Andromeda’s Gravity Storm slam so it can fire on release.
 - #338 Let co-op bosses and wave enemies pick nearby heroes, including AI companions, instead of all targeting the player who triggered the encounter.
 - #337 Let campaign AI companions cleanse nearby allies with Syndrome Shift, cast Tree of Life sooner and use Arboreal Might in combat.
