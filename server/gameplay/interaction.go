@@ -1244,6 +1244,9 @@ func (s *gameplayPeerSession) spawnCampaignEquipmentWithPolicy(
 		Z: invocation.Position.Z,
 	}
 	destination := s.reachableCampaignDropDestination(source)
+	if invocation.CallbackName == "InteractWithObelisk" {
+		destination = s.obeliskDropDestination(source, destination)
+	}
 	plan, err := zoneloot.PlanEquipment(zoneloot.EquipmentPlanInput{
 		ObjectID: objectID, Rarity: zoneloot.Rarity(roll.Part.Rarity),
 		PresentationPolicy: presentationPolicy,
@@ -2301,6 +2304,9 @@ func (s *gameplayPeerSession) spawnCampaignCrystal(
 	}
 	destination := s.reachableCampaignDropDestinationWithClearance(source, clearance)
 	destination = s.separatedCampaignDropDestination(source, destination, footprint, clearance)
+	if invocation.CallbackName == "InteractWithObelisk" {
+		destination = s.obeliskDropDestination(source, destination)
+	}
 	// Destination resolution belongs before the ordinary attempt. A stage
 	// below the catalyst minimum consumes neither chance nor selection draws.
 	stage, err := zoneLevelIndex(s.binding)
@@ -2662,7 +2668,8 @@ func (s campaignInteractableAdvanceStep) produce() ([][]byte, error) {
 		return nil, fmt.Errorf("interactableHit: %w", err)
 	}
 	if s.obeliskObjectID != 0 {
-		updates, applyErr := peerSession.zone.Objective().ApplyEvent(s.adapter.ctx, sim.LuaObjectiveEvent{
+		// The scheduled obelisk hit outlives the interaction request.
+		updates, applyErr := peerSession.zone.Objective().ApplyEvent(context.WithoutCancel(s.adapter.ctx), sim.LuaObjectiveEvent{
 			Kind: sim.LuaObjectiveEventTouchedObelisk, ObjectID: s.obeliskObjectID,
 			IsInteractableUseAvailable: true,
 		})

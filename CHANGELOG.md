@@ -2,6 +2,7 @@
 
 ### 2026-12-30
 
+- #354 Favor reachable spots near the opener for obelisk catalysts and equipment, and prevent delayed obelisk interactions from losing objective credit.
 - #353 Give Ghostly Trackers and Shade Drifters time to charge through heroes and stop snapping them to the end of the dash.
 - #352 Fix a Doppler appearing alive and invincible when the same projectile wave kills it and hits its disappearing clone.
 - #351 Choose directly walkable destinations for random Fear movement in campaign to reduce sudden hero position changes when Fear ends.

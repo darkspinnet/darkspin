@@ -90,6 +90,51 @@ func (e *gameplayPeerSession) separatedCampaignDropDestination(
 	return destination
 }
 
+func (e *gameplayPeerSession) obeliskDropDestination(source, sampled sim.Position) sim.Position {
+	mesh := e.zone.Navigation()
+	if mesh == nil || e.zone.Pickups() == nil {
+		return sampled
+	}
+	player := game.Vec3(e.playerPosition)
+	reach := campaignPickupAbilityRange + campaignPickupObjectFootprintRadius
+	if float32Hypot(source.X-player.X, source.Y-player.Y) > 2*reach {
+		return sampled
+	}
+	// Keep the ring sample when possible. Try nearby landings without drawing
+	// from the random stream shared with subsequent reward rolls.
+	toward := campaignDropDestination(source, e.playerPosition)
+	dx, dy := source.X-toward.X, source.Y-toward.Y
+	candidates := []game.Vec3{
+		game.Vec3(sampled),
+		{X: player.X + dx, Y: player.Y + dy, Z: player.Z},
+		{X: player.X + dx - dy, Y: player.Y + dy + dx, Z: player.Z},
+		{X: player.X + dx + dy, Y: player.Y + dy - dx, Z: player.Z},
+		{X: player.X - dy, Y: player.Y + dx, Z: player.Z},
+		{X: player.X + dy, Y: player.Y - dx, Z: player.Z},
+	}
+	pickups := e.zone.Pickups().Snapshots()
+	for _, candidate := range candidates {
+		if float32Hypot(candidate.X-player.X, candidate.Y-player.Y) > reach {
+			continue
+		}
+		land, isDirect, err := zonenavigation.DirectMovementDestination(
+			mesh, player, candidate, e.deployedCampaignNavigationRadius(),
+		)
+		if err != nil || !isDirect || float32Hypot(land.X-candidate.X, land.Y-candidate.Y) > 1 {
+			continue
+		}
+		distance := float32Hypot(land.X-player.X, land.Y-player.Y)
+		if distance < campaignPickupObjectFootprintRadius || distance > reach ||
+			float32Hypot(land.X-source.X, land.Y-source.Y) < campaignPickupObjectFootprintRadius {
+			continue
+		}
+		if isCampaignDropPositionClear(sim.Position(land), pickups) {
+			return sim.Position(land)
+		}
+	}
+	return sampled
+}
+
 func isCampaignDropPositionClear(destination sim.Position, pickups []zoneinteract.Pickup) bool {
 	for _, pickup := range pickups {
 		if pickup.Kind != zoneinteract.PickupEquipment && pickup.Kind != zoneinteract.PickupCrystal {
