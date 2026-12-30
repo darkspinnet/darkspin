@@ -3455,7 +3455,7 @@ func (e *gameplayProducerObserver) commit() {
 	if e.commitFunc != nil {
 		e.commitFunc()
 	}
-	e.guard.registry.queuePeerPresentation(e.identity, e.peerPackets)
+	e.guard.registry.queuePeerPresentationWithDelivery(e.identity, e.peerPackets, true)
 }
 
 func gameplayPeerPresentationPackets(packets [][]byte) [][]byte {
@@ -3487,6 +3487,12 @@ func gameplayPeerPresentationPackets(packets [][]byte) [][]byte {
 func (e *gameplaySessionRegistry) queuePeerPresentation(
 	identity gameplayProducerIdentity, packets [][]byte,
 ) int {
+	return e.queuePeerPresentationWithDelivery(identity, packets, false)
+}
+
+func (e *gameplaySessionRegistry) queuePeerPresentationWithDelivery(
+	identity gameplayProducerIdentity, packets [][]byte, isTransportDelivered bool,
+) int {
 	if e == nil || !identity.isFound || len(packets) == 0 {
 		return 0
 	}
@@ -3508,12 +3514,15 @@ func (e *gameplaySessionRegistry) queuePeerPresentation(
 		return 0
 	}
 	recipients := 0
+	// Scheduled bot packets already went to the owner's socket. Build 103
+	// counts every trap event, so replaying one leaves the music active.
+	isOwnerServed := peerSession.binding.IsServerBot && (isArena || isTransportDelivered)
 	for sessionKey, candidate := range e.sessions {
 		isCandidateArena := isArena && candidate.binding.Mode == game.ModeArena
 		isCandidateCampaign := !isArena && candidate.zone == peerSession.zone &&
 			candidate.isCampaignPresentationAvailable()
 		if candidate.binding.IsServerBot ||
-			(isArena && peerSession.binding.IsServerBot && candidate.binding.UserID == peerSession.binding.BotOwnerUserID) ||
+			(isOwnerServed && candidate.binding.UserID == peerSession.binding.BotOwnerUserID) ||
 			sessionKey == identity.sessionKey ||
 			candidate.isRejoinPending ||
 			candidate.binding.GameID != peerSession.binding.GameID ||
