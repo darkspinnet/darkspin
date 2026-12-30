@@ -209,7 +209,9 @@ Darkspinner uses **Server Suggested** under **Config → Skin** until a player c
 suggested_skin: holiday
 ```
 
-Use `default`, `game`, `classic`, `holiday`, `squad`, `planetary`, `holographic`, `armory`, `nemesis`, `invasion`, or `nebula`. To pin artwork, append a number as in `planetary-3`. Classic supports 1–9, Planetary 1–7, Armory and Nemesis 1–5, and Nebula 1–3. Without a number these skins choose artwork randomly on startup.
+Use `default`, `game`, `mission`, `classic`, `holiday`, `squad`, `planetary`, `holographic`, `armory`, `nemesis`, `invasion`, or `nebula`. To pin artwork, append a number as in `planetary-3`. Classic supports 1–9, Planetary 1–7, Armory and Nemesis 1–5, and Nebula 1–3. Without a number these skins choose artwork randomly on startup.
+
+In-Game (`game`) shows the active squad for Local and Modded profiles. Mission Select (`mission`) displays the highest unlocked campaign stage. Players still choose their mission in the game.
 
 Squad Showcase (`squad`) features a random hero from the selected Local or Modded Crogenitor’s active PvE squad. Select a thumbnail to change the featured hero. Server profiles and empty squads use the holographic backdrop.
 

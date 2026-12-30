@@ -1,8 +1,9 @@
 <script setup>
 import { computed } from 'vue'
+import MissionTrack from './MissionTrack.vue'
 import { campaignDetailFor, campaignLabelFor, campaignLevelFor, profileCreateDate } from '../profile'
 
-const props = defineProps({ profile:{type:Object, required:true}, label:{type:String, default:'LOCAL CROGENITOR'} })
+const props = defineProps({ profile:{type:Object, required:true}, label:{type:String, default:'LOCAL CROGENITOR'}, theme:String, portraits:Array })
 const displayName = computed(() => props.profile.displayName || props.profile.loginName)
 const campaignLevel = computed(() => campaignLevelFor(props.profile))
 </script>
@@ -20,8 +21,15 @@ const campaignLevel = computed(() => campaignLevelFor(props.profile))
       <div class="profile-info-heading"><small>{{ $t(label) }}</small><strong>{{ displayName }}</strong></div>
       <div class="profile-progress">
         <span><small>{{ $t("CROGENITOR") }}</small><strong>{{ $t(profile.crogenitorLevel) }}</strong><em>{{ $t(profile.cumulativeXp) }} XP</em></span>
-        <span><small>{{ $t("PROGRESS") }}</small><strong>{{ $t(campaignLabelFor(campaignLevel)) }}</strong><em>{{ $t(campaignDetailFor(campaignLevel)) }}</em></span>
+        <span v-if="theme !== 'mission'"><small>{{ $t("PROGRESS") }}</small><strong>{{ $t(campaignLabelFor(campaignLevel)) }}</strong><em>{{ $t(campaignDetailFor(campaignLevel)) }}</em></span>
       </div>
     </div>
+    <div v-if="theme === 'game' && portraits?.length" class="helix-roster">
+      <strong>{{ $t('ACTIVE SQUAD') }}</strong>
+      <div class="helix-members">
+        <span v-for="(portrait, index) in portraits" :key="index"><img :src="portrait" alt=""></span>
+      </div>
+    </div>
+    <MissionTrack v-if="theme === 'mission'" :level="campaignLevel" />
   </div>
 </template>

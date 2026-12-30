@@ -2,6 +2,10 @@
 
 ### 2026-12-30
 
+- Matched Classic Holiday’s navigation, server status, and Crogenitor picker to Classic and improved text contrast over the winter artwork.
+- Updated In-Game with the Helix profile layout and active Local or Modded squad portraits, and added Mission Select to show the highest unlocked campaign stage.
+- Matched the Crogenitor panel to the Classic frame, restored the upper-right server status, and removed the extra PLAY outline on both Classic skins.
+- Softened idle button borders across launcher skins.
 - Config → Skin defaults to Server Suggested for new players, Choosing a specific skin keeps it across patches.
 
 ### 2026-12-29

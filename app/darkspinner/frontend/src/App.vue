@@ -21,6 +21,7 @@ import { RefreshCw } from '@lucide/vue'
 import { setLauncherLocale, translate } from './localization'
 import { GetGameSkinAssets, GetSquadPortraits, SetLauncherSkin } from './platform'
 import SkinScene from '@/components/SkinScene.vue'
+import MissionTrack from '@/components/MissionTrack.vue'
 import { remoteErrorText, remoteUsernameError, remotePasswordError } from './remote'
 import { GetLauncherLanguageConfiguration, SetElevatedLaunchAllowed, SetLauncherLocale } from './platform'
 import { campaignDetailFor, campaignLabelFor, profileCreateDate, profileLastPlayedDate, profileLastPlayedTime } from './profile'
@@ -102,7 +103,7 @@ const isLauncherLanguageLoaded = ref(false)
 const configuredSkin = ref('')
 const suggestedSkin = computed(() => status.value.suggestedSkin || 'holiday')
 const skinLabels = {
-  suggested:'Server Suggested', default:'Darkspinner', game:'In-Game', classic:'Classic Launcher', holiday:'Classic Holiday',
+  suggested:'Server Suggested', default:'Darkspinner', game:'In-Game', mission:'Mission Select', classic:'Classic Launcher', holiday:'Classic Holiday',
   squad:'Squad Showcase', planetary:'Planetary', holographic:'Holographic', armory:'Armory', nemesis:'Nemesis', invasion:'Invasion', nebula:'Nebula',
 }
 const suggestedSkinLabel = computed(() => {
@@ -111,7 +112,8 @@ const suggestedSkinLabel = computed(() => {
   return painting ? label + ' · ' + translate('Artwork {0}', [painting]) : label
 })
 const skinTheme = computed(() => configuredSkin.value.split('-')[0])
-const isSquadSkin = computed(() => (skinTheme.value === 'suggested' ? suggestedSkin.value : skinTheme.value) === 'squad')
+const appliedTheme = ref('default')
+const isSquadSkin = computed(() => appliedTheme.value === 'squad')
 const squadPortraits = ref([])
 const featuredMember = ref(0)
 const loadedSkins = new Map([['default', { count:0 }]])
@@ -417,6 +419,16 @@ const selectedRemoteServer = computed(() => remoteServers.value.find(server =>
 const selectedRemoteProfileLabel = computed(() => selectedRemoteProfile.value?.displayName || 'SELECT CROGENITOR')
 const selectedRemoteProfileAvatar = computed(() => selectedRemoteProfile.value?.avatarUrl || '')
 const selectedRemoteCheck = computed(() => remoteCheckFor(remoteServerAddress.value))
+const classicServerState = computed(() => {
+  if (launchPage.value !== 'remote') {
+    if (status.value.isServerOnline) return 'Online'
+    return status.value.serverError ? 'OFFLINE' : status.value.server || 'Starting'
+  }
+  if (isRemoteChecking.value) return 'Checking'
+  if (!selectedRemoteCheck.value) return 'Not checked'
+  if (!selectedRemoteCheck.value.isOnline) return 'OFFLINE'
+  return selectedRemoteMaintenance.value ? 'Maintenance' : 'Online'
+})
 const selectedRemoteMaintenance = computed(() => {
   const panel = remotePanelMaintenance.value
   const panelDetails = panel && isSameRemoteServer(panel.address, remoteServerAddress.value) ? panel.details : null
@@ -817,7 +829,7 @@ watch(suggestedSkin, () => {
 })
 
 const showcaseLogin = computed(() => {
-  if (!isSquadSkin.value || !status.value.isContentReady || launchPage.value === 'remote') return ''
+  if (!['game', 'squad'].includes(appliedTheme.value) || !status.value.isContentReady || launchPage.value === 'remote') return ''
   return launchPage.value === 'mod' ? selectedModProfile.value : selectedProfileRecord.value?.loginName
 })
 watch([showcaseLogin, launchPage, () => status.value.state === 'running' || isSelectedProfileRunning.value],
@@ -915,7 +927,8 @@ async function applyLauncherSkin(skin, isSaving = true) {
   try {
     if (!loadedSkins.has(theme)) await loadSkinTextures(theme)
     if (isSaving) await SetLauncherSkin(skin)
-    root.classList.toggle('game-skin', theme === 'game')
+    appliedTheme.value = theme
+    root.classList.toggle('game-skin', theme === 'game' || theme === 'mission')
     root.classList.toggle('classic-skin', theme === 'classic' || theme === 'holiday')
     root.classList.toggle('holiday-skin', theme === 'holiday')
     root.classList.toggle('scene-skin', ['squad','planetary','holographic','armory','nemesis','invasion','nebula'].includes(theme))
@@ -1944,6 +1957,10 @@ async function copyLauncherFailure() {
             <TabsTrigger v-if="luaConsole.isAvailable" value="lua">Lua</TabsTrigger>
         </TabsList>
         <Button variant="outline" class="report-button" type="button" :disabled="isReportBusy" @click="openReportComposer">{{ $t("SEND FEEDBACK") }}</Button>
+        <div class="classic-server" :class="{ online:classicServerState === 'Online', offline:classicServerState === 'OFFLINE' }">
+          <strong>{{ $t('SERVER STATUS') }}</strong>
+          <span>{{ $t(classicServerState) }}</span>
+        </div>
       </div>
 
       <section v-if="isInstallationRequired" class="onboarding-frame install-frame">
@@ -2003,7 +2020,7 @@ async function copyLauncherFailure() {
                     <div class="profile-info-heading"><small>{{ $t("REMOTE CROGENITOR") }}</small><strong>{{ selectedRemoteProfileLabel }}</strong></div>
                     <div class="profile-progress">
                       <span><small>{{ $t("CROGENITOR") }}</small><strong>{{ $t(selectedRemoteProfile.crogenitorLevel) }}</strong><em>{{ $t(selectedRemoteProfile.cumulativeXp) }} XP</em></span>
-                      <span><small>{{ $t("PROGRESS") }}</small><strong>{{ $t(selectedRemoteCampaignLabel) }}</strong><em>{{ $t(selectedRemoteCampaignDetail) }}</em></span>
+                      <span v-if="appliedTheme !== 'mission'"><small>{{ $t("PROGRESS") }}</small><strong>{{ $t(selectedRemoteCampaignLabel) }}</strong><em>{{ $t(selectedRemoteCampaignDetail) }}</em></span>
                       <span class="remote-profile-server"><small>{{ $t("SERVER") }}</small><strong>{{ selectedRemoteProfile.serverAddress }}</strong><em><RemoteConnection :connection="selectedRemoteCheck" :maintenance="selectedRemoteMaintenance" :is-checking="isRemoteChecking" :client-version="status.version" /></em></span>
                     </div>
                     <div v-if="!selectedRemoteProfile.isPasswordRemembered" class="remote-profile-password">
@@ -2013,6 +2030,7 @@ async function copyLauncherFailure() {
                       <label class="management-toggle remote-remember"><Checkbox v-model="isRemotePasswordRemembered" /><span><strong>{{ $t("REMEMBER PASSWORD") }}</strong></span></label>
                     </div>
                   </div>
+                  <MissionTrack v-if="appliedTheme === 'mission'" :level="selectedRemoteCampaignLevel" />
                 </div>
               </div>
               <div v-else class="remote-empty-state">
@@ -2095,7 +2113,7 @@ async function copyLauncherFailure() {
               </template>
               <p v-if="skinError" class="management-message configuration-error" role="alert">{{ $t(skinError) }}</p>
             </Card>
-            <SkinScene v-model="featuredMember" :portraits="squadPortraits" />
+            <SkinScene v-model="featuredMember" :portraits="isSquadSkin ? squadPortraits : []" />
           </div>
         </TabsContent>
         <TabsContent value="server">
@@ -2174,7 +2192,7 @@ async function copyLauncherFailure() {
     </section></TabsContent>
 
     <TabsContent v-else-if="activePage === 'play'" value="play" as-child><section class="command-frame launch-command-frame">
-      <SkinScene v-model="featuredMember" :portraits="squadPortraits" />
+      <SkinScene v-model="featuredMember" :portraits="isSquadSkin ? squadPortraits : []" />
       <RemoteControlPanel ref="localControlPanel" :profile="selectedProfileRecord" is-local :is-deletion-disabled="isProfileActionDisabled" @delete="requestDeleteProfile" @interact="handleLauncherInteraction" />
       <div class="launch-main">
         <Card class="bay launcher-bay">
@@ -2183,7 +2201,7 @@ async function copyLauncherFailure() {
               <LaunchCrogenitorPicker :is-shift-held="isShiftHeld" :profiles="launchProfiles" :selected-key="selectedLaunchKey" :is-creation-disabled="isBusy" :is-disabled="isRemoteBusy || (activePage === 'mod' && isModBusy)" :is-action-disabled="isProfileActionDisabled" :is-mod="activePage === 'mod'" @select="chooseLaunchProfile" @create="createLaunchProfile" @control-panel="activePage === 'remote' ? controlPanel?.open() : localControlPanel?.open()" @edit="modPage?.editProfile()" @reset-display="requestResetProfileDisplay(activePage === 'remote' ? selectedRemoteProfile : selectedProfileRecord)" @delete="activePage === 'remote' ? requestRemoteProfileDelete($event) : requestDeleteProfile()" />
               <template v-if="profiles.length">
                 <div class="launch-profile-summary">
-                  <ProfileSummary v-if="selectedProfileRecord" :profile="selectedProfileRecord" />
+                  <ProfileSummary v-if="selectedProfileRecord" :profile="selectedProfileRecord" :theme="appliedTheme" :portraits="squadPortraits" />
                 </div>
               </template>
             </div>
@@ -2195,6 +2213,7 @@ async function copyLauncherFailure() {
 
     <TabsContent v-if="!isInstallationRequired && !luaConsole.isSelected" v-show="activePage === 'mod'" value="mod" force-mount as-child><ModPage ref="modPage" :status="status" :is-active="activePage === 'mod'" @configure="configTab = 'general'; showPage('config')" @profiles="modProfiles = $event" @selection="selectedModProfile = $event" @busy="isModBusy = $event" @readiness="isModPlayReady = $event" @launch="activeClientRoute = 'mod'">
       <template #scene><SkinScene v-if="isSquadSkin" v-model="featuredMember" :portraits="squadPortraits" /></template>
+      <template #summary="{ profile }"><ProfileSummary :profile="profile" :label="$t('MODDED CROGENITOR')" :theme="appliedTheme" :portraits="squadPortraits" /></template>
       <template #picker><LaunchCrogenitorPicker :is-shift-held="isShiftHeld" :profiles="launchProfiles" :selected-key="selectedLaunchKey" :is-creation-disabled="isBusy" :is-disabled="isRemoteBusy || (activePage === 'mod' && isModBusy)" :is-action-disabled="isProfileActionDisabled" :is-mod="activePage === 'mod'" @select="chooseLaunchProfile" @create="createLaunchProfile" @control-panel="activePage === 'remote' ? controlPanel?.open() : localControlPanel?.open()" @edit="modPage?.editProfile()" @reset-display="requestResetProfileDisplay(activePage === 'remote' ? selectedRemoteProfile : selectedProfileRecord)" @delete="activePage === 'remote' ? requestRemoteProfileDelete($event) : requestDeleteProfile()" /></template></ModPage></TabsContent>
     </Tabs>
 

@@ -8,7 +8,6 @@ import { DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import LauncherDialog from './LauncherDialog.vue'
 import ModPortrait from './ModPortrait.vue'
-import ProfileSummary from './ProfileSummary.vue'
 import SporeConfiguration from './SporeConfiguration.vue'
 import { GetModConfiguration, GetProfileAvatars, LaunchModProfile, SaveModProfile } from '../platform'
 
@@ -170,7 +169,7 @@ watch(() => props.status?.isProfileStoreReady && props.status?.isContentReady, i
             <slot name="picker" />
             <p v-if="error && !isEditing" class="mod-error" role="alert">{{ $t(error) }}</p>
             <div class="launch-profile-summary">
-              <ProfileSummary v-if="profile" :profile="profile" :label='$t("MODDED CROGENITOR")' />
+              <slot v-if="profile" name="summary" :profile="profile" />
               <div v-else-if="isConfigurationValid && !isBusy" class="mod-empty"><h2>{{ $t("CREATE YOUR CROGENITOR") }}</h2><p>{{ $t("Create a modded Crogenitor and choose creature bindings in the creation wizard.") }}</p><Button :disabled="!avatars.length" @click="newProfile">{{ $t("+ NEW CROGENITOR") }}</Button></div>
             </div>
           </div>

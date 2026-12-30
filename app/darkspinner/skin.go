@@ -22,7 +22,7 @@ const releaseSuggestedSkin = "holiday"
 func isLauncherSkin(skin string) bool {
 	theme, artwork, isNumbered := strings.Cut(skin, "-")
 	switch theme {
-	case "default", "game", "holiday", "holographic", "invasion", "squad":
+	case "default", "game", "mission", "holiday", "holographic", "invasion", "squad":
 		return !isNumbered
 	}
 	count := len(launcherArtIDs(theme))
@@ -82,11 +82,20 @@ func (e *App) GetGameSkinAssets(skin string) (map[string]string, error) {
 	pkg := "UI.package"
 	group := uint32(0x011c0c59)
 	switch skin {
-	case "game":
+	case "game", "mission":
 		names[0x0d95074b] = "starfield"
 		names[0x4aac71ff] = "button"
 		names[0xab822f5a] = "highlight"
 		names[0x993f3254] = "play"
+		names[0x7f80f1e5] = "helix"
+		names[0x01e49b85] = "stat"
+		if skin == "game" {
+			names[0x40b49194] = "heroSlot"
+		} else {
+			names[0x29689485] = "mapFrame"
+			names[0x3d0e9c02] = "stage"
+			names[0x721e26c5] = "orbit"
+		}
 	case "planetary":
 		names[0x721e26c5] = "orbit"
 	case "holographic", "squad":
@@ -112,6 +121,7 @@ func (e *App) GetGameSkinAssets(skin string) (map[string]string, error) {
 		names[util.HashID("PatcherValidateButtonDisabled")] = "inactive"
 		names[util.HashID("ProgressBarEmpty")] = "empty"
 		names[util.HashID("ProgressBarFull")] = "full"
+		names[util.HashID("Launcheradframe")] = "panel"
 		if skin == "holiday" {
 			names[0xea716213] = "holiday"
 		} else {
