@@ -9,7 +9,6 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
 	zone "github.com/darkspinnet/darkspin/server/zone"
-	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
@@ -370,21 +369,8 @@ func (r campaignNPCActionRuntime) applyGrapplingPulsarPull(
 		return modifierPackets, nil
 	}
 	plan.SourcePosition = enemy.Plan.Position
-	plan.TargetPosition = liveTarget.Position
-	distance := zonegeometry.Distance(plan.SourcePosition, plan.TargetPosition)
-	switch {
-	case distance > 10:
-		plan.Profile.ForcedMovementReactionName = "react_pulled_far"
-	case distance > 5:
-		plan.Profile.ForcedMovementReactionName = "react_pulled_med"
-	default:
-		plan.Profile.ForcedMovementReactionName = "react_pulled_short"
-	}
-	movementPlan := plan
-	movementPlan.Profile.ForcedMovementEffectName = ""
-	movementPlan.Profile.ForcedMovementReactionName = ""
 	movementPackets, err := r.applyEnemyForcedMovement(
-		&peerSession, movementPlan, liveTarget, timestamp,
+		&peerSession, plan, liveTarget, timestamp,
 	)
 	if err != nil {
 		r.registry.mutex.Unlock()
@@ -406,17 +392,6 @@ func (r campaignNPCActionRuntime) applyGrapplingPulsarPull(
 		}
 	}
 	r.registry.sessions[sessionKey] = peerSession
-	if len(movementPackets) != 0 {
-		animationPacket, animationErr := r.registry.startPullAnimationLocked(peerSession.zone, plan.SourceObjectID,
-			liveTarget.ObjectID, plan.Profile.ForcedMovementReactionName, r.now(), plan.Profile.ForcedMovementDuration)
-		if animationErr != nil {
-			if r.logger != nil {
-				r.logger.Printf("Pull animation omitted object=%d: %v", liveTarget.ObjectID, animationErr)
-			}
-		} else {
-			movementPackets = append(movementPackets, animationPacket)
-		}
-	}
 	r.registry.mutex.Unlock()
 	return append(modifierPackets, movementPackets...), nil
 }

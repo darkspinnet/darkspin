@@ -2,6 +2,7 @@
 
 ### 2026-12-30
 
+- #343 Pull heroes and companions toward Grappling Pulsars over one second instead of teleporting them on beam contact.
 - #341 Match Homing Blaster collision paths to the client's pauses and turns toward heroes.
 - #341 Prevent the normal corpse timer from sending a second removal after a Carrion Muncher consumes an enemy.
 - Matched Classic Holiday’s navigation, server status, and Crogenitor picker to Classic and improved text contrast over the winter artwork.

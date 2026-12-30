@@ -11,6 +11,7 @@ import (
 )
 
 type heroKnockbackLanding struct {
+	pull           *campaignPullAnimation
 	objectID       uint32
 	readyAt        time.Time
 	holdUntil      time.Time
@@ -45,7 +46,8 @@ func forcedMovementTravel(origin, destination game.Vec3, speed float32) time.Dur
 func (e *gameplayPeerSession) isKnockbackActive(at time.Time) bool {
 	return e != nil && e.deployedObjectID != 0 &&
 		e.heroKnockbackLanding.objectID == e.deployedObjectID &&
-		e.heroKnockbackLanding.isNativeJump && at.Before(e.heroKnockbackLanding.holdUntil)
+		(e.heroKnockbackLanding.isNativeJump || e.heroKnockbackLanding.pull != nil) &&
+		at.Before(e.heroKnockbackLanding.holdUntil)
 }
 
 func (e *gameplayPeerSession) placeArenaJump(at time.Time, origin, destination game.Vec3, duration time.Duration) error {
@@ -95,13 +97,26 @@ func (e gameplayPendingRuntime) pollKnockbackLanding(packet raknet.Packet) ([][]
 	isCanceled := member.deployedObjectID != landing.objectID ||
 		member.deployedHitPoint() <= 0 || member.isHeroSelectionPending
 	now := e.now()
-	if !isCanceled && landing.isNativeJump && !landing.isLanded && member.advanceJump(now) {
+	if landing.pull != nil && member.playerMotionRevision() != landing.motionRevision {
+		isCanceled = true
+	}
+	if !isCanceled && (landing.isNativeJump || landing.pull != nil) && !landing.isLanded && member.advanceJump(now) {
 		err := member.syncZoneHeroPose()
 		if err != nil {
 			e.registry.mutex.Unlock()
 			return nil, fmt.Errorf("landingSync: %w", err)
 		}
 		e.registry.sessions[sessionKey] = member
+	}
+	if landing.pull != nil {
+		defer e.registry.mutex.Unlock()
+		if isCanceled || !now.Before(landing.readyAt) {
+			err := landing.pull.clearLocked()
+			if err != nil {
+				return nil, fmt.Errorf("pullLanding: %w", err)
+			}
+		}
+		return nil, nil
 	}
 	if !isCanceled && now.Before(landing.readyAt) {
 		e.registry.mutex.Unlock()

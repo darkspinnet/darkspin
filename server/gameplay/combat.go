@@ -9059,6 +9059,13 @@ func (r campaignNPCActionRuntime) applyEnemyForcedMovement(
 		r.registry.queueControlImmunityLocked(peerSession, plan.SourceObjectID, target.ObjectID)
 		return nil, nil
 	}
+	if plan.Profile.AbilityName == "Puller" && plan.Profile.ModifierName == "PullModifier" {
+		packets, err := r.startPulsarTravelLocked(peerSession, targetSession, targetSessionKey, plan, target, now)
+		if err != nil {
+			return nil, fmt.Errorf("pulsarTravel: %w", err)
+		}
+		return packets, nil
+	}
 	jump, isNativeJump := plan.Profile.NativeForcedJump()
 	if isNativeJump && target.IsHero {
 		sample, sampleErr := targetSession.sampleNPCTarget(target, now)
