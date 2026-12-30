@@ -8,7 +8,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/sim"
 )
 
-func projectRoleHealth(profile game.CampaignNPCProfile, stage uint32, participantCount uint16, tuning sim.DifficultyCombatTuning, policy string) (float32, error) {
+func projectRoleHealth(profile game.CampaignNPCProfile, stage, starLevel uint32, participantCount uint16, tuning sim.DifficultyCombatTuning, policy string) (float32, error) {
 	if policy == "base" {
 		return profile.HitPoint, nil
 	}
@@ -16,7 +16,7 @@ func projectRoleHealth(profile game.CampaignNPCProfile, stage uint32, participan
 	if policy == "run_and_party" {
 		coefficient = float32(participantCount - 1)
 	}
-	health, err := sim.ProjectNonPlayerHealthForParty(profile.HitPoint, stage, 0, coefficient, profile.PlayerCountHealthScale, tuning)
+	health, err := sim.ProjectNonPlayerHealthForParty(profile.HitPoint, stage, starLevel, coefficient, profile.PlayerCountHealthScale, tuning)
 	if err != nil {
 		return 0, fmt.Errorf("roleHealth: %w", err)
 	}

@@ -528,7 +528,10 @@ func (r gameplayStatusRuntime) campaignBeamOut(
 			errors.Join(errors.New("unavailable"), rollbackErr),
 		)
 	}
-	planetsCompleted := currentSession.chainPlanetsCompleted + 1
+	planetsCompleted := currentSession.chainPlanetsCompleted
+	if planetsCompleted < 255 {
+		planetsCompleted++
+	}
 	startingExperience := uint32(max(float32(0), currentSession.binding.StartingAvatarXP))
 	if currentSession.chainPlanetsCompleted != 0 {
 		startingExperience = currentSession.chainStartingExperience
@@ -560,7 +563,8 @@ func (r gameplayStatusRuntime) campaignBeamOut(
 	// Build 103 draws the next planet even when fuel disables Continue.
 	isPreviewAvailable := !snapshot.IsTerminal || snapshot.IsFuelLimited
 	if isPreviewAvailable {
-		nextBinding.ChainLevelIndex++
+		nextBinding.ChainLevelIndex = snapshot.NextDifficulty()
+		nextBinding.StarLevel = snapshot.NextStarLevel
 	}
 	nextBinding.Difficulty = nextBinding.ChainLevelIndex
 	if isPreviewAvailable {
@@ -2057,7 +2061,8 @@ func (r campaignResultRuntime) continueChain(
 	maximumManaPoints := peerSession.maximumManaPoints
 	isSquadChanged := squadID != nextBinding.SquadID
 	nextBinding.Level = snapshot.NextLevel
-	nextBinding.ChainLevelIndex = snapshot.CompletedIndex + 1
+	nextBinding.ChainLevelIndex = snapshot.NextDifficulty()
+	nextBinding.StarLevel = snapshot.NextStarLevel
 	nextBinding.Difficulty = nextBinding.ChainLevelIndex
 	nextBinding.IsReplayRandomized = snapshot.IsNextReplayRandomized
 	nextBinding.IsNoReplay = snapshot.IsNextNoReplay
@@ -2125,11 +2130,14 @@ func (r campaignResultRuntime) continueChain(
 	if r.chain == nil {
 		return nil, errors.New("campaignContinueProgression: unavailable")
 	}
-	chainProgression, _, err := r.chain.AdvanceChainProgression(
-		ctx, int64(snapshot.UserID), snapshot.CompletedIndex,
+	chainProgression, isAdvanced, err := r.chain.AdvanceChainProgression(
+		ctx, int64(snapshot.UserID), snapshot.CompletedIndex, snapshot.StarLevel,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("campaignContinueProgression: %w", err)
+	}
+	if isAdvanced && snapshot.StarLevel != 0 {
+		r.logger.Printf("RakNet Endless personal best user=%d star=%d", snapshot.UserID, snapshot.StarLevel)
 	}
 	r.registry.mutex.Lock()
 	continueSession, isContinueFound := r.registry.sessions[packet.Address.String()]

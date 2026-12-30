@@ -329,6 +329,7 @@ func (s *DirectorSource) LoadCampaignDirector(
 			EnergyDefensePerMind:        mirrorTuning.EnergyDefensePerMind,
 			CriticalPerDexterity:        mirrorTuning.CriticalPerDexterity, IsKnown: true,
 		},
+		StarModeEliteChanceAdd:  elitePromotion.StarModeEliteChanceAdd,
 		EliteMinionMinimumStage: elitePromotion.MinionMinimumStage, EliteSpecialMinimumStage: elitePromotion.SpecialMinimumStage,
 		EliteAffixesByNoun:             make(map[string][]game.CampaignEliteAffix),
 		IsEquipmentDropEnabled:         isEquipmentDropEnabled,

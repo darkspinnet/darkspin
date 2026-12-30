@@ -25,18 +25,18 @@ func ProjectDirector(
 			"campaign participant count: %d", participantCount,
 		)
 	}
-	healthMultiplier, err := sim.ProjectNonPlayerHealth(1, difficulty, 0, tuning)
+	healthMultiplier, err := sim.ProjectNonPlayerHealth(1, difficulty, director.StarLevel, tuning)
 	if err != nil {
 		return game.CampaignDirector{}, fmt.Errorf("difficultyHealthScale: %w", err)
 	}
 	director.DifficultyHealthMultiplier = healthMultiplier
 	director.DifficultyParticipantCount = participantCount
-	soloDamageMultiplier, err := sim.ProjectNonPlayerDamage(1, difficulty, 0, tuning)
+	soloDamageMultiplier, err := sim.ProjectNonPlayerDamage(1, difficulty, director.StarLevel, tuning)
 	if err != nil {
 		return game.CampaignDirector{}, fmt.Errorf("soloDamageScale: %w", err)
 	}
 	damagePartyMultiplier := sim.NonPlayerDamagePartyMultiplier(uint32(participantCount))
-	damageMultiplier, err := sim.ProjectNonPlayerDamage(damagePartyMultiplier, difficulty, 0, tuning)
+	damageMultiplier, err := sim.ProjectNonPlayerDamage(damagePartyMultiplier, difficulty, director.StarLevel, tuning)
 	if err != nil {
 		return game.CampaignDirector{}, fmt.Errorf("partyDamageScale: %w", err)
 	}
@@ -63,7 +63,7 @@ func ProjectDirector(
 				continue
 			}
 			hitPoint, err := sim.ProjectNonPlayerHealthForParty(
-				profile.HitPoint, difficulty, 0, partyCoefficient,
+				profile.HitPoint, difficulty, director.StarLevel, partyCoefficient,
 				profile.PlayerCountHealthScale, tuning,
 			)
 			if err != nil {
@@ -85,7 +85,7 @@ func ProjectDirector(
 			continue
 		}
 		hitPoint, err := sim.ProjectNonPlayerHealthForParty(
-			profile.HitPoint, difficulty, 0, partyCoefficient,
+			profile.HitPoint, difficulty, director.StarLevel, partyCoefficient,
 			profile.PlayerCountHealthScale, tuning,
 		)
 		if err != nil {
@@ -105,7 +105,7 @@ func ProjectDirector(
 			continue
 		}
 		hitPoint, err := sim.ProjectNonPlayerHealthForParty(
-			profile.HitPoint, difficulty, 0, partyCoefficient,
+			profile.HitPoint, difficulty, director.StarLevel, partyCoefficient,
 			profile.PlayerCountHealthScale, tuning,
 		)
 		if err != nil {
@@ -125,11 +125,11 @@ func ProjectDirector(
 			continue
 		}
 		projectedProfile := director.NPCProfilesByNoun[nounName]
-		ownedHealth, ownedErr := projectRoleHealth(rawProfile, difficulty, participantCount, tuning, director.EnemyPopulationRules.Resolved().OwnedSummonHealthScaling)
+		ownedHealth, ownedErr := projectRoleHealth(rawProfile, difficulty, director.StarLevel, participantCount, tuning, director.EnemyPopulationRules.Resolved().OwnedSummonHealthScaling)
 		if ownedErr != nil {
 			return game.CampaignDirector{}, fmt.Errorf("ownedHealth[%s]: %w", nounName, ownedErr)
 		}
-		fixtureHealth, fixtureErr := projectRoleHealth(rawProfile, difficulty, participantCount, tuning, director.EnemyPopulationRules.Resolved().FixtureHealthScaling)
+		fixtureHealth, fixtureErr := projectRoleHealth(rawProfile, difficulty, director.StarLevel, participantCount, tuning, director.EnemyPopulationRules.Resolved().FixtureHealthScaling)
 		if fixtureErr != nil {
 			return game.CampaignDirector{}, fmt.Errorf("fixtureHealth[%s]: %w", nounName, fixtureErr)
 		}

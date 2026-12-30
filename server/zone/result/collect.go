@@ -39,6 +39,7 @@ type RewardPart struct {
 type Reward struct {
 	ResultID                 uint64
 	CompletedIndex           uint32
+	StarLevel                uint32
 	ExpectedCashoutBonusTime uint32
 	Parts                    []RewardPart
 	IsDailyBonusGranted      bool
@@ -150,7 +151,7 @@ func CollectCashOut(
 			ctx,
 			command.UserID,
 			Reward{
-				ResultID: snapshot.ResultID, CompletedIndex: snapshot.CompletedIndex,
+				ResultID: snapshot.ResultID, CompletedIndex: snapshot.CompletedIndex, StarLevel: snapshot.StarLevel,
 				ExpectedCashoutBonusTime: bonusStatus.CashoutBonusTime,
 				Parts:                    rewardParts,
 				IsDailyBonusGranted:      bonusStatus.IsAvailable,

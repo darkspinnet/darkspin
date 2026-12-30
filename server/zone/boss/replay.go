@@ -41,7 +41,9 @@ func eligibleCaptain(director game.CampaignDirector) (string, bool) {
 // LeaderPolicyResult records the ending rule and selected destination noun.
 func LeaderPolicyResult(director game.CampaignDirector) string {
 	mode := "static_campaign"
-	if director.IsReplay {
+	if director.StarLevel != 0 {
+		mode = "endless"
+	} else if director.IsReplay {
 		mode = "replay"
 	}
 	role := "captain"

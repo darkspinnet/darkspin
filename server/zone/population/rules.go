@@ -66,6 +66,7 @@ func (e *Session) ApplyRules(director game.CampaignDirector, plans []zonenpc.Spa
 			continue
 		}
 		chance, minimum, maximum := ambientTuning(director, *plan)
+		chance += float32(director.StarLevel) * director.StarModeEliteChanceAdd
 		chance = min(max(chance*float32(rules.AmbientEliteChancePercent)/100, 0), 1)
 		if chance <= 0 || maximum <= 0 {
 			continue

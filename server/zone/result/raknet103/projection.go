@@ -79,7 +79,7 @@ func VoteWithCountdown(snapshot zoneresult.Snapshot, seconds float32) ([]byte, e
 		snapshot.PlanetsCompleted == 0 {
 		return nil, errors.New("vote snapshot invalid")
 	}
-	nextDifficulty := snapshot.CompletedIndex + 1
+	nextDifficulty := snapshot.NextDifficulty()
 	continuationLimit := bypassContinuationLimit
 	if snapshot.IsTerminal {
 		// The client prices completed loot from NextDifficulty-1. Stop
@@ -93,11 +93,11 @@ func VoteWithCountdown(snapshot zoneresult.Snapshot, seconds float32) ([]byte, e
 	// record+4 minus one. Narration therefore introduces the offered level;
 	// using the completed level repeats its introduction one mission late.
 	nextPresentation := zonepreview.CampaignPresentation(nextDifficulty, false)
-	if snapshot.IsReplayRandomized {
+	if snapshot.IsReplayRandomized || snapshot.StarLevel != 0 {
 		presentation.CurrentMovie = 0
 		presentation.CurrentVoice = 0
 	}
-	if snapshot.IsNextReplayRandomized {
+	if snapshot.IsNextReplayRandomized || snapshot.NextStarLevel != 0 {
 		// Story scenes belong to authored progression maps. A replay offer
 		// retains its sampled destination without introducing another planet.
 		presentation.NextMovie = 0
@@ -113,6 +113,7 @@ func VoteWithCountdown(snapshot zoneresult.Snapshot, seconds float32) ([]byte, e
 		// CurrentLevel.
 		CurrentLevel:       util.HashID(snapshot.NextLevel + ".Level"),
 		NextDifficulty:     nextDifficulty,
+		StarLevel:          snapshot.NextStarLevel,
 		TimeRemaining:      seconds,
 		PlanetsRepresented: snapshot.PlanetsCompleted,
 		EnemyNouns:         snapshot.EnemyNouns,

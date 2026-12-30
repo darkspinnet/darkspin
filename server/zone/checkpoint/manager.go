@@ -168,6 +168,7 @@ func resumeCheckpoint(
 		GameID: uint32(snapshot.ZoneID), RunSeed: runSeed, Level: snapshot.Level,
 		Difficulty: snapshot.Difficulty, Slot: member.Slot,
 		ExpectedPlayerCount:   uint16(len(snapshot.Members)),
+		StarLevel:             snapshot.StarLevel,
 		IsReplayRandomized:    snapshot.IsReplayRandomized,
 		PreviousReplayMinions: snapshot.PreviousReplayMinions,
 		IsNoReplay:            snapshot.IsNoReplay,

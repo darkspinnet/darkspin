@@ -848,7 +848,7 @@ type Progression interface {
 }
 
 type campaignChainProgression interface {
-	AdvanceChainProgression(context.Context, int64, uint32) (uint32, bool, error)
+	AdvanceChainProgression(context.Context, int64, uint32, uint32) (uint32, bool, error)
 }
 
 type campaignCashOutProgression interface {
@@ -2305,7 +2305,7 @@ func (r gameplayJoinRuntime) handle(
 		return nil, errors.New("admit fixture publication in progress")
 	}
 	retainedSession, isRetained := r.registry.takeRetained(ctx, memberKey)
-	if isRetained && (retainedSession.binding.Level != binding.Level ||
+	if isRetained && (retainedSession.binding.StarLevel != binding.StarLevel || retainedSession.binding.Level != binding.Level ||
 		retainedSession.binding.Mode != binding.Mode || retainedSession.zone == nil) {
 		leaveGameplayPeerMembership(retainedSession)
 		isRetained = false
@@ -5080,6 +5080,7 @@ func marshalZoneChainVote(
 	message := raknet.ChainSelectionMessage{
 		Level:         util.HashID(binding.Level + ".Level"),
 		Difficulty:    binding.ChainLevelIndex,
+		StarLevel:     binding.StarLevel,
 		TimeRemaining: float32(zoneresult.VoteDuration.Seconds()),
 		EnemyNoun:     enemyNoun,
 		LevelNoun:     [2]uint32{util.HashID("ZelemBoss.Noun"), util.HashID("NomadSpacetimeAgent.Noun")},
@@ -6707,7 +6708,7 @@ func (p campaignPreparation) initialize(
 				checkpointSnapshot, uint64(binding.GameID), binding.Level,
 				binding.Difficulty, binding.UserID,
 			)
-			if checkpointErr == nil {
+			if checkpointErr == nil && checkpointSnapshot.StarLevel == binding.StarLevel {
 				restoreSnapshot = &checkpointSnapshot
 			} else {
 				p.checkpoint.Discard(uint64(binding.GameID))

@@ -66,7 +66,7 @@ func zoneLevelIndex(binding game.GameplayBinding) (uint32, error) {
 	case game.ModeChain:
 		// The native prepare and start handlers share sub_9BD4F0, whose
 		// campaign stage range is 1..72. A player slot is never a stage.
-		if binding.ChainLevelIndex == 0 || binding.ChainLevelIndex > 72 {
+		if binding.ChainLevelIndex == 0 || binding.ChainLevelIndex > game.FinalCampaignStage {
 			return 0, fmt.Errorf("zone campaign stage %d out of range", binding.ChainLevelIndex)
 		}
 		return binding.ChainLevelIndex, nil

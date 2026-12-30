@@ -19,10 +19,11 @@ func (e *Manager) FindLiveResume(userID int64) (ResumeCheckpoint, bool, error) {
 		}
 		difficulty, err := resolveGameplayDifficulty(instance.Info)
 		resume := ResumeCheckpoint{
-			PreviousReplayMinions: instance.replayExclusionsByStage[difficulty],
+			PreviousReplayMinions: instance.replayExclusionsByStage[replayStage{difficulty, instance.Info.StarLevel}],
 			GameID:                instance.ID, RunSeed: instance.RunSeed, Level: instance.Info.Level,
 			Difficulty: difficulty, Slot: slot,
 			ExpectedPlayerCount: instance.Info.ExpectedPlayerCount,
+			StarLevel:           instance.Info.StarLevel,
 			IsReplayRandomized:  instance.Info.IsReplayRandomized,
 			IsNoReplay:          instance.Info.IsNoReplay,
 		}

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+
+	"github.com/darkspinnet/darkspin/server/game"
 )
 
 type Registry struct {
@@ -26,7 +28,7 @@ func (r *Registry) Resolve(
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	previous, isFound := r.zones[id]
-	if isFound && previous.MatchesStage(info.Level, info.Difficulty) {
+	if isFound && previous.MatchesStage(info.Level, info.Difficulty, info.DirectorDefinition.StarLevel) {
 		err := previous.Join(member)
 		if err != nil {
 			return nil, false, fmt.Errorf("instanceJoin: %w", err)
@@ -58,17 +60,22 @@ func (r *Registry) Resolve(
 
 // MatchesStage prevents a continuing party from inheriting the previous
 // mission's zone or authored rules while other players collect rewards there.
-func (e *Zone) MatchesStage(level string, difficulty uint32) bool {
-	return e != nil && e.info.Difficulty == difficulty && strings.EqualFold(e.info.Level, level)
+func (e *Zone) MatchesStage(level string, difficulty, starLevel uint32) bool {
+	return e != nil && e.info.DirectorDefinition.StarLevel == starLevel && e.info.Difficulty == difficulty && strings.EqualFold(e.info.Level, level)
 }
 
 func (e *Zone) canAdvance(info ZoneInfo) bool {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return e.info.RunSeed == info.RunSeed &&
-		info.Difficulty == e.info.Difficulty+1 &&
-		info.ChainLevelIndex == e.info.ChainLevelIndex+1 &&
-		e.info.ResultVote.Snapshot().IsResolved
+	if e.info.RunSeed != info.RunSeed || !e.info.ResultVote.Snapshot().IsResolved {
+		return false
+	}
+	if info.DirectorDefinition.StarLevel != 0 {
+		return info.Difficulty == game.FinalCampaignStage && e.info.Difficulty == info.Difficulty &&
+			info.ChainLevelIndex == e.info.ChainLevelIndex && info.Level != "" &&
+			info.DirectorDefinition.StarLevel == e.info.DirectorDefinition.StarLevel+1
+	}
+	return info.Difficulty == e.info.Difficulty+1 && info.ChainLevelIndex == e.info.ChainLevelIndex+1
 }
 
 func (e *Zone) supersede() {

@@ -201,6 +201,9 @@ func bugMissionLabel(binding game.GameplayBinding) string {
 	}
 	planet := (binding.ChainLevelIndex-1)/4 + 1
 	mission := (binding.ChainLevelIndex-1)%4 + 1
+	if binding.StarLevel != 0 {
+		return fmt.Sprintf("%d-%d-star-%d", planet, mission, binding.StarLevel)
+	}
 	return fmt.Sprintf("%d-%d", planet, mission)
 }
 

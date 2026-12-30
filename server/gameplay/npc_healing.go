@@ -29,7 +29,7 @@ func (e campaignNPCActionRuntime) projectNPCHealing(member gameplayPeerSession, 
 	// Build 103 9E5D10 makes the float range draw even for fixed endpoints,
 	// then multiplies by 9CE9B0 (party size) and 9E5A20 (difficulty).
 	amount := float32(minimum + (maximum-minimum)*random.Float64())
-	projected, err := sim.ProjectNonPlayerDamageForParty(amount, member.binding.Difficulty, 0,
+	projected, err := sim.ProjectNonPlayerDamageForParty(amount, member.binding.Difficulty, member.binding.StarLevel,
 		member.zone.NPCParticipantCount(), e.program.Difficulty)
 	if err != nil {
 		return 0, fmt.Errorf("npcHealingScale: %w", err)

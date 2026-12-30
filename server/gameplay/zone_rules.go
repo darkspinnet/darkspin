@@ -15,7 +15,7 @@ import (
 func (e campaignPreparation) zoneRules(ctx context.Context, binding game.GameplayBinding) (game.ZoneRules, error) {
 	if e.zone != nil {
 		instance, isFound := e.zone.Get(uint64(binding.GameID))
-		if isFound && instance.MatchesStage(binding.Level, binding.Difficulty) {
+		if isFound && instance.MatchesStage(binding.Level, binding.Difficulty, binding.StarLevel) {
 			rules := instance.DirectorDefinition().ZoneRules
 			if rules.Key != "" {
 				return rules, nil
@@ -28,7 +28,7 @@ func (e campaignPreparation) zoneRules(ctx context.Context, binding game.Gamepla
 		if err != nil {
 			return game.ZoneRules{}, fmt.Errorf("zoneRuleCheckpoint: %w", err)
 		}
-		if isFound {
+		if isFound && snapshot.StarLevel == binding.StarLevel {
 			err = zonecheckpoint.Validate(snapshot, uint64(binding.GameID), binding.Level, binding.Difficulty, binding.UserID)
 			if err != nil {
 				// Preparation's existing admission discards invalid saves.

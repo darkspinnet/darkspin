@@ -158,7 +158,7 @@ func leaderboardSortNumber(entry sporenet.LeaderboardEntry, name string) float64
 	stats := entry.Stats
 	switch name {
 	case "progression":
-		return float64(entry.ChainProgression)
+		return float64(leaderboardProgression(entry))
 	case "kills":
 		return float64(stats.PVETotalKill)
 	case "ratio":

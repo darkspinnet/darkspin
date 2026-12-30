@@ -35,6 +35,7 @@ type CampaignExperience struct {
 type CampaignCashOutReward struct {
 	ResultID                 uint64
 	CompletedIndex           uint32
+	StarLevel                uint32
 	ExpectedCashoutBonusTime uint32
 	Parts                    []Part
 	IsDailyBonusGranted      bool
@@ -210,10 +211,9 @@ func (e *UserManager) grantCampaignExperience(ctx context.Context, userID int64,
 	return experience, nil
 }
 
-// AdvanceChainProgression durably records the highest completed campaign
-// index. Replays and completion of an earlier index are idempotent no-ops.
+// AdvanceChainProgression records the highest completed threat and Endless star.
 func (m *UserManager) AdvanceChainProgression(
-	ctx context.Context, userID int64, completedIndex uint32,
+	ctx context.Context, userID int64, completedIndex, starLevel uint32,
 ) (uint32, bool, error) {
 	if completedIndex == 0 {
 		return 0, false, errors.New("chain progression index zero")
@@ -226,10 +226,9 @@ func (m *UserManager) AdvanceChainProgression(
 	defer user.mutation.Unlock()
 	user.mu.Lock()
 	previousAccount := user.Account
-	isAdvanced := user.Account.ChainProgression < completedIndex
-	if isAdvanced {
-		user.Account.ChainProgression = completedIndex
-	}
+	isAdvanced := user.Account.ChainProgression < completedIndex || user.Account.StarLevel < starLevel
+	user.Account.ChainProgression = max(user.Account.ChainProgression, completedIndex)
+	user.Account.StarLevel = max(user.Account.StarLevel, starLevel)
 	isOverdriveAdvanced := completedIndex >= overdriveCampaignIndex &&
 		!user.Account.IsOverdriveUnlocked
 	if isOverdriveAdvanced {
@@ -363,6 +362,7 @@ func (m *UserManager) CommitCampaignCashOut(
 	}
 	user.Parts = append(user.Parts, parts...)
 	user.Account.ChainProgression = max(user.Account.ChainProgression, reward.CompletedIndex)
+	user.Account.StarLevel = max(user.Account.StarLevel, reward.StarLevel)
 	if reward.IsDailyBonusGranted {
 		user.Account.CashoutBonusTime = uint32(now.Unix())
 	}

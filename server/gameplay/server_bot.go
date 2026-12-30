@@ -51,7 +51,7 @@ func (e campaignPreparation) initializeServerBot(binding game.GameplayBinding, m
 		}
 	}
 	e.session.mutex.RUnlock()
-	if !isOwnerFound || owner.zone == nil || owner.binding.Level != binding.Level || !owner.stage.IsDungeon() {
+	if !isOwnerFound || owner.zone == nil || owner.binding.Level != binding.Level || owner.binding.StarLevel != binding.StarLevel || !owner.stage.IsDungeon() {
 		return errors.New("campaign bot owner zone unavailable")
 	}
 	var creatureFootprints [squad.Size]float32

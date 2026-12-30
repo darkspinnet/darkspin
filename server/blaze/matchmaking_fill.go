@@ -59,13 +59,30 @@ type matchmakingWait struct {
 	session        pvp.MatchmakingSession
 }
 
+type matchmakingWake uint8
+
+const (
+	matchmakingExpand matchmakingWake = iota
+	matchmakingFill
+	matchmakingExpire
+)
+
 func (e *matchmakingWait) wait(ctx context.Context) {
+	for _, at := range e.session.ExpansionTimes() {
+		if !e.waitUntil(ctx, at) {
+			return
+		}
+		err := e.complete(ctx, matchmakingExpand)
+		if err != nil {
+			e.server.logger.Printf("matchmaking expansion session_id=%d failed: %v", e.session.ID, err)
+		}
+	}
 	fillAt := e.session.CreatedAt.Add(matchmakingBotFillDelay)
 	if isBotFillCriteria(e.session.Criteria) && !fillAt.After(e.session.Deadline) {
 		if !e.waitUntil(ctx, fillAt) {
 			return
 		}
-		err := e.complete(ctx, true)
+		err := e.complete(ctx, matchmakingFill)
 		if err != nil {
 			e.server.logger.Printf("matchmaking bot fill session_id=%d failed: %v", e.session.ID, err)
 		}
@@ -73,7 +90,7 @@ func (e *matchmakingWait) wait(ctx context.Context) {
 	if !e.waitUntil(ctx, e.session.Deadline) {
 		return
 	}
-	err := e.complete(ctx, false)
+	err := e.complete(ctx, matchmakingExpire)
 	if err != nil {
 		e.server.logger.Printf("matchmaking timeout session_id=%d failed: %v", e.session.ID, err)
 	}
@@ -98,14 +115,14 @@ func (e *matchmakingWait) waitUntil(ctx context.Context, deadline time.Time) boo
 	}
 }
 
-func (e *matchmakingWait) complete(ctx context.Context, isBotFill bool) error {
+func (e *matchmakingWait) complete(ctx context.Context, wake matchmakingWake) error {
 	registry := e.server.registry
 	err := registry.lockPartyLifecycle(ctx)
 	if err != nil {
 		e.matchmaking.Cancel(e.session.OwnerID, e.session.ID)
 		return fmt.Errorf("matchmakingWaitLock: %w", err)
 	}
-	if !isBotFill {
+	if wake == matchmakingExpire {
 		session, isExpired := e.matchmaking.Expire(e.session.ID)
 		if !isExpired {
 			registry.partyLifecycle.Unlock()
@@ -125,7 +142,7 @@ func (e *matchmakingWait) complete(ctx context.Context, isBotFill bool) error {
 		cancelErr := e.cancelClosedAdmission(ctx, registry)
 		return fmt.Errorf("fillAdmission: %w", errors.Join(err, cancelErr))
 	}
-	request, err := e.prepare()
+	request, err := e.prepare(wake == matchmakingFill)
 	closeBlazeAdmission(lease, nil)
 	registry.partyLifecycle.Unlock()
 	if err != nil {
@@ -177,7 +194,7 @@ func (e *matchmakingWait) sendNotifications(ctx context.Context, request *Reques
 
 // prepare runs under the same lifecycle gate as cancellation, disconnect and
 // ordinary matchmaking. It builds a fresh notification request from live sessions.
-func (e *matchmakingWait) prepare() (*Request, error) {
+func (e *matchmakingWait) prepare(isBotFill bool) (*Request, error) {
 	request := &Request{Session: &Session{server: e.server}, Component: GameManagerComponentID, Command: 0x0d}
 	if e.session.Criteria.GameType == pvp.CampaignGameType {
 		err := pruneCampaignMatchmakingParties(request, e.matchmaking, e.userDirectory, e.partyDirectory)
@@ -191,7 +208,12 @@ func (e *matchmakingWait) prepare() (*Request, error) {
 			e.matchmaking.Cancel(session.OwnerID, session.ID)
 		}
 	}
-	sessions := e.matchmaking.ClaimPartial(e.session.ID, matchmakingBotFillDelay)
+	var sessions []pvp.MatchmakingSession
+	if isBotFill {
+		sessions = e.matchmaking.ClaimPartial(e.session.ID, matchmakingBotFillDelay)
+	} else {
+		sessions = e.matchmaking.ClaimFull(e.session.ID)
+	}
 	if len(sessions) == 0 {
 		if len(request.targetedNotifications) == 0 {
 			return nil, nil
@@ -204,7 +226,7 @@ func (e *matchmakingWait) prepare() (*Request, error) {
 	}
 	request.Session = playerSessions[0]
 	err := queueMatchmakingFormation(request, e.gameManager, e.userDirectory,
-		sessions, e.session.Criteria, true)
+		sessions, e.session.Criteria, isBotFill)
 	if err != nil {
 		return nil, fmt.Errorf("fillFormation: %w", err)
 	}

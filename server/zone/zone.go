@@ -2767,6 +2767,7 @@ func (e *Zone) SaveCheckpoint(reason zonecheckpoint.Reason) {
 		ZoneRules: zoneRules, IsZoneRuleSnapshotSet: zoneRules.Key != "",
 		EnemyPopulationRules: e.info.DirectorDefinition.EnemyPopulationRules.Resolved(), BossSpawnRules: e.info.DirectorDefinition.BossSpawnRules.Resolved(), IsSpawnRuleSnapshotSet: true,
 		Version: zonecheckpoint.Version, ZoneID: zoneID, RunSeed: runSeed,
+		StarLevel:             e.info.DirectorDefinition.StarLevel,
 		IsReplayRandomized:    isReplayRandomized,
 		PreviousReplayMinions: e.info.DirectorDefinition.PreviousReplayMinions,
 		IsNoReplay:            e.info.DirectorDefinition.IsNoReplay,

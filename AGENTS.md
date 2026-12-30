@@ -2,10 +2,9 @@
 
 Never use .cache, instead put it in bin/cache/
 
-## One-off scripts
+## Scripts and tools
 
-- Never create `.py` files inside any versioned source directory. Keep one-off scripts under the unversioned `bin` tree, using `bin/game/logs` for reverse-engineering and diagnostic scripts and `bin/cache` for other temporary tooling.
-- Prefer Go for one-off processing when it is a good fit and can accomplish the task quickly. Do not introduce a production scripting dependency for a one-off operation.
+- Write all standalone tools, scripts, automation, helpers, and one-off processing code exclusively in Go, including temporary and unversioned work. Wails application code and its frontend are exempt. Standalone tooling for a Wails project still requires Go.
 
 ## Generated diagnostics
 

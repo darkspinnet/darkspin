@@ -52,6 +52,11 @@ func (e *GameplayJoin) CampaignPartyCompletedStages(
 	return completedStages, nil
 }
 
+type replayStage struct {
+	difficulty uint32
+	star       uint32
+}
+
 // ReplayExclusions freezes the party's previous minions on first preview.
 func (e *GameplayJoin) ReplayExclusions(binding GameplayBinding) ([]string, error) {
 	instance := e.gameManager.Game(binding.GameID)
@@ -60,7 +65,8 @@ func (e *GameplayJoin) ReplayExclusions(binding GameplayBinding) ([]string, erro
 	}
 	instance.mu.Lock()
 	defer instance.mu.Unlock()
-	if names, isSet := instance.replayExclusionsByStage[binding.Difficulty]; isSet {
+	stage := replayStage{binding.Difficulty, binding.StarLevel}
+	if names, isSet := instance.replayExclusionsByStage[stage]; isSet {
 		return slices.Clone(names), nil
 	}
 	var names []string
@@ -76,9 +82,9 @@ func (e *GameplayJoin) ReplayExclusions(binding GameplayBinding) ([]string, erro
 	}
 	slices.Sort(names)
 	if instance.replayExclusionsByStage == nil {
-		instance.replayExclusionsByStage = make(map[uint32][]string)
+		instance.replayExclusionsByStage = make(map[replayStage][]string)
 	}
-	instance.replayExclusionsByStage[binding.Difficulty] = names
+	instance.replayExclusionsByStage[stage] = names
 	return slices.Clone(names), nil
 }
 

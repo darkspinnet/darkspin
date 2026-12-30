@@ -196,6 +196,23 @@ func (e *Matchmaking) PendingCampaignPartyMembers() []MatchmakingSession {
 	return sessions
 }
 
+// ClaimFull rechecks waiting players when a campaign search widens.
+func (e *Matchmaking) ClaimFull(sessionID uint64) []MatchmakingSession {
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
+	reservation, isFound := e.sessions[sessionID]
+	now := time.Now()
+	if !isFound || reservation.isExpiredAt(now) {
+		return nil
+	}
+	sessions := e.compatibleSessions(reservation.Criteria, now, sessionID)
+	if len(sessions) != int(reservation.Criteria.ExpectedPlayerCount) || !includesMatchmakingSession(sessions, sessionID) {
+		return nil
+	}
+	e.removeRoster(sessions)
+	return sessions
+}
+
 // ClaimPartial atomically consumes a compatible roster only while the anchor
 // reservation still exists and has waited at least minAge. A bot fill due at
 // the anchor's deadline wins that tie, even when the callback runs late.
@@ -236,15 +253,16 @@ func (e *Matchmaking) compatibleSessions(criteria MatchmakingCriteria, at time.T
 	}
 	// Prefer more humans, then the highest mission everyone accepted.
 	var best []MatchmakingSession
-	for {
+	for e.sessions[anchorID].accepts(criteria, at) {
 		sessions := e.rosterForSelection(criteria, at, anchorID)
 		if len(sessions) > len(best) && includesMatchmakingSession(sessions, anchorID) {
 			best = sessions
 		}
 		if len(best) == int(criteria.ExpectedPlayerCount) || !criteria.previousMission() {
-			return best
+			break
 		}
 	}
+	return best
 }
 
 func (e *Matchmaking) arenaRoster(criteria MatchmakingCriteria, at time.Time, anchorID uint64) []MatchmakingSession {
@@ -261,7 +279,7 @@ func (e *Matchmaking) arenaRoster(criteria MatchmakingCriteria, at time.Time, an
 	for sessionID := uint64(1); sessionID < e.nextID && bySize[capacity] == nil; sessionID++ {
 		reservation, isFound := e.sessions[sessionID]
 		if sessionID == anchorID || !isFound || reservation.isExpiredAt(at) ||
-			!reservation.Criteria.accepts(criteria) {
+			!reservation.accepts(criteria, at) {
 			continue
 		}
 		memberCount := len(reservation.UserIDs)
@@ -301,14 +319,33 @@ func (e *MatchmakingCriteria) previousMission() bool {
 	return true
 }
 
-func (e MatchmakingCriteria) accepts(selection MatchmakingCriteria) bool {
-	for e.SelectedDifficulty != selection.SelectedDifficulty {
-		if !e.previousMission() {
+const missionExpansionInterval = 7500 * time.Millisecond
+
+// ExpansionTimes lists the times when another minor threat becomes eligible.
+func (e MatchmakingSession) ExpansionTimes() []time.Time {
+	var times []time.Time
+	at := e.CreatedAt
+	for e.Criteria.previousMission() {
+		at = at.Add(missionExpansionInterval)
+		if !e.Deadline.IsZero() && !at.Before(e.Deadline) {
+			break
+		}
+		times = append(times, at)
+	}
+	return times
+}
+
+func (e matchmakingReservation) accepts(selection MatchmakingCriteria, at time.Time) bool {
+	criteria := e.Criteria
+	age := at.Sub(e.CreatedAt)
+	for criteria.SelectedDifficulty != selection.SelectedDifficulty {
+		if age < missionExpansionInterval || !criteria.previousMission() {
 			return false
 		}
+		age -= missionExpansionInterval
 	}
-	e.IsEarlierMissionAllowed = selection.IsEarlierMissionAllowed
-	return e == selection
+	criteria.IsEarlierMissionAllowed = selection.IsEarlierMissionAllowed
+	return criteria == selection
 }
 
 func (e *Matchmaking) rosterForSelection(criteria MatchmakingCriteria, at time.Time, anchorID uint64) []MatchmakingSession {
@@ -322,7 +359,7 @@ func (e *Matchmaking) rosterForSelection(criteria MatchmakingCriteria, at time.T
 		if sessionID == anchorID {
 			reserved = 0
 		}
-		if !isFound || !reservation.Criteria.accepts(criteria) ||
+		if !isFound || !reservation.accepts(criteria, at) ||
 			sessionID != anchorID && reservation.isExpiredAt(at) ||
 			len(sessions)+len(reservation.UserIDs)+reserved > int(criteria.ExpectedPlayerCount) {
 			continue

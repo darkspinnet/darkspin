@@ -22,6 +22,7 @@ func composeCampaignRoster(
 		// Separate replay rosters by destination and threat while preserving
 		// the same selection for every member and checkpoint reload.
 		rosterSeed ^= util.HashID(director.Level) ^ director.Difficulty*0x9e3779b9 ^ 0x524f5354
+		rosterSeed ^= director.StarLevel * 0x85ebca6b
 	}
 	random := sim.NewSimulatorRandom(rosterSeed)
 	director.IsFirstTimeRosterSelected = false

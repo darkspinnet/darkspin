@@ -316,6 +316,8 @@ type CampaignDirector struct {
 	TertiaryType               uint32
 	QuaternaryType             uint32
 	Difficulty                 uint32
+	StarLevel                  uint32
+	StarModeEliteChanceAdd     float32
 	DifficultyHealthMultiplier float32
 	DifficultyParticipantCount uint16
 	CompositionTuning          CampaignCompositionTuning
@@ -1009,6 +1011,7 @@ func (o *CampaignSetup) Execute(ctx context.Context, binding GameplayBinding) (C
 		return CampaignDirector{}, fmt.Errorf("setupLevel: got %q, want %q", director.Level, binding.Level)
 	}
 	director.IsFirstClear = binding.IsFirstRunLevel()
+	director.StarLevel = binding.StarLevel
 	director.IsReplay = binding.IsReplayRandomized
 	director.PreviousReplayMinions = binding.PreviousReplayMinions
 	director.RunSeed = binding.RunSeed

@@ -105,6 +105,10 @@ func (e *Manager) campaignDestinationAfter(
 	// Separate the map draw from creature and loot streams. The same run and
 	// threat must produce the same destination for every party member.
 	seed := runSeed ^ uint64(difficulty)*0x9e3779b97f4a7c15 ^ 0x7265706c6179
+	return drawCampaignMap(levels, seed)
+}
+
+func drawCampaignMap(levels []string, seed uint64) (CampaignDestination, error) {
 	seed ^= seed >> 30
 	seed *= 0xbf58476d1ce4e5b9
 	seed ^= seed >> 27
@@ -116,6 +120,33 @@ func (e *Manager) campaignDestinationAfter(
 		return CampaignDestination{}, fmt.Errorf("destinationDraw: %w", err)
 	}
 	return CampaignDestination{Level: levels[index], IsReplayRandomized: true}, nil
+}
+
+func (e *Manager) endlessDestination(runSeed uint64, star uint32) (CampaignDestination, error) {
+	if runSeed == 0 || star == 0 || star > 0xffff {
+		return CampaignDestination{}, errors.New("invalid endless draw")
+	}
+	var levels []string
+	for _, level := range e.unlockedCampaignLevels(FinalCampaignStage) {
+		planet, variant, isFound := strings.Cut(strings.ToLower(level), "_")
+		if !isFound || len(variant) != 1 || variant[0] < '1' || variant[0] > '4' {
+			continue
+		}
+		// Scaldron's finale is the Corruptor. Endless requires a Destructor.
+		switch planet {
+		case "zelems", "nocturna", "verdanth", "cryos", "infinity":
+			levels = append(levels, level)
+		}
+	}
+	if len(levels) == 0 {
+		return CampaignDestination{}, errors.New("no endless maps available")
+	}
+	seed := runSeed ^ uint64(star)*0x9e3779b97f4a7c15 ^ 0x656e646c657373
+	destination, err := drawCampaignMap(levels, seed)
+	if err != nil {
+		return CampaignDestination{}, fmt.Errorf("endlessDraw: %w", err)
+	}
+	return destination, nil
 }
 
 func (e *Manager) unlockedCampaignLevels(completed uint32) []string {
@@ -150,6 +181,7 @@ func (e *Manager) ValidateCampaignAdmission(instance *Instance, completed uint32
 	instance.mu.RLock()
 	mode, isWarped := instance.Info.Mode, instance.Info.IsWarped
 	isReplayRandomized, level := instance.Info.IsReplayRandomized, instance.Info.Level
+	starLevel := instance.Info.StarLevel
 	difficulty, err := resolveGameplayDifficulty(instance.Info)
 	pendingDestinations := make(map[uint32]CampaignDestination)
 	for stage, destination := range instance.campaignDestinations {
@@ -163,6 +195,9 @@ func (e *Manager) ValidateCampaignAdmission(instance *Instance, completed uint32
 	}
 	if err != nil {
 		return fmt.Errorf("admissionDifficulty: %w", err)
+	}
+	if starLevel != 0 && completed < difficulty {
+		return errors.New("endless requires completed campaign")
 	}
 	if uint64(difficulty) > uint64(completed)+1 {
 		return errors.New("campaign difficulty locked")
@@ -212,10 +247,35 @@ func (e *GameplayJoin) ResolveCampaignDestination(
 	instance.mu.RLock()
 	retained, isRetained := instance.campaignDestinations[binding.Difficulty]
 	previousLevel := instance.Info.Level
+	currentStar := instance.Info.StarLevel
+	currentSeed := instance.RunSeed
+	currentDestination := CampaignDestination{
+		Level: previousLevel, IsReplayRandomized: instance.Info.IsReplayRandomized, IsNoReplay: instance.Info.IsNoReplay,
+	}
 	currentDifficulty, difficultyErr := resolveGameplayDifficulty(instance.Info)
 	instance.mu.RUnlock()
 	if difficultyErr != nil {
 		return CampaignDestination{}, fmt.Errorf("offerDifficulty: %w", difficultyErr)
+	}
+	if binding.StarLevel != 0 {
+		if binding.Difficulty != FinalCampaignStage || currentDifficulty != binding.Difficulty || binding.RunSeed != currentSeed ||
+			(binding.StarLevel != currentStar && binding.StarLevel != currentStar+1) {
+			return CampaignDestination{}, errors.New("endless offer mismatch")
+		}
+		if binding.StarLevel == currentStar {
+			return currentDestination, nil
+		}
+		// The result preview precedes each player's first 18-4 progress write.
+		for _, completed := range completedStages {
+			if completed < FinalCampaignStage-1 {
+				return CampaignDestination{}, errors.New("endless requires 18-4 access")
+			}
+		}
+		destination, err := e.gameManager.endlessDestination(currentSeed, binding.StarLevel)
+		if err != nil {
+			return CampaignDestination{}, fmt.Errorf("endlessOffer: %w", err)
+		}
+		return destination, nil
 	}
 	isNoReplay := instance.IsNoReplayEnabled()
 	if isRetained && (binding.Difficulty == currentDifficulty || retained.IsNoReplay == isNoReplay) {
@@ -256,6 +316,16 @@ func (e *GameplayJoin) RetainCampaignDestination(binding *GameplayBinding, cashO
 		!instance.HasPlayer(int64(binding.UserID)) {
 		return 0, errors.New("campaign retention member unavailable")
 	}
+	if binding.StarLevel != 0 {
+		expected, err := e.gameManager.endlessDestination(binding.RunSeed, binding.StarLevel)
+		if err != nil {
+			return 0, fmt.Errorf("endlessRetain: %w", err)
+		}
+		if binding.Difficulty != FinalCampaignStage || binding.ChainLevelIndex != FinalCampaignStage ||
+			binding.Level != expected.Level || !binding.IsReplayRandomized || binding.IsNoReplay || binding.IsWarped {
+			return 0, errors.New("endless destination mismatch")
+		}
+	}
 	instance.mu.Lock()
 	defer instance.mu.Unlock()
 	if instance.RunSeed != binding.RunSeed || instance.Info.Mode != ModeChain {
@@ -265,13 +335,24 @@ func (e *GameplayJoin) RetainCampaignDestination(binding *GameplayBinding, cashO
 	if err != nil {
 		return 0, fmt.Errorf("retentionDifficulty: %w", err)
 	}
-	if binding.Difficulty == difficulty {
+	if binding.StarLevel != 0 && binding.StarLevel == instance.Info.StarLevel+1 {
+		if difficulty != FinalCampaignStage || instance.Info.IsWarped {
+			return 0, errors.New("endless retention mismatch")
+		}
+		instance.Info.StarLevel = binding.StarLevel
+		instance.Info.Level = binding.Level
+		instance.Info.IsReplayRandomized = true
+		instance.Info.IsNoReplay = false
+	} else if binding.Difficulty == difficulty {
 		if !strings.EqualFold(instance.Info.Level, binding.Level) ||
 			instance.Info.IsReplayRandomized != binding.IsReplayRandomized || instance.Info.IsNoReplay != binding.IsNoReplay {
 			return 0, errors.New("campaign retention destination mismatch")
 		}
+		if binding.StarLevel != instance.Info.StarLevel {
+			return 0, errors.New("endless retention mismatch")
+		}
 	} else {
-		if binding.Difficulty != difficulty+1 || binding.Level == "" {
+		if binding.StarLevel != 0 || binding.Difficulty != difficulty+1 || binding.Level == "" {
 			return 0, errors.New("campaign retention stage mismatch")
 		}
 		instance.Info.Level = binding.Level

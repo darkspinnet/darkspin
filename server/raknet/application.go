@@ -1831,6 +1831,7 @@ func putChainStatFloats(data []byte, stat ChainPlanetStat) {
 type ChainSelectionMessage struct {
 	Level         uint32
 	Difficulty    uint32
+	StarLevel     uint32
 	TimeRemaining float32
 	EnemyNoun     [6]uint32
 	LevelNoun     [2]uint32
@@ -1844,6 +1845,7 @@ func (m ChainSelectionMessage) EncodePayload() []byte {
 	data := make([]byte, 0x151)
 	binary.LittleEndian.PutUint32(data[0x000:0x004], m.Level)
 	binary.LittleEndian.PutUint32(data[0x004:0x008], m.Difficulty)
+	binary.LittleEndian.PutUint32(data[0x008:0x00c], m.StarLevel)
 	binary.LittleEndian.PutUint32(
 		data[0x00c:0x010], math.Float32bits(m.TimeRemaining),
 	)

@@ -26,6 +26,7 @@ type ResumeCheckpoint struct {
 	Difficulty            uint32
 	Slot                  uint16
 	ExpectedPlayerCount   uint16
+	StarLevel             uint32
 	IsReplayRandomized    bool
 	IsNoReplay            bool
 	CampaignBots          []BotRequest
@@ -115,6 +116,7 @@ type Info struct {
 	IsResettable        bool
 	IsIgnored           bool
 	IsWarped            bool
+	StarLevel           uint32
 	IsReplayRandomized  bool
 	IsNoReplay          bool
 }
@@ -164,7 +166,7 @@ type Instance struct {
 	dnaUpdates                 map[int64]PlayerDNAUpdate
 	itemPresentations          map[int64]sporenet.Part
 	campaignDestinations       map[uint32]CampaignDestination
-	replayExclusionsByStage    map[uint32][]string
+	replayExclusionsByStage    map[replayStage][]string
 	campaignCashOutMask        uint32
 	kickBallot                 campaignKickBallot
 	kickedMembers              map[int64]struct{}
@@ -1263,12 +1265,15 @@ func (m *Manager) Restore(
 				UUID:       "71bc4bdb-82ec-494d-8d75-ca5123b827ac",
 				MaxPlayers: MaxGamePlayers, HostNetwork: m.hostNetwork,
 				Mode: mode, Level: checkpoint.Level,
+				StarLevel:          checkpoint.StarLevel,
 				IsReplayRandomized: checkpoint.IsReplayRandomized,
 				IsNoReplay:         checkpoint.IsNoReplay,
 			},
-			isAdmissionReserved:     checkpoint.ExpectedPlayerCount > 1,
-			isCheckpointRestore:     true,
-			replayExclusionsByStage: map[uint32][]string{checkpoint.Difficulty: checkpoint.PreviousReplayMinions},
+			isAdmissionReserved: checkpoint.ExpectedPlayerCount > 1,
+			isCheckpointRestore: true,
+			replayExclusionsByStage: map[replayStage][]string{
+				{checkpoint.Difficulty, checkpoint.StarLevel}: checkpoint.PreviousReplayMinions,
+			},
 		}
 		if !isTutorial {
 			instance.Info.Attributes["GameType"] = "2"
@@ -1341,7 +1346,7 @@ func (g *Instance) validateRestore(checkpoint ResumeCheckpoint) error {
 	if !strings.EqualFold(g.Info.Level, checkpoint.Level) {
 		return errors.New("game restore level mismatch")
 	}
-	if g.Info.IsReplayRandomized != checkpoint.IsReplayRandomized ||
+	if g.Info.StarLevel != checkpoint.StarLevel || g.Info.IsReplayRandomized != checkpoint.IsReplayRandomized ||
 		g.Info.IsNoReplay != checkpoint.IsNoReplay {
 		return errors.New("game restore replay mismatch")
 	}

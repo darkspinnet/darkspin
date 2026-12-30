@@ -94,7 +94,7 @@ func (e campaignResultRuntime) campaignContinueSetup(
 
 func isSameCampaignStage(first, second game.GameplayBinding) bool {
 	return first.Mode == game.ModeChain && first.GameID == second.GameID &&
-		first.ChainLevelIndex == second.ChainLevelIndex && first.Level == second.Level
+		first.StarLevel == second.StarLevel && first.ChainLevelIndex == second.ChainLevelIndex && first.Level == second.Level
 }
 
 type campaignContinueRosterDelivery struct {

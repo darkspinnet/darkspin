@@ -23,6 +23,7 @@ var (
 
 const (
 	MinimumCampaignDifficulty uint32 = 1
+	FinalCampaignStage        uint32 = 72
 	MaximumCampaignDifficulty uint32 = 100
 )
 
@@ -60,6 +61,7 @@ type GameplayBinding struct {
 	PreviousReplayMinions       []string
 	IsFirstTimeDirectorEnabled  bool
 	ChainLevelIndex             uint32
+	StarLevel                   uint32
 	IsOverdriveUnlocked         bool
 	IsCatalystUnlocked          bool
 	IsDiagonalCatalystUnlocked  bool
@@ -97,7 +99,7 @@ func (e *GameplayBinding) RefreshReplay() {
 
 // IsFirstRunLevel reports whether the selected chain level has not been cleared.
 func (e GameplayBinding) IsFirstRunLevel() bool {
-	return e.Mode == ModeChain && !e.IsWarped && e.ChainLevelIndex != 0 &&
+	return e.Mode == ModeChain && !e.IsWarped && e.StarLevel == 0 && e.ChainLevelIndex != 0 &&
 		e.ChainProgression < e.ChainLevelIndex
 }
 
@@ -476,6 +478,7 @@ func (o *GameplayJoin) Execute(ctx context.Context, userID int64) (GameplayBindi
 		ParticipantCount:       instance.RosterParticipantCount(),
 		CombatParticipantCount: instance.CombatParticipantCount(),
 		IsWarped:               instance.Info.IsWarped,
+		StarLevel:              instance.Info.StarLevel,
 		IsReplayRandomized:     instance.Info.IsReplayRandomized,
 		IsNoReplay:             instance.Info.IsNoReplay,
 		IsCheckpointRestore:    instance.IsCheckpointRestore(),
@@ -491,6 +494,10 @@ func (o *GameplayJoin) Execute(ctx context.Context, userID int64) (GameplayBindi
 		binding.DeckScore = matchCatalog.deckScore(binding.Creatures)
 	}
 	binding.ActivatedCreatures = activatedGameplayCreatures(view, matchCatalog)
+	if binding.StarLevel != 0 && (binding.Mode != ModeChain || binding.Difficulty != FinalCampaignStage ||
+		binding.ChainProgression < FinalCampaignStage || binding.IsWarped) {
+		return GameplayBinding{}, errors.New("invalid endless deployment")
+	}
 	if binding.Mode == ModeChain && binding.Level != "" {
 		selectedLevel, isSelected := o.gameManager.ChainLevelForSelection(binding.Difficulty)
 		if (binding.IsWarped || binding.IsReplayRandomized) && !isSelected {

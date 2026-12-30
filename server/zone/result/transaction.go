@@ -39,6 +39,8 @@ type Snapshot struct {
 	CompletedTime          uint64
 	CompletionDuration     time.Duration
 	CompletedIndex         uint32
+	StarLevel              uint32
+	NextStarLevel          uint32
 	PlanetsCompleted       uint8
 	Phase                  Phase
 	ContinueSquadID        uint32
@@ -237,7 +239,13 @@ func NewSnapshotWithResultID(
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("campaign result chain: %w", err)
 	}
-	isFuelLimited := !offer.IsTerminal && binding.FuelTankCapacity < unlimitedFuelTier &&
+	nextStar := uint32(0)
+	if offer.IsTerminal && binding.ChainLevelIndex == game.FinalCampaignStage &&
+		binding.Difficulty == game.FinalCampaignStage && !binding.IsWarped && binding.StarLevel < math.MaxUint16 {
+		nextStar = binding.StarLevel + 1
+	}
+	isTerminal := offer.IsTerminal && nextStar == 0
+	isFuelLimited := !isTerminal && binding.FuelTankCapacity < unlimitedFuelTier &&
 		uint32(planetsCompleted) >= binding.FuelTankCapacity
 	snapshot := Snapshot{
 		ResultID: resultID,
@@ -246,14 +254,24 @@ func NewSnapshotWithResultID(
 		Difficulty:         binding.Difficulty, BossObjectID: bossObjectID,
 		CompletedTime: completedTime, Phase: ChainVoting,
 		CompletedIndex: offer.CompletedIndex, PlanetsCompleted: planetsCompleted,
-		NextLevel:     offer.NextLevel,
-		IsTerminal:    offer.IsTerminal || isFuelLimited,
+		NextLevel: offer.NextLevel,
+		StarLevel: binding.StarLevel, NextStarLevel: nextStar,
+		IsTerminal:    isTerminal || isFuelLimited,
 		IsFuelLimited: isFuelLimited,
 	}
 	if offer.IsTerminal {
 		snapshot.IsNextReplayRandomized = binding.IsReplayRandomized
+		snapshot.IsNextNoReplay = binding.IsNoReplay
 	}
 	return snapshot, nil
+}
+
+// NextDifficulty keeps Star Mode on the completed threat.
+func (e Snapshot) NextDifficulty() uint32 {
+	if e.NextStarLevel != 0 {
+		return e.CompletedIndex
+	}
+	return e.CompletedIndex + 1
 }
 
 func newCampaignResultID() (uint64, error) {
