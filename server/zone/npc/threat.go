@@ -244,6 +244,34 @@ func isHerbipodTargetReachable(npc Snapshot, target Target) bool {
 	return zonegeometry.Distance(npc.Plan.Position, target.Position) < distance
 }
 
+// TargetEncounterHeroes selects each new arrival's opponent independently of
+// which party member triggered the wave. Deferred leaders have no actor yet.
+func (e *Session) TargetEncounterHeroes(plans []SpawnPlan, heroes []Target) []SpawnPlan {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	arrivals := slices.Clone(plans)
+	for index, plan := range arrivals {
+		npc, isFound := e.npcs[plan.ObjectID]
+		if !isFound || npc.IsDefeated || npc.IsActionStarted || npc.IsFirstActionStarted ||
+			npc.Plan.IsFixture || npc.Plan.OwnerObjectID != 0 || !npc.IsScenarioAIEnabled() {
+			continue
+		}
+		selected := e.selectAcquisitionTarget(npc, heroes, 0, true)
+		if selected.ObjectID == 0 {
+			continue
+		}
+		// Build 103 scans threats in insertion order. Register the closest
+		// in-range hero before the first object-ID-ordered proximity poll.
+		npc = e.recordAggroContactsLocked(npc, []Target{selected}, 0)
+		npc.TargetObjectID = selected.ObjectID
+		npc.TargetFaction = selected.Faction
+		npc.TargetOwner = selected.Owner
+		e.npcs[plan.ObjectID] = npc
+		arrivals[index].InitialTargetObjectID = selected.ObjectID
+	}
+	return arrivals
+}
+
 // Build 103 0xa22677 records trigger entries even while another target owns aggro.
 // Repeated proximity scans must not keep adding threat for the same contact.
 func (e *Session) recordAggroContactsLocked(npc Snapshot, targets []Target, excludedObjectID uint32) Snapshot {

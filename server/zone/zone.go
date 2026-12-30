@@ -1030,7 +1030,7 @@ func (e *Zone) AdmitHordeWavePlans(
 	if err != nil {
 		return nil, fmt.Errorf("instanceHordeAdmit: %w", err)
 	}
-	return plans, nil
+	return e.targetEncounterPlans(plans), nil
 }
 
 func (e *Zone) AdmitBossSecondWave(
@@ -1061,7 +1061,7 @@ func (e *Zone) AdmitBossSecondWavePlans(
 	if err != nil {
 		return nil, fmt.Errorf("instanceBossAdmit: %w", err)
 	}
-	return plans, nil
+	return e.targetEncounterPlans(plans), nil
 }
 
 func (e *Zone) AdmitBoss(
@@ -1091,7 +1091,7 @@ func (e *Zone) AdmitBossPlans(
 	if err != nil {
 		return nil, fmt.Errorf("instanceBossAdmit: %w", err)
 	}
-	return plans, nil
+	return e.targetEncounterPlans(plans), nil
 }
 
 func (e *Zone) ObserveNPCDamage(
@@ -1282,11 +1282,10 @@ func (e *Zone) livePlayerAlignedTargets() []zonenpc.Target {
 	return e.playerAlignedTargets(false)
 }
 
-func (e *Zone) playerAlignedTargets(isStealthIncluded bool) []zonenpc.Target {
-	actor := e.info.Hero.Snapshots()
-	companion := e.info.Companion.Snapshots()
-	target := make([]zonenpc.Target, 0, len(actor)+len(companion))
-	for _, current := range actor {
+func (e *Zone) playerHeroTargets(isStealthIncluded bool) []zonenpc.Target {
+	actors := e.info.Hero.Snapshots()
+	targets := make([]zonenpc.Target, 0, len(actors))
+	for _, current := range actors {
 		member, isMemberFound := e.members[current.UserID]
 		if !isMemberFound || !member.IsConnected ||
 			member.PeerGeneration != current.PeerGeneration {
@@ -1295,7 +1294,7 @@ func (e *Zone) playerAlignedTargets(isStealthIncluded bool) []zonenpc.Target {
 		if current.IsStealthed && !isStealthIncluded {
 			continue
 		}
-		target = append(target, zonenpc.Target{
+		targets = append(targets, zonenpc.Target{
 			ObjectID: current.ObjectID, Position: current.Position,
 			FootprintRadius: current.FootprintRadius,
 			Faction:         zonenpc.FactionPlayerAligned,
@@ -1305,7 +1304,12 @@ func (e *Zone) playerAlignedTargets(isStealthIncluded bool) []zonenpc.Target {
 			IsAlive: current.HitPoint > 0, IsStealthed: current.IsStealthed,
 		})
 	}
-	for _, current := range companion {
+	return targets
+}
+
+func (e *Zone) playerAlignedTargets(isStealthIncluded bool) []zonenpc.Target {
+	targets := e.playerHeroTargets(isStealthIncluded)
+	for _, current := range e.info.Companion.Snapshots() {
 		member, isMemberFound := e.members[current.UserID]
 		if !isMemberFound || !member.IsConnected ||
 			member.PeerGeneration != current.PeerGeneration {
@@ -1314,7 +1318,7 @@ func (e *Zone) playerAlignedTargets(isStealthIncluded bool) []zonenpc.Target {
 		if !current.IsTargetable || current.IsIntangible {
 			continue
 		}
-		target = append(target, zonenpc.Target{
+		targets = append(targets, zonenpc.Target{
 			ObjectID: current.ObjectID, Position: current.Position,
 			FootprintRadius: current.FootprintRadius,
 			Faction:         zonenpc.FactionPlayerAligned,
@@ -1324,7 +1328,7 @@ func (e *Zone) playerAlignedTargets(isStealthIncluded bool) []zonenpc.Target {
 			IsAlive: current.HitPoint > 0,
 		})
 	}
-	return target
+	return targets
 }
 
 func (e *Zone) RestartHeroTarget(

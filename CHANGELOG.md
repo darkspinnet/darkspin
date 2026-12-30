@@ -2,6 +2,7 @@
 
 ### 2026-12-29
 
+- #338 Let co-op bosses and wave enemies pick nearby heroes, including AI companions, instead of all targeting the player who triggered the encounter.
 - #337 Let campaign AI companions cleanse nearby allies with Syndrome Shift, cast Tree of Life sooner and use Arboreal Might in combat.
 - #336 Keep Plasmic Howler’s Energy Vulnerability on one stack counter per hero across co-op attacks.
 - #335 Prevent duplicate Operative grab events from keeping the music playing after a rescue in missions with AI companions.

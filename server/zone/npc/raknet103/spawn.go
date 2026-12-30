@@ -572,7 +572,11 @@ func TargetedSpawns(
 	}
 	packets := make([][]byte, 0, len(plans)*5)
 	for index, plan := range plans {
-		spawnPackets, err := TargetedSpawn(plan, targetObjectID)
+		targetID := plan.InitialTargetObjectID
+		if targetID == 0 {
+			targetID = targetObjectID
+		}
+		spawnPackets, err := TargetedSpawn(plan, targetID)
 		if err != nil {
 			return nil, fmt.Errorf("targetsMarshal[%d]: %w", index, err)
 		}

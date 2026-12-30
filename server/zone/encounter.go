@@ -427,7 +427,14 @@ func (e *Zone) AdmitFirstHordePlans(
 			"hordeStateAdmit: %w", errors.Join(err, rollbackErr),
 		)
 	}
-	return plans, nil
+	return e.targetEncounterPlans(plans), nil
+}
+
+func (e *Zone) targetEncounterPlans(plans []zonenpc.SpawnPlan) []zonenpc.SpawnPlan {
+	if len(e.members) < 2 {
+		return plans
+	}
+	return e.info.NPCs.TargetEncounterHeroes(plans, e.playerHeroTargets(true))
 }
 
 func (e *Zone) CanAdmitBossAfterHorde(
@@ -805,5 +812,5 @@ func (e *Zone) admitNamedBossEncounter(
 			"namedBossReplace: %w", errors.Join(err, rollbackErr),
 		)
 	}
-	return plans, nil
+	return e.targetEncounterPlans(plans), nil
 }

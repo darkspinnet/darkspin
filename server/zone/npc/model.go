@@ -42,6 +42,7 @@ type SpawnPlan struct {
 	scenarioControl        scenarioControlPlan
 	ObjectID               uint32
 	OwnerObjectID          uint32
+	InitialTargetObjectID  uint32
 	NounName               string
 	AuthoredNounName       string
 	Position               game.Vec3
@@ -110,6 +111,7 @@ func (e SpawnPlan) Clone() SpawnPlan {
 func (e SpawnPlan) IsEqual(other SpawnPlan) bool {
 	return e.NPCPassiveRank == other.NPCPassiveRank && e.AttributeMirror == other.AttributeMirror && e.InvincitronRage == other.InvincitronRage && e.PetHealthIncrease == other.PetHealthIncrease && e.scenarioControl == other.scenarioControl && e.ObjectID == other.ObjectID &&
 		e.OwnerObjectID == other.OwnerObjectID &&
+		e.InitialTargetObjectID == other.InitialTargetObjectID &&
 		e.NounName == other.NounName &&
 		e.AuthoredNounName == other.AuthoredNounName &&
 		e.Position == other.Position &&
