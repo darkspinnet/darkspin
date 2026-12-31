@@ -14,7 +14,7 @@ import (
 )
 
 func (e *gameplayPeerSession) spawnFieldMedicDrone(
-	program Programs, objectID uint32,
+	program *Programs, objectID uint32,
 ) ([][]byte, error) {
 	if e == nil || e.zone == nil || e.zone.Companion() == nil || objectID == 0 ||
 		e.deployedObjectID == 0 || e.deployedCreatureIndex >= uint32(len(e.binding.Creatures)) ||
@@ -59,7 +59,7 @@ func (e *gameplayPeerSession) rollbackFieldMedicDroneSpawn(spawnErr error) error
 	return fmt.Errorf("fieldMedicSpawn: %w", spawnErr)
 }
 
-func (e *gameplayPeerSession) syncFieldMedicDrones(program Programs, now time.Time) ([][]byte, error) {
+func (e *gameplayPeerSession) syncFieldMedicDrones(program *Programs, now time.Time) ([][]byte, error) {
 	if e == nil || e.deployedCreatureIndex >= uint32(len(e.binding.Creatures)) ||
 		!e.hasActivePassive(util.HashID("FieldMedicPassive"), now) ||
 		e.deployedHitPoint() <= 0 {
@@ -80,7 +80,7 @@ func (e *gameplayPeerSession) syncFieldMedicDrones(program Programs, now time.Ti
 }
 
 func (e *gameplayPeerSession) spawnFieldMedicDroneActor(
-	program Programs, companions *zonecompanion.Session, objectID uint32, index, count int,
+	program *Programs, companions *zonecompanion.Session, objectID uint32, index, count int,
 ) ([][]byte, error) {
 	if e == nil || companions == nil ||
 		objectID == 0 || e.deployedObjectID == 0 ||

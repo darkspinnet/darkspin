@@ -295,7 +295,7 @@ func DirectMovementDestination(
 			ProjectionOptions: basenavigation.ProjectionOptions{
 				PlanLayer: planLayer, MaxDistance: ProjectionDistance,
 			},
-			MaxVisitedPolygon: 4096,
+			MaxVisitedPolygon: 4096, IsDetourDisabled: true,
 		},
 	)
 	if err != nil || len(path.Points) != 2 {

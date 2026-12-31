@@ -7,6 +7,7 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/sim"
 	actionraknet "github.com/darkspinnet/darkspin/server/zone/action/raknet103"
 	zonegeometry "github.com/darkspinnet/darkspin/server/zone/geometry"
 )
@@ -16,7 +17,7 @@ type campaignInteractablePursuit struct {
 	sessionKey          string
 	generation          uint64
 	transportGeneration uint64
-	motionRevision      uint64
+	motionGoal          sim.Position
 	command             raknet.ActionCommandData
 	destination         game.Vec3
 	targetPosition      game.Vec3
@@ -57,7 +58,7 @@ func (e gameplayPendingRuntime) pollInteractablePursuit(
 	}
 	now := e.now()
 	isMotionCurrent := session.deployedObjectID == pursuit.command.Common.ObjectID &&
-		session.playerMotion != nil && session.playerMotionRevision() == pursuit.motionRevision
+		session.isPursuitGoalCurrent(pursuit.motionGoal)
 	if !isMotionCurrent || !session.isPickupActorAvailable() ||
 		session.isEnemyRootActive(now) || session.isSleepingCloudActive(now) ||
 		!now.Before(pursuit.expiresAt) {
@@ -106,5 +107,10 @@ func (e gameplayPendingRuntime) pollInteractablePursuit(
 	if err != nil {
 		return nil, fmt.Errorf("interactableArrival: %w", err)
 	}
+	// A use at once is shown to the party by the command handler. This one
+	// happens later, after the walk, so it has to be passed on here.
+	e.registry.queuePeerPresentation(
+		gameplayProducerIdentityFromSession(sessionKey, session, true), packets,
+	)
 	return packets, nil
 }

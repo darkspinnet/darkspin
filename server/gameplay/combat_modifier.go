@@ -115,7 +115,8 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 	isFistTaunt := profile.ModifierGUID() == fistTauntGUID
 	isCage := zonenpc.IsOperativeCage(profile.ModifierName)
 	isStun := profile.ModifierName == "StalkerShock" || profile.ModifierName == "CitadelSpecialTwo_StunModifier" ||
-		profile.ModifierName == "AcFreeze" || profile.ModifierName == "CryosBossShock"
+		profile.ModifierName == "AcFreeze" || profile.ModifierName == "CryosBossShock" ||
+		profile.ModifierName == "CitadelMinionSuicideStun"
 	if profile.MovementSpeedBuff < 0 || isStun || isFistTaunt ||
 		profile.ModifierName == "SleepModifier" || profile.ModifierName == "SilenceModifier" ||
 		profile.ModifierName == "EntangleModifier" || profile.ModifierName == "VerdanthBasicRootmobModifier" {
@@ -551,19 +552,6 @@ func (r campaignNPCActionRuntime) applyCampaignNPCTimedModifier(
 		deletes := admission.commitNativeUniqueReplacementsLocked(sessionKey, &current, replacements)
 		r.registry.mutex.Unlock()
 		packets = append(deletes, packets...)
-	}
-	if profile.ModifierName == "CitadelMinionSuicide_Daze" {
-		r.registry.mutex.Lock()
-		current, isFound := r.registry.sessions[sessionKey]
-		if isFound && current.generation == generation && current.deployedObjectID == plan.TargetObjectID &&
-			current.campaignNPCModifiers[run.instanceID] == run {
-			releaseErr := current.releaseControlledAttackLocked()
-			if releaseErr != nil {
-				r.logger.Printf("RakNet daze attack release failed target=%d: %v", plan.TargetObjectID, releaseErr)
-			}
-			r.registry.sessions[sessionKey] = current
-		}
-		r.registry.mutex.Unlock()
 	}
 	if profile.MovementSpeedBuff != 0 {
 		speedPackets, speedErr := r.refreshScarabDazeMovement(sessionKey, generation, plan.TargetObjectID)

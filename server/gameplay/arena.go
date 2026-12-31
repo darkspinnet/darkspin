@@ -57,7 +57,7 @@ type arenaMatchState struct {
 
 type arenaCountdownJob struct {
 	registry     *gameplaySessionRegistry
-	program      Programs
+	program      *Programs
 	modifierPool *modifierPool
 	gameID       uint32
 	logger       *log.Logger
@@ -558,7 +558,7 @@ func (r campaignAbilityCommandRuntime) handleArenaCharacter(
 	}
 	damage := critical.Damage
 	damage = r.registry.arenaDamageAfterReduction(
-		targetSession, peerSession, &r.program, damage, uint8(projected.DamageSource), true, attackTime,
+		targetSession, peerSession, r.program, damage, uint8(projected.DamageSource), true, attackTime,
 	)
 	damage = combat.ReduceIncomingDamage(damage, targetSession.equipmentDefense(), defenseReq)
 	if defenseFlags != 0 {
@@ -1171,7 +1171,7 @@ type arenaPlacement struct {
 }
 
 func arenaSpawnPlacement(
-	program Programs, binding game.GameplayBinding, group uint16, variantOffset int,
+	program *Programs, binding game.GameplayBinding, group uint16, variantOffset int,
 ) arenaPlacement {
 	spawns := program.ArenaSpawnGroup(binding.Level, group)
 	if len(spawns) == 0 {
@@ -1202,7 +1202,7 @@ func arenaSpawnPlacement(
 }
 
 func (e *gameplaySessionRegistry) scheduleArenaCountdown(
-	program Programs, pool *modifierPool, gameID uint32, timestamp uint64, mesh *navigation.Mesh,
+	program *Programs, pool *modifierPool, gameID uint32, timestamp uint64, mesh *navigation.Mesh,
 ) error {
 	if e == nil || e.timer == nil {
 		return errors.New("arena countdown timer unavailable")

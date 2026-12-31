@@ -245,6 +245,11 @@ func (e campaignNomadShielderSetup) activate() ([][]byte, error) {
 		peerSession.isCampaignNPCSourceActive(e.generation, e.objectID) &&
 		peerSession.campaignNPCShielderShieldSetups[e.objectID]
 	if !isCurrent {
+		// A leftover mark would make the next shield wait for this one forever.
+		if isFound && peerSession.generation == e.generation {
+			delete(peerSession.campaignNPCShielderShieldSetups, e.objectID)
+			e.runtime.registry.sessions[e.sessionKey] = peerSession
+		}
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}

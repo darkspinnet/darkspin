@@ -275,7 +275,7 @@ func campaignBotHasCloserTarget(actor zonecompanion.Actor, targets []zonenpc.Sna
 	return nearestID != 0 && nearestID != actor.PursuitObjectID && nearestDistance < currentDistance
 }
 
-func newCampaignBotRun(member gameplayPeerSession, program Programs, slot uint16, binding game.GameplayBinding) (*campaignBotRun, error) {
+func newCampaignBotRun(member gameplayPeerSession, program *Programs, slot uint16, binding game.GameplayBinding) (*campaignBotRun, error) {
 	creatures := append([]game.GameplayCreature(nil), binding.Creatures[:]...)
 	candidates := make([]game.GameplayCreature, 0)
 	nouns := make(map[uint32]bool)
@@ -353,7 +353,7 @@ func newCampaignBotRun(member gameplayPeerSession, program Programs, slot uint16
 }
 
 func campaignBotMeleeSkills(
-	creature game.GameplayCreature, program Programs,
+	creature game.GameplayCreature, program *Programs,
 ) ([]sim.AbilityDefinition, error) {
 	slots := []zonecontent.HeroAbilitySlot{
 		zonecontent.HeroAbilityRandom,

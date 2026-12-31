@@ -16,7 +16,7 @@ type arenaCompanionHealing struct {
 }
 
 func (e *gameplaySessionRegistry) arenaFriendlyCompanionsLocked(source gameplayPeerSession,
-	program Programs, center game.Vec3, radius float32, at time.Time,
+	program *Programs, center game.Vec3, radius float32, at time.Time,
 ) []zonecompanion.Actor {
 	match := e.arenaMatches[source.binding.GameID]
 	if match == nil || !match.isCombatActive || match.abilityWorld == nil || match.abilityWorld.companion == nil {

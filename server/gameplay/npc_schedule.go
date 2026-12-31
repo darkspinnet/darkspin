@@ -82,3 +82,28 @@ func scheduleNPCProducer(
 	}
 	return nil
 }
+
+// isActionCurrent guards the step that starts the next action. A knockback, fear
+// or failure can give the enemy a new action while the old step still waits.
+// Without this check both keep going, and the enemy attacks twice from then on.
+func (r campaignNPCActionRuntime) isActionCurrent(
+	sessionKey string, generation uint64, objectID uint32, actionGeneration uint64,
+) bool {
+	r.registry.mutex.RLock()
+	defer r.registry.mutex.RUnlock()
+	member, isFound := r.registry.sessions[sessionKey]
+	return isFound && member.isCampaignNPCSourceGenerationActive(generation, objectID, actionGeneration)
+}
+
+type npcActionRecovery struct {
+	runtime          campaignNPCActionRuntime
+	sessionKey       string
+	generation       uint64
+	objectID         uint32
+	actionGeneration uint64
+}
+
+// A failed group loses the step that selects the next enemy action.
+func (e npcActionRecovery) release(error) {
+	e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.objectID, e.actionGeneration)
+}

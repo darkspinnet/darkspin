@@ -82,6 +82,24 @@ func (e campaignAbilityCommandRuntime) breakCastRootLocked(source *gameplayPeerS
 	}
 }
 
+// The hold is repeated only to repair a baseline that reset the attribute. A
+// repeat on every poll keeps the response nonempty and starves later stages.
+const enemyControlRepeatInterval = 300 * time.Millisecond
+
+func (e *gameplayPeerSession) pollEnemyControlAttributes(at time.Time) ([][]byte, error) {
+	previous := [3]uint32{e.enemyControlPresentedObjectID, e.enemyFrozenPresentedObjectID, e.enemyMindControlObjectID}
+	packets, err := e.refreshEnemyImmobilizedAttributes(at)
+	if err != nil {
+		return nil, fmt.Errorf("controlPoll: %w", err)
+	}
+	current := [3]uint32{e.enemyControlPresentedObjectID, e.enemyFrozenPresentedObjectID, e.enemyMindControlObjectID}
+	if current == previous && at.Before(e.enemyControlRepeatAt) {
+		return nil, nil
+	}
+	e.enemyControlRepeatAt = at.Add(enemyControlRepeatInterval)
+	return packets, nil
+}
+
 func marshalEnemyImmobilizedAttribute(objectID uint32, amount float32) ([]byte, error) {
 	packet, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
 		ObjectID: objectID, Value: map[uint8]float32{enemyImmobilizedAttribute: amount},

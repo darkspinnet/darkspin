@@ -1,7 +1,6 @@
 package gameplay
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/darkspinnet/darkspin/server/game"
@@ -29,6 +28,9 @@ func (r gameplayPendingRuntime) pollPassiveBehaviors(packet raknet.Packet) ([][]
 		if presence.TargetObjectID != 0 || !presence.IsPublished || presence.IsFixture || presence.HitPoint <= 0 {
 			continue
 		}
+		if npcSession.HasCombatIdleRun(presence.ObjectID) {
+			continue
+		}
 		actor, isActorFound := npcSession.NPC(presence.ObjectID)
 		if !isActorFound || !isPassiveBehaviorActorEligible(actor) {
 			continue
@@ -41,10 +43,14 @@ func (r gameplayPendingRuntime) pollPassiveBehaviors(packet raknet.Packet) ([][]
 			packet, sessionKey, peerSession.generation, actor, choice, packet.SourceTime,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("passiveStart: %w", err)
+			// Behaviors started for earlier enemies are already committed.
+			r.damage.npc.reportSkippedNPC("passive behavior", actor.Plan, err)
+			continue
 		}
 		packets = append(packets, responses...)
 	}
+	// Only later steps of a behavior reach the teammates by themselves.
+	r.reportStage("passiveBehaviorPeers", publishCampaignPeersAfterCommit(r.registry, packet, packets))
 	return packets, nil
 }
 

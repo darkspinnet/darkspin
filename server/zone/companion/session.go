@@ -516,6 +516,26 @@ func (e *Session) SetMaximumHitPoint(
 	return previous, actor, nil
 }
 
+// HasOwnerFollower avoids collecting enemy targets for heroes without a follower.
+func (e *Session) HasOwnerFollower(userID, peerGeneration uint64, ownerObjectID uint32) bool {
+	if e == nil {
+		return false
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	for _, actor := range e.actors {
+		if !actor.IsFollowManaged && actor.canFollow(userID, peerGeneration, ownerObjectID) {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Actor) canFollow(userID, peerGeneration uint64, ownerObjectID uint32) bool {
+	return e.UserID == userID && e.PeerGeneration == peerGeneration && e.OwnerObjectID == ownerObjectID &&
+		e.HitPoint > 0 && !e.IsAbilityControlled && !e.IsStationary
+}
+
 func (e *Session) FollowOwner(
 	userID uint64, peerGeneration uint64, ownerObjectID uint32,
 	ownerPosition game.Vec3, targets []zonenpc.Snapshot,
@@ -575,10 +595,7 @@ func (e *Session) followActors(
 		if selectedObjectID == 0 && actor.IsFollowManaged {
 			continue
 		}
-		if actor.UserID != userID ||
-			actor.PeerGeneration != peerGeneration ||
-			actor.OwnerObjectID != ownerObjectID ||
-			actor.HitPoint <= 0 || actor.IsAbilityControlled || actor.IsStationary {
+		if !actor.canFollow(userID, peerGeneration, ownerObjectID) {
 			continue
 		}
 		if at.Before(actor.SpawnMovementEndsAt) || at.Before(actor.followHoldUntil) ||

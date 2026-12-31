@@ -59,7 +59,7 @@ func (e *campaignNPCBehaviorRun) moveLocked(member *gameplayPeerSession,
 		return nil, true, nil
 	}
 	stopDistance := max(source.Plan.ActorFootprintRadius()*1.5, float32(0.01))
-	if isStroll {
+	if isStroll || isWander {
 		stopDistance = 0.25
 	}
 	var packets [][]byte
@@ -135,6 +135,7 @@ func (e *campaignNPCBehaviorRun) moveLocked(member *gameplayPeerSession,
 		e.route = zoneaction.PursuitRoute{}
 		e.isWaypointPublished = false
 		e.isMoving = true
+		e.clock.start(now)
 	}
 	if behavior == "nbehavior_strafe" || behavior == "nbehavior_smallstrafe" {
 		stopDistance = e.strafePlan.NearGoalDistance
@@ -143,8 +144,8 @@ func (e *campaignNPCBehaviorRun) moveLocked(member *gameplayPeerSession,
 	if (isWander || isStroll) && e.run.ActionGeneration == 0 {
 		baseSpeed = source.Plan.NPCProfile.IdleMovementSpeed
 	}
-	movementScale := max(float32(0), 1+zonenpc.EffectiveMovementSpeedBuff(source.Plan)) *
-		member.zone.NPCs().SlowMovementScale(source.Plan.ObjectID, now)
+	slowScale := member.zone.NPCs().SlowMovementScale(source.Plan.ObjectID, now)
+	movementScale := max(float32(0), 1+zonenpc.EffectiveMovementSpeedBuff(source.Plan)) * slowScale
 	speed := baseSpeed * movementScale
 	if speed <= 0 {
 		return packets, true, nil
@@ -165,12 +166,21 @@ func (e *campaignNPCBehaviorRun) moveLocked(member *gameplayPeerSession,
 		e.isIdleSpeedPublished = true
 		e.idleMovementSpeed = speed
 		packets = append(packets, attributePacket)
+		member.zone.NPCs().CommitSlowMovementPublication(source.Plan.ObjectID, slowScale, false)
+	} else if isFacing {
+		speedPackets, speedErr := npcMoveSpeedPackets(member.zone.NPCs(), source, slowScale, now)
+		if speedErr != nil {
+			return nil, false, fmt.Errorf("behaviorSlow: %w", speedErr)
+		}
+		packets = append(packets, speedPackets...)
 	}
+	previousPosition := source.Plan.Position
 	step, err := member.zone.NPCs().AdvancePursuit(member.zone.Navigation(), source.Plan.ObjectID,
-		e.destination, stopDistance, speed, source.NavigationRadius(), campaignNPCBehaviorTick, &e.route)
+		e.destination, stopDistance, speed, source.NavigationRadius(), e.clock.elapsed(now), &e.route)
 	if err != nil {
 		return nil, false, fmt.Errorf("behaviorAdvance: %w", err)
 	}
+	e.moveDelay = e.clock.nextTick(step, e.destination, stopDistance, speed, campaignNPCBehaviorTick)
 	isArrived := step.IsInRange
 	if e.run.ActionGeneration == 0 && (isWander || isStroll) && (isArrived || !now.Before(e.nextAcquisitionAt)) {
 		e.nextAcquisitionAt = now.Add(500 * time.Millisecond)
@@ -213,11 +223,13 @@ func (e *campaignNPCBehaviorRun) moveLocked(member *gameplayPeerSession,
 	}
 	if step.IsBlocked || isArrived {
 		e.isMoving = false
-		stops, stopErr := npcraknet.StopAtPose(source.Plan.ObjectID, step.Position, source.Facing)
-		if stopErr != nil {
-			return nil, false, fmt.Errorf("behaviorArrivalStop: %w", stopErr)
+		if !isWander || step.IsBlocked {
+			stops, stopErr := npcraknet.StopAtPose(source.Plan.ObjectID, step.Position, source.Facing)
+			if stopErr != nil {
+				return nil, false, fmt.Errorf("behaviorArrivalStop: %w", stopErr)
+			}
+			packets = append(packets, stops...)
 		}
-		packets = append(packets, stops...)
 		if step.IsBlocked {
 			return packets, true, nil
 		}
@@ -249,8 +261,8 @@ func (e *campaignNPCBehaviorRun) moveLocked(member *gameplayPeerSession,
 	var moves [][]byte
 	// Build 103 permits a strafe destination without a facing target.
 	if isFacing && isTargetFound && stopDistance > 0 {
-		moves, err = npcraknet.BoundedStrafe(source.Plan.ObjectID, step.Position, waypoint,
-			target.ObjectID, target.Position, stopDistance)
+		moves, err = e.clock.facingMove(source.Plan.ObjectID, previousPosition, step.Position, waypoint,
+			target.ObjectID, target.Position, stopDistance, now)
 		isFacingCommitted := member.zone.NPCs().CommitFacing(zonenpc.AttackPlan{SourceObjectID: source.Plan.ObjectID,
 			TargetObjectID: target.ObjectID, ActionGeneration: source.ActionGeneration,
 			SourcePosition: step.Position, TargetPosition: target.Position})
@@ -402,6 +414,7 @@ func (e *campaignNPCBehaviorRun) setMovementBuffLocked(member *gameplayPeerSessi
 	if err != nil {
 		return nil, updated, fmt.Errorf("behaviorBuffMarshal: %w", err)
 	}
+	member.zone.NPCs().CommitSlowMovementPublication(source.Plan.ObjectID, member.zone.NPCs().SlowMovementScale(source.Plan.ObjectID, now), false)
 	return [][]byte{packet}, updated, nil
 }
 

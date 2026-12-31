@@ -29,6 +29,8 @@ type Obstacle struct {
 	isDisabled                  *atomic.Bool
 	yawCosine                   float32
 	yawSine                     float32
+	boundsCenter                Vec3    // XY center of the placed box.
+	boundsRadius                float32 // XY circle around the box, zero until attached.
 }
 
 func (e *Mesh) WithObstacles(obstacles []Obstacle) (*Mesh, error) {
@@ -53,6 +55,12 @@ func (e *Mesh) WithObstacles(obstacles []Obstacle) (*Mesh, error) {
 		obstacle := &result.obstacles[index]
 		angle := float64(obstacle.Yaw) * math.Pi / 180
 		obstacle.yawCosine, obstacle.yawSine = float32(math.Cos(angle)), float32(math.Sin(angle))
+		center := Vec3{X: (obstacle.Minimum.X + obstacle.Maximum.X) / 2, Y: (obstacle.Minimum.Y + obstacle.Maximum.Y) / 2}
+		obstacle.boundsCenter = Vec3{
+			X: obstacle.Position.X + obstacle.yawCosine*center.X - obstacle.yawSine*center.Y,
+			Y: obstacle.Position.Y + obstacle.yawSine*center.X + obstacle.yawCosine*center.Y,
+		}
+		obstacle.boundsRadius = planarDistance(obstacle.Minimum, obstacle.Maximum)/2 + 0.05
 		if obstacle.Rotation.X != 0 || obstacle.Rotation.Y != 0 {
 			obstacle.projectileAxes = projectileBoxAxes(obstacle.Rotation)
 		}
@@ -103,12 +111,29 @@ func (e *Mesh) IsSegmentClear(start, end Vec3, planLayer uint8) bool {
 		return false
 	}
 	layer := e.layers[planLayer]
-	for _, obstacle := range e.obstacles {
+	for index := range e.obstacles {
+		obstacle := &e.obstacles[index]
+		if obstacle.isBeyond(start, end, layer.info.Radius) {
+			continue
+		}
 		if obstacle.intersects(start, end, layer.info.Radius, layer.info.Height) {
 			return false
 		}
 	}
 	return true
+}
+
+// isBeyond rejects a box whose surrounding circle lies outside the XY extent of
+// a segment. Most boxes of a level are far away from any given route, and the
+// exact test has to rotate both points first.
+func (e *Obstacle) isBeyond(start, end Vec3, radius float32) bool {
+	if e.boundsRadius == 0 {
+		return false
+	}
+	// The exact test widens the box by the radius on both axes.
+	reach := e.boundsRadius + radius*math.Sqrt2
+	return max(start.X, end.X) < e.boundsCenter.X-reach || min(start.X, end.X) > e.boundsCenter.X+reach ||
+		max(start.Y, end.Y) < e.boundsCenter.Y-reach || min(start.Y, end.Y) > e.boundsCenter.Y+reach
 }
 
 // FirstObstacleContact returns the earliest fraction of a projectile segment
@@ -194,6 +219,9 @@ func (e *Mesh) firstObstruction(point Vec3, planLayer uint8) *Obstacle {
 	info := e.layers[planLayer].info
 	for index := range e.obstacles {
 		obstacle := &e.obstacles[index]
+		if obstacle.isBeyond(point, point, info.Radius) {
+			continue
+		}
 		if obstacle.intersects(point, point, info.Radius, info.Height) {
 			return obstacle
 		}
@@ -207,8 +235,14 @@ func (e *Mesh) pathObstacles(path Path, planLayer uint8) []int {
 	}
 	info := e.layers[planLayer].info
 	var indexes []int
-	for index, obstacle := range e.obstacles {
-		if obstacle.isDisabled != nil && obstacle.isDisabled.Load() {
+	least, most := path.Points[0], path.Points[0]
+	for _, point := range path.Points[1:] {
+		least = Vec3{X: min(least.X, point.X), Y: min(least.Y, point.Y)}
+		most = Vec3{X: max(most.X, point.X), Y: max(most.Y, point.Y)}
+	}
+	for index := range e.obstacles {
+		obstacle := &e.obstacles[index]
+		if obstacle.isBeyond(least, most, info.Radius) || obstacle.isDisabled != nil && obstacle.isDisabled.Load() {
 			continue
 		}
 		start := obstacle.local(path.Points[0])
@@ -250,6 +284,9 @@ func (e *Mesh) walkingPath(start Vec3, goal Vec3, options PathOptions, remaining
 	indexes := e.pathObstacles(path, options.PlanLayer)
 	if len(indexes) == 0 {
 		return path, nil
+	}
+	if options.IsDetourDisabled {
+		return Path{}, errors.New("navigation route blocked by obstacle")
 	}
 	if remainingObstacleEdges != nil && *remainingObstacleEdges == 0 {
 		return Path{}, errors.New("navigation obstacle search budget exhausted")
@@ -302,10 +339,11 @@ func (e *obstacleRoute) addTerrainContacts() bool {
 	selected := e.mesh.layers[e.options.PlanLayer]
 	padding := selected.info.Radius*2 + e.options.MaxDistance
 	isAddedAny := false
-	for index, obstacle := range e.mesh.obstacles {
+	for index := range e.mesh.obstacles {
 		if !e.obstacleIndexes[index] || e.areContactsAdded[index] {
 			continue
 		}
+		obstacle := &e.mesh.obstacles[index]
 		e.areContactsAdded[index] = true
 		for _, polygon := range selected.polygons {
 			if polygon.ComponentID != e.options.ComponentID && e.options.IsComponentConstrained {
@@ -318,6 +356,9 @@ func (e *obstacleRoute) addTerrainContacts() bool {
 				end := polygon.Edges[(edgeIndex+1)%len(polygon.Edges)].Vertex
 				for _, fraction := range [3]float32{0.5, 0.05, 0.95} {
 					point := add(edge.Vertex, scale(subtract(end, edge.Vertex), fraction))
+					if obstacle.isBeyond(point, point, padding) {
+						continue
+					}
 					local := obstacle.local(point)
 					if local.X < obstacle.Minimum.X-padding || local.X > obstacle.Maximum.X+padding ||
 						local.Y < obstacle.Minimum.Y-padding || local.Y > obstacle.Maximum.Y+padding ||

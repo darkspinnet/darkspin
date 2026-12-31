@@ -32,6 +32,7 @@ type campaignFollowStrafeRun struct {
 	destination game.Vec3
 	isMoving    bool
 	isLeft      bool
+	clock       npcMoveClock
 }
 
 func (r campaignNPCPursuitRuntime) startTargetTooFar(packet raknet.Packet, sessionKey string,
@@ -243,9 +244,20 @@ func (e *campaignFollowStrafeRun) produce() ([][]byte, error) {
 		e.goalUntil = now.Add(4 * time.Second)
 	}
 	speed := source.Plan.NPCProfile.BaseCombatSpeed * max(float32(0), 1+zonenpc.EffectiveMovementSpeedBuff(source.Plan))
-	speed *= e.runtime.registry.movementScaleLocked(member, source, now)
+	slowScale := e.runtime.registry.movementScaleLocked(member, source, now)
+	speed *= slowScale
 	if speed <= 0 {
 		return e.finishAndResumeLocked()
+	}
+	speedPackets, err := npcMoveSpeedPackets(e.npcSession, source, slowScale, now)
+	if err != nil {
+		return e.failLocked(member, "followSlow", err)
+	}
+	// An empty batch would still take the waiting zone events out of the queues.
+	// The copies that a running producer commits later would then arrive twice.
+	if len(speedPackets) != 0 {
+		e.runtime.registry.queueChannelPresentationLocked(member.zone, speedPackets)
+		member = e.runtime.registry.sessions[e.sessionKey]
 	}
 	if elapsed == 0 {
 		e.runtime.registry.mutex.Unlock()
@@ -280,6 +292,7 @@ func (e *campaignFollowStrafeRun) produce() ([][]byte, error) {
 	var packets [][]byte
 	if step.IsInRange {
 		e.isMoving = false
+		e.clock = npcMoveClock{}
 		updated, isUpdated := e.npcSession.NPC(e.run.ObjectID)
 		if !isUpdated {
 			return e.finishAndResumeLocked()
@@ -290,16 +303,18 @@ func (e *campaignFollowStrafeRun) produce() ([][]byte, error) {
 		if step.IsWaypointKnown {
 			goal = step.Waypoint
 		}
-		positionPacket, positionErr := raknet.MarshalApplication(raknet.ObjectPositionUpdateMessage{
-			ObjectID: e.run.ObjectID, PositionX: step.Position.X, PositionY: step.Position.Y, PositionZ: step.Position.Z,
-		})
-		if positionErr != nil {
-			return e.failLocked(member, "followPosition", positionErr)
+		if e.clock.isMoveDue(target.ObjectID, goal, source.Plan.Position, step.Position, now) {
+			positionPacket, positionErr := raknet.MarshalApplication(raknet.ObjectPositionUpdateMessage{
+				ObjectID: e.run.ObjectID, PositionX: step.Position.X, PositionY: step.Position.Y, PositionZ: step.Position.Z,
+			})
+			if positionErr != nil {
+				return e.failLocked(member, "followPosition", positionErr)
+			}
+			// MoveToPointExact + FaceObjectDuringMove is flag 0x101. Object-follow
+			// flag 0x40 would steer toward the actor instead of this lateral goal.
+			packets, err = npcraknet.CircleTargetMovement(e.run.ObjectID, goal, target.ObjectID)
+			packets = append([][]byte{positionPacket}, packets...)
 		}
-		// MoveToPointExact + FaceObjectDuringMove is flag 0x101. Object-follow
-		// flag 0x40 would steer toward the actor instead of this lateral goal.
-		packets, err = npcraknet.CircleTargetMovement(e.run.ObjectID, goal, target.ObjectID)
-		packets = append([][]byte{positionPacket}, packets...)
 	}
 	if err != nil {
 		return e.failLocked(member, "followMoveMarshal", err)

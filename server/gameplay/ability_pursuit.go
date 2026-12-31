@@ -71,7 +71,12 @@ func (r campaignAbilityCommandRuntime) transferPlayerAbilityPursuit(
 	)
 	if goalErr != nil {
 		r.registry.mutex.Unlock()
-		return nil, false, fmt.Errorf("campaignPursuitGoal: %w", goalErr)
+		// No route to the target is a refused command, not a server failure.
+		packets, rejectErr := req.reject(fmt.Sprintf("pursuit goal unavailable: %v", goalErr))
+		if rejectErr != nil {
+			return nil, false, fmt.Errorf("pursuitGoalReject: %w", rejectErr)
+		}
+		return packets, false, nil
 	}
 	isFearRecovery := command.Ability.Index == 0 && abilityStartTime.Before(peerSession.fearRecovery.until)
 	if isFearRecovery {

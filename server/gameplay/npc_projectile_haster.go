@@ -94,6 +94,7 @@ func (r campaignNPCActionRuntime) produceHasterProjectile(
 			return nil, fmt.Errorf("enemyHasterPursuitAction: %w", actionErr)
 		}
 		if !action.IsPursuitNeeded {
+			r.releaseAction(sessionKey, generation, objectID)
 			return nil, nil
 		}
 		pursuitPackets, marshalErr := npcraknet.Pursuit(action)
@@ -301,6 +302,7 @@ func (r campaignNPCActionRuntime) produceHasterProjectile(
 	if !isTracked {
 		cancel()
 		projectileRun.Stop()
+		r.releaseActionGeneration(sessionKey, generation, objectID, plan.ActionGeneration)
 		if sourceRetireErr != nil {
 			return nil, fmt.Errorf("enemyHasterSourceRetire: %w", sourceRetireErr)
 		}

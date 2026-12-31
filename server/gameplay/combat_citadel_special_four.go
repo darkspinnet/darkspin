@@ -320,6 +320,7 @@ func (r campaignNPCActionRuntime) produceCitadelSpecialFour(
 			attackProfile, target.ActorFootprintRadius,
 		)
 		if actionErr != nil || !action.IsPursuitNeeded {
+			r.releaseActionGeneration(sessionKey, generation, objectID, request.actionGeneration)
 			return nil, true, nil
 		}
 		pursuitPackets, marshalErr := npcraknet.Pursuit(action)

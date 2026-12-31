@@ -176,7 +176,7 @@ type campaignPopulationRuntime struct {
 type campaignMovementCommandRuntime struct {
 	registry     *gameplaySessionRegistry
 	action       campaignActionAuthority
-	program      Programs
+	program      *Programs
 	encounter    campaignEncounterRuntime
 	security     *securityraknet.TransferRuntime
 	npc          campaignNPCActionRuntime
@@ -1025,9 +1025,15 @@ func (r campaignMovementCommandRuntime) handle(
 		}
 		lavaPackets = append(lavaPackets, lavaContactPackets...)
 		peerSession.queueStatDelta(lavaStatDelta)
+		var companionTargets []zonenpc.Snapshot
+		if peerSession.zone.Companion().HasOwnerFollower(
+			peerSession.binding.UserID, peerSession.generation, command.Common.ObjectID,
+		) {
+			companionTargets = peerSession.zone.NPCs().Snapshots()
+		}
 		companionFollows, companionFollowErr = peerSession.zone.Companion().FollowOwner(
 			peerSession.binding.UserID, peerSession.generation,
-			command.Common.ObjectID, current, peerSession.zone.NPCs().Snapshots(),
+			command.Common.ObjectID, current, companionTargets,
 			companionOwnerFollowDistance+peerSession.deployedCampaignActorFootprintRadius(),
 			zonecompanion.CompatibilityMovementSpeed,
 			movementNow,
@@ -1529,7 +1535,7 @@ func (r campaignMovementCommandRuntime) rejectActiveAttackMovement(
 
 type campaignEncounterRuntime struct {
 	supportUnlock sim.Program
-	program       Programs
+	program       *Programs
 	progression   zoneloot.DNAGranter
 	logger        *log.Logger
 	registry      *gameplaySessionRegistry

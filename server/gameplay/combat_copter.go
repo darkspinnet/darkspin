@@ -35,6 +35,9 @@ type campaignScaldronCopterRun struct {
 	idleDestination  game.Vec3
 	idlePauseUntil   time.Time
 	isIdleMoving     bool
+	idleWaypoint     game.Vec3
+	idleMovedAt      time.Time
+	idleDelay        time.Duration
 	effectSlots      map[uint32]uint8
 }
 
@@ -318,11 +321,14 @@ func (e *campaignScaldronCopterRun) strafe() ([][]byte, error) {
 		e.circleTargetID = 0
 		packets, err := e.idleLocked(&peerSession, source)
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
+		if err == nil {
+			err = e.publishFullSpeedLocked(peerSession.zone, source, now)
+		}
 		e.runtime.registry.mutex.Unlock()
 		if err != nil {
 			return e.fail("copterIdle", err)
 		}
-		err = e.schedule(campaignScaldronCopterMoveTick, e.strafe)
+		err = e.schedule(e.idleDelay, e.strafe)
 		if err != nil {
 			return e.fail("copterIdleNext", err)
 		}
@@ -334,6 +340,13 @@ func (e *campaignScaldronCopterRun) strafe() ([][]byte, error) {
 	profile, isProfileFound := zonenpc.ActionProfileForPlan(source.Plan)
 	if !isSourceFound || !isTargetFound || !isProfileFound {
 		e.runtime.registry.mutex.Unlock()
+		// The controller keeps owning the actor, so nothing else would move it
+		// again. Return it to selection and keep the controller running.
+		e.runtime.releaseAction(e.sessionKey, e.generation, e.objectID)
+		err := e.schedule(campaignScaldronCopterMoveTick, e.strafe)
+		if err != nil {
+			return e.fail("copterTargetNext", err)
+		}
 		return nil, nil
 	}
 	graph := source.Plan.NPCProfile.AIGraph
@@ -385,7 +398,11 @@ func (e *campaignScaldronCopterRun) strafe() ([][]byte, error) {
 	}
 	e.strafeTimestamp += uint64(campaignScaldronCopterMoveTick / time.Millisecond)
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
+	err = e.publishFullSpeedLocked(peerSession.zone, source, now)
 	e.runtime.registry.mutex.Unlock()
+	if err != nil {
+		return e.fail("copterStrafeSpeed", err)
+	}
 	var packets [][]byte
 	if step.IsBlocked {
 		packets, err = npcraknet.StopAtPose(e.objectID, step.Position, source.Facing)
@@ -404,6 +421,22 @@ func (e *campaignScaldronCopterRun) strafe() ([][]byte, error) {
 		return e.fail("copterStrafeNext", err)
 	}
 	return packets, nil
+}
+
+// FollowStrafe may have left its slow on the client. The circle and the idle
+// flight move at full speed, so the client has to do the same. The packet takes
+// the queue that FollowStrafe uses: as a direct answer it would overtake a slow
+// that was queued in the same tick. The caller holds registry.mutex and has
+// stored its member copy.
+func (e *campaignScaldronCopterRun) publishFullSpeedLocked(world *zone.Zone, source zonenpc.Snapshot, now time.Time) error {
+	packets, err := npcMoveSpeedPackets(world.NPCs(), source, 1, now)
+	if err != nil {
+		return fmt.Errorf("copterSpeed: %w", err)
+	}
+	if len(packets) != 0 {
+		e.runtime.registry.queueChannelPresentationLocked(world, packets)
+	}
+	return nil
 }
 
 func (e *campaignScaldronCopterRun) resumeTargetTooFar(timestamp uint64) ([][]byte, error) {

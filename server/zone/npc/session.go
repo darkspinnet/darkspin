@@ -2272,6 +2272,36 @@ func (s *Session) liveSnapshots(isPendingBirthIncluded bool) []Snapshot {
 	return snapshots
 }
 
+// LiveSnapshotsNear is LiveSnapshots limited to actors whose XY position lies
+// within radius of center. The order matches LiveSnapshots.
+func (s *Session) LiveSnapshotsNear(center game.Vec3, radius float32) []Snapshot {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refreshAttributeMirrorsLocked()
+	var snapshots []Snapshot
+	now := time.Now()
+	for _, objectID := range s.objectIDs {
+		// Index the fields in place: a Snapshot is over 13 KB and most are skipped.
+		if s.npcs[objectID].IsDefeated || s.npcs[objectID].IsBirthPending {
+			continue
+		}
+		position := s.npcs[objectID].Plan.Position
+		jump := s.npcs[objectID].forcedTravel
+		if jump != nil && position == jump.Destination {
+			position = jump.PositionAt(now)
+		}
+		deltaX, deltaY := position.X-center.X, position.Y-center.Y
+		if deltaX*deltaX+deltaY*deltaY > radius*radius {
+			continue
+		}
+		snapshots = append(snapshots, s.npcs[objectID].sampleJump(now))
+	}
+	return snapshots
+}
+
 func (s *Session) LivingActorCount() int {
 	if s == nil {
 		return 0

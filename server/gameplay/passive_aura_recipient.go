@@ -353,7 +353,7 @@ func (e gameplayPendingRuntime) arenaPassiveAuraRecipientsLocked(member gameplay
 				target.deployedObjectID == 0 || target.deployedHitPoint() <= 0 || target.isHeroIntangible(now) {
 				continue
 			}
-			if source.crushingDreadReduction(target.arenaAuraPlan(&e.damage.npc.program), physicalDamageSource, now) > 0 {
+			if source.crushingDreadReduction(target.arenaAuraPlan(e.damage.npc.program), physicalDamageSource, now) > 0 {
 				recipients[passiveAuraRecipient{objectID: target.deployedObjectID, aura: crushingDreadRecipient}] = passiveAuraStatus{sourceObjectID: source.deployedObjectID}
 			}
 			if graspRank > 0 {
@@ -375,7 +375,7 @@ func (e gameplayPendingRuntime) addArenaGraspedRecipient(source, target gameplay
 	if rank >= 3 {
 		radius = 12
 	}
-	plan := target.arenaAuraPlan(&e.damage.npc.program)
+	plan := target.arenaAuraPlan(e.damage.npc.program)
 	if plan.AuraDistance(game.Vec3(source.playerPosition)) <= radius {
 		recipients[key] = passiveAuraStatus{sourceObjectID: source.deployedObjectID, rank: rank}
 	}

@@ -373,7 +373,7 @@ func (e fireTempestPetAttackStep) impact() ([][]byte, error) {
 		return nil, fmt.Errorf("fireballObstacles: %w", err)
 	}
 	var targets []sim.ProjectileCollisionTarget
-	for _, candidate := range peerSession.zone.NPCs().LiveSnapshots() {
+	for _, candidate := range flightCandidates(peerSession.zone.NPCs(), snapshot, segments, projectile.OtherVolume) {
 		if !zoneability.IsDamageableTarget(candidate) || candidate.IsIntangibleAt(now) {
 			continue
 		}

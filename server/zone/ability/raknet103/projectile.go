@@ -1124,6 +1124,13 @@ func (r *ProjectileRun) Now() time.Duration {
 	return r.simulator.Now()
 }
 
+func (r *ProjectileRun) SourceObjectID() uint32 {
+	if r == nil {
+		return 0
+	}
+	return r.sourceObjectID
+}
+
 func (r *ProjectileRun) SetCancel(cancel raknet.CancelSchedule) {
 	if r != nil {
 		r.cancel = cancel

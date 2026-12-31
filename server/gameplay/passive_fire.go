@@ -132,7 +132,7 @@ type fireTempestPassiveRuntime struct {
 	registry   *gameplaySessionRegistry
 	damage     campaignDamageRuntime
 	effectPool *attachedEffectPool
-	program    Programs
+	program    *Programs
 	now        func() time.Time
 }
 

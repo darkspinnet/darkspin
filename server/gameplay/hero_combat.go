@@ -21,6 +21,7 @@ func (e gameplayPendingRuntime) poll(ctx context.Context, req raknet.Packet) ([]
 	if req.Address == nil {
 		return nil, errors.New("pending poll: nil address")
 	}
+	e.pollArenaStages(req)
 	packets, err := e.pollWorld(ctx, req)
 	if err != nil {
 		// Authentication logout can retire the user before the UDP peer closes.
@@ -33,25 +34,35 @@ func (e gameplayPendingRuntime) poll(ctx context.Context, req raknet.Packet) ([]
 		return nil, fmt.Errorf("worldPoll: %w", err)
 	}
 	botPackets, err := e.pollServerBots(ctx, req)
-	if err != nil {
-		return nil, fmt.Errorf("serverBotPoll: %w", err)
-	}
+	e.reportStage("serverBotPoll", err)
 	packets = append(packets, botPackets...)
 	borrowedPackets, err := e.pollBorrowedPassives(req)
-	if err != nil {
-		return nil, fmt.Errorf("borrowedPoll: %w", err)
-	}
+	e.reportStage("borrowedPoll", err)
 	packets = append(packets, borrowedPackets...)
 	companionPackets, err := e.pollCampaignCompanions(req)
-	if err != nil {
-		return nil, fmt.Errorf("companionPoll: %w", err)
-	}
+	e.reportStage("companionPoll", err)
 	packets = append(packets, companionPackets...)
 	combatPackets, err := e.heroCombatPackets(req)
-	if err != nil {
-		return nil, fmt.Errorf("heroCombatPoll: %w", err)
+	e.reportStage("heroCombatPoll", err)
+	// Positions of teammates go with every answer. Busy fights leave pollWorld
+	// early on most polls, which is when their corrections matter most.
+	return e.appendRemoteHeroPositions(req, append(packets, combatPackets...)), nil
+}
+
+// pollArenaStages advances Arena passives and hazards. They publish through
+// the packet queue. pollWorld answers a filled queue at once, so they must not
+// wait behind it, and their packets leave with the same answer.
+func (e gameplayPendingRuntime) pollArenaStages(req raknet.Packet) {
+	e.registry.mutex.RLock()
+	member := e.registry.sessions[req.Address.String()]
+	e.registry.mutex.RUnlock()
+	if member.binding.Mode != game.ModeArena || member.isRejoinPending {
+		return
 	}
-	return append(packets, combatPackets...), nil
+	e.reportStage("arenaPassivePoll", e.pollArenaPassives(req))
+	e.reportStage("arenaSagePoll", e.pollArenaSagePets(req))
+	e.reportStage("arenaVentPoll", e.pollArenaFireVents(req))
+	e.reportStage("arenaGeyserPoll", e.pollArenaCryosGeysers(req))
 }
 
 type heroCombatPresentation struct {

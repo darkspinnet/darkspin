@@ -214,7 +214,7 @@ func (e *arenaAbilityTargets) hitLocked(req zonenpc.HitRequest) (zonenpc.DamageR
 	if target.isHeroDamageImmune(now) {
 		flags = 0x40
 	}
-	damage := e.runtime.registry.arenaDamageAfterReduction(target, e.source, &e.runtime.program, req.Damage,
+	damage := e.runtime.registry.arenaDamageAfterReduction(target, e.source, e.runtime.program, req.Damage,
 		uint8(req.Metadata.DamageSource), req.SourceObjectID == e.source.deployedObjectID, now)
 	damage = combat.ReduceIncomingDamage(damage, target.equipmentDefense(), defenseReq)
 	if flags != 0 {

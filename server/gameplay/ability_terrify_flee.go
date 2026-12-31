@@ -207,17 +207,20 @@ func (e heroNPCFearExpiryStep) produce() ([][]byte, error) {
 		return nil, nil
 	}
 	isCreated, err := e.run.release(e.runtime.modifierPool)
-	if err != nil {
-		return nil, fmt.Errorf("heroFearRelease: %w", err)
-	}
-	if !isCreated {
+	if err == nil && !isCreated {
 		return nil, nil
 	}
-	deletePacket, err := effectraknet.ModifierDelete(
-		e.targetObjectID, e.run.instanceID,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("heroFearDelete: %w", err)
+	var packets [][]byte
+	if err == nil {
+		var deletePacket []byte
+		deletePacket, err = effectraknet.ModifierDelete(e.targetObjectID, e.run.instanceID)
+		if err == nil {
+			packets = append(packets, deletePacket)
+		}
+	}
+	if err != nil && e.runtime.logger != nil {
+		// Only this step ends the flight. Without it the enemy never acts again.
+		e.runtime.logger.Printf("RakNet Terrified removal omitted target=%d: %v", e.targetObjectID, err)
 	}
 	restartPackets, err := e.runtime.npc.restartAfterTerrify(
 		e.packet, e.sessionKey, e.generation, e.targetObjectID, e.timestamp,
@@ -229,9 +232,9 @@ func (e heroNPCFearExpiryStep) produce() ([][]byte, error) {
 				e.targetObjectID, err,
 			)
 		}
-		return [][]byte{deletePacket}, nil
+		return packets, nil
 	}
-	return append([][]byte{deletePacket}, restartPackets...), nil
+	return append(packets, restartPackets...), nil
 }
 
 func (r campaignDamageRuntime) stopHeroNPCFear(

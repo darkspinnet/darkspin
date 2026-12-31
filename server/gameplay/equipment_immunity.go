@@ -51,7 +51,7 @@ func (e campaignNPCActionRuntime) equipmentModifierBlockLocked(
 ) (isBlocked, isImmune bool) {
 	var attribute int
 	switch modifierName {
-	case "StalkerShock", "CryosBossShock", "CitadelSpecialTwo_StunModifier":
+	case "StalkerShock", "CryosBossShock", "CitadelSpecialTwo_StunModifier", "CitadelMinionSuicideStun":
 		attribute = equipmentStunImmunity
 	case "SleepModifier":
 		attribute = equipmentSleepImmunity

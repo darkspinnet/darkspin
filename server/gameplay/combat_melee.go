@@ -465,6 +465,9 @@ func (r campaignNPCActionRuntime) produceEnemyMeleeWithPull(
 			return nil, fmt.Errorf("enemyMeleePursuitPlan: %w", actionErr)
 		}
 		if !action.IsPursuitNeeded {
+			// Neither the attack nor a pursuit can start. Without a release the
+			// reserved enemy would wait for a successor that nobody scheduled.
+			r.releaseAction(sessionKey, generation, objectID)
 			return nil, nil
 		}
 		pursuitPackets, marshalErr := npcraknet.Pursuit(action)
@@ -654,6 +657,9 @@ func (r campaignNPCActionRuntime) produceCryosRezMelee(
 			return nil, fmt.Errorf("enemyRezMeleePursuitPlan: %w", actionErr)
 		}
 		if !action.IsPursuitNeeded {
+			// Neither the attack nor a pursuit can start. Without a release the
+			// reserved enemy would wait for a successor that nobody scheduled.
+			r.releaseAction(sessionKey, generation, objectID)
 			return nil, nil
 		}
 		pursuitPackets, marshalErr := npcraknet.Pursuit(action)

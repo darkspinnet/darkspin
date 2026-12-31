@@ -26,6 +26,7 @@ const (
 	rakNetDispatchWarning   = 250 * time.Millisecond
 	rakNetDispatchTimeout   = 5 * time.Second
 	partyEnvelopeLength     = 8
+	udpSocketBufferSize     = 4 << 20
 )
 
 var partyEnvelope = [partyEnvelopeLength]byte{'D', 'S', 'P', 'G', 1, 1, 0, 0}
@@ -44,6 +45,7 @@ type udpEndpointRoute struct {
 }
 
 type rakNetPeerWork struct {
+	arrival    *raknet.Arrival
 	remote     *net.UDPAddr
 	packet     []byte
 	channel    rakNetChannel
@@ -198,6 +200,18 @@ func (s *SharedServer) ListenAndServe(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("udpListen: %w", err)
 	}
+	// Loading a level and large fights produce bursts of several hundred
+	// datagrams. The operating system default (64 KiB on Windows) drops part of
+	// such a burst, and every drop stalls the ordered stream until it is resent.
+	// The limits are best effort; the system may grant less.
+	err = connection.SetReadBuffer(udpSocketBufferSize)
+	if err != nil {
+		s.logger.Printf("UDP receive buffer increase failed: %v", err)
+	}
+	err = connection.SetWriteBuffer(udpSocketBufferSize)
+	if err != nil {
+		s.logger.Printf("UDP send buffer increase failed: %v", err)
+	}
 	s.mu.Lock()
 	s.connection = connection
 	s.cancel = cancel
@@ -247,12 +261,7 @@ func (s *SharedServer) ListenAndServe(ctx context.Context) error {
 		if len(response) == 0 {
 			continue
 		}
-		for _, datagram := range response {
-			_, writeErr := connection.WriteToUDP(datagram, remote)
-			if writeErr != nil && serveCtx.Err() == nil {
-				return fmt.Errorf("udpWrite: %w", writeErr)
-			}
-		}
+		s.writeResponses(serveCtx, remote, response)
 	}
 }
 
@@ -268,6 +277,11 @@ func (s *SharedServer) enqueueRakNet(
 	}
 	key := fmt.Sprintf("%d:%s", channel, remote)
 	rakNetServer := s.rakNetServer(channel)
+	arrival, isConsumed := rakNetServer.HandleArrival(raknet.WithTraceID(ctx, work.traceID), work.remote, work.packet)
+	if isConsumed {
+		return
+	}
+	work.arrival = arrival
 	peerGeneration := rakNetServer.PeerGeneration(remote)
 	s.mu.Lock()
 	worker := s.workers[key]
@@ -372,7 +386,7 @@ func (s *SharedServer) processRakNetWork(
 	worker.currentReceivedAt = work.receivedAt
 	worker.currentStartedAt = startedAt
 	worker.mu.Unlock()
-	traceCtx := raknet.WithTraceID(ctx, work.traceID)
+	traceCtx := work.arrival.WithArrival(raknet.WithTraceID(ctx, work.traceID))
 	workCtx, cancel := context.WithCancel(traceCtx)
 	defer cancel()
 	result := make(chan rakNetPeerResult, 1)

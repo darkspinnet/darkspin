@@ -14,14 +14,13 @@ import (
 )
 
 type arenaRepulsionReset struct {
-	registry       *gameplaySessionRegistry
-	gameID         uint32
-	targetKey      string
-	generation     uint64
-	objectID       uint32
-	motionRevision uint64
-	readyAt        time.Time
-	timestamp      uint64
+	registry   *gameplaySessionRegistry
+	gameID     uint32
+	targetKey  string
+	generation uint64
+	objectID   uint32
+	readyAt    time.Time
+	timestamp  uint64
 }
 
 // Registry lock is held on entry and released before returning. The normal
@@ -94,7 +93,7 @@ func (e heroRepulsionPulse) hitArenaLocked(peerSession gameplayPeerSession) ([][
 		}
 		reset := arenaRepulsionReset{registry: e.runtime.registry, gameID: peerSession.binding.GameID,
 			targetKey: key, generation: victim.generation, objectID: target.Plan.ObjectID,
-			motionRevision: victim.playerMotionRevision(), readyAt: readyAt,
+			readyAt:   readyAt,
 			timestamp: timestamp + uint64(travel/time.Millisecond)}
 		resetDelay := max(time.Millisecond, travel)
 		cancel, scheduleErr := e.runtime.registry.timer.Schedule(resetDelay, reset.finish)
@@ -167,7 +166,7 @@ func (e arenaRepulsionReset) finish() {
 	member, isFound := e.registry.sessions[e.targetKey]
 	if !isFound || member.binding.Mode != game.ModeArena || member.binding.GameID != e.gameID ||
 		member.generation != e.generation || member.deployedObjectID != e.objectID ||
-		member.playerMotionRevision() != e.motionRevision || member.heroKnockbackLanding.readyAt != e.readyAt {
+		member.heroKnockbackLanding.readyAt != e.readyAt {
 		return
 	}
 	member.advanceJump(e.readyAt)

@@ -18,7 +18,7 @@ type scenarioRideCast struct{}
 func (e gameplayPeerSession) scenarioHeroAbilityRank(baseRank int32) int32 { return baseRank }
 func (e *gameplayPeerSession) clearScenarioHeroAbilityRank()               {}
 
-func (e *gameplaySessionRegistry) configureScenarioAbility(program Programs) {}
+func (e *gameplaySessionRegistry) configureScenarioAbility(program *Programs) {}
 func (e campaignAbilityCommandRuntime) recordScenarioAbilityDispatch(packet raknet.Packet, command raknet.ActionCommandData, commandSession gameplayPeerSession, response [][]byte, at time.Time) {
 }
 func (e *gameplayPeerSession) prepareScenarioRide(req campaignCharacterAbilityRequest, ability zonecontent.HeroAbility, at time.Time, destination raknet.Vector3, targetObjectID uint32) *scenarioRideCast {

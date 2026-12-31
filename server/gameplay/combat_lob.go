@@ -23,8 +23,9 @@ import (
 )
 
 type campaignNPCLobRun struct {
-	cancelFlight raknet.CancelSchedule
-	cancel       raknet.CancelSchedule
+	sourceObjectID uint32
+	cancelFlight   raknet.CancelSchedule
+	cancel         raknet.CancelSchedule
 }
 
 func isSleepMushroomGambitReady(peer gameplayPeerSession, enemy zonenpc.Snapshot,
@@ -108,8 +109,10 @@ func (e campaignNPCLobSchedule) resume(timestamp uint64) ([][]byte, error) {
 	if e.plan.Profile.AbilityName == "BabyToss" || e.source.Plan.NounName == "BabyMortar.Noun" {
 		return e.runtime.produceEnemyLob(e.packet, e.sessionKey, e.generation, e.objectID, timestamp)
 	}
-	if e.plan.Profile.AbilityName == "HurlMagma" ||
-		e.plan.Profile.AbilityName == "NomadShielderGrenade" {
+	// Decided by the enemy, because a wait before the throw has no plan yet.
+	_, isMagmaFamily := zonenpc.NomadRuptionHurlMagmaProfile(e.source.Plan.NounName)
+	_, isShielderFamily := zonenpc.NomadShielderGrenadeProfile(e.source.Plan)
+	if isMagmaFamily || isShielderFamily {
 		return e.runtime.produceEnemyMelee(
 			e.packet, e.sessionKey, e.generation, e.objectID, timestamp,
 		)
@@ -137,7 +140,7 @@ func (e campaignNPCLobSchedule) fail(
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 	}
 	e.runtime.registry.mutex.Unlock()
-	e.runtime.releaseAction(e.sessionKey, e.generation, e.objectID)
+	e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.objectID, e.plan.ActionGeneration)
 	return nil, fmt.Errorf("%s: %w", step, err)
 }
 
@@ -150,7 +153,7 @@ func (e campaignNPCLobSchedule) terminate() {
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 	}
 	e.runtime.registry.mutex.Unlock()
-	e.runtime.releaseAction(e.sessionKey, e.generation, e.objectID)
+	e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.objectID, e.plan.ActionGeneration)
 }
 
 func (e campaignNPCLobSchedule) launch() ([][]byte, error) {
@@ -921,6 +924,18 @@ func (r campaignNPCActionRuntime) produceEnemyLob(
 		runtime: r, packet: packet, sessionKey: sessionKey,
 		generation: generation, objectID: objectID, timestamp: timestamp,
 	}
+	r.registry.mutex.RLock()
+	waiting, isWaitingFound := r.registry.sessions[sessionKey]
+	if !isWaitingFound || waiting.generation != generation || waiting.zone == nil || waiting.zone.NPCs() == nil {
+		r.registry.mutex.RUnlock()
+		return nil, nil
+	}
+	source, isSourceFound := waiting.zone.NPCs().NPC(objectID)
+	r.registry.mutex.RUnlock()
+	if !isSourceFound {
+		return nil, nil
+	}
+	resume.source = source
 	isDeferred, err := r.pursuit.deferAction(
 		packet, sessionKey, generation, objectID, timestamp, resume.resume,
 	)
@@ -1100,7 +1115,7 @@ func (r campaignNPCActionRuntime) produceEnemyLob(
 		generation: generation, objectID: objectID,
 		projectileObjectID: projectileObjectID, timestamp: timestamp,
 		plan: plan, toss: tossPlan, result: result, source: enemy,
-		binding: peerSession.binding, run: &campaignNPCLobRun{},
+		binding: peerSession.binding, run: &campaignNPCLobRun{sourceObjectID: objectID},
 	}
 	if isSleepMushroom || isMagma {
 		schedule.retainedObjectID = projectileObjectID + 1
@@ -1213,6 +1228,7 @@ func (r campaignNPCActionRuntime) produceEnemyLob(
 	r.registry.mutex.Unlock()
 	if !isTracked {
 		cancel()
+		r.releaseActionGeneration(sessionKey, generation, objectID, plan.ActionGeneration)
 		return nil, nil
 	}
 	return startPackets, nil

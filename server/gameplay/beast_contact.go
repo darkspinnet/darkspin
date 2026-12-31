@@ -42,7 +42,8 @@ func newBeastChargeSweep(start game.Vec3) *beastChargeSweep {
 
 func (e *beastChargeSweep) contacts(targets zoneability.TargetReader, end game.Vec3, radius float32) []zonenpc.Snapshot {
 	var contacts []zonenpc.Snapshot
-	for _, target := range targets.LiveSnapshots() {
+	path := end.Sub(e.previous)
+	for _, target := range nearbyTargets(targets, e.previous, path.Length()+radius) {
 		id := target.Plan.ObjectID
 		if e.hitIDs[id] || !zoneability.IsHostileTarget(target) ||
 			chargeSegmentDistance(e.previous, end, target.Plan.Position) > radius+target.Plan.NPCProfile.FootprintRadius {

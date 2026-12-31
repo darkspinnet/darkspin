@@ -342,6 +342,11 @@ func (r campaignInteractionRuntime) handlePickup(
 		)
 		if admission != zoneinteract.PickupAccepted {
 			r.registry.mutex.Unlock()
+			if admission == zoneinteract.PickupRejectedReserved &&
+				!currentSession.campaignScheduleSession().Has(zoneaction.ScheduleEquipment, command.Value) {
+				// A teammate is already picking this up.
+				return r.rejectPickup(command, "target reserved")
+			}
 			if admission == zoneinteract.PickupRejectedReserved {
 				// The native client can repeat the click while the first accepted
 				// pickup is waiting for its authored commit frame. Do not replace
@@ -2974,7 +2979,7 @@ func (r campaignInteractionRuntime) handleScriptUse(
 			currentSession.interactablePursuit = &campaignInteractablePursuit{
 				runtime: r, sessionKey: sessionKey, generation: currentSession.generation,
 				transportGeneration: currentSession.transportGeneration,
-				motionRevision:      currentSession.playerMotionRevision(), command: command,
+				motionGoal:          currentSession.playerMotion.Snapshot().Movement().Goal, command: command,
 				destination: approach, targetPosition: invocation.Position, maximumDistance: maximumDistance,
 				expiresAt: r.now().Add(zoneaction.PursuitTimeout),
 			}

@@ -44,6 +44,8 @@ type campaignNPCBehaviorRun struct {
 	idleMovementSpeed        float32
 	isWaypointPublished      bool
 	publishedWaypoint        game.Vec3
+	clock                    npcMoveClock
+	moveDelay                time.Duration
 }
 
 func isCommonNPCBehavior(behavior string) bool {
@@ -81,6 +83,7 @@ func retireNPCBehavior(npcSession *zonenpc.Session, actor zonenpc.Snapshot) ([][
 			if err != nil {
 				return nil, fmt.Errorf("behaviorRetireBuff: %w", err)
 			}
+			npcSession.CommitSlowMovementPublication(actor.Plan.ObjectID, npcSession.SlowMovementScale(actor.Plan.ObjectID, time.Now()), false)
 			packets = append(packets, packet)
 		}
 	}
@@ -211,6 +214,38 @@ func (e campaignNPCActionRuntime) startNPCBehavior(packet raknet.Packet, session
 // pollCombatIdleBehaviors fills only the unspent, interruptible part of an
 // admitted attack cooldown. Existing attack timers retain their original cadence.
 func (r gameplayPendingRuntime) pollCombatIdleBehaviors(packet raknet.Packet) ([][]byte, error) {
+	packets, err := r.startCombatIdleBehaviors(packet)
+	if err != nil {
+		return nil, fmt.Errorf("idleStart: %w", err)
+	}
+	// Enemies woken by a server bot belong to its session, which has no world
+	// poll of its own. Their packets are queued for every player, the owner
+	// of the bot included.
+	for _, botPacket := range r.campaignBotPackets(packet) {
+		_, err = r.startCombatIdleBehaviors(botPacket)
+		r.reportStage("botCombatIdle", err)
+	}
+	return packets, nil
+}
+
+func (r gameplayPendingRuntime) campaignBotPackets(packet raknet.Packet) []raknet.Packet {
+	r.registry.mutex.RLock()
+	defer r.registry.mutex.RUnlock()
+	owner, isFound := r.registry.sessions[packet.Address.String()]
+	if !isFound || owner.binding.IsServerBot || owner.binding.Mode != game.ModeChain {
+		return nil
+	}
+	var packets []raknet.Packet
+	for _, member := range r.registry.sessions {
+		if member.binding.IsServerBot && member.binding.GameID == owner.binding.GameID &&
+			member.binding.BotOwnerUserID == owner.binding.UserID && member.zone == owner.zone {
+			packets = append(packets, serverBotPacket(packet, member))
+		}
+	}
+	return packets
+}
+
+func (r gameplayPendingRuntime) startCombatIdleBehaviors(packet raknet.Packet) ([][]byte, error) {
 	sessionKey := packet.Address.String()
 	r.registry.mutex.RLock()
 	member, isFound := r.registry.sessions[sessionKey]
@@ -227,6 +262,10 @@ func (r gameplayPendingRuntime) pollCombatIdleBehaviors(packet raknet.Packet) ([
 		if presence.TargetObjectID == 0 || !presence.IsPublished || presence.IsFixture {
 			continue
 		}
+		if !npcSession.IsCombatIdleWindowPossible(presence.ObjectID, owner, r.now()) ||
+			npcSession.HasCombatIdleRun(presence.ObjectID) {
+			continue
+		}
 		actor, isActorFound := npcSession.NPC(presence.ObjectID)
 		if !isActorFound || actor.ActionOwner != owner || isSummonMovementReserved(actor) ||
 			actor.Plan.NPCProfile.IsPlayerPet || !actor.IsScenarioAIEnabled() || actor.IsScenarioControlled() {
@@ -239,10 +278,13 @@ func (r gameplayPendingRuntime) pollCombatIdleBehaviors(packet raknet.Packet) ([
 		idlePackets, err := r.damage.npc.startNPCBehavior(packet, sessionKey, member.generation,
 			presence.ObjectID, actor.ActionGeneration, choice, packet.SourceTime)
 		if err != nil {
-			return nil, fmt.Errorf("combatIdleStart: %w", err)
+			r.damage.npc.reportSkippedNPC("combat idle", actor.Plan, err)
+			continue
 		}
 		packets = append(packets, idlePackets...)
 	}
+	// Only later steps of a behavior reach the teammates by themselves.
+	r.reportStage("combatIdlePeers", publishCampaignPeersAfterCommit(r.registry, packet, packets))
 	return packets, nil
 }
 
@@ -330,9 +372,26 @@ func (e *campaignNPCBehaviorRun) produce() ([][]byte, error) {
 	}
 	e.runtime.registry.mutex.Unlock()
 	delay := campaignNPCBehaviorTick
-	if !e.run.Deadline.IsZero() {
-		delay = min(delay, max(time.Millisecond, e.run.Deadline.Sub(now)))
+	if e.isMoving && e.moveDelay > 0 {
+		delay = min(delay, e.moveDelay)
 	}
+	e.moveDelay = 0
+	remaining := delay + time.Millisecond
+	if !e.run.Deadline.IsZero() {
+		remaining = min(remaining, e.run.Deadline.Sub(now))
+	}
+	if e.run.ActionGeneration != 0 {
+		window, isWindowOpen := npcSession.CombatIdleWindow(e.run.ObjectID, e.run.Owner, e.run.ActionGeneration, now)
+		if isWindowOpen {
+			remaining = min(remaining, window)
+		}
+	}
+	// The next attack or the deadline stops the actor where the last step left
+	// it. Step once just before, so that spot is where the client has walked to.
+	if remaining > time.Millisecond {
+		remaining -= time.Millisecond
+	}
+	delay = min(delay, max(time.Millisecond, remaining))
 	animationTimestamp := e.timestamp
 	e.timestamp += uint64(delay / time.Millisecond)
 	if isIdleAnimationStarted {
@@ -388,6 +447,7 @@ func (e *campaignNPCBehaviorRun) finishLocked(member *gameplayPeerSession) ([][]
 			if err != nil {
 				return nil, fmt.Errorf("behaviorBuffReset: %w", err)
 			}
+			npcSession.CommitSlowMovementPublication(e.run.ObjectID, npcSession.SlowMovementScale(e.run.ObjectID, e.runtime.now()), false)
 			packets = append(packets, attributePacket)
 		}
 	}

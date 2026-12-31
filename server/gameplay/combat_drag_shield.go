@@ -15,12 +15,13 @@ import (
 // timetohit. RunSphere owns its 16-second field and five-second visual tail;
 // neither its transform nor its lifetime belongs to the moving caster.
 type nomadDragShield struct {
-	objectID   uint32
-	position   game.Vec3
-	radius     float32
-	rank       int32
-	effectName string
-	expiresAt  time.Time
+	objectID       uint32
+	sourceObjectID uint32
+	position       game.Vec3
+	radius         float32
+	rank           int32
+	effectName     string
+	expiresAt      time.Time
 }
 
 func (e nomadDragShield) packets() ([][]byte, error) {
@@ -69,6 +70,7 @@ func (e nomadDragShieldStep) spawn() ([][]byte, error) {
 		return nil, nil
 	}
 	shield := e.shield
+	shield.sourceObjectID = e.sourceObjectID
 	shield.position = enemy.Plan.Position
 	shield.expiresAt = e.runtime.now().Add(nomadDragSlowShieldCooldown)
 	packets, err := shield.packets()

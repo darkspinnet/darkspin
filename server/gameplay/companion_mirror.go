@@ -7,7 +7,7 @@ import (
 
 // Summon scripts explicitly link the child to its hero. Other calls that put
 // companions into a session, including mission creatures, keep their own stats.
-func (e *gameplayPeerSession) mirroredCompanionAttributes(program Programs, noun uint32, health float32) zonecompanion.MirroredAttributes {
+func (e *gameplayPeerSession) mirroredCompanionAttributes(program *Programs, noun uint32, health float32) zonecompanion.MirroredAttributes {
 	profile := program.NonPlayerDefenses[noun]
 	if !profile.AreClassAttributeBasesKnown || profile.ClassAttributeBases[0] <= 0 ||
 		!program.CompanionMirrorTuning.IsKnown || e.deployedCreatureIndex >= uint32(len(e.binding.Creatures)) {

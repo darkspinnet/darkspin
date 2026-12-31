@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"sync/atomic"
-	"time"
 )
 
 var responseIDSequence atomic.Uint64
@@ -45,22 +44,10 @@ func lockPeerApplicationResponse(ctx context.Context, currentPeer *peer) error {
 	if err != nil {
 		return fmt.Errorf("applicationContext: %w", err)
 	}
-	if currentPeer.applicationResponseMu.TryLock() {
-		return nil
+	// The lock is handed to the longest waiter on release. Repeated world polls
+	// only try the lock, so they cannot reclaim it ahead of waiting input.
+	if !currentPeer.applicationResponseMu.wait(ctx, context.Background()) {
+		return fmt.Errorf("applicationWait: %w", ctx.Err())
 	}
-	// Repeated world polls can otherwise reclaim the lock between input retries.
-	currentPeer.responseWaiterCount.Add(1)
-	defer currentPeer.responseWaiterCount.Add(-1)
-	ticker := time.NewTicker(time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("applicationWait: %w", ctx.Err())
-		case <-ticker.C:
-			if currentPeer.applicationResponseMu.TryLock() {
-				return nil
-			}
-		}
-	}
+	return nil
 }

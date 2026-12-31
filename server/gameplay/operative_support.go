@@ -28,6 +28,7 @@ type agentSupportState struct {
 	isDrone                bool
 	summonSlot             int
 	isSummoning            bool
+	summonGeneration       uint64
 	positionReadyTimestamp uint64
 	passiveEffects         *channelEffects
 }

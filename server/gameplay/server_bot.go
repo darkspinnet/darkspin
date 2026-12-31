@@ -304,24 +304,31 @@ func (e gameplayPendingRuntime) pollServerBots(ctx context.Context, packet rakne
 	e.registry.mutex.RUnlock()
 	slices.SortFunc(members, func(first, second gameplayPeerSession) int { return int(first.binding.Slot) - int(second.binding.Slot) })
 	packets := make([][]byte, 0)
+	var err error
 	for _, member := range members {
 		botPacket := serverBotPacket(packet, member)
 		if member.binding.Mode == game.ModeChain && member.heroKnockbackLanding.objectID != 0 {
 			landingPackets, landingErr := e.pollKnockbackLanding(botPacket)
 			if landingErr != nil {
-				return nil, fmt.Errorf("botLanding: %w", landingErr)
+				err = errors.Join(err, fmt.Errorf("botLanding: %w", landingErr))
+				continue
 			}
 			packets = append(packets, landingPackets...)
 		}
-		err := e.refreshServerBotControl(member)
-		if err != nil {
-			return nil, fmt.Errorf("botControl: %w", err)
+		controlErr := e.refreshServerBotControl(member)
+		if controlErr != nil {
+			err = errors.Join(err, fmt.Errorf("botControl: %w", controlErr))
+			continue
 		}
-		botPackets, err := e.pollPlayerAI(ctx, botPacket)
-		if err != nil {
-			return nil, fmt.Errorf("botPoll: %w", err)
+		botPackets, botErr := e.pollPlayerAI(ctx, botPacket)
+		if botErr != nil {
+			err = errors.Join(err, fmt.Errorf("botPoll: %w", botErr))
+			continue
 		}
 		packets = append(packets, botPackets...)
+	}
+	if err != nil {
+		return packets, fmt.Errorf("pollBots: %w", err)
 	}
 	return packets, nil
 }
@@ -338,7 +345,7 @@ func (e gameplayPendingRuntime) refreshServerBotControl(member gameplayPeerSessi
 		current.transportGeneration != member.transportGeneration {
 		return nil
 	}
-	packets, err := current.refreshEnemyImmobilizedAttributes(e.now())
+	packets, err := current.pollEnemyControlAttributes(e.now())
 	if err != nil {
 		return fmt.Errorf("botImmobilized: %w", err)
 	}

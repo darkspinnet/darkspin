@@ -13,6 +13,22 @@ type remoteHeroPosition struct {
 	sentAt     time.Time
 }
 
+// isHeroSlidingLocked reports a charge or Quantum Blink that has not arrived.
+// These abilities move the hero at their impact step. Until then the server
+// still holds the start point, which would turn the hero that the other players
+// already see charging back around. Arena charges belong to their match.
+func (e *gameplaySessionRegistry) isHeroSlidingLocked(member gameplayPeerSession) bool {
+	if member.heroQuantumBlink != nil || (member.heroCharge != nil && !member.heroCharge.isHeroLanded) {
+		return true
+	}
+	match := e.arenaMatches[member.binding.GameID]
+	if member.binding.Mode != game.ModeArena || match == nil || match.abilityWorld == nil {
+		return false
+	}
+	charge := match.abilityWorld.charges[member.deployedObjectID]
+	return charge != nil && !charge.isImpacted
+}
+
 func (r gameplayPendingRuntime) appendRemoteHeroPositions(packet raknet.Packet, packets [][]byte) [][]byte {
 	r.registry.mutex.Lock()
 	defer r.registry.mutex.Unlock()
@@ -30,7 +46,8 @@ func (r gameplayPendingRuntime) appendRemoteHeroPositions(packet raknet.Packet, 
 			member.zone != observer.zone || member.binding.UserID == observer.binding.UserID ||
 			member.deployedObjectID == 0 || member.deployedHitPoint() <= 0 || member.playerMotion == nil ||
 			!member.dungeonSetup.IsCommitted() || member.isRejoinPending || member.isZoneTerminal() ||
-			member.isHeroSelectionPending || member.isKnockbackActive(now) {
+			member.isHeroSelectionPending || member.isKnockbackActive(now) ||
+			r.registry.isHeroSlidingLocked(member) {
 			continue
 		}
 		position, err := member.playerMotion.SamplePosition(now)

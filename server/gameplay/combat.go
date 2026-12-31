@@ -666,6 +666,23 @@ func (r campaignDamageRuntime) admitNPCStunLocked(
 	return creation, nil
 }
 
+// reportOmittedHitStep records a follow-up of a hit that could not be applied.
+// The damage is already committed when the follow-ups run, and the packets being
+// collected are its only presentation. Giving up on them would leave an enemy
+// standing on the client that is dead on the server, so a failed follow-up is
+// skipped on its own and the rest of the hit is still delivered.
+func (r campaignDamageRuntime) reportOmittedHitStep(
+	step string, sourceObjectID uint32, targetObjectID uint32, err error,
+) {
+	if r.logger == nil {
+		return
+	}
+	r.logger.Printf(
+		"RakNet hit follow-up omitted step=%s source=%d target=%d: %v",
+		step, sourceObjectID, targetObjectID, err,
+	)
+}
+
 func (r campaignDamageRuntime) publishAreaResults(
 	packet raknet.Packet, sessionKey string, generation uint64, sourceObjectID uint32,
 	timestamp uint64, binding game.GameplayBinding, results []zoneability.AreaResult,
@@ -4277,7 +4294,7 @@ func campaignProjectileAimPosition(
 }
 
 func campaignTargetProjectileGeometry(
-	program Programs, target zonenpc.Snapshot,
+	program *Programs, target zonenpc.Snapshot,
 ) (zonenpc.ProjectileGeometry, bool, error) {
 	physics, isFound := program.NounPhysics[target.Plan.NounName]
 	footprint := target.Plan.NPCProfile.ActorFootprint
@@ -4295,7 +4312,7 @@ func campaignTargetProjectileGeometry(
 	return geometry, isFallback, nil
 }
 
-func campaignTargetProjectileGeometryForPhysics(program Programs, target zonenpc.Snapshot, physics zonecontent.NounPhysics, isFound bool) (zonenpc.ProjectileGeometry, bool, error) {
+func campaignTargetProjectileGeometryForPhysics(program *Programs, target zonenpc.Snapshot, physics zonecontent.NounPhysics, isFound bool) (zonenpc.ProjectileGeometry, bool, error) {
 	halfExtent := program.ProjectileHalfExtent
 	if halfExtent.X <= 0 || halfExtent.Y <= 0 || halfExtent.Z <= 0 {
 		return zonenpc.ProjectileGeometry{}, false,
@@ -4491,7 +4508,7 @@ type campaignNPCActionRuntime struct {
 	registry            *gameplaySessionRegistry
 	projectile          campaignNPCProjectileAuthority
 	pursuit             campaignNPCPursuitRuntime
-	program             Programs
+	program             *Programs
 	logger              *log.Logger
 	stats               *playerstat.Recorder
 	modifierPool        *modifierPool
@@ -5477,6 +5494,11 @@ func (e campaignNPCFirstActionStep) produceArrival(
 }
 
 func (e campaignNPCFirstActionStep) produce() ([][]byte, error) {
+	recovery := npcActionRecovery{
+		runtime: e.runtime, sessionKey: e.sessionKey, generation: e.generation,
+		objectID: e.objectID, actionGeneration: e.actionGeneration,
+	}
+	e.packet.ScheduleFailure = recovery.release
 	e.runtime.registry.mutex.RLock()
 	latest, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := isFound && latest.generation == e.generation &&
@@ -6139,6 +6161,14 @@ func (r campaignNPCActionRuntime) scheduleFirstActions(
 	)
 }
 
+// reportSkippedNPC logs an enemy that could not start. The other enemies of the
+// same batch must still act; aborting here froze all of them on every poll.
+func (r campaignNPCActionRuntime) reportSkippedNPC(step string, plan zonenpc.SpawnPlan, err error) {
+	if r.logger != nil {
+		r.logger.Printf("NPC %s skipped object=%d noun=%s: %v", step, plan.ObjectID, plan.NounName, err)
+	}
+}
+
 func (r campaignNPCActionRuntime) scheduleFirstActionsWithIntroductions(
 	packet raknet.Packet, sessionKey string, generation uint64,
 	plans []zonenpc.SpawnPlan, timestamp uint64,
@@ -6305,8 +6335,8 @@ func (r campaignNPCActionRuntime) scheduleFirstActionsWithIntroductions(
 			plan, target.ObjectID, target.Position, target.ActorFootprintRadius,
 		)
 		if err != nil {
-			releaseCampaignNPCFirstActions(npcSession, owner, startedActions)
-			return nil, fmt.Errorf("enemyFirstAction[%d]: %w", index, err)
+			r.reportSkippedNPC("first action", plan, err)
+			continue
 		}
 		if !isActionFound {
 			continue
@@ -6331,8 +6361,8 @@ func (r campaignNPCActionRuntime) scheduleFirstActionsWithIntroductions(
 			plan.ObjectID, owner, target.ObjectID,
 		)
 		if startErr != nil {
-			releaseCampaignNPCFirstActions(npcSession, owner, startedActions)
-			return nil, fmt.Errorf("enemyFirstActionStart[%d]: %w", index, startErr)
+			r.reportSkippedNPC("first action start", plan, startErr)
+			continue
 		}
 		if !isStarted {
 			continue
@@ -6343,8 +6373,9 @@ func (r campaignNPCActionRuntime) scheduleFirstActionsWithIntroductions(
 		)
 		if err != nil {
 			npcSession.ReleaseAction(plan.ObjectID, owner)
-			releaseCampaignNPCFirstActions(npcSession, owner, startedActions)
-			return nil, fmt.Errorf("enemyFirstActionRefresh[%d]: %w", index, err)
+			delete(startedActions, plan.ObjectID)
+			r.reportSkippedNPC("first action refresh", plan, err)
+			continue
 		}
 		if !isActionFound {
 			npcSession.ReleaseAction(plan.ObjectID, owner)
@@ -6404,9 +6435,12 @@ func (r campaignNPCActionRuntime) scheduleFirstActionsWithIntroductions(
 			}
 			aggroPackets, err := npcraknet.FirstAggro(action, timestamp)
 			if err != nil {
+				// Undo the stored entrance as well, or it would never be shown.
+				npcSession.RejectIntroduction(plan.ObjectID, npc.ActionGeneration)
 				npcSession.ReleaseAction(plan.ObjectID, owner)
-				releaseCampaignNPCFirstActions(npcSession, owner, startedActions)
-				return nil, fmt.Errorf("enemyFirstAggro[%d]: %w", index, err)
+				delete(startedActions, plan.ObjectID)
+				r.reportSkippedNPC("first aggro", plan, err)
+				continue
 			}
 			if !npcSession.CommitFacing(action.FirstAggroFacingPlan()) {
 				continue

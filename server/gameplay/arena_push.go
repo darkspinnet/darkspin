@@ -28,7 +28,6 @@ type arenaHitPushRun struct {
 	objectID            uint32
 	modifierID          uint32
 	instanceID          uint32
-	motionRevision      uint64
 	landingAt           time.Time
 	landingTime         uint64
 	holdUntil           time.Time
@@ -164,7 +163,6 @@ func (e *arenaAbilityTargets) applyArenaPushesLocked(sourceID uint32, center gam
 		victim.heroKnockbackLanding = heroKnockbackLanding{
 			objectID: run.objectID, readyAt: run.landingAt, holdUntil: run.holdUntil, isNativeJump: true,
 		}
-		run.motionRevision = victim.playerMotionRevision()
 		if victim.arenaHitPushes == nil {
 			victim.arenaHitPushes = make(map[uint32]*arenaHitPushRun)
 		}
@@ -196,8 +194,7 @@ func (e *arenaHitPushRun) discard(step string, cause error) error {
 }
 
 func (e *arenaHitPushRun) ownsLanding(member gameplayPeerSession) bool {
-	return member.heroKnockbackLanding.objectID == e.objectID && member.heroKnockbackLanding.readyAt == e.landingAt &&
-		member.playerMotionRevision() == e.motionRevision
+	return member.heroKnockbackLanding.objectID == e.objectID && member.heroKnockbackLanding.readyAt == e.landingAt
 }
 
 func (e *arenaHitPushRun) land() {

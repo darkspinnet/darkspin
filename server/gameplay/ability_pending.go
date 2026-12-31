@@ -53,6 +53,24 @@ func (e *campaignPendingBasic) isCurrent(session gameplayPeerSession, isFound bo
 		session.deployedHitPoint() > 0
 }
 
+// retireStaleLocked answers a queued basic that still owns the slot although
+// its held generation, hero or life changed. Without an answer the client keeps
+// its prediction for three seconds and refuses every other command.
+func (e *campaignPendingBasic) retireStaleLocked(session gameplayPeerSession, isFound bool) [][]byte {
+	if !isFound || session.pendingBasic != e || session.generation != e.generation ||
+		session.transportGeneration != e.transportGeneration {
+		return nil
+	}
+	session.pendingBasic = nil
+	e.runtime.registry.sessions[e.sessionKey] = session
+	packet, err := actionraknet.Reject(e.command)
+	if err != nil {
+		e.runtime.logger.Printf("RakNet stale pending basic cleanup: %v", err)
+		return nil
+	}
+	return [][]byte{packet}
+}
+
 func pendingBasicDelay(session gameplayPeerSession, now time.Time) time.Duration {
 	end := session.basicSequenceSession().CooldownEnd()
 	releaseEnd := session.abilityReleaseSession().Snapshot().End
@@ -91,8 +109,9 @@ func (e *campaignPendingBasic) produce() ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	session, isFound := e.runtime.registry.sessions[e.sessionKey]
 	if !e.isCurrent(session, isFound) {
+		packets := e.retireStaleLocked(session, isFound)
 		e.runtime.registry.mutex.Unlock()
-		return nil, nil
+		return packets, nil
 	}
 	now := e.runtime.now()
 	if !e.isComet && now.Before(e.expiresAt) && (session.basicAttack != nil ||
@@ -117,28 +136,33 @@ func (e *campaignPendingBasic) produce() ([][]byte, error) {
 		return e.reject(errors.New("pending basic action runtime unavailable"))
 	}
 	packets, err := e.runtime.actionRuntime.handleCommand(ctx, packet, command, false)
-	if e.isComet {
-		// A control lock can reject the command before handleBasic consumes it.
-		e.runtime.registry.mutex.Lock()
-		current := e.runtime.registry.sessions[e.sessionKey]
-		if current.pendingBasic == e {
-			current.pendingBasic = nil
-			e.runtime.registry.sessions[e.sessionKey] = current
-		}
-		e.runtime.registry.mutex.Unlock()
-	}
 	if err != nil {
 		return packets, fmt.Errorf("pendingAdmission: %w", err)
 	}
-	return packets, nil
+	// A control lock can reject the command before handleBasic consumes it.
+	return e.settle(packets), nil
+}
+
+// settle answers a queued basic that the command handler returned from without
+// admitting it, for example while the hero is caged or changing.
+func (e *campaignPendingBasic) settle(packets [][]byte) [][]byte {
+	e.runtime.registry.mutex.Lock()
+	defer e.runtime.registry.mutex.Unlock()
+	session, isFound := e.runtime.registry.sessions[e.sessionKey]
+	answer := e.retireStaleLocked(session, isFound)
+	if hasActionResponseForSync(packets, e.command.Common.Unknown[0]) {
+		return packets
+	}
+	return append(packets, answer...)
 }
 
 func (e *campaignPendingBasic) reject(cause error) ([][]byte, error) {
 	e.runtime.registry.mutex.Lock()
 	session, isFound := e.runtime.registry.sessions[e.sessionKey]
 	if !e.isCurrent(session, isFound) {
+		packets := e.retireStaleLocked(session, isFound)
 		e.runtime.registry.mutex.Unlock()
-		return nil, nil
+		return packets, nil
 	}
 	session.pendingBasic = nil
 	e.runtime.registry.sessions[e.sessionKey] = session
@@ -161,6 +185,12 @@ func (e *campaignPendingBasic) fail(cause error) {
 	e.runtime.registry.mutex.Lock()
 	session, isFound := e.runtime.registry.sessions[e.sessionKey]
 	if !e.isCurrent(session, isFound) {
+		packets := e.retireStaleLocked(session, isFound)
+		if len(packets) != 0 {
+			session = e.runtime.registry.sessions[e.sessionKey]
+			session.queuePackets(packets)
+			e.runtime.registry.sessions[e.sessionKey] = session
+		}
 		e.runtime.registry.mutex.Unlock()
 		return
 	}

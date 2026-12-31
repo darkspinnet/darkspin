@@ -144,8 +144,12 @@ func (e campaignChargeSchedule) move() ([][]byte, error) {
 			if err != nil {
 				return e.fail("nomadLandingCancelRestore", err)
 			}
+			e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.objectID, e.plan.ActionGeneration)
 			return packets, nil
 		}
+		// A stun, sleep, fear or lost target ends the charge without a successor.
+		// Release this exact action, or idle recovery skips the enemy for good.
+		e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.objectID, e.plan.ActionGeneration)
 		return nil, nil
 	}
 	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(e.objectID)
@@ -168,6 +172,7 @@ func (e campaignChargeSchedule) move() ([][]byte, error) {
 	}
 	if e.plan.Profile.AbilityName == "BoomerCharge" && !e.payBoomerChargeCooldown() {
 		e.effects.stop()
+		e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.objectID, e.plan.ActionGeneration)
 		return nil, nil
 	}
 	movementProfile := e.plan.Profile
@@ -836,10 +841,8 @@ func (r campaignNPCActionRuntime) produceChargeContactHit(
 	}
 	next := campaignEnemyChargeNextStep{
 		runtime: r, packet: packet, sessionKey: sessionKey,
-		generation: generation, objectID: objectID, timestamp: nextTimestamp,
-	}
-	if isDarting {
-		next.actionGeneration = chargePlan.ActionGeneration
+		generation: generation, actionGeneration: chargePlan.ActionGeneration,
+		objectID: objectID, timestamp: nextTimestamp,
 	}
 	cancel, err := scheduleNPCProducers(r.registry, packet, []raknet.ScheduledPacketProducer{{
 		Delay:   time.Duration(nextTimestamp-timestamp) * time.Millisecond,
@@ -1223,7 +1226,7 @@ func (r campaignNPCActionRuntime) produceEnemyCharge(
 		// cooldown expires. Keep a continuation while the action is owned;
 		// otherwise the NPC stays claimed with no attack left to run.
 		return r.scheduleEnemyChargeRetry(
-			packet, sessionKey, generation, objectID, timestamp, readyTimestamp,
+			packet, sessionKey, generation, objectID, enemy.ActionGeneration, timestamp, readyTimestamp,
 		)
 	}
 	if isProfileFound && profile.AbilityName == "DartingAttack" {
@@ -1511,7 +1514,7 @@ func (r campaignNPCActionRuntime) produceVerdanthBasicPickyAttack(
 
 func (r campaignNPCActionRuntime) scheduleEnemyChargeRetry(
 	packet raknet.Packet, sessionKey string, generation uint64,
-	objectID uint32, timestamp uint64, readyTimestamp uint64,
+	objectID uint32, actionGeneration, timestamp, readyTimestamp uint64,
 ) ([][]byte, error) {
 	if readyTimestamp <= timestamp {
 		return r.produceEnemyCharge(
@@ -1520,7 +1523,7 @@ func (r campaignNPCActionRuntime) scheduleEnemyChargeRetry(
 	}
 	next := campaignEnemyChargeNextStep{
 		runtime: r, packet: packet, sessionKey: sessionKey,
-		generation: generation, objectID: objectID, timestamp: readyTimestamp,
+		generation: generation, objectID: objectID, timestamp: readyTimestamp, actionGeneration: actionGeneration,
 	}
 	cancel, err := scheduleNPCProducers(r.registry, packet, []raknet.ScheduledPacketProducer{{
 		Delay:   time.Duration(readyTimestamp-timestamp) * time.Millisecond,
@@ -1530,7 +1533,7 @@ func (r campaignNPCActionRuntime) scheduleEnemyChargeRetry(
 		err = errors.New("nil cancellation")
 	}
 	if err != nil {
-		r.releaseAction(sessionKey, generation, objectID)
+		r.releaseActionGeneration(sessionKey, generation, objectID, actionGeneration)
 		return nil, fmt.Errorf("enemyChargeRetrySchedule: %w", err)
 	}
 	return nil, nil
@@ -1663,8 +1666,9 @@ type campaignChargeMeleeNextStep struct {
 }
 
 func (e campaignChargeMeleeNextStep) produce() ([][]byte, error) {
-	if e.runtime.finishScenarioNPCManualAction(e.sessionKey, e.generation,
-		e.objectID, e.actionGeneration) {
+	if !e.runtime.isActionCurrent(e.sessionKey, e.generation, e.objectID, e.actionGeneration) ||
+		e.runtime.finishScenarioNPCManualAction(e.sessionKey, e.generation,
+			e.objectID, e.actionGeneration) {
 		return nil, nil
 	}
 	return e.campaignEnemyChargeNextStep.produce()
@@ -1677,8 +1681,9 @@ type campaignNomadChargeAttackSchedule struct {
 
 func (e campaignNomadChargeAttackSchedule) next() ([][]byte, error) {
 	req := e.attack.request
-	if req.runtime.finishScenarioNPCManualAction(req.sessionKey, req.generation,
-		req.objectID, e.attack.plan.ActionGeneration) {
+	if !req.runtime.isActionCurrent(req.sessionKey, req.generation, req.objectID, e.attack.plan.ActionGeneration) ||
+		req.runtime.finishScenarioNPCManualAction(req.sessionKey, req.generation,
+			req.objectID, e.attack.plan.ActionGeneration) {
 		return nil, nil
 	}
 	timestamp := req.timestamp + uint64(e.nextDelay/time.Millisecond)

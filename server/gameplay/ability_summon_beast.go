@@ -403,7 +403,7 @@ func (e *beastPetEnrageRun) expire() ([][]byte, error) {
 }
 
 func (e *gameplayPeerSession) spawnBeastPet(
-	program Programs, objectID uint32, ownerObjectID uint32,
+	program *Programs, objectID uint32, ownerObjectID uint32,
 	position game.Vec3, petDamage float32, timestamp uint64, movementEndsAt time.Time,
 ) ([][]byte, error) {
 	if e == nil || e.zone == nil || e.zone.Companion() == nil ||

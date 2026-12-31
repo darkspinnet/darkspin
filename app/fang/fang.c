@@ -2304,14 +2304,27 @@ static void trace_client_object_memory(
     trace_hex_line(header, length, object, 668, suffix);
 }
 
-// Reads/modifies: probes a client handle and records readable object state.
+typedef struct {
+    char lines[8192];
+    DWORD length;
+} ObjectProbeBatch;
+
+static void flush_object_probes(ObjectProbeBatch* batch) {
+    DWORD written;
+    if (batch->length && trace_file != INVALID_HANDLE_VALUE && trace_lock_ready) {
+        EnterCriticalSection(&trace_lock);
+        WriteFile(trace_file, batch->lines, batch->length, &written, NULL);
+        LeaveCriticalSection(&trace_lock);
+    }
+    batch->length = 0;
+}
+
 static void trace_client_object_probe(
-    unsigned int object_id, const BYTE* object) {
+    unsigned int object_id, const BYTE* object, ObjectProbeBatch* batch) {
     char line[1024];
     const BYTE* locomotion;
     FILETIME sample_time;
     ULARGE_INTEGER sample_ticks;
-    DWORD written;
     int length;
     if (!readable_range(object, 668)) {
         return;
@@ -2359,19 +2372,21 @@ static void trace_client_object_probe(
     if (length <= 0 || (size_t)length >= sizeof(line)) {
         return;
     }
-    if (trace_file != INVALID_HANDLE_VALUE && trace_lock_ready) {
-        EnterCriticalSection(&trace_lock);
-        WriteFile(trace_file, line, (DWORD)length, &written, NULL);
-        LeaveCriticalSection(&trace_lock);
+    if (batch->length + (DWORD)length > sizeof(batch->lines)) {
+        flush_object_probes(batch);
     }
+    memcpy(batch->lines + batch->length, line, (size_t)length);
+    batch->length += (DWORD)length;
     snapshot_ring_append(line, (unsigned int)length);
 #if FANG_SCENARIO
+    flush_object_probes(batch);
     trace_native_mover_snapshot("automatic", object_id, object);
 #endif
 }
 
 // Reads/modifies: observes registered object probes and writes diagnostics.
 static void trace_client_object_probe_registry(void) {
+    ObjectProbeBatch batch;
     const BYTE* registry;
     const BYTE* table;
     const BYTE* slots;
@@ -2399,6 +2414,7 @@ static void trace_client_object_probe_registry(void) {
             (SIZE_MAX - (size_t)(uintptr_t)slots) / stride) {
         return;
     }
+    batch.length = 0;
     for (index = 0; index < capacity; index++) {
         const BYTE* object = slots + (size_t)index * stride;
         const BYTE* locomotion;
@@ -2415,8 +2431,9 @@ static void trace_client_object_probe_registry(void) {
         if (!readable_range(locomotion, 440)) {
             continue;
         }
-        trace_client_object_probe(object_id, object);
+        trace_client_object_probe(object_id, object, &batch);
     }
+    flush_object_probes(&batch);
 }
 
 #if FANG_SCENARIO

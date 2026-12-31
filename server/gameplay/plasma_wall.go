@@ -62,10 +62,17 @@ func (e campaignNPCActionRuntime) producePlasmaWall(packet raknet.Packet, sessio
 		e.registry.mutex.Unlock()
 		return nil, false, nil
 	}
+	previous := member.plasmaWall.runs[objectID]
 	if !member.isCampaignNPCSourceGenerationActive(generation, objectID, actor.ActionGeneration) ||
-		member.plasmaWall.runs[objectID] != nil {
+		previous != nil && previous.actionGeneration == actor.ActionGeneration {
 		e.registry.mutex.Unlock()
 		return nil, true, nil
+	}
+	if previous != nil {
+		// A fear or a new target replaced the action that owns this wall. The
+		// run notices that only at its next step, too late for the new action.
+		previous.stop()
+		delete(member.plasmaWall.runs, objectID)
 	}
 	tickDamage, err := zonenpc.ResolveModifierTickDamage(actor,
 		zonenpc.PlasmaWallBurnProfile(zonenpc.EffectiveNPCRank(actor.Plan)))

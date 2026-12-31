@@ -201,6 +201,9 @@ func (e *gameplayPeerSession) queueCampaignPresentation(packets [][]byte) error 
 				event.Damage.HitPoint = 0
 			}
 		}
+		if event.Kind == zoneprojection.EventHeroResource {
+			event.Resource = e.currentHeroResource(event.Resource)
+		}
 		projectedPackets, err := e.marshalCampaignPresentation(event, time.Now())
 		if err != nil {
 			// Preserve the presentation for retry and request a state baseline

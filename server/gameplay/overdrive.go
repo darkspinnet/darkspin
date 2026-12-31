@@ -10,6 +10,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
+	actionraknet "github.com/darkspinnet/darkspin/server/zone/action/raknet103"
 )
 
 const campaignOverdriveMaximumEnergy = game.OverdriveMaximumEnergy
@@ -60,7 +61,13 @@ func (r campaignOverdriveRuntime) handle(
 		peerSession.isOverdriveReady(now)
 	if !isAccepted {
 		r.registry.mutex.Unlock()
-		return nil, errors.New("overdrive unavailable")
+		// Nothing was reserved, so there is nothing to recover. An error here
+		// would cancel the running attack and channel and halt the hero.
+		rejectPacket, err := actionraknet.Reject(command)
+		if err != nil {
+			return nil, fmt.Errorf("overdriveReject: %w", err)
+		}
+		return [][]byte{rejectPacket}, nil
 	}
 	duration := campaignOverdriveDuration(peerSession)
 	ackPacket, err := abilityraknet.Acknowledge(abilityraknet.AcknowledgeRequest{

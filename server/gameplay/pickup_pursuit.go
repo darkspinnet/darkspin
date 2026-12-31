@@ -160,7 +160,7 @@ func (e gameplayPendingRuntime) pollPickupPursuit(ctx context.Context, packet ra
 		}
 		return packets, nil
 	}
-	isApproachCurrent := session.isPickupApproachCurrent(pursuit.motionGoal)
+	isApproachCurrent := session.isPursuitGoalCurrent(pursuit.motionGoal)
 	if isApproachCurrent && now.Before(pursuit.arrivalDeadline) {
 		e.registry.mutex.Unlock()
 		return nil, nil
@@ -209,12 +209,17 @@ func (e *gameplayPeerSession) pickupApproach(now time.Time) (sim.Position, time.
 	return movement.Goal, now.Add(min(travel+campaignPickupArrivalGrace, zoneaction.PursuitTimeout))
 }
 
+// An accepted position report routes the running walk again and can move its
+// goal by a few millimetres. That is not a new command.
+const pursuitGoalTolerance = 0.05
+
 // Speed and pose updates can change the motion revision without changing the goal.
-func (e *gameplayPeerSession) isPickupApproachCurrent(goal sim.Position) bool {
+func (e *gameplayPeerSession) isPursuitGoalCurrent(goal sim.Position) bool {
 	if e.playerMotion == nil {
 		return false
 	}
-	return e.playerMotion.Snapshot().Movement().Goal == goal
+	current := e.playerMotion.Snapshot().Movement().Goal
+	return zoneability.Distance(game.Vec3(current), game.Vec3(goal)) <= pursuitGoalTolerance
 }
 
 func (e *campaignPickupTimeout) produce() ([][]byte, error) {

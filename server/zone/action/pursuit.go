@@ -194,6 +194,8 @@ func npcMovementDestination(mesh *basenavigation.Mesh, source, desired game.Vec3
 			// Fear and short behavior moves run under the gameplay lock. Bound
 			// obstacle detours just like other behavior movement probes.
 			MaxObstacleEdges: behaviorObstacleEdgeLimit,
+			// A detour has at least three points, so a direct move never uses one.
+			IsDetourDisabled: isDirect,
 		},
 	)
 	if err != nil || len(path.Points) < 2 {
@@ -330,6 +332,21 @@ type PursuitRoute struct {
 	isCombatPursuit  bool
 }
 
+// gateRouteReuseDistance is how far a target may move before a route to a horde
+// gate is searched again. The part up to the gate does not depend on where in
+// the arena the target stands, and the route is renewed after the jump anyway.
+const gateRouteReuseDistance = 5
+
+func (e *PursuitRoute) isLeadingToGate(mesh *basenavigation.Mesh, target game.Vec3, planLayer uint8) bool {
+	if len(e.path.Traversals) == 0 || !e.path.Traversals[0].IsHordeGate {
+		return false
+	}
+	deltaX, deltaY, deltaZ := target.X-e.target.X, target.Y-e.target.Y, target.Z-e.target.Z
+	// A target that crossed the fence needs a new route: gates only lead inward.
+	return deltaX*deltaX+deltaY*deltaY+deltaZ*deltaZ <= gateRouteReuseDistance*gateRouteReuseDistance &&
+		mesh.IsSegmentClear(basenavigation.Vec3(e.target), basenavigation.Vec3(target), planLayer)
+}
+
 func NewCombatPursuitRoute() *PursuitRoute {
 	return &PursuitRoute{isCombatPursuit: true}
 }
@@ -429,7 +446,8 @@ func advancePathStep(
 		// detour. Its route query runs while gameplay commands wait on the lock.
 		maxObstacleEdges = behaviorObstacleEdgeLimit
 	}
-	if route.path == nil || route.mesh != mesh || route.source != source || route.target != target ||
+	if route.path == nil || route.mesh != mesh || route.source != source ||
+		route.target != target && !route.isLeadingToGate(mesh, target, planLayer) ||
 		route.planLayer != planLayer || route.topologyRevision != topologyRevision {
 		path, err := mesh.CreatePath(
 			basenavigation.Vec3(source), basenavigation.Vec3(target),

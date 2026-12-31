@@ -29,6 +29,8 @@ type campaignCircleTargetStep struct {
 	endTimestamp uint64
 	radius       float32
 	isClockwise  bool
+
+	actionGeneration uint64
 }
 
 func chooseCampaignCircle(world *zone.Zone, source game.Vec3, target zone.NPCTarget) (time.Duration, float32, bool) {
@@ -170,6 +172,9 @@ func campaignCircleLanding(mesh *navigation.Mesh, source zonenpc.Snapshot, targe
 }
 
 func (e campaignCircleTargetStep) next() ([][]byte, error) {
+	if !e.runtime.isActionCurrent(e.sessionKey, e.generation, e.objectID, e.actionGeneration) {
+		return nil, nil
+	}
 	nextTimestamp := e.timestamp + uint64(campaignCircleTargetTick/time.Millisecond)
 	if nextTimestamp >= e.endTimestamp {
 		return e.runtime.produceEnemyCharge(
@@ -198,6 +203,7 @@ func (e campaignCircleTargetStep) produce() ([][]byte, error) {
 	if !isEnemyFound || !isTargetFound || !isProfileFound ||
 		profile.AbilityName != "DartingAttack" {
 		e.runtime.registry.mutex.Unlock()
+		e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.objectID, e.actionGeneration)
 		return nil, nil
 	}
 	target, err := e.runtime.registry.sampleNPCTargetLocked(peerSession.zone, target, e.runtime.now())
@@ -280,6 +286,7 @@ func (r campaignNPCActionRuntime) produceVerdanthBasicSkeetCircle(
 		generation: generation, objectID: objectID, timestamp: timestamp,
 		endTimestamp: timestamp + uint64(duration/time.Millisecond),
 		radius:       radius, isClockwise: isClockwise,
+		actionGeneration: enemy.ActionGeneration,
 	}
 	return step.produce()
 }

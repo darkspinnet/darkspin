@@ -172,6 +172,14 @@ func RankedActionProfile(profile ActionProfile, plan SpawnPlan) ActionProfile {
 		profile.PassiveMeleeDamageReflection = [...]float32{0.2, 0.5, 1}[passiveIndex]
 	case "ScaldronBasicMines_OnDeath":
 		profile.ProjectileShotCount = [...]uint32{4, 6, 8}[index]
+	case "CitadelMinionSuicide_Suicide":
+		// Only rank 1 requests the daze, a slow of 4 seconds. Ranks 2 and 3
+		// request CitadelMinionSuicideStun, which holds 1 and 2 seconds.
+		if rank > 1 {
+			profile.ModifierName = "CitadelMinionSuicideStun"
+			profile.ModifierDuration = time.Duration(rank-1) * time.Second
+			profile.MovementSpeedBuff = 0
+		}
 	case "ScaldronBasicMonk_Firebomb":
 		profile.ModifierMaximumStack = [...]uint32{2, 3, 4}[index]
 	case "NomadShielderBash":

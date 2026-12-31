@@ -4,24 +4,12 @@ import (
 	"fmt"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
-	"github.com/darkspinnet/darkspin/server/util"
 )
 
-// Scarab daze blocks actions but deliberately leaves ordinary walking available.
-// Its native modifier owns is_stunned, status_dazed and status_snared presentation.
-func (e *gameplayPeerSession) isScarabDazed() bool {
-	if e == nil || e.deployedObjectID == 0 {
-		return false
-	}
-	for _, run := range e.campaignNPCModifiers {
-		if run != nil && run.isActive() && run.record.TargetObjectID == e.deployedObjectID &&
-			run.record.GUID == util.HashID("CitadelMinionSuicide_Daze") {
-			return true
-		}
-	}
-	return false
-}
-
+// CitadelMinionSuicide_Daze derives from the speed template: its script only
+// lowers MovementSpeedBuff by one half. It declares neither requiresAgent nor
+// Immobilized, so the client keeps attacking and never holds an action back.
+// The is_stunned pose, status_dazed and status_snared belong to its display.
 func (e campaignNPCActionRuntime) refreshScarabDazeMovement(sessionKey string, generation uint64, targetObjectIDs ...uint32) ([][]byte, error) {
 	return e.refreshCampaignStatusSpeeds(sessionKey, generation, false, targetObjectIDs...)
 }
@@ -39,6 +27,15 @@ func (e campaignNPCActionRuntime) refreshCampaignStatusSpeeds(sessionKey string,
 	}
 	if targetObjectID == 0 {
 		return nil, nil
+	}
+	if targetObjectID != member.deployedObjectID && member.isOwnHero(targetObjectID) {
+		// The slow of a hero who was switched out still ends on the client.
+		attackSpeed, movementSpeed := member.benchedHeroSlow(targetObjectID)
+		packet, err := member.marshalHeroSlowAttributes(targetObjectID, attackSpeed, movementSpeed)
+		if err != nil {
+			return nil, fmt.Errorf("benchedHeroSlow: %w", err)
+		}
+		return [][]byte{packet}, nil
 	}
 	if targetObjectID != member.deployedObjectID {
 		actor, isActorFound := member.zone.Companion().Snapshot(targetObjectID)

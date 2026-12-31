@@ -58,6 +58,7 @@ func (e campaignNPCActionRuntime) produceNomadCleave(
 			return nil, fmt.Errorf("nomadCleavePursuitPlan: %w", actionErr)
 		}
 		if !action.IsPursuitNeeded {
+			e.releaseAction(sessionKey, generation, objectID)
 			return nil, nil
 		}
 		packets, marshalErr := npcraknet.Pursuit(action)

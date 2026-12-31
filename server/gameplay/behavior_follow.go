@@ -31,41 +31,49 @@ func (e *campaignNPCBehaviorRun) followLocked(member *gameplayPeerSession,
 		return nil, false, nil
 	}
 	npcSession := member.zone.NPCs()
+	slowScale := npcSession.SlowMovementScale(source.Plan.ObjectID, now)
 	speed := source.Plan.NPCProfile.BaseCombatSpeed *
-		max(0, 1+zonenpc.EffectiveMovementSpeedBuff(source.Plan)) *
-		npcSession.SlowMovementScale(source.Plan.ObjectID, now)
+		max(0, 1+zonenpc.EffectiveMovementSpeedBuff(source.Plan)) * slowScale
 	if speed <= 0 {
 		return nil, true, nil
+	}
+	packets, err := npcMoveSpeedPackets(npcSession, source, slowScale, now)
+	if err != nil {
+		return nil, false, fmt.Errorf("followSlow: %w", err)
+	}
+	if !e.isMoving {
+		e.clock.start(now)
 	}
 	destination, stopDistance := target.Position, max(float32(0.01), source.Plan.ActorFootprintRadius()+target.ActorFootprintRadius)
 	isSideStep := !e.followStepUntil.IsZero()
 	if isSideStep {
 		destination, stopDistance = e.destination, 0.5
-		if !now.Before(e.followStepUntil) {
-			return e.finishFollowStep(source, now, random.Float64())
-		}
 	}
+	previousPosition := source.Plan.Position
 	step, err := npcSession.AdvancePursuit(member.zone.Navigation(), source.Plan.ObjectID, destination,
-		stopDistance, speed, source.NavigationRadius(), campaignNPCBehaviorTick, &e.route)
+		stopDistance, speed, source.NavigationRadius(), e.clock.elapsed(now), &e.route)
 	if err != nil {
 		return nil, false, fmt.Errorf("followAdvance: %w", err)
 	}
+	e.moveDelay = e.clock.nextTick(step, destination, stopDistance, speed, campaignNPCBehaviorTick)
 	source.Plan.Position = step.Position
-	if step.IsBlocked || step.IsInRange {
+	if step.IsBlocked || step.IsInRange || isSideStep && !now.Before(e.followStepUntil) {
 		if isSideStep {
-			return e.finishFollowStep(source, now, random.Float64())
+			stopPackets, isFinished, stopErr := e.finishFollowStep(source, now, random.Float64())
+			return append(packets, stopPackets...), isFinished, stopErr
 		}
 		next, isProjected, projectErr := e.followSideDestination(member, source)
 		if projectErr != nil {
 			return nil, false, fmt.Errorf("followProject: %w", projectErr)
 		}
 		if !isProjected {
-			return e.finishFollowStep(source, now, random.Float64())
+			stopPackets, isFinished, stopErr := e.finishFollowStep(source, now, random.Float64())
+			return append(packets, stopPackets...), isFinished, stopErr
 		}
 		e.destination = next
 		e.route = zoneaction.PursuitRoute{}
 		e.followStepUntil = now.Add(4 * time.Second)
-		return nil, false, nil
+		return packets, false, nil
 	}
 	if step.IsWaypointKnown {
 		destination = step.Waypoint
@@ -78,12 +86,12 @@ func (e *campaignNPCBehaviorRun) followLocked(member *gameplayPeerSession,
 	if !isFacingCommitted {
 		return nil, true, nil
 	}
-	packets, err := npcraknet.BoundedStrafe(source.Plan.ObjectID, step.Position, destination,
-		target.ObjectID, target.Position, stopDistance)
+	moves, err := e.clock.facingMove(source.Plan.ObjectID, previousPosition, step.Position, destination,
+		target.ObjectID, target.Position, stopDistance, now)
 	if err != nil {
 		return nil, false, fmt.Errorf("followMove: %w", err)
 	}
-	return packets, false, nil
+	return append(packets, moves...), false, nil
 }
 
 func (e *campaignNPCBehaviorRun) followSideDestination(member *gameplayPeerSession,

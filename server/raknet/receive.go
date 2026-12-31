@@ -68,26 +68,31 @@ func (s *Server) acceptIncomingDatagram(
 	if currentPeer == nil {
 		return false, nil, errors.New("peer unknown")
 	}
+	isAccepted, missingSequences := currentPeer.acceptDatagram(sequence)
+	return isAccepted, missingSequences, nil
+}
+
+func (currentPeer *peer) acceptDatagram(sequence uint32) (bool, []uint32) {
 	currentPeer.lastReceive = time.Now()
 	state := &currentPeer.receive
 	if !state.isDatagramInitialized {
 		state.isDatagramInitialized = true
 		state.nextDatagram = advanceTriad(sequence, 1)
-		return true, nil, nil
+		return true, nil
 	}
 	if sequence == state.nextDatagram {
 		state.acceptExpectedDatagram()
-		return true, nil, nil
+		return true, nil
 	}
 	distance := triadForwardDistance(state.nextDatagram, sequence)
 	if distance >= triadHalfRange {
-		return false, nil, nil
+		return false, nil
 	}
 	if distance > maxIncomingDatagramGap {
 		state.slideDatagramWindow(sequence)
 		if sequence == state.nextDatagram {
 			state.acceptExpectedDatagram()
-			return true, nil, nil
+			return true, nil
 		}
 		distance = triadForwardDistance(state.nextDatagram, sequence)
 	}
@@ -95,7 +100,7 @@ func (s *Server) acceptIncomingDatagram(
 		state.futureDatagrams = make(map[uint32]struct{})
 	}
 	if _, isFound := state.futureDatagrams[sequence]; isFound {
-		return false, nil, nil
+		return false, nil
 	}
 	state.futureDatagrams[sequence] = struct{}{}
 	delete(state.missingDatagrams, sequence)
@@ -113,7 +118,7 @@ func (s *Server) acceptIncomingDatagram(
 		state.missingDatagrams[missing] = struct{}{}
 		missingSequences = append(missingSequences, missing)
 	}
-	return true, missingSequences, nil
+	return true, missingSequences
 }
 
 func (state *receiveState) acceptExpectedDatagram() {

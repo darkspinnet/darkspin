@@ -534,6 +534,7 @@ func (r campaignNPCActionRuntime) pursueOrcusAbility(
 		target.ActorFootprintRadius,
 	)
 	if err != nil || !action.IsPursuitNeeded {
+		r.releaseAction(request.sessionKey, request.generation, request.objectID)
 		return nil, true, nil
 	}
 	packets, err := npcraknet.Pursuit(action)

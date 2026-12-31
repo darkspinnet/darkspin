@@ -45,7 +45,7 @@ func (e ProjectileDefinition) CreatureVolumeFor(isAlly bool) sim.ProjectileVolum
 	return e.CreatureVolume
 }
 
-func (e Programs) ProjectileDefinition(noun string, heightOverride float32) ProjectileDefinition {
+func (e *Programs) ProjectileDefinition(noun string, heightOverride float32) ProjectileDefinition {
 	instanceID := util.HashID(strings.TrimSuffix(strings.ToLower(noun), ".noun"))
 	definition, isFound := e.ProjectileDefinitions[instanceID]
 	if !isFound {

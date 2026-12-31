@@ -83,23 +83,22 @@ func ResolveMovementGoal(
 		return game.Vec3{}, errors.New("navigation goal unreachable")
 	}
 	// The authored component can span a closed gate. Keep valid detours and
-	// traversal links before falling back to build 103's partial approach.
-	if !mesh.IsSegmentClear(startProjection.Position, goalProjection.Position, planLayer) {
-		pathOptions := basenavigation.PathOptions{
-			ProjectionOptions: basenavigation.ProjectionOptions{PlanLayer: planLayer, MaxDistance: ProjectionDistance},
-			MaxVisitedPolygon: 2048, IsTraversalAllowed: true, IsPlayerTraversalAllowed: true,
-		}
-		route, routeErr := mesh.CreatePath(startProjection.Position, goalProjection.Position, pathOptions)
-		if routeErr == nil {
-			return game.Vec3(route.Goal.Position), nil
-		}
-		approach, partialErr := partialMovementGoal(mesh, startProjection, goalProjection.Position, options)
-		if partialErr != nil {
-			return game.Vec3{}, fmt.Errorf("blockedApproach: %w", partialErr)
-		}
-		return game.Vec3(approach), nil
+	// traversal links before falling back to build 103's partial approach. A
+	// clear straight line is not enough: the ground can lead around a drop or a
+	// corner and meet the closed fence there. The walk would then fail right
+	// after its admission and stop the hero.
+	route, routeErr := mesh.CreatePath(startProjection.Position, goalProjection.Position, basenavigation.PathOptions{
+		ProjectionOptions: basenavigation.ProjectionOptions{PlanLayer: planLayer, MaxDistance: ProjectionDistance},
+		MaxVisitedPolygon: 2048, MaxObstacleEdges: 128, IsTraversalAllowed: true, IsPlayerTraversalAllowed: true,
+	})
+	if routeErr == nil {
+		return game.Vec3(route.Goal.Position), nil
 	}
-	return game.Vec3(goalProjection.Position), nil
+	approach, partialErr := partialMovementGoal(mesh, startProjection, goalProjection.Position, options)
+	if partialErr != nil {
+		return game.Vec3{}, fmt.Errorf("blockedApproach: %w", partialErr)
+	}
+	return game.Vec3(approach), nil
 }
 
 func partialMovementGoal(mesh *basenavigation.Mesh, start basenavigation.Projection, goal basenavigation.Vec3,
@@ -110,6 +109,11 @@ func partialMovementGoal(mesh *basenavigation.Mesh, start basenavigation.Project
 	// away in XY. The server still routes to the recovered surface.
 	const stepDistance = 1
 	const searchDistance = 50
+	// Every candidate behind a closed fence costs a full detour search. After a
+	// few failures take larger steps; the forward probe below closes the gap.
+	const fineSearchLimit = 8
+	const coarseStepDistance = 4
+	failedSearchCount := 0
 	deltaX := float64(goal.X) - float64(start.Position.X)
 	deltaY := float64(goal.Y) - float64(start.Position.Y)
 	deltaZ := float64(goal.Z) - float64(start.Position.Z)
@@ -143,6 +147,10 @@ func partialMovementGoal(mesh *basenavigation.Mesh, start basenavigation.Project
 		if err != nil {
 			// The collision overlay can disconnect a terrain component.
 			// Try a nearer endpoint with a route that clears the overlay.
+			failedSearchCount++
+			if failedSearchCount > fineSearchLimit && travel > coarseStepDistance+stepDistance {
+				travel -= coarseStepDistance - stepDistance
+			}
 			continue
 		}
 		return probePartialMovementGoal(mesh, path.Goal, goal, options)

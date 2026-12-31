@@ -8,6 +8,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/sim"
 	zoneability "github.com/darkspinnet/darkspin/server/zone/ability"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
+	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 )
 
 // produceFlight is entered with the peer registry locked, like the terminal
@@ -99,12 +100,22 @@ func (e campaignProjectileStep) produceFlight(
 			}
 		}
 	}
+	if schedule.definition.Name == "MissileTempestBasic" {
+		homingPackets, homingErr := schedule.trackMissileTarget(peerSession, now)
+		if homingErr != nil {
+			schedule.runtime.registry.mutex.Unlock()
+			return nil, fmt.Errorf("missileHoming: %w", homingErr)
+		}
+		packets = append(packets, homingPackets...)
+	}
+	snapshot, segments := schedule.run.SampleCollisionMotion(now)
 	targets := make([]sim.ProjectileCollisionTarget, 0)
 	var ghostIDs []uint32
 	arenaTargets, isArena := enemies.(*arenaAbilityTargets)
 	fallbackObjectIDs := make(map[uint32]bool)
 	fallbackCount := 0
-	for _, target := range enemies.LiveSnapshots() {
+	volume := schedule.runtime.program.ProjectileDefinition(schedule.projectile.ProjectileNoun, 0).OtherVolume
+	for _, target := range flightCandidates(enemies, snapshot, segments, volume) {
 		if !target.IsPublished || target.IsDefeated || target.HitPoint <= 0 || target.IsIntangibleAt(now) ||
 			!isSupportHealerBasicImpactTarget(target) {
 			continue
@@ -126,16 +137,6 @@ func (e campaignProjectileStep) produceFlight(
 			ghostIDs = append(ghostIDs, target.Plan.ObjectID)
 		}
 	}
-	if schedule.definition.Name == "MissileTempestBasic" {
-		homingPackets, homingErr := schedule.trackMissileTarget(peerSession, now)
-		if homingErr != nil {
-			schedule.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("missileHoming: %w", homingErr)
-		}
-		packets = append(packets, homingPackets...)
-	}
-	snapshot, segments := schedule.run.SampleCollisionMotion(now)
-	volume := schedule.runtime.program.ProjectileDefinition(schedule.projectile.ProjectileNoun, 0).OtherVolume
 	mesh := schedule.runtime.registry.abilityNavigationLocked(peerSession)
 	segments, err = clipProjectileObstacles(mesh, segments, volume)
 	if err != nil {
@@ -256,6 +257,37 @@ func (e campaignProjectileStep) resolveWorldContactLocked(peerSession gameplayPe
 		(e.deadline - schedule.projectile.HitDelay).Milliseconds(),
 	)
 	return append(packets, impactPackets...), nil
+}
+
+// flightCandidateMargin is added to the reach of a nearby query. It covers the
+// largest actor bound and a target that moves during the step.
+const flightCandidateMargin = float32(40)
+
+// flightCandidates limits the 16 ms collision sweep to actors near the swept
+// path. Copying every living actor costs 13 KB each under the registry lock.
+func flightCandidates(
+	enemies zoneability.TargetReader, snapshot abilityraknet.ProjectileSnapshot,
+	segments []sim.ProjectileMotionSegment, volume sim.ProjectileVolume,
+) []zonenpc.Snapshot {
+	reach := float32(0)
+	for _, segment := range segments {
+		offset := game.Vec3(segment.Position).Sub(game.Vec3(snapshot.Position))
+		offset.Z = 0
+		reach = max(reach, offset.Length()+segment.Distance)
+	}
+	return nearbyTargets(enemies, game.Vec3(snapshot.Position), reach+max(volume.Radius, volume.HalfExtent.X+volume.HalfExtent.Y))
+}
+
+// nearbyTargets is LiveSnapshots for a caller that only needs the actors within
+// reach of center. An Arena match has a handful of targets and no such query.
+func nearbyTargets(enemies zoneability.TargetReader, center game.Vec3, reach float32) []zonenpc.Snapshot {
+	campaign, isCampaign := enemies.(interface {
+		LiveSnapshotsNear(game.Vec3, float32) []zonenpc.Snapshot
+	})
+	if !isCampaign {
+		return enemies.LiveSnapshots()
+	}
+	return campaign.LiveSnapshotsNear(center, reach+flightCandidateMargin)
 }
 
 func (e campaignProjectileStep) produceContinuation() ([][]byte, error) {

@@ -545,6 +545,7 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 		)
 		if actionErr != nil || !action.IsPursuitNeeded {
 			r.registry.mutex.Unlock()
+			r.releaseActionGeneration(sessionKey, generation, objectID, actionGeneration)
 			return nil, nil
 		}
 		if profile.MovementSpeed <= 0 {
@@ -1021,8 +1022,11 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 	}
 	r.registry.mutex.Unlock()
 	if !isTracked {
+		// A shot without wind-up can finish or retire before it is admitted here.
+		// The cancelled group also held the step that starts the next action.
 		cancel()
 		projectileRun.Stop()
+		r.releaseActionGeneration(sessionKey, generation, objectID, plan.ActionGeneration)
 		return nil, nil
 	}
 	r.logger.Printf(

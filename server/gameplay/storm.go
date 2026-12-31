@@ -136,6 +136,11 @@ func (e *campaignMerakStormRun) release() ([][]byte, error) {
 		member.isCampaignNPCSourceGenerationActive(e.generation, e.source.Plan.ObjectID, e.source.ActionGeneration)
 	if !isCurrent {
 		e.stop()
+		// A leftover entry would keep this boss from ever casting the storm again.
+		if isFound && member.generation == e.generation && member.campaignMerakStormRuns[e.source.Plan.ObjectID] == e {
+			delete(member.campaignMerakStormRuns, e.source.Plan.ObjectID)
+			e.runtime.registry.sessions[e.sessionKey] = member
+		}
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}

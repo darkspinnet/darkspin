@@ -1020,7 +1020,7 @@ func (e heroBurstSchedule) fail(scheduleErr error) {
 				peerSession.restorePassiveKill(e.creatureIndex, e.passiveKillStack, e.soulSource)
 				soulPackets, soulErr := peerSession.syncSoulRavagerPresentation(e.runtime.registry)
 				if soulErr == nil {
-					publishErr := peerSession.publishPackets(soulPackets)
+					publishErr := peerSession.publishOwnPackets(soulPackets)
 					if publishErr != nil && e.runtime.logger != nil {
 						e.runtime.logger.Printf("Burst rollback presentation source=%d: %v", e.sourceObjectID, publishErr)
 					}

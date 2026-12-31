@@ -3773,7 +3773,7 @@ func ActionProfileForNoun(nounName string) (ActionProfile, bool) {
 		), true
 	case "citadelbasicsuicide.noun", "citadelbasicsuicide_2.noun", "citadelbasicsuicide_3.noun":
 		return citadelBasicSuicideProfile(
-			"CitadelMinionSuicide_Daze", 3*time.Second,
+			"CitadelMinionSuicide_Daze", 4*time.Second,
 		), true
 	case "scaldronbasicmonk.noun":
 		return scaldronBasicMonkFirebombProfile(2), true

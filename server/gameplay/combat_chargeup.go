@@ -24,6 +24,8 @@ type campaignNPCChargeupSchedule struct {
 	timestamp  uint64
 	revision   uint64
 	profile    zonenpc.ActionProfile
+
+	actionGeneration uint64
 }
 
 func (e campaignNPCChargeupSchedule) hit() ([][]byte, error) {
@@ -61,6 +63,9 @@ func (e campaignNPCChargeupSchedule) hit() ([][]byte, error) {
 }
 
 func (e campaignNPCChargeupSchedule) next() ([][]byte, error) {
+	if !e.runtime.isActionCurrent(e.sessionKey, e.generation, e.objectID, e.actionGeneration) {
+		return nil, nil
+	}
 	timestamp := e.timestamp + uint64(e.profile.ReleaseDelay/time.Millisecond)
 	packets, err := e.runtime.produceEnemyMelee(
 		e.packet, e.sessionKey, e.generation, e.objectID, timestamp,
@@ -120,7 +125,7 @@ func (r campaignNPCActionRuntime) produceZelemChargeupBuild(
 	schedule := campaignNPCChargeupSchedule{
 		runtime: r, packet: packet, sessionKey: sessionKey, generation: generation,
 		objectID: objectID, timestamp: timestamp, revision: state.revision,
-		profile: profile,
+		profile: profile, actionGeneration: enemy.ActionGeneration,
 	}
 	_, scheduleErr := scheduleNPCProducers(r.registry, packet, []raknet.ScheduledPacketProducer{
 		{Delay: profile.HitDelay, Produce: schedule.hit},

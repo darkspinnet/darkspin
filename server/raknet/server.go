@@ -10,7 +10,6 @@ import (
 	"net"
 	"sort"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -63,6 +62,10 @@ type Packet struct {
 	autonomousScheduleGroup       func([]ScheduledPacketProducer) (CancelSchedule, error)
 	autonomousScheduleGroupResult func([]ScheduledPacketProducer, func(error)) (CancelSchedule, error)
 	response                      *packetResponse
+
+	// ScheduleFailure learns that a group from ScheduleProducers ended early
+	// because one of its steps failed. The later steps of the group are lost.
+	ScheduleFailure func(error)
 }
 
 // Autonomous returns a packet whose scheduling functions remain tied only to
@@ -238,7 +241,7 @@ func (p Packet) ScheduleProducers(
 	producers []ScheduledPacketProducer,
 ) (CancelSchedule, error) {
 	if p.ScheduleGroupResult != nil {
-		cancel, err := p.ScheduleGroupResult(producers, nil)
+		cancel, err := p.ScheduleGroupResult(producers, p.ScheduleFailure)
 		if err != nil {
 			if cancel != nil {
 				cancel()
@@ -290,6 +293,7 @@ type Server struct {
 	peerReplaced       func(*net.UDPAddr, uint64)
 	pollHandler        PollHandler
 	pollWake           chan struct{}
+	lastWriteFailure   time.Time
 	controlHandler     ControlHandler
 	observer           observerSlot
 }
@@ -320,9 +324,8 @@ func (s *Server) SetControlHandler(handler ControlHandler) {
 }
 
 type peer struct {
-	applicationResponseMu   sync.Mutex
-	responseWaiterCount     atomic.Int32
-	outboundMu              sync.Mutex
+	applicationResponseMu   peerLock
+	outboundMu              peerLock
 	generation              uint64
 	clientGUID              uint64
 	mtu                     int
@@ -338,6 +341,8 @@ type peer struct {
 	lastClockDriftLogSource uint64
 	lastReceive             time.Time
 	ackRoundTrip            time.Duration
+	resendBackoff           uint8
+	lastResendTimeout       time.Time
 	pendingDatagrams        map[uint32]outboundDatagram
 	receive                 receiveState
 }
@@ -406,6 +411,7 @@ func (s *Server) AttachConnection(connection *net.UDPConn) {
 	if connection != nil {
 		s.connContext, s.connCancel = context.WithCancel(context.Background())
 		go s.runRetransmission(s.connContext, connection, s.connGeneration)
+		go s.runConnectedPoll(s.connContext, connection, s.connGeneration)
 	}
 	s.mu.Unlock()
 	s.outboundMu.Unlock()
@@ -601,6 +607,7 @@ func (s *Server) legacyOpenReply(
 	remote := *address
 	remote.IP = append(net.IP(nil), address.IP...)
 	s.peers[address.String()] = &peer{
+		applicationResponseMu: newPeerLock(), outboundMu: newPeerLock(),
 		generation: generation, clientGUID: clientGUID, mtu: len(packet), address: &remote,
 		lastReceive: time.Now(), receive: receiveState{isDatagramInitialized: true},
 	}
@@ -738,10 +745,18 @@ func (s *Server) HandleAndWriteDatagrams(ctx context.Context, address *net.UDPAd
 		return nil, errors.New("datagramConn: not listening")
 	}
 	if isConnectedDataDatagram(packet) {
+		arrival, isAcknowledged := ctx.Value(arrivalKey{}).(*Arrival)
+		if isAcknowledged && arrival.generation != currentGeneration {
+			return nil, errors.New("datagramArrival: peer changed")
+		}
 		err := lockPeerApplicationResponse(ctx, currentPeer)
 		if err != nil {
 			return nil, fmt.Errorf("datagramResponse: %w", err)
 		}
+		// A command can queue packets for other players in the same mission.
+		// Deliver those now instead of at the next poll interval. Registered
+		// before the lock is released, so it runs after it.
+		defer s.signalConnectedPoll(conn, connGeneration)
 		defer currentPeer.applicationResponseMu.Unlock()
 		s.mu.Lock()
 		isCurrent := s.peers[address.String()] == currentPeer &&
@@ -764,7 +779,7 @@ func (s *Server) HandleAndWriteDatagrams(ctx context.Context, address *net.UDPAd
 		managedContext, responseTransportContextKey{}, transport,
 	)
 	responses, handleErr := s.HandleDatagrams(managedContext, address, packet)
-	if handleErr != nil && len(responses) == 0 {
+	if handleErr != nil && len(responses) == 0 && ctx.Value(arrivalKey{}) == nil {
 		isRemoved := s.retireFailedResponse(address, currentPeer, transport.isLocked)
 		shouldNotifyRemoval = shouldNotifyRemoval || isRemoved
 		return nil, fmt.Errorf("datagramHandle: %w", handleErr)
@@ -811,7 +826,7 @@ func (s *Server) HandleAndWriteDatagrams(ctx context.Context, address *net.UDPAd
 		stage = ObservationRetransmit
 	}
 	for index, response := range responses {
-		_, writeErr := conn.WriteToUDP(response, address)
+		writeErr := s.writeDatagram(conn, address, response)
 		if writeErr != nil {
 			s.outboundMu.RUnlock()
 			isRemoved := s.removeExpectedPeer(address, currentPeer)
@@ -839,22 +854,31 @@ func (s *Server) HandleAndWriteDatagrams(ctx context.Context, address *net.UDPAd
 }
 
 func (s *Server) handleConnectedDatagram(ctx context.Context, address *net.UDPAddr, packet []byte) ([][]byte, error) {
-	datagram, err := DecodeDatagram(packet)
-	if err != nil {
-		return nil, fmt.Errorf("datagramDecode: %w", err)
+	var datagram Datagram
+	var responses [][]byte
+	arrival, isAcknowledged := ctx.Value(arrivalKey{}).(*Arrival)
+	if isAcknowledged {
+		datagram = arrival.datagram
+		arrival.datagram = Datagram{}
+	} else {
+		var err error
+		datagram, err = DecodeDatagram(packet)
+		if err != nil {
+			return nil, fmt.Errorf("datagramDecode: %w", err)
+		}
+		responses = append(responses, EncodeACK(datagram.Sequence))
 	}
-	responses := [][]byte{EncodeACK(datagram.Sequence)}
-	isAccepted, missingSequences, err := s.acceptIncomingDatagram(
-		address, datagram.Sequence,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("datagramReceive: %w", err)
-	}
-	if len(missingSequences) != 0 {
-		responses = append(responses, EncodeNACK(missingSequences...))
-	}
-	if !isAccepted {
-		return responses, nil
+	if !isAcknowledged || !arrival.isAccepted {
+		isAccepted, missingSequences, err := s.acceptIncomingDatagram(address, datagram.Sequence)
+		if err != nil {
+			return nil, fmt.Errorf("datagramReceive: %w", err)
+		}
+		if len(missingSequences) != 0 {
+			responses = append(responses, EncodeNACK(missingSequences...))
+		}
+		if !isAccepted {
+			return responses, nil
+		}
 	}
 	var handleErrors []error
 	incomingPackets, receiveErr := s.prepareIncomingPackets(address, datagram.Packets)
@@ -897,7 +921,14 @@ func (s *Server) handleConnectedPayload(ctx context.Context, address *net.UDPAdd
 		}
 		polled, err := s.pollConnected(ctx, address)
 		if err != nil {
-			return responses, fmt.Errorf("connectedPoll: %w", err)
+			// The regular poll reports the same failure and tries again. It must
+			// not cost the player the connection only because it happened while
+			// a keep-alive was answered.
+			if ctx.Err() != nil {
+				return responses, fmt.Errorf("connectedPoll: %w", err)
+			}
+			s.reportScheduleError(fmt.Errorf("pingPoll: %w", err))
+			return responses, nil
 		}
 		return append(responses, polled...), nil
 	case 0x04:
@@ -952,7 +983,11 @@ func (s *Server) handleConnectedPayload(ctx context.Context, address *net.UDPAdd
 			}
 			responses, err := s.pollConnected(ctx, address)
 			if err != nil {
-				return nil, fmt.Errorf("controlPoll: %w", err)
+				if ctx.Err() != nil {
+					return nil, fmt.Errorf("controlPoll: %w", err)
+				}
+				s.reportScheduleError(fmt.Errorf("controlPoll: %w", err))
+				return nil, nil
 			}
 			return responses, nil
 		}
@@ -1224,15 +1259,9 @@ func (s *Server) encodeResponsePayloads(
 	if err != nil {
 		return nil, fmt.Errorf("responsePreflight: %w", err)
 	}
-	responses := make([][]byte, 0, len(payloads))
-	for index, payload := range payloads {
-		encoded, encodeErr := s.encodeConnectedPackets(
-			address, ReliableOrdered, payload,
-		)
-		if encodeErr != nil {
-			return nil, fmt.Errorf("responseEncode[%d]: %w", index, encodeErr)
-		}
-		responses = append(responses, encoded...)
+	responses, err := s.encodeOrderedBatch(address, payloads)
+	if err != nil {
+		return nil, fmt.Errorf("responseEncode: %w", err)
 	}
 	return responses, nil
 }
@@ -1710,17 +1739,13 @@ func (s *Server) produceAndSendScheduledDeadline(
 		s.outboundMu.RUnlock()
 		return fmt.Errorf("scheduledPreflight: %w", err)
 	}
-	responses := make([][]byte, 0, len(payloads))
-	for index, payload := range payloads {
-		encoded, encodeErr := s.encodeConnectedPackets(address, ReliableOrdered, payload)
-		if encodeErr != nil {
-			s.outboundMu.RUnlock()
-			return fmt.Errorf("scheduledEncode[%d]: %w", index, encodeErr)
-		}
-		responses = append(responses, encoded...)
+	responses, err := s.encodeOrderedBatch(address, payloads)
+	if err != nil {
+		s.outboundMu.RUnlock()
+		return fmt.Errorf("scheduledEncode: %w", err)
 	}
 	for index, response := range responses {
-		_, err := conn.WriteToUDP(response, address)
+		err := s.writeDatagram(conn, address, response)
 		if err != nil {
 			s.outboundMu.RUnlock()
 			return fmt.Errorf("scheduledWrite[%d]: %w", index, err)
@@ -1770,23 +1795,7 @@ func lockPeerOutbound(
 	if currentPeer == nil {
 		return false
 	}
-	if currentPeer.outboundMu.TryLock() {
-		return true
-	}
-	ticker := time.NewTicker(time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-groupContext.Done():
-			return false
-		case <-ticker.C:
-			if currentPeer.outboundMu.TryLock() {
-				return true
-			}
-		}
-	}
+	return currentPeer.outboundMu.wait(ctx, groupContext)
 }
 
 func (s *Server) encodeConnectedPackets(address *net.UDPAddr, reliability Reliability, payload []byte) ([][]byte, error) {

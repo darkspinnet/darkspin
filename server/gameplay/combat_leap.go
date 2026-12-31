@@ -73,6 +73,7 @@ func (e campaignLeapSchedule) launch() ([][]byte, error) {
 	}
 	if !isCurrent {
 		e.runtime.registry.mutex.RUnlock()
+		e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.objectID, e.actionGeneration)
 		return nil, nil
 	}
 	enemy, isEnemyFound := peerSession.zone.NPCs().NPC(e.objectID)
@@ -163,6 +164,7 @@ func (e campaignLeapSchedule) land(
 	)
 	if !isCurrent {
 		e.runtime.registry.mutex.Unlock()
+		e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.objectID, e.actionGeneration)
 		return nil, nil
 	}
 	source, isSourceFound := peerSession.zone.NPCs().NPC(e.objectID)

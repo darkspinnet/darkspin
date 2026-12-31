@@ -580,10 +580,12 @@ func (r campaignNPCActionRuntime) trackHealthDrain(
 	}
 	if peerSession.campaignNPCDrainRuns[objectID] != nil {
 		previous := peerSession.campaignNPCDrainRuns[objectID]
-		if !previous.IsEnded() {
+		if !previous.IsEnded() && previous.actionGeneration == run.actionGeneration {
 			return false
 		}
-		previous.ReleaseEffects()
+		// A fear or a new target replaced the action that owns the old channel.
+		// Its next tick would notice that, but only after the new action failed.
+		previous.Stop()
 	}
 	peerSession.campaignNPCDrainRuns[objectID] = run
 	r.registry.sessions[sessionKey] = peerSession

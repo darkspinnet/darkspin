@@ -15,7 +15,8 @@ import (
 // while its stun (chunk 72) declares it directly.
 // Entangle (chunk 211) and Rootmob (chunk 212) inherit IsDebuff from
 // RootTemplate (chunk 281). VerdanthMeleeSlow (chunk 665) declares IsDebuff
-// directly and resets the active duration on stack.
+// directly and resets the active duration on stack. The two modifiers of the
+// Exploder Scarab, its daze and its stun, declare IsDebuff directly as well.
 // The separate IsSlow debuff descriptor is not a general modifier descriptor
 // and must not be substituted into duration projection.
 func projectCampaignTimedModifierDuration(
@@ -25,7 +26,8 @@ func projectCampaignTimedModifierDuration(
 	case "Chilled", "SlowNovaModifier", "CryosBossShock", "StalkerShock",
 		"CitadelSpecificTwo_TauntModifier", "SleepModifier",
 		"CitadelSpecialTwo_Snare", "CitadelSpecialTwo_StunModifier",
-		"EntangleModifier", "VerdanthBasicRootmobModifier", "VerdanthMeleeSlow":
+		"EntangleModifier", "VerdanthBasicRootmobModifier", "VerdanthMeleeSlow",
+		"CitadelMinionSuicide_Daze", "CitadelMinionSuicideStun":
 	default:
 		return profile.ModifierDuration, nil
 	}

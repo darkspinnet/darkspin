@@ -107,8 +107,11 @@ func (e blastopodPositionStep) position(member gameplayPeerSession, source zonen
 		return packets, nil
 	}
 	if !blastopodFacingWithin(source, target.Position, min(stanceAngle, 25)) {
+		// The bolt itself never turns the actor. The position script turns it on
+		// its own (TurnToFaceTargetObject), so the turn must not inherit the
+		// facing policy of the bolt, or the actor waits for a turn that never comes.
 		plan := zonenpc.AttackPlan{SourceObjectID: e.selection.objectID, TargetObjectID: target.ObjectID,
-			ActionGeneration: e.selection.actionGeneration, SourcePosition: source.Plan.Position, TargetPosition: target.Position, Profile: profile}
+			ActionGeneration: e.selection.actionGeneration, SourcePosition: source.Plan.Position, TargetPosition: target.Position}
 		packets, err := npcraknet.FaceTarget(plan, false)
 		if err != nil {
 			return nil, fmt.Errorf("blastopodTurn: %w", err)

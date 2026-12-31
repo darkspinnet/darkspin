@@ -1,9 +1,11 @@
 package navigation
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sync/atomic"
 )
 
@@ -85,6 +87,17 @@ func (e *Mesh) TopologyRevision() uint64 {
 	return e.topologyRevision.Load()
 }
 
+// defaultObstacleEdgeLimit bounds the detour search around collision boxes. A
+// goal behind a closed horde fence has no detour at all; without a limit the
+// search tries every corner of every box, up to 100 ms, and most callers hold
+// the gameplay lock meanwhile. Routes that exist are found well within it.
+const defaultObstacleEdgeLimit = 64
+
+// linkSearchShare gives one authored link this fraction of the obstacle budget.
+// In the horde arenas a gate that can be reached needs only a few edges; larger
+// budgets find no further routes and only make a hopeless search longer.
+const linkSearchShare = 4
+
 // IsGroundSeparated requires distinct walkable regions and no nearby point
 // on the starting region. A potential traversal keeps ordinary routing in control.
 func (e *Mesh) IsGroundSeparated(start, goal Projection, layer uint8, point Vec3, tolerance float32) bool {
@@ -123,12 +136,13 @@ func (e *Mesh) hasGroundNear(planLayer uint8, componentID uint32, point Vec3, to
 // CreatePath permits authored jumps only for callers that explicitly consume
 // Traversals. Forced and direct movement retain walk-only paths by default.
 func (e *Mesh) CreatePath(start Vec3, goal Vec3, options PathOptions) (Path, error) {
-	var remainingObstacleEdges *int
-	if options.MaxObstacleEdges > 0 {
-		edgeLimit := options.MaxObstacleEdges
-		remainingObstacleEdges = &edgeLimit
+	edgeLimit := options.MaxObstacleEdges
+	if edgeLimit <= 0 {
+		edgeLimit = defaultObstacleEdgeLimit
 	}
-	best, walkErr := e.walkingPath(start, goal, options, remainingObstacleEdges)
+	linkLimit := max(1, edgeLimit/linkSearchShare)
+	walkingBudget := edgeLimit
+	best, walkErr := e.walkingPath(start, goal, options, &walkingBudget)
 	if !options.IsTraversalAllowed || e == nil {
 		if walkErr != nil {
 			return Path{}, fmt.Errorf("createWalk: %w", walkErr)
@@ -139,9 +153,19 @@ func (e *Mesh) CreatePath(start Vec3, goal Vec3, options PathOptions) (Path, err
 	if walkErr == nil {
 		bestDistance = best.Distance()
 	}
-	for _, link := range e.links {
-		if remainingObstacleEdges != nil && *remainingObstacleEdges == 0 {
-			break
+	// A failed walk has used up its own detour search. The links need a separate
+	// budget, or nobody finds the gate that leads through the closed fence.
+	linkBudget := edgeLimit
+	if !options.IsPlayerTraversalAllowed {
+		// NPC searches repeat under the gameplay lock while the NPC is blocked.
+		linkBudget = max(1, edgeLimit/2)
+	}
+	for _, link := range e.linksByDetour(start, goal) {
+		// A horde gate only leads through a closed fence. An actor that can walk
+		// to its goal does not need it, and the search for an approach to a gate
+		// at the fence is the most expensive one there is.
+		if link.IsHordeGate && walkErr == nil {
+			continue
 		}
 		if !link.isEnabled.Load() || link.IsPlayerOnly && !options.IsPlayerTraversalAllowed {
 			continue
@@ -159,8 +183,14 @@ func (e *Mesh) CreatePath(start Vec3, goal Vec3, options PathOptions) (Path, err
 		if approachMinimum+departureMinimum > bestDistance {
 			continue
 		}
+		if linkBudget <= 0 {
+			break
+		}
+		searchLimit := min(linkLimit, linkBudget)
+		searchBudget := searchLimit
 		entry := link.approach(start)
-		approach, err := e.walkingPath(start, entry, options, remainingObstacleEdges)
+		approach, err := e.walkingPath(start, entry, options, &searchBudget)
+		linkBudget -= searchLimit - searchBudget
 		if err != nil {
 			continue // An authored source must have a real unobstructed approach.
 		}
@@ -173,7 +203,9 @@ func (e *Mesh) CreatePath(start Vec3, goal Vec3, options PathOptions) (Path, err
 		}
 		departureOptions := options
 		departureOptions.IsComponentConstrained = false
-		departure, err := e.walkingPath(link.Destination, goal, departureOptions, remainingObstacleEdges)
+		searchLimit = searchBudget
+		departure, err := e.walkingPath(link.Destination, goal, departureOptions, &searchBudget)
+		linkBudget -= searchLimit - searchBudget
 		if err != nil {
 			continue
 		}
@@ -197,6 +229,22 @@ func (e *Mesh) CreatePath(start Vec3, goal Vec3, options PathOptions) (Path, err
 		return Path{}, fmt.Errorf("createRoute: %w", walkErr)
 	}
 	return best, nil
+}
+
+// linksByDetour orders the links by their straight-line detour, so a bounded
+// search tries the useful ones first.
+func (e *Mesh) linksByDetour(start Vec3, goal Vec3) []TraversalLink {
+	if len(e.links) < 2 {
+		return e.links
+	}
+	detour := func(link TraversalLink) float32 {
+		return planarDistance(start, add(link.Source, link.Offset)) + planarDistance(link.Destination, goal)
+	}
+	links := slices.Clone(e.links)
+	slices.SortStableFunc(links, func(left TraversalLink, right TraversalLink) int {
+		return cmp.Compare(detour(left), detour(right))
+	})
+	return links
 }
 
 func (e Path) Distance() float32 {

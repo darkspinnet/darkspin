@@ -2,6 +2,14 @@
 
 ### 2026-12-31
 
+- #368 Keep multiplayer sessions running when teammates reconnect or a player becomes unreachable.
+- #368 Acknowledge packets sooner and group small updates to reduce network traffic in busy fights.
+- #368 Keep enemies fighting after a teammate dies and prevent extra attacks after knockback.
+- #368 Let heroes attack through rank-one Exploder Scarab slows and apply shorter stuns at higher ranks.
+- #368 Preserve passives and summons when an action fails and let heroes resume attacking after a cage opens.
+- #368 Show Grappling Pulsar pulls and knockback landings more consistently and prevent stale health updates after damage.
+- #368 Improve movement around Horde fences, smooth enemy turns and flight, and reduce pauses during projectile attacks.
+- #368 Show teammates switches used after walking into range and keep Arena hazards active during busy fights.
 - #379 Reduce repeated stat bonuses across Cash Out rewards by giving each item a separate random draw.
 - #377 Let Tork’s Sprout damage breakable objects when its poison cloud overlaps their surface even if their center is outside the cloud.
 - #358 Make AI companions retreat from curled Acid Shells and keep melee bots from pursuing enemies inside the acid cloud.

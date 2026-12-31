@@ -13,10 +13,14 @@ const (
 	maxPendingDatagram         = 4096
 	retransmissionMinimumDelay = 100 * time.Millisecond
 	retransmissionMaximumDelay = time.Second
-	retransmissionSweepDelay   = 100 * time.Millisecond
+	retransmissionSweepDelay   = 50 * time.Millisecond
+	connectedPollInterval      = 100 * time.Millisecond
+	connectedPollMinimumRest   = 5 * time.Millisecond
+	connectedPollMaximumRest   = 50 * time.Millisecond
 	maxRetransmissionsPerSweep = 64
 	reliablePeerTimeout        = 20 * time.Second
 	peerIdleTimeout            = 2 * time.Minute
+	writeFailureReportDelay    = 5 * time.Second
 )
 
 type outboundDatagram struct {
@@ -26,8 +30,14 @@ type outboundDatagram struct {
 	retryCount uint8
 }
 
-func (e outboundDatagram) isDue(now time.Time, delay time.Duration) bool {
-	return now.Sub(e.lastSent) >= min(retransmissionMaximumDelay, delay<<e.retryCount)
+// isDue applies one exponential backoff: the datagram's own attempts or the
+// silence of the whole peer, whichever is longer.
+func (e outboundDatagram) isDue(now time.Time, delay time.Duration, peerBackoff uint8) bool {
+	return now.Sub(e.lastSent) >= backedOffDelay(delay, max(e.retryCount, peerBackoff))
+}
+
+func backedOffDelay(delay time.Duration, backoff uint8) time.Duration {
+	return min(retransmissionMaximumDelay, delay<<backoff)
 }
 
 func (e *outboundDatagram) markResent(now time.Time) {
@@ -52,6 +62,33 @@ func newOutboundDatagram(sequence uint32, payload []byte) outboundDatagram {
 		sequence: sequence, payload: append([]byte(nil), payload...),
 		lastSent: time.Now(),
 	}
+}
+
+// Connected messages survive a transient send failure in the resend window.
+func (s *Server) writeDatagram(
+	conn *net.UDPConn, address *net.UDPAddr, datagram []byte,
+) error {
+	written, err := conn.WriteToUDP(datagram, address)
+	if err == nil {
+		if written != len(datagram) {
+			return fmt.Errorf("socketShortWrite: %d of %d", written, len(datagram))
+		}
+		return nil
+	}
+	if errors.Is(err, net.ErrClosed) || !isConnectedDataDatagram(datagram) {
+		return fmt.Errorf("socketWrite: %w", err)
+	}
+	now := time.Now()
+	s.mu.Lock()
+	isReportDue := now.Sub(s.lastWriteFailure) >= writeFailureReportDelay
+	if isReportDue {
+		s.lastWriteFailure = now
+	}
+	s.mu.Unlock()
+	if isReportDue {
+		s.reportScheduleError(fmt.Errorf("datagram to %s lost, will be repeated: %w", address, err))
+	}
+	return nil
 }
 
 func advanceTriad(index uint32, count uint32) uint32 {
@@ -97,18 +134,19 @@ func (s *Server) handleAcknowledgement(
 	now := time.Now()
 	currentPeer.lastReceive = now
 	if !isNACK {
+		// The client collects acknowledgements for tens of milliseconds, so the
+		// oldest datagram in one ACK describes the slowest normal answer. Using
+		// the newest one would settle on a delay that resends healthy traffic.
 		sample := time.Duration(0)
 		for _, sequence := range sequences {
 			datagram, isPending := currentPeer.pendingDatagrams[sequence]
 			if isPending && datagram.retryCount == 0 {
-				roundTrip := now.Sub(datagram.lastSent)
-				if roundTrip > 0 && (sample == 0 || roundTrip < sample) {
-					sample = roundTrip
-				}
+				sample = max(sample, now.Sub(datagram.lastSent))
 			}
 			delete(currentPeer.pendingDatagrams, sequence)
 		}
 		if sample > 0 {
+			currentPeer.resendBackoff = 0
 			if currentPeer.ackRoundTrip == 0 {
 				currentPeer.ackRoundTrip = sample
 			} else {
@@ -138,6 +176,17 @@ func (e *peer) retransmissionDelay() time.Duration {
 		return retransmissionMaximumDelay
 	}
 	return max(retransmissionMinimumDelay, 3*e.ackRoundTrip)
+}
+
+// noteResendTimeout slows every pending and future datagram of a silent peer.
+// A resent datagram never yields a round-trip sample, so without this a peer
+// that became slower than the current delay would be resent to forever.
+func (e *peer) noteResendTimeout(now time.Time, delay time.Duration) {
+	if now.Sub(e.lastResendTimeout) < delay {
+		return
+	}
+	e.lastResendTimeout = now
+	e.resendBackoff = min(e.resendBackoff+1, 4)
 }
 
 func (e *peer) isExpiredAt(now time.Time) bool {
@@ -174,7 +223,7 @@ func (s *Server) collectDueRetransmissions(
 		resendDelay := currentPeer.retransmissionDelay()
 		var dueDatagrams []outboundDatagram
 		for _, datagram := range currentPeer.pendingDatagrams {
-			if datagram.isDue(now, resendDelay) {
+			if datagram.isDue(now, resendDelay, currentPeer.resendBackoff) {
 				dueDatagrams = append(dueDatagrams, datagram)
 			}
 		}
@@ -225,13 +274,12 @@ func (s *Server) runRetransmission(
 		select {
 		case <-ctx.Done():
 			return
-		case <-s.pollWake:
-			s.pollConnectedCandidates(ctx, conn, generation)
 		case now := <-ticker.C:
 			publications, expiryCandidate := s.collectDueRetransmissions(
 				now, conn, generation,
 			)
 			expired := make([]peerDeparture, 0, len(expiryCandidate))
+			timedOutPeers := make(map[*peer]time.Duration)
 			for _, publication := range publications {
 				if !publication.peer.outboundMu.TryLock() {
 					continue
@@ -242,8 +290,14 @@ func (s *Server) runRetransmission(
 					s.conn == conn && s.connGeneration == generation
 				datagram, isPending := publication.peer.pendingDatagrams[publication.sequence]
 				sendTime := time.Now()
-				isDue := isPending && datagram.isDue(sendTime, publication.peer.retransmissionDelay())
+				resendDelay := publication.peer.retransmissionDelay()
+				isDue := isPending && datagram.isDue(
+					sendTime, resendDelay, publication.peer.resendBackoff,
+				)
 				if isCurrent && isDue {
+					timedOutPeers[publication.peer] = backedOffDelay(
+						resendDelay, publication.peer.resendBackoff,
+					)
 					datagram.markResent(sendTime)
 					publication.peer.pendingDatagrams[publication.sequence] = datagram
 					publication.payload = append([]byte(nil), datagram.payload...)
@@ -254,7 +308,7 @@ func (s *Server) runRetransmission(
 					publication.peer.outboundMu.Unlock()
 					continue
 				}
-				_, err := conn.WriteToUDP(publication.payload, publication.address)
+				err := s.writeDatagram(conn, publication.address, publication.payload)
 				if err == nil {
 					s.observeDatagram(
 						ctx, ObservationServerToClient, ObservationRetransmit,
@@ -275,6 +329,15 @@ func (s *Server) runRetransmission(
 					}
 				}
 			}
+			if len(timedOutPeers) != 0 {
+				// Apply the backoff after the sweep, so that datagrams which were
+				// due together are also resent together.
+				s.mu.Lock()
+				for timedOutPeer, resendDelay := range timedOutPeers {
+					timedOutPeer.noteResendTimeout(now, resendDelay)
+				}
+				s.mu.Unlock()
+			}
 			for _, candidate := range expiryCandidate {
 				if !candidate.peer.outboundMu.TryLock() {
 					continue
@@ -288,11 +351,43 @@ func (s *Server) runRetransmission(
 					})
 				}
 			}
-			s.pollConnectedCandidates(ctx, conn, generation)
 			if len(expired) != 0 {
 				departures := append([]peerDeparture(nil), expired...)
 				go s.notifyExpiredPeers(departures)
 			}
+		}
+	}
+}
+
+// runConnectedPoll drives the world poll apart from the resend sweep. A long
+// world scan must not postpone the recovery of a lost datagram: all application
+// traffic is ordered, so everything after a gap waits on the client.
+func (s *Server) runConnectedPoll(
+	ctx context.Context, conn *net.UDPConn, generation uint64,
+) {
+	ticker := time.NewTicker(connectedPollInterval)
+	defer ticker.Stop()
+	rest := time.NewTimer(0)
+	defer rest.Stop()
+	<-rest.C
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.pollWake:
+		case <-ticker.C:
+		}
+		startedAt := time.Now()
+		s.pollConnectedCandidates(ctx, conn, generation)
+		// Every scheduled publication requests a poll. Let input and scheduled
+		// work run at least as long as the poll itself before the next one; a
+		// request that arrives meanwhile stays queued in pollWake.
+		rest.Reset(min(connectedPollMaximumRest,
+			max(connectedPollMinimumRest, time.Since(startedAt))))
+		select {
+		case <-ctx.Done():
+			return
+		case <-rest.C:
 		}
 	}
 }
@@ -346,7 +441,7 @@ func (s *Server) pollAndWriteConnected(
 	ctx context.Context, conn *net.UDPConn, generation uint64,
 	candidate peerExpiryCandidate,
 ) error {
-	if candidate.address == nil || candidate.peer == nil || candidate.peer.responseWaiterCount.Load() != 0 ||
+	if candidate.address == nil || candidate.peer == nil ||
 		!candidate.peer.applicationResponseMu.TryLock() {
 		return nil
 	}
@@ -398,7 +493,7 @@ func (s *Server) pollAndWriteConnected(
 	}
 	responses = append(responses, encoded...)
 	for index, response := range responses {
-		_, err = conn.WriteToUDP(response, candidate.address)
+		err = s.writeDatagram(conn, candidate.address, response)
 		if err != nil {
 			s.outboundMu.RUnlock()
 			return fmt.Errorf("pollWrite[%d]: %w", index, err)

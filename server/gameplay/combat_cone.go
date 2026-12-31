@@ -308,8 +308,12 @@ func (e campaignConeSchedule) hit() ([][]byte, error) {
 			isTargeted = arc.Contains(target.Position, target.ActorFootprintRadius)
 		}
 		if e.plan.Profile.AbilityName == "NocturnaSpecialMunchMelee" && target.ObjectID == primary.ObjectID {
+			// The swing keeps the target it was started for, even when a pet or a
+			// teammate drew the enemy's attention during the wind-up.
+			swinger := source
+			swinger.TargetObjectID = target.ObjectID
 			primaryPlan, controlErr := zonenpc.PlanControlWithProfile(
-				source, target.ObjectID, target.Position, e.plan.Profile,
+				swinger, target.ObjectID, target.Position, e.plan.Profile,
 				target.ActorFootprintRadius,
 			)
 			if controlErr != nil && !errors.Is(controlErr, zonenpc.ErrControlTargetOutOfRange) {
@@ -511,14 +515,8 @@ func (e campaignConeSchedule) releaseCryosBossChain() ([][]byte, error) {
 
 func (e campaignConeSchedule) next() ([][]byte, error) {
 	timestamp := e.timestamp + uint64(e.nextDelay/time.Millisecond)
-	if e.laserZone != nil {
-		e.runtime.registry.mutex.RLock()
-		member, isFound := e.runtime.registry.sessions[e.sessionKey]
-		isCurrent := isFound && member.isCampaignNPCSourceGenerationActive(e.generation, e.objectID, e.actionGeneration)
-		e.runtime.registry.mutex.RUnlock()
-		if !isCurrent {
-			return nil, nil
-		}
+	if !e.runtime.isActionCurrent(e.sessionKey, e.generation, e.objectID, e.actionGeneration) {
+		return nil, nil
 	}
 	if e.runtime.finishScenarioNPCManualAction(e.sessionKey, e.generation,
 		e.objectID, e.actionGeneration) {
@@ -743,6 +741,7 @@ func (r campaignNPCActionRuntime) produceEnemyConeAttack(
 		// when the cast branches into a fizzle and retreat.
 		if !peerSession.zone.NPCs().PayElectronBursterCooldown(objectID, enemy.ActionGeneration, electronStartedAt, profile.Cooldown) {
 			cancel()
+			r.releaseActionGeneration(sessionKey, generation, objectID, enemy.ActionGeneration)
 			return nil, nil
 		}
 		return [][]byte{fizzlePacket}, nil
@@ -763,6 +762,8 @@ func (r campaignNPCActionRuntime) produceEnemyConeAttack(
 		return r.produceZelemShot(packet, sessionKey, generation, objectID, timestamp)
 	}
 	if profile.Family != zonenpc.ActionCone {
+		// No cone and no other branch took the action, so selection decides again.
+		r.releaseActionGeneration(sessionKey, generation, objectID, enemy.ActionGeneration)
 		return nil, nil
 	}
 	isLaserZone := profile.AbilityName == "CitadelSpecialThree_LaserZone"
@@ -916,6 +917,7 @@ func (r campaignNPCActionRuntime) produceEnemyConeAttack(
 	if profile.AbilityName == "CryosBasicLightningRanged" &&
 		!peerSession.zone.NPCs().PayElectronBursterCooldown(objectID, enemy.ActionGeneration, electronStartedAt, profile.Cooldown) {
 		cancel()
+		r.releaseActionGeneration(sessionKey, generation, objectID, enemy.ActionGeneration)
 		return nil, nil
 	}
 	return startPackets, nil

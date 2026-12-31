@@ -62,6 +62,7 @@ type heroChargeRun struct {
 	petDestination     game.Vec3
 	now                func() time.Time
 	isHeroImpacted     bool
+	isHeroLanded       bool // guarded by the registry mutex
 	isPetPending       bool
 	registry           *gameplaySessionRegistry
 	timer              zone.Timer
@@ -475,6 +476,7 @@ func (e heroChargeSchedule) contact(isArrival bool) ([][]byte, error) {
 			e.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("heroChargePosition: %w", err)
 		}
+		e.run.isHeroLanded = true
 	}
 	if e.definition.Name == "BioRandom2" {
 		return e.impactRoar(&peerSession)
@@ -488,7 +490,8 @@ func (e heroChargeSchedule) contact(isArrival bool) ([][]byte, error) {
 		if casterRadius <= 0 {
 			casterRadius = phantomChargeFootprint(e.runtime.program, e.creature.Noun, e.definition.Radius/phantomChargeTriggerMultiplier)
 		}
-		for _, candidate := range npcSession.LiveSnapshots() {
+		reach := game.Vec3(e.destination).Sub(e.phantomSweep.previous).Length() + phantomChargeTriggerMultiplier*casterRadius
+		for _, candidate := range nearbyTargets(npcSession, game.Vec3(e.destination), reach) {
 			if phantomChargeCampaignTarget(npcSession, candidate, now) &&
 				e.phantomSweep.contact(game.Vec3(e.destination), candidate, casterRadius, candidate.Plan.ActorFootprintRadius()) {
 				targets = append(targets, candidate)

@@ -1528,7 +1528,9 @@ func (e *Zone) LiveNPCContactTargets() []NPCTarget {
 	if e == nil {
 		return nil
 	}
+	e.mu.RLock()
 	candidates := e.appendCompanionTargets(e.heroCandidates(true, true))
+	e.mu.RUnlock()
 	targets := make([]NPCTarget, 0, len(candidates))
 	for _, candidate := range candidates {
 		target, isFound := e.NPCContactTarget(candidate.ObjectID)
@@ -1555,7 +1557,9 @@ func (e *Zone) npcTargetCandidates(sourceObjectID uint32, targetObjectID uint32,
 	if e == nil {
 		return nil
 	}
+	e.mu.RLock()
 	targets := e.playerAlignedTargets(sourceObjectID != 0 && (targetObjectID != 0 || isSourceSearch))
+	e.mu.RUnlock()
 	result := make([]NPCTarget, 0, len(targets))
 	for _, current := range targets {
 		var targetSourceID uint32

@@ -58,31 +58,43 @@ type campaignPursuitProgressProducer struct {
 	lastTargetPosition  game.Vec3
 	fearRedirectID      uint32
 	startedAt           time.Time
+	failedStepCount     int
 }
 
 func (r campaignAbilityCommandRuntime) cancelPlayerPursuitAdmission(
 	sessionKey string, sessionGeneration uint64, pursuitGeneration uint64,
 	now time.Time,
 ) error {
+	stop, err := r.cancelCurrentPursuit(sessionKey, sessionGeneration, pursuitGeneration, now)
+	if err != nil {
+		return fmt.Errorf("pursuitCancel[%v]: %w", stop, err)
+	}
+	return nil
+}
+
+// A nil stop means that a newer command already took over.
+func (r campaignAbilityCommandRuntime) cancelCurrentPursuit(
+	sessionKey string, sessionGeneration uint64, pursuitGeneration uint64,
+	now time.Time,
+) (*raknet.Vector3, error) {
 	r.registry.mutex.Lock()
+	defer r.registry.mutex.Unlock()
 	peerSession, isFound := r.registry.sessions[sessionKey]
 	if !isFound || peerSession.generation != sessionGeneration {
-		r.registry.mutex.Unlock()
-		return nil
+		return nil, nil
 	}
 	pursuit := peerSession.campaignPlayerPursuitSession().Snapshot()
 	if !pursuit.IsActive || pursuit.Generation != pursuitGeneration {
-		r.registry.mutex.Unlock()
-		return nil
+		return nil, nil
 	}
 	peerSession.campaignPlayerPursuitSession().Cancel()
 	err := peerSession.stopPlayerMovement(now)
 	r.registry.sessions[sessionKey] = peerSession
-	r.registry.mutex.Unlock()
+	position := peerSession.playerPosition
 	if err != nil {
-		return fmt.Errorf("pursuitStop: %w", err)
+		return &position, fmt.Errorf("pursuitStop: %w", err)
 	}
-	return nil
+	return &position, nil
 }
 
 func (e campaignPursuitProgressProducer) produce() ([][]byte, error) {
@@ -160,7 +172,7 @@ func (e campaignPursuitProgressProducer) produce() ([][]byte, error) {
 		)
 		if goalErr != nil {
 			e.runtime.registry.mutex.Unlock()
-			return nil, fmt.Errorf("campaignPursuitGoal: %w", goalErr)
+			return e.retryStep(pursuit, now, fmt.Errorf("campaignPursuitGoal: %w", goalErr))
 		}
 	}
 	_, playerPosition, err := peerSession.advancePlayerPursuitMovement(
@@ -170,7 +182,7 @@ func (e campaignPursuitProgressProducer) produce() ([][]byte, error) {
 	)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("campaignPursuitAdvance: %w", err)
+		return e.retryStep(pursuit, now, fmt.Errorf("campaignPursuitAdvance: %w", err))
 	}
 	distance := zonegeometry.Distance(
 		game.Vec3{
@@ -186,6 +198,12 @@ func (e campaignPursuitProgressProducer) produce() ([][]byte, error) {
 		if movementErr != nil {
 			e.runtime.registry.mutex.Unlock()
 			return nil, fmt.Errorf("campaignPursuitArrivalStop: %w", movementErr)
+		}
+		if !pursuit.IsGround {
+			peerSession.arrivalSyncStamp = pursuit.SyncStamp
+			peerSession.arrivalTargetID = pursuit.TargetObjectID
+			peerSession.arrivalHeroID = e.command.Common.ObjectID
+			peerSession.arrivalSyncUntil = now.Add(clientPredictionTimeout)
 		}
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
 		command := e.command
@@ -220,6 +238,7 @@ func (e campaignPursuitProgressProducer) produce() ([][]byte, error) {
 			context.Background(), packet, command, peerSession,
 		)
 		if actionErr != nil {
+			e.forgetArrival()
 			cancelErr := e.runtime.cancelPlayerPursuitAdmission(
 				e.sessionKey, e.sessionGeneration, e.pursuitGeneration, now,
 			)
@@ -280,6 +299,7 @@ func (e campaignPursuitProgressProducer) produce() ([][]byte, error) {
 	isRedirectDue := zonegeometry.Distance(e.lastTargetPosition, targetPosition) >=
 		campaignPlayerPursuitRedirectDistance
 	next := e
+	next.failedStepCount = 0
 	next.fearRedirectID = 0
 	if isRedirectDue && !pursuit.IsGround && peerSession.binding.Mode != game.ModeArena &&
 		peerSession.zone.NPCs().FearRemaining(pursuit.TargetObjectID, now) > 0 {
@@ -290,7 +310,7 @@ func (e campaignPursuitProgressProducer) produce() ([][]byte, error) {
 	next.lastTargetPosition = targetPosition
 	err = e.schedule(next)
 	if err != nil {
-		return nil, fmt.Errorf("campaignPursuitReschedule: %w", err)
+		return e.abandon(pursuit, now, fmt.Errorf("campaignPursuitReschedule: %w", err))
 	}
 	if !isRedirectDue {
 		return nil, nil
@@ -318,6 +338,77 @@ func (e campaignPursuitProgressProducer) produce() ([][]byte, error) {
 		return nil, fmt.Errorf("campaignPursuitRedirect: %w", err)
 	}
 	return packets, nil
+}
+
+// clientPredictionTimeout is how long build 103 keeps an unanswered request
+// (FUN_004d5a90 stores now + 3000 ms).
+const clientPredictionTimeout = 3 * time.Second
+
+func (e campaignPursuitProgressProducer) forgetArrival() {
+	e.runtime.registry.mutex.Lock()
+	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
+	if isFound && peerSession.generation == e.sessionGeneration {
+		peerSession.arrivalSyncUntil = time.Time{}
+		e.runtime.registry.sessions[e.sessionKey] = peerSession
+	}
+	e.runtime.registry.mutex.Unlock()
+}
+
+// pursuitFailedStepLimit ends a chase after this many failed steps in a row.
+const pursuitFailedStepLimit = 8
+
+// retryStep keeps the chase after a failed navigation step. Returning the error
+// would run the full failure reset, which also removes pets, traps and areas.
+func (e campaignPursuitProgressProducer) retryStep(
+	pursuit zoneaction.PursuitSnapshot, now time.Time, cause error,
+) ([][]byte, error) {
+	e.runtime.logger.Printf(
+		"RakNet campaign pursuit step skipped source=%d target=%d: %v",
+		e.command.Common.ObjectID, pursuit.TargetObjectID, cause,
+	)
+	e.failedStepCount++
+	if e.failedStepCount >= pursuitFailedStepLimit {
+		return e.abandon(pursuit, now, cause)
+	}
+	err := e.schedule(e)
+	if err != nil {
+		return e.abandon(pursuit, now, errors.Join(cause, err))
+	}
+	return nil, nil
+}
+
+// abandon ends the chase the way a lost target does: stop and reject.
+func (e campaignPursuitProgressProducer) abandon(
+	pursuit zoneaction.PursuitSnapshot, now time.Time, cause error,
+) ([][]byte, error) {
+	position, cancelErr := e.runtime.cancelCurrentPursuit(
+		e.sessionKey, e.sessionGeneration, e.pursuitGeneration, now,
+	)
+	if position == nil {
+		// A newer command took over after this step released the registry. Its
+		// leases and movement must stay untouched.
+		return nil, nil
+	}
+	e.runtime.registry.clearPursuitActionLeases(
+		e.sessionKey, e.transportGeneration, e.command.Common.ObjectID,
+	)
+	e.runtime.logger.Printf(
+		"RakNet campaign pursuit abandoned source=%d target=%d: %v",
+		e.command.Common.ObjectID, pursuit.TargetObjectID, errors.Join(cause, cancelErr),
+	)
+	command := e.command
+	command.Common.Unknown[0] = pursuit.SyncStamp
+	rejectPacket, err := actionraknet.Reject(command)
+	if err != nil {
+		return nil, fmt.Errorf("campaignPursuitAbandon: %w", err)
+	}
+	packets := [][]byte{rejectPacket}
+	stopPackets, err := marshalZonePlayerStop(e.command.Common.ObjectID, *position)
+	if err != nil {
+		e.runtime.logger.Printf("Pursuit stop update failed source=%d: %v", e.command.Common.ObjectID, err)
+		return packets, nil
+	}
+	return append(packets, stopPackets...), nil
 }
 
 func (e campaignPursuitProgressProducer) schedule(
@@ -547,6 +638,19 @@ func (r campaignAbilityCommandRuntime) handleBasic(
 		basicCycleRemaining := peerSession.basicSequenceSession().CooldownEnd().Sub(
 			abilityStartTime,
 		)
+		if isSessionCurrent && !isActiveRequest && !isBasicHeldRepeat && !isPendingBasic &&
+			(peerSession.basicAttack != nil || basicCycleRemaining > 0) &&
+			abilityStartTime.Before(peerSession.arrivalSyncUntil) &&
+			command.Ability.TargetID == peerSession.arrivalTargetID &&
+			command.Common.ObjectID == peerSession.arrivalHeroID &&
+			command.Common.Unknown[0] == peerSession.arrivalSyncStamp {
+			// The chase already started this attack on arrival. The client sent
+			// the same request again before it saw that answer; queuing it would
+			// attack a second time.
+			r.registry.mutex.Unlock()
+			retainBasicAction(ctx)
+			return nil, nil
+		}
 		isBasicWaiting := isSessionCurrent && !isActiveRequest && !isBasicHeldRepeat && !isFistTaunt &&
 			isBasicHeldCurrent &&
 			(peerSession.basicAttack != nil || basicCycleRemaining > 0)
@@ -1001,7 +1105,6 @@ func (r campaignAbilityCommandRuntime) handleCharacter(
 	isDefeated := commandSession.deployedHitPoint() <= 0 || commandSession.isHeroSelectionPending
 	isSilenced := commandSession.isEnemySilenceActive(abilityStartTime)
 	isAsleep := commandSession.isEnemySleepActive(abilityStartTime)
-	isDazed := commandSession.isScarabDazed()
 	isStunned := commandSession.isEnemyStunActive(abilityStartTime)
 	isTerrified := commandSession.isEnemyFearActive(abilityStartTime)
 	r.registry.mutex.RUnlock()
@@ -1013,9 +1116,6 @@ func (r campaignAbilityCommandRuntime) handleCharacter(
 	}
 	if isAsleep {
 		return request.reject("asleep")
-	}
-	if isDazed {
-		return request.reject("dazed")
 	}
 	if isStunned {
 		return request.reject("stunned")
@@ -1060,7 +1160,7 @@ type campaignAbilityCommandRuntime struct {
 	actionRuntime     *gameplayActionRuntime
 	registry          *gameplaySessionRegistry
 	action            campaignActionAuthority
-	program           Programs
+	program           *Programs
 	modifierPool      *modifierPool
 	effectPool        *attachedEffectPool
 	npc               campaignNPCActionRuntime
@@ -2857,7 +2957,7 @@ func (e campaignMeleeHitStep) produce() ([][]byte, error) {
 		areaResults,
 	)
 	if tauntErr != nil {
-		return nil, fmt.Errorf("campaignBasicTaunt: %w", tauntErr)
+		runtime.damage.reportOmittedHitStep("taunt", schedule.sourceObjectID, livePlan.TargetObjectID, tauntErr)
 	}
 	publishedPackets = append(publishedPackets, tauntPackets...)
 	if schedule.selected.Name == energySentinelBasicName {
@@ -2871,7 +2971,7 @@ func (e campaignMeleeHitStep) produce() ([][]byte, error) {
 				schedule.creature, areaResult.Damage.ObjectID,
 			)
 			if modifierErr != nil {
-				return nil, fmt.Errorf("campaignBasicHealingReduction: %w", modifierErr)
+				runtime.damage.reportOmittedHitStep("healingReduction", schedule.sourceObjectID, livePlan.TargetObjectID, modifierErr)
 			}
 			publishedPackets = append(publishedPackets, modifierPackets...)
 		}
@@ -2885,7 +2985,7 @@ func (e campaignMeleeHitStep) produce() ([][]byte, error) {
 		},
 	)
 	if timeRavagerErr != nil {
-		return nil, fmt.Errorf("campaignBasicTimeRavager: %w", timeRavagerErr)
+		runtime.damage.reportOmittedHitStep("timeRavagerSlow", schedule.sourceObjectID, livePlan.TargetObjectID, timeRavagerErr)
 	}
 	publishedPackets = append(publishedPackets, timeRavagerPackets...)
 	if schedule.selected.Name == "ShadowRavagerActive" {
@@ -2905,7 +3005,7 @@ func (e campaignMeleeHitStep) produce() ([][]byte, error) {
 			}},
 		)
 		if statusErr != nil {
-			return nil, fmt.Errorf("campaignBasicShadowSting: %w", statusErr)
+			runtime.damage.reportOmittedHitStep("shadowSting", schedule.sourceObjectID, livePlan.TargetObjectID, statusErr)
 		}
 		publishedPackets = append(publishedPackets, statusPackets...)
 	}
@@ -2917,7 +3017,7 @@ func (e campaignMeleeHitStep) produce() ([][]byte, error) {
 			currentCreature,
 		)
 		if modifierErr != nil {
-			return nil, fmt.Errorf("campaignBasicPlasmaPublish: %w", modifierErr)
+			runtime.damage.reportOmittedHitStep("plasma", schedule.sourceObjectID, livePlan.TargetObjectID, modifierErr)
 		}
 		publishedPackets = append(publishedPackets, modifierPackets...)
 	}
@@ -2932,7 +3032,7 @@ func (e campaignMeleeHitStep) produce() ([][]byte, error) {
 			util.HashID("FireRavagerStunModifier"), 3*time.Second,
 		)
 		if stunErr != nil {
-			return nil, fmt.Errorf("campaignBasicFireRavagerStun: %w", stunErr)
+			runtime.damage.reportOmittedHitStep("fireRavagerStun", schedule.sourceObjectID, livePlan.TargetObjectID, stunErr)
 		}
 		publishedPackets = append(publishedPackets, stunPackets...)
 	}

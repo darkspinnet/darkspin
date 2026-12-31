@@ -208,7 +208,7 @@ func (e *campaignProjectileWave) contacts(
 	contacts := make([]campaignWaveContact, 0)
 	enemies := schedule.runtime.registry.abilityTargetsLocked(schedule.runtime, *peerSession, schedule.definition,
 		schedule.packet.SourceTime)
-	for _, target := range enemies.LiveSnapshots() {
+	for _, target := range flightCandidates(enemies, snapshot, segments, e.volume) {
 		if target.IsIntangibleAt(now) {
 			continue
 		}
@@ -220,7 +220,11 @@ func (e *campaignProjectileWave) contacts(
 		}
 		geometry, isFallback, err := abilityTargetProjectileGeometryLocked(schedule.runtime, *peerSession, target)
 		if err != nil {
-			return nil, fmt.Errorf("targetGeometry: %w", err)
+			// One actor without a hit box must not end the wave for all others.
+			e.attemptedTargets[target.Plan.ObjectID] = struct{}{}
+			schedule.runtime.logger.Printf("RakNet wave target skipped projectile=%d target=%d: %v",
+				schedule.projectileObjectID, target.Plan.ObjectID, err)
+			continue
 		}
 		if isFallback {
 			peerSession.logWaveGeometryFallback(schedule.runtime.logger, target.Plan.NounName,

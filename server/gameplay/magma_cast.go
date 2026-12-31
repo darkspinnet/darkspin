@@ -136,7 +136,7 @@ func (e campaignNPCLobSchedule) magmaSchedules(world *zone.Zone, targets []zoneh
 		shot.projectileObjectID += uint32(2 * (index + 1))
 		shot.retainedObjectID = shot.projectileObjectID + 1
 		shot.toss = toss
-		shot.run = &campaignNPCLobRun{}
+		shot.run = &campaignNPCLobRun{sourceObjectID: e.objectID}
 		schedules = append(schedules, shot)
 	}
 	return schedules, nil

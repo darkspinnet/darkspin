@@ -44,6 +44,7 @@ func (e campaignScaldronNestleWanderStep) produce() ([][]byte, error) {
 	isCurrent := isFound && member.isCampaignNPCActionActiveAt(e.generation, e.objectID, e.runtime.now())
 	if !isCurrent || member.zone.NPCRandom() == nil {
 		e.runtime.registry.mutex.Unlock()
+		e.runtime.releaseActionGeneration(e.sessionKey, e.generation, e.objectID, e.actionGeneration)
 		return nil, nil
 	}
 	enemy, isEnemyFound := member.zone.NPCs().NPC(e.objectID)
@@ -62,7 +63,14 @@ func (e campaignScaldronNestleWanderStep) produce() ([][]byte, error) {
 			speed = e.profile.MovementSpeed
 		}
 		speed *= max(float32(0), 1+zonenpc.EffectiveMovementSpeedBuff(enemy.Plan))
-		speed *= member.zone.NPCs().SlowMovementScale(e.objectID, now)
+		slowScale := member.zone.NPCs().SlowMovementScale(e.objectID, now)
+		speed *= slowScale
+		speedPackets, speedErr := npcMoveSpeedPackets(member.zone.NPCs(), enemy, slowScale, now)
+		if speedErr != nil {
+			e.runtime.registry.mutex.Unlock()
+			return e.fail("nestleWanderSlow", speedErr)
+		}
+		packets = append(packets, speedPackets...)
 		step, err := member.zone.NPCs().AdvancePursuit(member.zone.Navigation(), e.objectID,
 			e.destination, max(0.001, enemy.Plan.ActorFootprintRadius()), speed, enemy.NavigationRadius(), elapsed)
 		if err != nil {

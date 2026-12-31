@@ -173,7 +173,7 @@ func (e ArenaLevel) CryosGeyserMarkers(gameID uint32) []game.CampaignDirectorMar
 }
 
 // ArenaSpawnGroup returns one authored one-based spawn group.
-func (e Programs) ArenaSpawnGroup(levelName string, group uint16) []ArenaSpawn {
+func (e *Programs) ArenaSpawnGroup(levelName string, group uint16) []ArenaSpawn {
 	if group == 0 || group > 4 {
 		return nil
 	}
@@ -186,7 +186,7 @@ func (e Programs) ArenaSpawnGroup(levelName string, group uint16) []ArenaSpawn {
 
 // HeroAbility resolves an authored hero slot without applying a wire-index or
 // compatibility fallback.
-func (e Programs) HeroAbility(noun uint32, slot HeroAbilitySlot) (HeroAbility, bool) {
+func (e *Programs) HeroAbility(noun uint32, slot HeroAbilitySlot) (HeroAbility, bool) {
 	kit, isFound := e.HeroKits[noun]
 	if !isFound {
 		return HeroAbility{}, false
@@ -203,14 +203,14 @@ type OrbitDefinition struct {
 	Speed  float32
 }
 
-func (e Programs) NounOrbitDefinition(nounName string) (OrbitDefinition, bool) {
+func (e *Programs) NounOrbitDefinition(nounName string) (OrbitDefinition, bool) {
 	nounStem := strings.TrimSuffix(strings.ToLower(nounName), ".noun")
 	definition, isFound := e.OrbitDefinitionsByInstance[util.HashID(nounStem)]
 	return definition, isFound
 }
 
 // NPCDeathPhysics overlays animation selection without changing combat geometry.
-func (e Programs) NPCDeathPhysics(nounName string) NounPhysics {
+func (e *Programs) NPCDeathPhysics(nounName string) NounPhysics {
 	physics := e.NounPhysics[nounName]
 	nounKey := strings.ToLower(nounName)
 	animationName := e.NPCDeathAnimations[nounKey]
@@ -235,7 +235,7 @@ type MarkerProgram struct {
 	CallbackName string
 }
 
-func (e Programs) FootprintRadius(assetName string) (float32, error) {
+func (e *Programs) FootprintRadius(assetName string) (float32, error) {
 	noun, isFound := e.NounPhysics[assetName]
 	if !isFound || noun.FootprintRadius <= 0 {
 		return 0, fmt.Errorf("nounFootprint: %s", assetName)
@@ -243,7 +243,7 @@ func (e Programs) FootprintRadius(assetName string) (float32, error) {
 	return noun.FootprintRadius, nil
 }
 
-func (e Programs) FootprintRadiusByNoun(noun uint32) (float32, error) {
+func (e *Programs) FootprintRadiusByNoun(noun uint32) (float32, error) {
 	if noun == 0 {
 		return 0, errors.New("nounFootprint: invalid noun")
 	}
@@ -258,7 +258,7 @@ func (e Programs) FootprintRadiusByNoun(noun uint32) (float32, error) {
 	return 0, fmt.Errorf("nounFootprint: %#x", noun)
 }
 
-func (e Programs) BasicAttackCenterRange(
+func (e *Programs) BasicAttackCenterRange(
 	assetName string, abilityRange float32,
 ) (float32, error) {
 	attackerFootprint, err := e.FootprintRadius(assetName)
@@ -275,7 +275,7 @@ func (e Programs) BasicAttackCenterRange(
 	return abilityRange + attackerFootprint + playerFootprint, nil
 }
 
-func (e Programs) SummonCompanionAttackCenterRange(
+func (e *Programs) SummonCompanionAttackCenterRange(
 	assetName string, abilityRange float32,
 ) (float32, error) {
 	companionFootprint, err := e.FootprintRadius("HelperMelee.Noun")
@@ -292,7 +292,7 @@ func (e Programs) SummonCompanionAttackCenterRange(
 	return abilityRange + companionFootprint + targetFootprint, nil
 }
 
-func (e Programs) ProjectileGeometry(
+func (e *Programs) ProjectileGeometry(
 	zOverride float32,
 ) (zoneability.ProjectileCollisionGeometry, error) {
 	player, isFound := e.NounPhysics["PC_EL_Rogue.Noun"]
@@ -312,7 +312,7 @@ func (e Programs) ProjectileGeometry(
 	}, nil
 }
 
-func (e Programs) NavigationRadiusByNoun(noun uint32, scale float32) (float32, error) {
+func (e *Programs) NavigationRadiusByNoun(noun uint32, scale float32) (float32, error) {
 	footprint, isFound := e.NavigationFootprintsByNoun[noun]
 	if !isFound {
 		return 0, errors.New("navigation noun footprint unavailable")

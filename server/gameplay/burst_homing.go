@@ -71,7 +71,8 @@ func (e heroBurstStep) produceSweptImpactLocked(peerSession gameplayPeerSession)
 	targets := make([]sim.ProjectileCollisionTarget, 0)
 	arena, isArena := enemies.(*arenaAbilityTargets)
 	var ghostIDs []uint32
-	for _, candidate := range enemies.LiveSnapshots() {
+	volume := schedule.runtime.program.ProjectileDefinition(schedule.definition.ProjectileNoun, 0).OtherVolume
+	for _, candidate := range flightCandidates(enemies, snapshot, segments, volume) {
 		if !zoneability.IsHostileTarget(candidate) || candidate.IsIntangibleAt(now) ||
 			!schedule.definition.IsHoming && candidate.Plan.IsFixture {
 			continue
@@ -98,7 +99,6 @@ func (e heroBurstStep) produceSweptImpactLocked(peerSession gameplayPeerSession)
 		})
 	}
 	mesh := schedule.runtime.registry.abilityNavigationLocked(peerSession)
-	volume := schedule.runtime.program.ProjectileDefinition(schedule.definition.ProjectileNoun, 0).OtherVolume
 	segments, err = clipProjectileObstacles(mesh, segments, volume)
 	if err != nil {
 		schedule.runtime.registry.mutex.Unlock()

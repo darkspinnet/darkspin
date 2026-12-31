@@ -70,7 +70,7 @@ func heroHomingAim(runtime campaignAbilityCommandRuntime, member gameplayPeerSes
 func closestHeroHomingTarget(member gameplayPeerSession, enemies zoneability.TargetReader, origin game.Vec3, now time.Time) zonenpc.Snapshot {
 	var closest zonenpc.Snapshot
 	var closestDistance float32
-	for _, target := range enemies.LiveSnapshots() {
+	for _, target := range nearbyTargets(enemies, origin, defaultProjectileHomingSearchRadius) {
 		profile := target.Plan.NPCProfile
 		if !zoneability.IsHostileTarget(target) || target.Plan.IsFixture ||
 			profile.NPCType == heroHomingDestructibleNPCType || profile.NounType == game.NounTypeDestructibleOrnament ||

@@ -2,8 +2,20 @@
 
 ### 2026-12-31
 
-- Widen the destination border, keep Campaign text inside its button on hover and animate opening and closing the DARKSPIN menu.
-- Move both Survival healing obelisks farther from the center where terrain permits.
+- [#368](https://github.com/darkspinnet/darkspin/issues/368) Keep multiplayer sessions running when teammates reconnect or a player becomes unreachable.
+- [#368](https://github.com/darkspinnet/darkspin/issues/368) Acknowledge packets sooner and group small updates to reduce network traffic in busy fights.
+- [#368](https://github.com/darkspinnet/darkspin/issues/368) Keep enemies fighting after a teammate dies and prevent extra attacks after knockback.
+- [#368](https://github.com/darkspinnet/darkspin/issues/368) Let heroes attack through rank-one Exploder Scarab slows and apply shorter stuns at higher ranks.
+- [#368](https://github.com/darkspinnet/darkspin/issues/368) Preserve passives and summons when an action fails and let heroes resume attacking after a cage opens.
+- [#368](https://github.com/darkspinnet/darkspin/issues/368) Show Grappling Pulsar pulls and knockback landings more consistently and prevent stale health updates after damage.
+- [#368](https://github.com/darkspinnet/darkspin/issues/368) Improve movement around Horde fences, smooth enemy turns and flight, and reduce pauses during projectile attacks.
+- [#368](https://github.com/darkspinnet/darkspin/issues/368) Show teammates switches used after walking into range and keep Arena hazards active during busy fights.
+- [#379](https://github.com/darkspinnet/darkspin/issues/379) Reduce repeated stat bonuses across Cash Out rewards by giving each item a separate random draw.
+- [#377](https://github.com/darkspinnet/darkspin/issues/377) Let Tork’s Sprout damage breakable objects when its poison cloud overlaps their surface even if their center is outside the cloud.
+- [#358](https://github.com/darkspinnet/darkspin/issues/358) Make AI companions retreat from curled Acid Shells and keep melee bots from pursuing enemies inside the acid cloud.
+- [#376](https://github.com/darkspinnet/darkspin/issues/376) Let fallen AI teammates qualify the party for resurrection capsules and count eligible summoned enemies, including Orcus’s minions, toward the defeat requirement.
+- [#375](https://github.com/darkspinnet/darkspin/issues/375) Alert campaign enemies when a projectile deals damage instead of when the player selects a target.
+- [#374](https://github.com/darkspinnet/darkspin/issues/374) Prevent duplicate Scaldron Copter beams and remove links when either Copter dies.
 - Add solo and co-op Survival leaderboards, wave and boss timings, defeat counts, loot rarity, capsule use and Cash Out averages to Statistics.
 - Add elite enemies every third Survival wave and a mini-boss at five minutes.
 - Give consecutive Survival rounds a random modifier and 10% more XP per round up to double XP, with in-game tooltips for modifiers and personal bests.
@@ -14,7 +26,6 @@
 - Use two shared healing obelisks in Survival. Spent obelisks recharge when five minutes remain.
 - Pull waiting Survival enemies from the edge before they charge. The first wave attacks after 10 seconds and later waves wait up to 55 seconds.
 - Play Survival solo or with a party on Cryos, Nocturna and Survivor Arena. Survive ten waves, defeat the untimed boss, then cash out or continue to a harder round.
-- Fade in Campaign, PvP and DARKSPIN together with a straight-sided PvP button and place Back at the upper left.
 - Preserve `/warp` destinations when resuming a mission and recognize older AI arena checkpoints.
 - [#373](https://github.com/darkspinnet/darkspin/issues/373) Include the reporting player’s current mission equipment and item IDs in `/bug` snapshots.
 - [#372](https://github.com/darkspinnet/darkspin/issues/372) Keep Seraph-XS walking into Auto Turret range when the client repeats her squad command as a character ability.

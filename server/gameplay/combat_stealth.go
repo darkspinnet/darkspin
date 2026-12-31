@@ -100,7 +100,14 @@ func (e campaignStealtherSchedule) startTravel() ([][]byte, error) {
 		return nil, fmt.Errorf("stealthTravel: %w", err)
 	}
 	if e.modifier == nil {
-		return nil, nil
+		// A stun, sleep or fear ended the wind-up, or its target is gone. No
+		// travel follows, so the enemy has to select its next action itself.
+		if !e.runtime.releaseActionGeneration(
+			e.sessionKey, e.generation, e.objectID, e.plan.ActionGeneration,
+		) {
+			return nil, nil
+		}
+		return [][]byte{reset}, nil
 	}
 	moves, err := e.advance(e.timestamp)
 	if err != nil {
@@ -293,7 +300,7 @@ func (e campaignStealtherSchedule) rollbackStealth(
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := isFound && peerSession.generation == e.generation
 	if isCurrent {
-		publishErr := peerSession.publishPackets(packets)
+		publishErr := peerSession.publishOwnPackets(packets)
 		if publishErr != nil && e.runtime.logger != nil {
 			e.runtime.logger.Printf("Stealth rollback presentation queued object=%d: %v", e.objectID, publishErr)
 		}
@@ -340,7 +347,8 @@ func (e campaignStealtherSchedule) hit() ([][]byte, error) {
 	)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("enemyStealthCommit: %w", err)
+		e.reportFailedHit("commit", err)
+		return e.finishStealth(false, e.timestamp), nil
 	}
 	hitTimestamp := e.timestamp
 	packets, statDelta, reflection, isApplied, err :=
@@ -349,7 +357,8 @@ func (e campaignStealtherSchedule) hit() ([][]byte, error) {
 		)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
-		return nil, fmt.Errorf("enemyStealthDamage: %w", err)
+		e.reportFailedHit("damage", err)
+		return e.finishStealth(false, e.timestamp), nil
 	}
 	isTargetAlive := false
 	if isApplied {
@@ -365,13 +374,14 @@ func (e campaignStealtherSchedule) hit() ([][]byte, error) {
 		e.packet, e.sessionKey, e.generation, hitTimestamp, binding, reflection,
 	)
 	if reflectionErr != nil {
-		return nil, fmt.Errorf("enemyStealthThornBark: %w", reflectionErr)
+		// The damage is committed; only this follow-up is missing.
+		e.reportFailedHit("thorn bark", reflectionErr)
 	}
 	packets = append(packets, reflectionPackets...)
 	if isApplied {
 		err = e.runtime.stats.Record(context.Background(), binding, statDelta)
 		if err != nil {
-			return nil, fmt.Errorf("enemyStealthStats: %w", err)
+			e.reportFailedHit("stats", err)
 		}
 	}
 	if !isTargetAlive {
@@ -382,7 +392,8 @@ func (e campaignStealtherSchedule) hit() ([][]byte, error) {
 	fearPlan.Profile.AnimationName = e.plan.Profile.EndAnimationName
 	fearPackets, err := e.runtime.startNPCAttack(e.sessionKey, e.generation, fearPlan, hitTimestamp)
 	if err != nil {
-		return nil, fmt.Errorf("enemyFearAnimation: %w", err)
+		e.reportFailedHit("fear animation", err)
+		return append(packets, e.finishStealth(false, hitTimestamp)...), nil
 	}
 	cancel, scheduleErr := scheduleNPCProducers(e.runtime.registry, e.packet, []raknet.ScheduledPacketProducer{{
 		Delay: stealtherFearHitDelay, Produce: e.fear,
@@ -398,6 +409,14 @@ func (e campaignStealtherSchedule) hit() ([][]byte, error) {
 			fmt.Errorf("enemyFearSchedule: %w", scheduleErr)
 	}
 	return append(packets, fearPackets...), nil
+}
+
+// reportFailedHit logs a failed part of the hit. Returning the error instead
+// ends the schedule without a successor and leaves the enemy standing for good.
+func (e campaignStealtherSchedule) reportFailedHit(step string, err error) {
+	if e.runtime.logger != nil {
+		e.runtime.logger.Printf("NPC stealth hit %s failed object=%d: %v", step, e.objectID, err)
+	}
 }
 
 func (e campaignStealtherSchedule) finishStealth(
@@ -534,7 +553,8 @@ func (e campaignStealtherSchedule) fear() ([][]byte, error) {
 			candidate, e.plan.Profile, fearTimestamp,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("enemyFearApply: %w", err)
+			e.reportFailedHit("fear", err)
+			continue
 		}
 		packets = append(packets, fearPackets...)
 	}

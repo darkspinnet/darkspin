@@ -13,7 +13,7 @@ import (
 // Authored IDs remain shared across roster slots; internal admission keys and
 // unidentified projectile-basic cooldowns have no client ability identity.
 func marshalGameplayRejoinCooldowns(
-	peerSession gameplayPeerSession, program Programs,
+	peerSession gameplayPeerSession, program *Programs,
 	now time.Time, sourceTime uint64,
 ) ([][]byte, error) {
 	if peerSession.deployedObjectID == 0 ||

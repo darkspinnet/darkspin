@@ -118,6 +118,8 @@ func InteractionDestination(
 			PlanLayer: planLayer, MaxDistance: ProjectionDistance,
 		},
 		MaxVisitedPolygon: 4096,
+		// Same detour effort as the walk that follows this approval.
+		MaxObstacleEdges: 128,
 	})
 	if err != nil {
 		return game.Vec3{}, fmt.Errorf("navigationInteractionPath: %w", err)

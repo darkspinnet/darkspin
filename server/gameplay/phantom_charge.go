@@ -136,7 +136,7 @@ func (e heroChargeSchedule) phantomChargeEndpointLocked(member *gameplayPeerSess
 	return results, transitions
 }
 
-func phantomChargeFootprint(program Programs, noun uint32, fallback float32) float32 {
+func phantomChargeFootprint(program *Programs, noun uint32, fallback float32) float32 {
 	footprint, isFound := program.NavigationFootprintsByNoun[noun]
 	if !isFound {
 		return fallback

@@ -198,6 +198,7 @@ type Service struct {
 	transportProvider        TransportDiagnosticsProvider
 	notifier                 Notifier
 	clientMonitor            *clientProbeMonitor
+	driftCapturedAt          time.Time
 	automaticWake            chan struct{}
 	close                    chan struct{}
 	closeOnce                sync.Once
@@ -400,8 +401,7 @@ func (e *Service) pruneLocked(now time.Time) {
 		droppedTimeCount++
 	}
 	if droppedTimeCount != 0 {
-		copy(e.droppedEventTimes, e.droppedEventTimes[droppedTimeCount:])
-		e.droppedEventTimes = e.droppedEventTimes[:len(e.droppedEventTimes)-droppedTimeCount]
+		e.droppedEventTimes = e.droppedEventTimes[droppedTimeCount:]
 	}
 	removeCount := 0
 	for removeCount < len(e.events) && e.events[removeCount].CapturedAt.Before(cutoff) {
@@ -418,8 +418,12 @@ func (e *Service) pruneLocked(now time.Time) {
 	if removeCount == 0 {
 		return
 	}
-	copy(e.events, e.events[removeCount:])
-	e.events = e.events[:len(e.events)-removeCount]
+	// This runs once per datagram in both directions, on the thread that is
+	// sending or receiving it. Moving the whole rolling window to the front
+	// would cost up to a millisecond each time, so advance the window and let
+	// append reallocate it when the spare capacity is used up.
+	clear(e.events[:removeCount])
+	e.events = e.events[removeCount:]
 }
 
 func (e *Service) detectLocked(event trafficEvent) (autoRequest, bool) {

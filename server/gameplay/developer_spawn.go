@@ -71,7 +71,7 @@ func (e gameplayPendingRuntime) spawnDeveloperNPCForRequest(
 		plan.ActionProfile = zonenpc.MutationAgentActionProfile()
 		plan.IsActionKnown = true
 	}
-	plan, err := attachScenarioTutorialAction(requestID, plan, e.damage.npc.program)
+	plan, err := attachScenarioTutorialAction(requestID, plan, *e.damage.npc.program)
 	if err != nil {
 		e.registry.mutex.Unlock()
 		return nil, false, fmt.Errorf("npcSpawnTutorial: %w", err)

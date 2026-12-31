@@ -355,6 +355,9 @@ func (e campaignResurrectionSchedule) hit() ([][]byte, error) {
 }
 
 func (e campaignResurrectionSchedule) next() ([][]byte, error) {
+	if !e.runtime.isActionCurrent(e.sessionKey, e.generation, e.sourceObjectID, e.actionGeneration) {
+		return nil, nil
+	}
 	nextDelay := max(e.profile.HitDelay, e.profile.ReleaseDelay)
 	timestamp := e.timestamp + uint64(nextDelay/time.Millisecond)
 	packets, err := e.runtime.produceRezzerFallback(

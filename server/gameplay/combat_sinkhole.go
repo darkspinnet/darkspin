@@ -175,6 +175,9 @@ type campaignScaldronSinkholeStartup struct {
 }
 
 func (e campaignScaldronSinkholeEnd) next() ([][]byte, error) {
+	if !e.runtime.isActionCurrent(e.sessionKey, e.generation, e.objectID, e.actionGeneration) {
+		return nil, nil
+	}
 	e.runtime.registry.mutex.RLock()
 	peerSession, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isManual := false

@@ -2,6 +2,7 @@ package gameplay
 
 import (
 	"encoding/binary"
+	"math"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
@@ -10,13 +11,13 @@ import (
 
 func (e gameplayPeerSession) pruneCorpseAnimationBatches(batches []pendingPeerPacketBatch) []pendingPeerPacketBatch {
 	for index, batch := range batches {
-		if !e.isRetiredHasterBatch(batch) {
+		if !e.isRetiredCorpseBatch(batch) {
 			continue
 		}
 		retainedBatches := make([]pendingPeerPacketBatch, 0, len(batches)-1)
 		retainedBatches = append(retainedBatches, batches[:index]...)
 		for _, remainingBatch := range batches[index+1:] {
-			if !e.isRetiredHasterBatch(remainingBatch) {
+			if !e.isRetiredCorpseBatch(remainingBatch) {
 				retainedBatches = append(retainedBatches, remainingBatch)
 			}
 		}
@@ -25,7 +26,7 @@ func (e gameplayPeerSession) pruneCorpseAnimationBatches(batches []pendingPeerPa
 	return batches
 }
 
-func (e gameplayPeerSession) isRetiredHasterBatch(batch pendingPeerPacketBatch) bool {
+func (e gameplayPeerSession) isRetiredCorpseBatch(batch pendingPeerPacketBatch) bool {
 	if len(batch.packets) == 0 || len(batch.cinematics) != 0 || batch.mutationFeedback != nil ||
 		batch.mutationEvent != nil || batch.mutationElite != nil || batch.questFrame != nil ||
 		batch.overdriveFrame != nil || batch.wreathRemoval != nil || batch.omniRemoval != nil ||
@@ -33,7 +34,7 @@ func (e gameplayPeerSession) isRetiredHasterBatch(batch pendingPeerPacketBatch) 
 		return false
 	}
 	for _, packet := range batch.packets {
-		if !e.isDefeatedHasterCast(packet) {
+		if !e.isDefeatedHasterCast(packet) && !e.isStaleCorpseHealth(packet) {
 			return false
 		}
 	}
@@ -75,4 +76,34 @@ func (e gameplayPeerSession) isDefeatedHasterCast(packet []byte) bool {
 	}
 	profile, isProfileFound := zonenpc.ActionProfileForPlan(actor.Plan)
 	return isProfileFound && profile.Family == zonenpc.ActionZelemHaster
+}
+
+// dropCorpseHealth removes a queued health value of an enemy that has died
+// since. The killing client was told zero at once, and the client takes any
+// later value as current, so the corpse would get its health bar back.
+func (e gameplayPeerSession) dropCorpseHealth(packets [][]byte) [][]byte {
+	for index, packet := range packets {
+		if !e.isStaleCorpseHealth(packet) {
+			continue
+		}
+		retainedPackets := append(make([][]byte, 0, len(packets)-1), packets[:index]...)
+		for _, remainingPacket := range packets[index+1:] {
+			if !e.isStaleCorpseHealth(remainingPacket) {
+				retainedPackets = append(retainedPackets, remainingPacket)
+			}
+		}
+		return retainedPackets
+	}
+	return packets
+}
+
+func (e gameplayPeerSession) isStaleCorpseHealth(packet []byte) bool {
+	const hitPointMask = 1
+	if len(packet) < 10 || raknet.PacketID(packet[0]) != raknet.CombatantDataUpdate ||
+		packet[5]&hitPointMask == 0 || e.zone == nil || e.zone.NPCs() == nil ||
+		math.Float32frombits(binary.LittleEndian.Uint32(packet[6:10])) <= 0 {
+		return false
+	}
+	enemy, isFound := e.zone.NPCs().NPC(binary.LittleEndian.Uint32(packet[1:5]))
+	return isFound && enemy.IsDefeated
 }

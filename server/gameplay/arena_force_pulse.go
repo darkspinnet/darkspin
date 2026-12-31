@@ -19,20 +19,19 @@ type arenaForcePulseKey struct {
 }
 
 type arenaForcePulseRun struct {
-	registry       *gameplaySessionRegistry
-	world          *arenaAbilityWorld
-	gameID         uint32
-	key            arenaForcePulseKey
-	targetKey      string
-	generation     uint64
-	motionRevision uint64
-	landingAt      time.Time
-	landingTime    uint64
-	expiresAt      time.Time
-	modifier       *campaignNPCModifierRun
-	pool           *modifierPool
-	landingCancel  func()
-	expiryCancel   func()
+	registry      *gameplaySessionRegistry
+	world         *arenaAbilityWorld
+	gameID        uint32
+	key           arenaForcePulseKey
+	targetKey     string
+	generation    uint64
+	landingAt     time.Time
+	landingTime   uint64
+	expiresAt     time.Time
+	modifier      *campaignNPCModifierRun
+	pool          *modifierPool
+	landingCancel func()
+	expiryCancel  func()
 }
 
 // Called after the ordinary projectile collision and player damage commit,
@@ -123,7 +122,6 @@ func (e *arenaAbilityTargets) applyForcePulseLocked(sourceObjectID uint32, resul
 		victim.heroKnockbackLanding = heroKnockbackLanding{
 			objectID: key.targetObjectID, readyAt: run.landingAt, holdUntil: run.landingAt, isNativeJump: true,
 		}
-		run.motionRevision = victim.playerMotionRevision()
 		e.runtime.registry.sessions[targetKey] = victim
 		e.runtime.registry.interruptArenaGravityLocked(victim)
 	}
@@ -173,7 +171,7 @@ func (e *arenaForcePulseRun) land() {
 	e.landingCancel = nil
 	member, isFound := e.registry.sessions[e.targetKey]
 	if !isFound || member.generation != e.generation || member.deployedObjectID != e.key.targetObjectID ||
-		member.deployedHitPoint() <= 0 || member.playerMotionRevision() != e.motionRevision ||
+		member.deployedHitPoint() <= 0 ||
 		member.heroKnockbackLanding.readyAt != e.landingAt {
 		return
 	}

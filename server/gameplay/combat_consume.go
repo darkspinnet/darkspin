@@ -72,9 +72,11 @@ func (e campaignConsumeSchedule) approach() ([][]byte, error) {
 	source, isSourceFound := peerSession.zone.NPCs().NPC(e.sourceObjectID)
 	corpse, isCorpseFound := peerSession.zone.NPCs().ClaimedCorpse(e.corpseObjectID)
 	if !isSourceFound || !isCorpseFound {
+		// Another enemy revived or consumed the corpse during the approach.
+		// The enemy keeps its action, so select the next one now.
 		e.runtime.registry.mutex.Unlock()
 		e.releaseClaim()
-		return nil, nil
+		return e.next()
 	}
 	if peerSession.zone.NPCs().StunRemaining(e.sourceObjectID, e.runtime.now()) > 0 ||
 		peerSession.zone.NPCs().SleepRemaining(e.sourceObjectID, e.runtime.now()) > 0 ||

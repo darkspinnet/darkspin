@@ -50,7 +50,7 @@ type scenarioRideCast struct {
 	zoneGeneration      uint64
 }
 
-func (e *gameplaySessionRegistry) configureScenarioAbility(program Programs) {
+func (e *gameplaySessionRegistry) configureScenarioAbility(program *Programs) {
 	e.abilitiesByNoun = make(map[uint32]zonecontent.HeroAbility)
 	for noun, kit := range program.HeroKits {
 		ability, isFound := kit.Abilities[zonecontent.HeroAbilitySpecialTwo]

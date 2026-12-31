@@ -43,6 +43,10 @@ func (e *Motion) SetActorNavigation(mesh *navigation.Mesh, footprintRadius float
 	e.rememberNavigationPositionLocked(e.position)
 }
 
+// movementObstacleEdgeLimit is larger than the limit of ResolveMovementGoal, so
+// a goal accepted there is not refused here from a slightly different position.
+const movementObstacleEdgeLimit = 128
+
 func (e *Motion) setGoal(
 	movement *sim.LinearMovement, at time.Duration,
 	position sim.Position, goal sim.Position, speed float32,
@@ -66,6 +70,7 @@ func (e *Motion) setGoal(
 				PlanLayer: planLayer, MaxDistance: projectionRange,
 			},
 			MaxVisitedPolygon:        maximumVisitedPolygon,
+			MaxObstacleEdges:         movementObstacleEdgeLimit,
 			IsTraversalAllowed:       true,
 			IsPlayerTraversalAllowed: true,
 		},
@@ -140,6 +145,7 @@ func (e *Motion) reconcilePosition(
 				PlanLayer: planLayer, MaxDistance: zonenavigation.ProjectionDistance,
 			},
 			MaxVisitedPolygon: maximumVisitedPolygon,
+			MaxObstacleEdges:  behaviorObstacleEdgeLimit,
 		},
 	)
 	if err != nil {

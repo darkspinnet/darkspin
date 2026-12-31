@@ -42,6 +42,8 @@ func (e campaignNPCActionRuntime) produceFirePet(packet raknet.Packet, sessionKe
 	target, isTargetFound := e.firePetTargetLocked(&member, enemy)
 	if !isEnemyFound || !isTargetFound {
 		e.registry.mutex.Unlock()
+		// Selection resumes the pet as soon as a target is available again.
+		e.releaseAction(sessionKey, generation, objectID)
 		return nil, nil
 	}
 	if target.ObjectID != enemy.TargetObjectID {

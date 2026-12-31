@@ -61,7 +61,11 @@ func (e *Mesh) Probe(start, direction Vec3, maximumDistance float32, planLayer u
 		}
 		isBlocked := false
 		nearest := float32(1)
-		for _, obstacle := range e.obstacles {
+		for index := range e.obstacles {
+			obstacle := &e.obstacles[index]
+			if obstacle.isBeyond(from, to, selected.info.Radius) {
+				continue
+			}
 			fraction, isHit := obstacle.segmentEntry(from, to, selected.info.Radius, selected.info.Height)
 			if isHit && fraction < nearest {
 				nearest = fraction

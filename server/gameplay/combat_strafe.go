@@ -48,6 +48,7 @@ type campaignNPCStrafeStep struct {
 	mode             campaignNPCStrafeMode
 	profile          zonenpc.ActionProfile
 	resume           campaignNPCStrafeResume
+	clock            npcMoveClock
 }
 
 type campaignNPCStrafeResumeStep struct {
@@ -253,9 +254,14 @@ func (r campaignNPCActionRuntime) produceBoundedStrafeOrIdle(
 		ActionGeneration: actionGeneration, SourcePosition: enemy.Plan.Position,
 		TargetPosition: target.Position,
 	})
+	now := r.now()
+	packets, err := npcMoveSpeedPackets(peerSession.zone.NPCs(), enemy, r.registry.movementScaleLocked(peerSession, enemy, now), now)
 	r.registry.mutex.Unlock()
+	if err != nil {
+		return nil, fmt.Errorf("enemyStrafeSlow: %w", err)
+	}
 	if !isFacingCommitted {
-		return nil, nil
+		return packets, nil
 	}
 
 	step := campaignNPCStrafeStep{
@@ -267,26 +273,28 @@ func (r campaignNPCActionRuntime) produceBoundedStrafeOrIdle(
 		maximumPeriod: maximumPeriod,
 		mode:          mode, profile: profile, resume: resume,
 	}
-	packets, err := npcraknet.BoundedStrafe(
-		objectID, enemy.Plan.Position, destination,
-		target.ObjectID, target.Position, stopDistance,
+	step.clock.start(now)
+	moves, err := step.clock.facingMove(
+		objectID, enemy.Plan.Position, enemy.Plan.Position, destination,
+		target.ObjectID, target.Position, stopDistance, now,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("enemyStrafeStart: %w", err)
 	}
-	err = step.schedule()
+	err = step.schedule(step.clock.nextTick(zonenpc.PursuitStep{Position: enemy.Plan.Position},
+		destination, stopDistance, movementSpeed, campaignNPCStrafeTick))
 	if err != nil {
 		return nil, err
 	}
-	return packets, nil
+	return append(packets, moves...), nil
 }
 
-func (e campaignNPCStrafeStep) schedule() error {
+func (e campaignNPCStrafeStep) schedule(delay time.Duration) error {
 	next := e
-	next.elapsed += campaignNPCStrafeTick
-	next.timestamp += uint64(campaignNPCStrafeTick / time.Millisecond)
+	next.elapsed += delay
+	next.timestamp += uint64(delay / time.Millisecond)
 	cancel, err := scheduleNPCProducers(e.runtime.registry, e.packet, []raknet.ScheduledPacketProducer{{
-		Delay: campaignNPCStrafeTick, Produce: next.produce,
+		Delay: delay, Produce: next.produce,
 	}})
 	if err == nil && cancel == nil {
 		err = errors.New("nil cancellation")
@@ -358,10 +366,17 @@ func (e campaignNPCStrafeStep) produce() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return produceCampaignNPCStrafeResume(e.resume, e.timestamp)
 	}
+	now := e.runtime.now()
+	packets, err := npcMoveSpeedPackets(peerSession.zone.NPCs(), enemy,
+		e.runtime.registry.movementScaleLocked(peerSession, enemy, now), now)
+	if err != nil {
+		e.runtime.registry.mutex.Unlock()
+		return nil, fmt.Errorf("enemyStrafeSlow: %w", err)
+	}
 	step, err := peerSession.zone.NPCs().AdvancePursuit(
 		peerSession.zone.Navigation(), e.objectID, e.destination,
 		e.stopDistance, movementSpeed,
-		enemy.Plan.ActorFootprintRadius(), campaignNPCStrafeTick,
+		enemy.Plan.ActorFootprintRadius(), e.clock.elapsed(now),
 	)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
@@ -378,24 +393,37 @@ func (e campaignNPCStrafeStep) produce() ([][]byte, error) {
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()
 	if !isFacingCommitted {
-		return nil, nil
+		return packets, nil
 	}
 
-	var packets [][]byte
+	isFinished := step.IsBlocked || step.IsInRange || e.elapsed >= e.maximumPeriod
+	var moves [][]byte
 	if step.IsBlocked {
-		packets, err = npcraknet.StopAtPose(e.objectID, step.Position, enemy.Facing)
-	} else if step.IsWaypointKnown && !step.IsInRange {
-		packets, err = npcraknet.PursuitWaypoint(e.objectID, step.Waypoint)
-	} else {
-		packets, err = npcraknet.BoundedStrafe(
-			e.objectID, step.Position, e.destination,
+		moves, err = npcraknet.StopAtPose(e.objectID, step.Position, enemy.Facing)
+	} else if isFinished {
+		// End where the authoritative actor stands. The far destination would
+		// let the client walk on through the whole attack that follows.
+		moves, err = npcraknet.BoundedStrafe(
+			e.objectID, step.Position, step.Position,
 			target.ObjectID, target.Position, e.stopDistance,
+		)
+	} else {
+		waypoint := e.destination
+		if step.IsWaypointKnown {
+			waypoint = step.Waypoint
+		}
+		// Keep mode 0x101 for the whole strafe: a plain point move (0x01)
+		// turns the actor's back to its target.
+		moves, err = e.clock.facingMove(
+			e.objectID, enemy.Plan.Position, step.Position, waypoint,
+			target.ObjectID, target.Position, e.stopDistance, now,
 		)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("enemyStrafeProgress: %w", err)
 	}
-	if step.IsBlocked || step.IsInRange || e.elapsed >= e.maximumPeriod {
+	packets = append(packets, moves...)
+	if isFinished {
 		if e.mode == campaignNPCStrafeModeRetreat {
 			followupPackets, followupErr := e.runtime.produceBoundedStrafeOrIdle(
 				e.packet, e.sessionKey, e.generation, e.objectID,
@@ -415,7 +443,7 @@ func (e campaignNPCStrafeStep) produce() ([][]byte, error) {
 		}
 		return append(packets, resumePackets...), nil
 	}
-	err = e.schedule()
+	err = e.schedule(e.clock.nextTick(step, e.destination, e.stopDistance, movementSpeed, campaignNPCStrafeTick))
 	if err != nil {
 		return nil, err
 	}

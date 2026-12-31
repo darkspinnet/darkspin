@@ -110,7 +110,6 @@ func (e *arenaAbilityTargets) applyBinaryPushesLocked(plan zoneability.AreaPlan,
 		victim.campaignPlayerPursuitSession().Cancel()
 		victim.heroKnockbackLanding = heroKnockbackLanding{objectID: run.objectID,
 			readyAt: run.landingAt, holdUntil: run.holdUntil, isNativeJump: true}
-		run.motionRevision = victim.playerMotionRevision()
 		if victim.arenaHitPushes == nil {
 			victim.arenaHitPushes = make(map[uint32]*arenaHitPushRun)
 		}

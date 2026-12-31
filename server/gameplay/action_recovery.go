@@ -311,11 +311,14 @@ func (r gameplayActionRuntime) recoverRejectedActionAdmission(
 func (r gameplayActionRuntime) marshalActionRecoveryBaseline(
 	key gameplayActionLeaseKey, reason string,
 ) [][]byte {
+	// The session is a copy, but its status maps are shared. Enemy and Arena
+	// timers change them in place under this lock, and an unlocked read of a
+	// map in change ends the whole process.
 	r.registry.mutex.RLock()
+	defer r.registry.mutex.RUnlock()
 	peerSession, isFound := r.registry.sessions[key.sessionKey]
 	isCurrent := isFound && isActionSessionCurrent(peerSession, key) &&
 		!isActionRecoverySuperseded(peerSession, key)
-	r.registry.mutex.RUnlock()
 	if !isCurrent || peerSession.isHeroSelectionPending ||
 		peerSession.deployedObjectID == 0 || peerSession.deployedHitPoint() <= 0 {
 		return nil
@@ -338,7 +341,18 @@ func (r gameplayActionRuntime) marshalActionRecoveryBaseline(
 		)
 		return packets
 	}
-	return append(packets, baselinePackets...)
+	packets = append(packets, baselinePackets...)
+	// The baseline carries the equipment's movement bonus only. Bonuses that
+	// outlive the recovery still move the hero on the server.
+	speedPacket, err := peerSession.chargeMovementPacket(r.registry, peerSession.deployedObjectID)
+	if err != nil {
+		r.logger.Printf(
+			"RakNet %s action speed baseline skipped remote=%s generation=%d: %v",
+			reason, key.sessionKey, key.transportGeneration, err,
+		)
+		return packets
+	}
+	return append(packets, speedPacket)
 }
 
 func (r gameplayActionRuntime) scheduleFailedActionRejection(

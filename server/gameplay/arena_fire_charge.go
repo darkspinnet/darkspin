@@ -1,6 +1,7 @@
 package gameplay
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -68,7 +69,8 @@ func (e gameplayPendingRuntime) pollArenaPassives(packet raknet.Packet) error {
 		}
 	}
 	var impacts []*arenaAbilityTargets
-	var err error
+	// One failing hero is reported; the passives of the others still advance.
+	var pollErr error
 	for key, member := range e.registry.sessions {
 		if member.binding.Mode != game.ModeArena || member.binding.GameID != owner.binding.GameID ||
 			!member.isArenaCombatActive || member.isRejoinPending || member.deployedHitPoint() <= 0 ||
@@ -76,26 +78,17 @@ func (e gameplayPendingRuntime) pollArenaPassives(packet raknet.Packet) error {
 			continue
 		}
 		if member.hasActivePassive(util.HashID("FieldMedicPassive"), e.now()) {
-			var droneImpacts []*arenaAbilityTargets
-			droneImpacts, err = e.advanceArenaDronesLocked(key, member, match, packet.SourceTime)
+			droneImpacts, err := e.advanceArenaDronesLocked(key, member, match, packet.SourceTime)
 			impacts = append(impacts, droneImpacts...)
-			if err != nil {
-				break
-			}
+			pollErr = errors.Join(pollErr, err)
 			continue
 		}
 		if member.hasActivePassive(util.HashID("EnergySentinelPassive"), e.now()) {
-			err = e.advanceArenaMarksLocked(key, member, match, packet.SourceTime)
-			if err != nil {
-				break
-			}
+			pollErr = errors.Join(pollErr, e.advanceArenaMarksLocked(key, member, match, packet.SourceTime))
 			continue
 		}
 		if member.hasActivePassive(util.HashID("TrapperStealthModifier"), e.now()) {
-			err = e.advanceArenaStealthLocked(key, member)
-			if err != nil {
-				break
-			}
+			pollErr = errors.Join(pollErr, e.advanceArenaStealthLocked(key, member))
 			continue
 		}
 		if !member.hasActivePassive(util.HashID("FireTempestPassive"), e.now()) {
@@ -104,21 +97,18 @@ func (e gameplayPendingRuntime) pollArenaPassives(packet raknet.Packet) error {
 			}
 			continue
 		}
-		var impact *arenaAbilityTargets
-		impact, err = e.advanceArenaFireLocked(key, member, match, packet.SourceTime)
+		impact, err := e.advanceArenaFireLocked(key, member, match, packet.SourceTime)
 		if impact != nil {
 			impacts = append(impacts, impact)
 		}
-		if err != nil {
-			break
-		}
+		pollErr = errors.Join(pollErr, err)
 	}
 	e.registry.mutex.Unlock()
 	for _, impact := range impacts {
 		impact.finish()
 	}
-	if err != nil {
-		return fmt.Errorf("arenaPassive: %w", err)
+	if pollErr != nil {
+		return fmt.Errorf("arenaPassive: %w", pollErr)
 	}
 	return nil
 }

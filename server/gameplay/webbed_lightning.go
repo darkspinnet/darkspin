@@ -28,7 +28,11 @@ func (e heroBurstStep) sweepWebbedLocked(member gameplayPeerSession) ([][]byte, 
 	world := s.runtime.registry.abilityTargetsLocked(s.runtime, member, s.definition, timestamp)
 	arena, isArena := world.(*arenaAbilityTargets)
 	mesh := s.runtime.registry.abilityNavigationLocked(member)
-	enemies := world.LiveSnapshots()
+	reach := float32(0)
+	for _, shot := range shots {
+		reach = max(reach, game.Vec3(shot.Position).Sub(s.sourcePosition).Length())
+	}
+	enemies := nearbyTargets(world, s.sourcePosition, reach)
 	targets := make([]zonenpc.Snapshot, 0)
 	packets := make([][]byte, 0)
 	isFlying := false

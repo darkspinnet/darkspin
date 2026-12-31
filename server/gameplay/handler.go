@@ -183,7 +183,7 @@ func (r gameplayMovementRuntime) stop(
 type gameplaySimpleActionRuntime struct {
 	registry *gameplaySessionRegistry
 	action   campaignActionAuthority
-	program  Programs
+	program  *Programs
 	now      func() time.Time
 	logger   *log.Logger
 }
@@ -234,7 +234,7 @@ func (r gameplayActionRuntime) handleCommand(
 		r.registry.cancelPlayerAI(packet.Address.String(), peerSession.transportGeneration)
 	}
 	if isSessionFound && peerSession.isOperativeCaged(startedAt) {
-		return nil, nil
+		return r.answerCaged(packet, command, startedAt)
 	}
 	key := gameplayActionLeaseKey{}
 	var scheduleSet *gameplayActionScheduleSet
@@ -251,7 +251,11 @@ func (r gameplayActionRuntime) handleCommand(
 		pendingBasic, isPendingBasic := ctx.Value(campaignPendingBasicKey{}).(*campaignPendingBasic)
 		if isPendingBasic && !pendingBasic.isCurrent(currentSession, isCurrentFound) {
 			r.registry.mutex.RUnlock()
-			return nil, nil
+			r.registry.mutex.Lock()
+			currentSession, isCurrentFound = r.registry.sessions[packet.Address.String()]
+			packets := pendingBasic.retireStaleLocked(currentSession, isCurrentFound)
+			r.registry.mutex.Unlock()
+			return packets, nil
 		}
 		if isPendingBasic {
 			command.Common.Position = currentSession.playerPosition
@@ -324,12 +328,8 @@ func (r gameplayActionRuntime) handleCommand(
 			}
 			return nil, nil
 		}
-		if peerSession.isScarabDazed() && command.Common.Type != raknet.ActionCancel && command.Common.Type != raknet.ActionMovement &&
-			command.Common.Type != raknet.ActionStopMovement {
-			return r.reject(packet, command, r.now().Sub(startedAt), errors.New("hero dazed"))
-		}
 		if peerSession.isOperativeCaged(r.now()) {
-			return nil, nil
+			return r.answerCaged(packet, command, startedAt)
 		}
 		requestedTaunt, isFistTaunt := ctx.Value(fistTauntCommandKey{}).(*campaignNPCModifierRun)
 		activeTaunt := peerSession.activeFistTaunt(r.now())
@@ -679,6 +679,19 @@ func (r gameplayActionRuntime) reject(
 		duration, cause,
 	)
 	return [][]byte{packet}, nil
+}
+
+// answerCaged refuses an action of a caged hero. The client keeps an unanswered
+// request for three seconds and blocks its next one meanwhile (Build 103
+// 4D5A90), so silence would still hold the hero after a teammate opened the
+// cage. Movement stays silent: the client does not wait for an answer to it.
+func (r gameplayActionRuntime) answerCaged(
+	packet raknet.Packet, command raknet.ActionCommandData, startedAt time.Time,
+) ([][]byte, error) {
+	if !isActionTerminalResponseRequired(command.Common.Type) {
+		return nil, nil
+	}
+	return r.reject(packet, command, r.now().Sub(startedAt), errors.New("hero caged"))
 }
 
 func isActionTerminalResponseRequired(command raknet.ActionCommand) bool {
@@ -1327,8 +1340,9 @@ func NewHandler(
 
 func newGameplayHandlerWithDependencies(
 	gameplayJoin *game.GameplayJoin, progression Progression,
-	program Programs, logger *log.Logger, dependency gameplayHandlerDependencies,
+	programs Programs, logger *log.Logger, dependency gameplayHandlerDependencies,
 ) raknet.Handler {
+	program := &programs
 	if dependency.now == nil {
 		dependency.now = time.Now
 	}
@@ -2761,6 +2775,14 @@ func (r gameplayPendingRuntime) retireCanceledTransport(packet raknet.Packet) {
 	)
 }
 
+const worldSweepInterval = 75 * time.Millisecond
+
+func (r gameplayPendingRuntime) reportStage(name string, err error) {
+	if err != nil && r.logger != nil {
+		r.logger.Printf("RakNet world stage deferred stage=%s: %v", name, err)
+	}
+}
+
 func (r gameplayPendingRuntime) pollWorld(
 	ctx context.Context, packet raknet.Packet,
 ) ([][]byte, error) {
@@ -2859,21 +2881,20 @@ func (r gameplayPendingRuntime) pollWorld(
 	if err != nil {
 		return nil, fmt.Errorf("campaignTriggerPoll: %w", err)
 	}
-	warpTotemPackets, err := r.pollWarpTotems(packet)
-	if err != nil {
-		return nil, fmt.Errorf("warpTotemPoll: %w", err)
-	}
-	acMalfunctionPackets, err := r.pollACMalfunctions(packet)
-	if err != nil {
-		return nil, fmt.Errorf("acMalfunctionPoll: %w", err)
-	}
-	mushroomPackets, err := r.pollMushroomAuras(packet)
-	if err != nil {
-		return nil, fmt.Errorf("mushroomPoll: %w", err)
-	}
-	graviticPackets, err := r.pollGraviticFields(packet)
-	if err != nil {
-		return nil, fmt.Errorf("graviticPoll: %w", err)
+	// Fixture and aura sweeps visit every NPC. A publication wake only needs
+	// the queues, so sweep once per regular poll interval.
+	isSweepDue := isFound && !r.now().Before(peerSession.worldSweepAt)
+	var warpTotemPackets, acMalfunctionPackets, mushroomPackets, graviticPackets [][]byte
+	if isSweepDue {
+		// One failing hazard must not withhold every queued world update.
+		warpTotemPackets, err = r.pollWarpTotems(packet)
+		r.reportStage("warpTotemPoll", err)
+		acMalfunctionPackets, err = r.pollACMalfunctions(packet)
+		r.reportStage("acMalfunctionPoll", err)
+		mushroomPackets, err = r.pollMushroomAuras(packet)
+		r.reportStage("mushroomPoll", err)
+		graviticPackets, err = r.pollGraviticFields(packet)
+		r.reportStage("graviticPoll", err)
 	}
 	landingPackets, err := r.pollKnockbackLanding(packet)
 	if err != nil {
@@ -2912,14 +2933,17 @@ func (r gameplayPendingRuntime) pollWorld(
 			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("nightmareRootPoll: %w", err)
 		}
-		rootControlPackets, rootControlErr := peerSession.refreshEnemyImmobilizedAttributes(r.now())
+		rootControlPackets, rootControlErr := peerSession.pollEnemyControlAttributes(r.now())
 		if rootControlErr != nil {
 			r.registry.mutex.Unlock()
 			return nil, fmt.Errorf("rootControlPoll: %w", rootControlErr)
 		}
 		r.registry.queueHeroControlPeersLocked(packet.Address.String(), peerSession, rootControlPackets)
 		rootHazardPackets = append(rootHazardPackets, rootControlPackets...)
-		if peerSession.zone != nil && peerSession.stage.IsDungeon() &&
+		if isSweepDue {
+			peerSession.worldSweepAt = r.now().Add(worldSweepInterval)
+		}
+		if isSweepDue && peerSession.zone != nil && peerSession.stage.IsDungeon() &&
 			!peerSession.isZoneTerminal() && peerSession.dungeonSetup.IsCommitted() {
 			ventPackets, ventDelta, ventErr := peerSession.pollFireVents(r.damage.npc, packet, r.now())
 			if ventErr != nil {
@@ -3049,7 +3073,7 @@ func (r gameplayPendingRuntime) pollWorld(
 	}
 	if isFound && peerSession.zone != nil {
 		r.registry.sessions[packet.Address.String()] = peerSession
-		if peerSession.dungeonSetup.IsCommitted() && !peerSession.isRejoinPending && !peerSession.isZoneTerminal() {
+		if isSweepDue && peerSession.dungeonSetup.IsCommitted() && !peerSession.isRejoinPending && !peerSession.isZoneTerminal() {
 			r.pollDrainerWarningsLocked(peerSession.zone)
 			r.pollPackflyBoostsLocked(peerSession.zone)
 			r.pollAffixPresentationsLocked(peerSession.zone)
@@ -3154,6 +3178,16 @@ func (r gameplayPendingRuntime) pollWorld(
 	// A portal's own immobilization updates fill every poll until the
 	// transfer advances. Let due transfers run even when updates are queued.
 	if len(worldPackets) != 0 && !isPortalAdvanceDue {
+		if len(queuedPackets) == 0 {
+			projected, err := r.projection.drain(packet, packet.Address.String(), packet.SourceTime)
+			if err != nil {
+				// The state behind worldPackets is already committed. The
+				// projection stays queued for the next poll.
+				r.reportStage("projectionWorld", err)
+				return worldPackets, nil
+			}
+			worldPackets = append(worldPackets, projected...)
+		}
 		return worldPackets, nil
 	}
 	if isArenaTransitionRetry || isArenaPreparationRetry {
@@ -3209,7 +3243,7 @@ func (r gameplayPendingRuntime) pollWorld(
 		return nil, fmt.Errorf("projectionPoll: %w", err)
 	}
 	if len(projected) != 0 {
-		return r.appendRemoteHeroPositions(packet, projected), nil
+		return projected, nil
 	}
 	combatIdlePackets, err := r.pollCombatIdleBehaviors(packet)
 	if err != nil {
@@ -3218,7 +3252,10 @@ func (r gameplayPendingRuntime) pollWorld(
 	if len(combatIdlePackets) != 0 {
 		return combatIdlePackets, nil
 	}
-	passivePackets, err := r.pollPassiveBehaviors(packet)
+	var passivePackets [][]byte
+	if r.claimPassiveSweep(packet.Address.String()) {
+		passivePackets, err = r.pollPassiveBehaviors(packet)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("passivePoll: %w", err)
 	}
@@ -3285,23 +3322,7 @@ func (r gameplayPendingRuntime) pollWorld(
 	if err != nil {
 		return nil, fmt.Errorf("playerAIPoll: %w", err)
 	}
-	passiveErr := r.pollArenaPassives(packet)
-	if passiveErr != nil {
-		return nil, fmt.Errorf("arenaPassivePoll: %w", passiveErr)
-	}
-	sagePackets, err := r.pollArenaSagePets(packet)
-	if err != nil {
-		return nil, fmt.Errorf("arenaSagePoll: %w", err)
-	}
-	err = r.pollArenaFireVents(packet)
-	if err != nil {
-		return nil, fmt.Errorf("arenaVentPoll: %w", err)
-	}
-	err = r.pollArenaCryosGeysers(packet)
-	if err != nil {
-		return nil, fmt.Errorf("arenaGeyserPoll: %w", err)
-	}
-	return r.appendRemoteHeroPositions(packet, append(responses, sagePackets...)), nil
+	return responses, nil
 }
 
 func (r gameplayPendingRuntime) persistOverdriveUnlock(
@@ -4060,6 +4081,19 @@ func (r gameplayProjectionRuntime) drain(
 	if peerSession.isMutationBaselineRequired || peerSession.zone.IsProjectionBaselineRequired(
 		peerSession.binding.UserID, peerSession.generation,
 	) {
+		r.registry.mutex.Lock()
+		current, isCurrent := r.registry.sessions[sessionKey]
+		if !isCurrent || current.zone != peerSession.zone || current.generation != peerSession.generation ||
+			current.transportGeneration != peerSession.transportGeneration {
+			r.registry.mutex.Unlock()
+			return nil, nil
+		}
+		// Everything queued so far is older than the baseline captured below.
+		// Sent after it, those packets would restore outdated positions and health.
+		olderPackets, batchID := current.pendingPacketsBeforeBaseline(request.ResponseID())
+		peerSession = current
+		r.registry.sessions[sessionKey] = current
+		r.registry.mutex.Unlock()
 		packets, revision, err := marshalGameplayRejoinBaseline(
 			peerSession, sourceTime,
 		)
@@ -4081,8 +4115,9 @@ func (r gameplayProjectionRuntime) drain(
 		delivery := campaignProjectionDelivery{
 			registry: r.registry, sessionKey: sessionKey,
 			generation: peerSession.generation, transportGeneration: peerSession.transportGeneration,
-			mutationEvents: mutationFrames,
+			batchID: batchID, mutationEvents: mutationFrames,
 		}
+		packets = append(olderPackets, packets...)
 		err = request.AfterResponseCommit(delivery.commit)
 		if err != nil {
 			return nil, fmt.Errorf("baselineMutationCommit: %w", err)
@@ -5323,7 +5358,7 @@ type gameplaySetupRuntime struct {
 	registry      *gameplaySessionRegistry
 	population    campaignPopulationRuntime
 	preparation   campaignPreparation
-	program       Programs
+	program       *Programs
 	passive       fireTempestPassiveRuntime
 	energyPassive energySentinelPassiveRuntime
 	damage        campaignDamageRuntime
@@ -6048,7 +6083,7 @@ func (r gameplaySetupRuntime) publishArena(
 		if err != nil {
 			return nil, false, fmt.Errorf("arenaNavigation: %w", err)
 		}
-		arenaNav, err = attachArenaScenery(r.program, mesh, arenaLevel.Scenery)
+		arenaNav, err = attachArenaScenery(*r.program, mesh, arenaLevel.Scenery)
 		if err != nil {
 			return nil, false, fmt.Errorf("arenaSceneryNav: %w", err)
 		}
@@ -6198,7 +6233,7 @@ type campaignPreparation struct {
 	session           *gameplaySessionRegistry
 	zone              *zone.Registry
 	navigation        NavigationSource
-	program           Programs
+	program           *Programs
 	timer             zone.Timer
 	checkpoint        zonecheckpoint.Repository
 	gameplayJoin      *game.GameplayJoin
@@ -6636,7 +6671,7 @@ func (p campaignPreparation) initialize(
 		if markerErr != nil {
 			return fmt.Errorf("statusTutorialActorPlans: %w", markerErr)
 		}
-		markerErr = attachTutorialActorActionProfiles(initialNPCPlans, p.program)
+		markerErr = attachTutorialActorActionProfiles(initialNPCPlans, *p.program)
 		if markerErr != nil {
 			if p.logger != nil {
 				p.logger.Printf(
@@ -6645,7 +6680,7 @@ func (p campaignPreparation) initialize(
 			}
 		}
 		tutorialHorde, nextObjectID, markerErr = planTutorialHorde(
-			director, nextObjectID, p.program,
+			director, nextObjectID, *p.program,
 		)
 		if markerErr != nil {
 			return fmt.Errorf("statusTutorialHordePlans: %w", markerErr)
@@ -6902,4 +6937,18 @@ func (p campaignPreparation) initialize(
 	)
 	peerSession.recordScenarioFixtureAdmission()
 	return nil
+}
+
+// claimPassiveSweep keeps its own clock: worldSweepAt is consumed by polls that
+// return before the passive stage.
+func (r gameplayPendingRuntime) claimPassiveSweep(sessionKey string) bool {
+	r.registry.mutex.Lock()
+	defer r.registry.mutex.Unlock()
+	member, isFound := r.registry.sessions[sessionKey]
+	if !isFound || r.now().Before(member.passiveSweepAt) {
+		return false
+	}
+	member.passiveSweepAt = r.now().Add(worldSweepInterval)
+	r.registry.sessions[sessionKey] = member
+	return true
 }

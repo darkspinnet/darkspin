@@ -64,7 +64,7 @@ func (e heroHealingTicksSchedule) startArenaSporogenesis(deadline time.Duration)
 			continue
 		}
 		e.runtime.registry.sessions[key] = member
-		plan := member.arenaAuraPlan(&e.runtime.program)
+		plan := member.arenaAuraPlan(e.runtime.program)
 		if game.Vec3(member.playerPosition).Sub(center).Length() >= e.definition.Radius+plan.SpatialRadius() {
 			continue
 		}

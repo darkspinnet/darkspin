@@ -606,6 +606,12 @@ func (r campaignNPCActionRuntime) applyCampaignNPCDisease(
 			effectErr = r.attachMushroomPoisonLocked(member, run.modifier)
 		}
 		r.registry.mutex.Unlock()
+		if errors.Is(effectErr, errChannelAttachmentCapacity) {
+			// All effect slots of the hero are in use. The poison still works; only
+			// its visual is missing. Failing here would repeat on every world poll.
+			r.logger.Printf("RakNet mushroom poison visual skipped object=%d: %v", run.plan.TargetObjectID, effectErr)
+			effectErr = nil
+		}
 		if effectErr != nil {
 			r.rollbackCampaignNPCPoison(sessionKey, generation, run, isNew, previousPlan, previousTickDamage, previousRevision, revision, previousStackCount, previousCancel)
 			return nil, fmt.Errorf("mushroomPoisonEffect: %w", effectErr)

@@ -116,6 +116,26 @@ func (e *Session) SelectPassiveIdle(objectID uint32, now time.Time) (CombatIdleC
 	return selectPassiveIdle(actor)
 }
 
+// HasCombatIdleRun reports a stored idle lease without copying the actor. The
+// world poll asks this for every idle enemy, and an occupied lease means there
+// is nothing to start.
+func (e *Session) HasCombatIdleRun(objectID uint32) bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	run := e.npcs[objectID].combatIdle.run
+	return run.Serial != 0 && run.LifeGeneration == e.npcs[objectID].Mutation.Generation
+}
+
+// IsCombatIdleWindowPossible is the cheap necessary condition of
+// SelectCombatIdle, checked before the actor is copied.
+func (e *Session) IsCombatIdleWindowPossible(objectID uint32, owner ActionOwner, now time.Time) bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.npcs[objectID].combatIdle.windowOwner == owner &&
+		!now.Before(e.npcs[objectID].combatIdle.windowStartsAt) &&
+		now.Before(e.npcs[objectID].combatIdle.windowUntil)
+}
+
 func isCombatIdleActorValid(actor Snapshot, owner ActionOwner, generation uint64) bool {
 	return !actor.IsIntroductionPending() && isCombatIdleOwnerValid(actor, owner, generation)
 }

@@ -276,7 +276,6 @@ func (e arenaQuantumStateReaction) knockbackLocked(owner, target gameplayPeerSes
 	current.campaignPlayerPursuitSession().Cancel()
 	current.heroKnockbackLanding = heroKnockbackLanding{objectID: run.objectID,
 		readyAt: run.landingAt, holdUntil: run.holdUntil, isNativeJump: true}
-	run.motionRevision = current.playerMotionRevision()
 	current.arenaHitPushes[run.modifierID] = run
 	e.runtime.registry.sessions[key] = current
 	e.runtime.registry.interruptArenaGravityLocked(current)

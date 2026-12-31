@@ -1,6 +1,7 @@
 package gameplay
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -16,13 +17,14 @@ type arenaSagePassive struct {
 	startedAt time.Time
 }
 
-func (e gameplayPendingRuntime) pollArenaSagePets(packet raknet.Packet) ([][]byte, error) {
+func (e gameplayPendingRuntime) pollArenaSagePets(packet raknet.Packet) error {
 	e.registry.mutex.Lock()
 	owner, isFound := e.registry.sessions[packet.Address.String()]
 	if !isFound || owner.binding.Mode != game.ModeArena || !owner.isArenaCombatActive {
 		e.registry.mutex.Unlock()
-		return nil, nil
+		return nil
 	}
+	var pollErr error
 	pets := make([]*arenaCombatPetRun, 0)
 	packets := make([][]byte, 0)
 	for key, member := range e.registry.sessions {
@@ -39,8 +41,8 @@ func (e gameplayPendingRuntime) pollArenaSagePets(packet raknet.Packet) ([][]byt
 		spawnPackets, spawnedPets, err := e.advanceArenaSageLocked(memberPacket, key, &member)
 		e.registry.sessions[key] = member
 		if err != nil {
-			e.registry.mutex.Unlock()
-			return nil, fmt.Errorf("sageAdvance: %w", err)
+			pollErr = errors.Join(pollErr, fmt.Errorf("sageAdvance: %w", err))
+			continue
 		}
 		packets = append(packets, spawnPackets...)
 		pets = append(pets, spawnedPets...)
@@ -53,11 +55,14 @@ func (e gameplayPendingRuntime) pollArenaSagePets(packet raknet.Packet) ([][]byt
 		err := pet.scheduleMeleePoll(sageSpawnDuration)
 		if err != nil {
 			pet.fail(err)
-			return nil, fmt.Errorf("sageAttack: %w", err)
+			pollErr = errors.Join(pollErr, fmt.Errorf("sageAttack: %w", err))
 		}
 	}
 	// Arena publication queues each packet for every real participant.
-	return nil, nil
+	if pollErr != nil {
+		return fmt.Errorf("sagePoll: %w", pollErr)
+	}
+	return nil
 }
 
 func (e gameplayPendingRuntime) advanceArenaSageLocked(packet raknet.Packet, key string, member *gameplayPeerSession) ([][]byte, []*arenaCombatPetRun, error) {

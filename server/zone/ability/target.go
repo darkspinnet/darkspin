@@ -36,6 +36,14 @@ func (e CampaignTargets) LiveSnapshots() []zonenpc.Snapshot {
 	})
 }
 
+// LiveSnapshotsNear is LiveSnapshots limited to actors around center. Without
+// it, the embedded session would answer and include the noncombatants.
+func (e CampaignTargets) LiveSnapshotsNear(center game.Vec3, radius float32) []zonenpc.Snapshot {
+	return slices.DeleteFunc(e.Session.LiveSnapshotsNear(center, radius), func(target zonenpc.Snapshot) bool {
+		return target.Plan.NPCProfile.IsNonCombatant
+	})
+}
+
 // IsHostileTarget is the shared live-target boundary for hero attack selection,
 // admission and impact. Visibility and authored targeting exceptions remain
 // owned by their existing ability and NPC policies.

@@ -22,6 +22,7 @@ type Motion struct {
 	position                  sim.Position
 	startedAt                 time.Time
 	revision                  uint64
+	placementRevision         uint64
 	navigation                *navigation.Mesh
 	footprintRadius           float32
 	navigationActor           navigation.ActorNavigation
@@ -43,6 +44,7 @@ type MotionSnapshot struct {
 	position                  sim.Position
 	startedAt                 time.Time
 	Revision                  uint64
+	placementRevision         uint64
 	projectionRange           float32
 }
 
@@ -202,6 +204,18 @@ func (m *Motion) Revision() uint64 {
 	return m.revision
 }
 
+// PlacementRevision changes only when the actor is placed elsewhere or gets a
+// new goal. Samples, stops and speed changes keep it, so a forced movement can
+// tell that it still owns the actor's position.
+func (m *Motion) PlacementRevision() uint64 {
+	if m == nil {
+		return 0
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.placementRevision
+}
+
 func (m *Motion) Velocity() sim.Position {
 	if m == nil {
 		return sim.Position{}
@@ -229,7 +243,8 @@ func (m *Motion) snapshot() MotionSnapshot {
 		navigationObjectID: m.navigationObjectID,
 		movement:           m.movement.Clone(), position: m.position,
 		startedAt: m.startedAt, Revision: m.revision,
-		projectionRange: m.projectionRange,
+		placementRevision: m.placementRevision,
+		projectionRange:   m.projectionRange,
 	}
 }
 
@@ -252,6 +267,7 @@ func (m *Motion) Restore(snapshot MotionSnapshot, expectedRevision uint64) (sim.
 	m.position = snapshot.position
 	m.startedAt = snapshot.startedAt
 	m.projectionRange = snapshot.projectionRange
+	m.placementRevision = snapshot.placementRevision
 	m.revision++
 	return m.position, true
 }
@@ -354,6 +370,8 @@ func (m *Motion) advance(
 	m.projectionRange = projectionRange
 	if isStop {
 		m.rememberNavigationPositionLocked(position)
+	} else {
+		m.placementRevision++
 	}
 	m.revision++
 	return previous, position, nil
@@ -489,6 +507,7 @@ func (m *Motion) Teleport(now time.Time, destination sim.Position) error {
 	m.projectionRange = zonenavigation.ProjectionDistance
 	m.isNavigationAnchorPresent = false
 	m.rememberNavigationPositionLocked(destination)
+	m.placementRevision++
 	m.revision++
 	return nil
 }
@@ -497,8 +516,9 @@ func (m *Motion) elapsed(now time.Time) (time.Duration, error) {
 	if m.movement == nil {
 		return 0, errors.New("movement unavailable")
 	}
-	if now.Before(m.startedAt) {
-		return 0, errors.New("movement clock regressed")
-	}
-	return now.Sub(m.startedAt), nil
+	// Callers read the clock before they wait for the session lock, so a sample
+	// can be a few milliseconds older than one that was already applied. The
+	// hero then simply has not moved since; failing here would discard the
+	// command or the scheduled ability step that carried the sample.
+	return max(now.Sub(m.startedAt), m.movement.Snapshot().At, 0), nil
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -365,6 +366,9 @@ type controlledHeroState struct {
 	enemyRootExpiresAt            time.Time
 	enemyRootTargetObjectID       uint32
 	enemyControlPresentedObjectID uint32
+	enemyControlRepeatAt          time.Time
+	worldSweepAt                  time.Time
+	passiveSweepAt                time.Time
 	enemyMindControlObjectID      uint32
 	enemyTauntAttackInstanceID    uint32
 	enemyFrozenPresentedObjectID  uint32
@@ -579,6 +583,7 @@ type controlledHeroPresentation struct {
 	ghostFormRun                 *activeGhostForm
 	ghostSpeed                   *ghostSpeedBuff
 	borrowedEffects              borrowedPassiveEffects
+	borrowedRetryAt              time.Time
 	heroModifierRuns             map[heroModifierKey]*heroModifierRun
 	equipmentShock               *equipmentShockResponse
 	omniShields                  map[uint32]*omniShieldRun
@@ -590,6 +595,10 @@ type controlledHeroPresentation struct {
 	enemyDeaths                  map[uint32]*deathraknet.Run
 	basicAttack                  *abilityraknet.MeleeRun
 	basicAttackSyncStamp         uint8
+	arrivalSyncStamp             uint8
+	arrivalTargetID              uint32
+	arrivalHeroID                uint32
+	arrivalSyncUntil             time.Time
 	nativeAbilityCancellation    nativeAbilityCancellation
 	pendingBasic                 *campaignPendingBasic
 	sageAttacks                  map[uint32]*abilityraknet.ProjectileRun
@@ -720,15 +729,29 @@ func (s *gameplayPeerSession) publishPackets(packets [][]byte) error {
 	if s == nil || len(packets) == 0 {
 		return nil
 	}
-	if s.schedulePackets != nil {
-		err := s.schedulePackets(0, clonePendingPackets(packets))
-		if err == nil {
-			return nil
-		}
-		s.queuePackets(packets)
-		return fmt.Errorf("peerSchedule: %w", err)
-	}
+	// Every schedule runs in its own goroutine, so handing it the packets would
+	// let two publications overtake each other and any batch that is already
+	// queued. Keep one ordered queue and use the schedule only as a wake-up.
 	s.queuePackets(packets)
+	if s.schedulePackets != nil {
+		err := s.schedulePackets(0, nil)
+		if err != nil {
+			return fmt.Errorf("peerSchedule: %w", err)
+		}
+	}
+	return nil
+}
+
+// publishOwnPackets delivers packets that only this session's transport gets.
+// A server bot has no queue of its own and borrows its owner's transport.
+func (s *gameplayPeerSession) publishOwnPackets(packets [][]byte) error {
+	if s == nil || !s.binding.IsServerBot || s.schedulePackets == nil || len(packets) == 0 {
+		return s.publishPackets(packets)
+	}
+	err := s.schedulePackets(0, clonePendingPackets(packets))
+	if err != nil {
+		return fmt.Errorf("botOwnerSchedule: %w", err)
+	}
 	return nil
 }
 
@@ -994,7 +1017,7 @@ func (s *gameplayPeerSession) pendingPackets() ([][]byte, uint64) {
 		if batch.isCampaignPresentation && (!s.dungeonSetup.IsCommitted() || s.isRejoinPending) {
 			break
 		}
-		packets = append(packets, s.retainCorpseAnimations(batch.packetsAt(now))...)
+		packets = append(packets, s.refreshTeammateHealth(s.dropCorpseHealth(s.retainCorpseAnimations(batch.packetsAt(now))))...)
 		batchID = batch.id
 	}
 	return packets, batchID
@@ -1290,30 +1313,82 @@ func (s *gameplayPeerSession) stopCampaignNPCProjectiles() {
 	if s == nil {
 		return
 	}
+	s.stopCampaignNPCRuns(func(uint32) bool { return false }, false)
+	clear(s.campaignNPCDeathMines)
+	clear(s.campaignNPCDiseaseImmunityEnds)
+}
+
+// stopHeroDeathNPCRuns ends the enemy work aimed at a hero that just died. In a
+// party this session also drives enemies that fight a teammate. Their attacks
+// go on: stopping one would keep its action reserved without a next step, and
+// that enemy would stand still for the rest of the fight. Whatever a dead enemy
+// left behind also runs out by itself, and so does anything already thrown or
+// summoned, or the clients would never be told to remove it.
+func (s *gameplayPeerSession) stopHeroDeathNPCRuns() {
+	if s == nil || s.zone == nil || s.zone.NPCs() == nil {
+		s.stopCampaignNPCProjectiles()
+		return
+	}
+	s.stopCampaignNPCRuns(func(sourceObjectID uint32) bool {
+		enemy, isFound := s.zone.NPCs().NPC(sourceObjectID)
+		return isFound && (enemy.IsDefeated || enemy.TargetObjectID != s.deployedObjectID)
+	}, true)
+	delete(s.campaignNPCDiseaseImmunityEnds, s.deployedObjectID)
+}
+
+func clearNPCStateExcept[V any](state map[uint32]V, isKept func(uint32) bool) {
+	maps.DeleteFunc(state, func(objectID uint32, _ V) bool { return !isKept(objectID) })
+}
+
+// stopCampaignNPCRuns stops all enemy work of this session except for the
+// enemies isKept names by their object ID. With isReleasedKept, thrown lobs and
+// summoned orbs stay as well: they end on their own timers.
+func (s *gameplayPeerSession) stopCampaignNPCRuns(isKept func(uint32) bool, isReleasedKept bool) {
+	if s == nil {
+		return
+	}
 	for objectID, run := range s.campaignNPCProjectiles {
+		if isKept(run.SourceObjectID()) {
+			continue
+		}
 		run.Stop()
 		delete(s.campaignNPCProjectiles, objectID)
 	}
 	for objectID, run := range s.campaignNPCDrainRuns {
+		if isKept(objectID) {
+			continue
+		}
 		run.Stop()
 		run.ReleaseEffects()
 		delete(s.campaignNPCDrainRuns, objectID)
 	}
 	for objectID, run := range s.campaignNPCPullEffects {
+		if isKept(objectID) && run.targetObjectID != s.deployedObjectID {
+			continue
+		}
 		_, isReleased := run.release()
 		if !isReleased {
 			// The scheduled cleanup already released this presentation lease.
 		}
 		delete(s.campaignNPCPullEffects, objectID)
 	}
-	s.campaignNPCPolarisStates = make(map[uint32]campaignNPCPolarisState)
+	if s.campaignNPCPolarisStates == nil {
+		s.campaignNPCPolarisStates = make(map[uint32]campaignNPCPolarisState)
+	}
+	clearNPCStateExcept(s.campaignNPCPolarisStates, isKept)
 	for objectID, run := range s.campaignNPCGravityOrbs {
+		if isKept(run.sourceID) || isReleasedKept && run.isSpawned {
+			continue
+		}
 		if run.cancel != nil {
 			run.cancel()
 		}
 		delete(s.campaignNPCGravityOrbs, objectID)
 	}
 	for objectID, run := range s.campaignNPCLobs {
+		if isKept(run.sourceObjectID) || isReleasedKept && run.cancelFlight != nil {
+			continue
+		}
 		if run.cancel != nil {
 			run.cancel()
 		}
@@ -1322,17 +1397,21 @@ func (s *gameplayPeerSession) stopCampaignNPCProjectiles() {
 		}
 		delete(s.campaignNPCLobs, objectID)
 	}
-	clear(s.campaignNPCChargeReadiness)
-	clear(s.campaignNPCMunchReadiness)
-	clear(s.campaignNPCResurrectionReadiness)
-	clear(s.campaignNPCDiseaseImmunityEnds)
-	clear(s.campaignNPCFleeDeathCounts)
-	clear(s.campaignNPCDragShields)
-	clear(s.campaignNPCPullReadiness)
-	clear(s.campaignNPCSinkholeReadiness)
-	clear(s.campaignNPCSinkholeEffectSlots)
-	clear(s.campaignNPCSinkholeFields)
+	clearNPCStateExcept(s.campaignNPCChargeReadiness, isKept)
+	clearNPCStateExcept(s.campaignNPCMunchReadiness, isKept)
+	clearNPCStateExcept(s.campaignNPCResurrectionReadiness, isKept)
+	clearNPCStateExcept(s.campaignNPCFleeDeathCounts, isKept)
+	maps.DeleteFunc(s.campaignNPCDragShields, func(_ uint32, shield nomadDragShield) bool {
+		return !isKept(shield.sourceObjectID)
+	})
+	clearNPCStateExcept(s.campaignNPCPullReadiness, isKept)
+	clearNPCStateExcept(s.campaignNPCSinkholeReadiness, isKept)
+	clearNPCStateExcept(s.campaignNPCSinkholeEffectSlots, isKept)
+	clearNPCStateExcept(s.campaignNPCSinkholeFields, isKept)
 	for objectID, run := range s.campaignNPCCopterRuns {
+		if isKept(objectID) {
+			continue
+		}
 		cleanupPackets, cleanupErr := run.releaseLinks()
 		if cleanupErr != nil {
 			log.Printf("RakNet Hover Bot beam cleanup failed object=%d: %v", objectID, cleanupErr)
@@ -1340,47 +1419,64 @@ func (s *gameplayPeerSession) stopCampaignNPCProjectiles() {
 		s.queueCampaignPackets(cleanupPackets)
 		delete(s.campaignNPCCopterRuns, objectID)
 	}
-	clear(s.campaignNPCDopplerCloneReadiness)
-	clear(s.campaignNPCDopplerFakeObjectIDs)
-	clear(s.campaignNPCMaserCleanseReadiness)
-	clear(s.campaignNPCDeathMines)
-	clear(s.campaignNPCChargeups)
-	clear(s.campaignNPCVoltroidChargeExpires)
-	clear(s.campaignNPCVoltroidEffectSlots)
-	clear(s.campaignNPCVoltroidBeams)
+	clearNPCStateExcept(s.campaignNPCDopplerCloneReadiness, isKept)
+	clearNPCStateExcept(s.campaignNPCDopplerFakeObjectIDs, isKept)
+	clearNPCStateExcept(s.campaignNPCMaserCleanseReadiness, isKept)
+	clearNPCStateExcept(s.campaignNPCChargeups, isKept)
+	clearNPCStateExcept(s.campaignNPCVoltroidChargeExpires, isKept)
+	clearNPCStateExcept(s.campaignNPCVoltroidEffectSlots, isKept)
+	clearNPCStateExcept(s.campaignNPCVoltroidBeams, isKept)
 	for objectID, effects := range s.campaignAcceptedHitPushEffects {
+		if isKept(objectID) {
+			continue
+		}
 		effects.Retire()
 		delete(s.campaignAcceptedHitPushEffects, objectID)
 	}
-	clear(s.campaignNPCCitadelSpecialFourStates)
-	clear(s.campaignNPCOrcusStates)
-	clear(s.campaignNPCLaserZones)
-	clear(s.acMalfunctions)
-	clear(s.acMalfunctionWarnings)
-	clear(s.acMalfunctionDischarges)
-	clear(s.fireVents)
-	clear(s.fireVentWarnings)
-	clear(s.fireVentEruptions)
-	clear(s.warpTotems)
-	clear(s.warpTotemWarnings)
-	clear(s.warpTotemDischarges)
+	clearNPCStateExcept(s.campaignNPCCitadelSpecialFourStates, isKept)
+	clearNPCStateExcept(s.campaignNPCOrcusStates, isKept)
+	clearNPCStateExcept(s.campaignNPCLaserZones, isKept)
+	clearNPCStateExcept(s.acMalfunctions, isKept)
+	clearNPCStateExcept(s.acMalfunctionWarnings, isKept)
+	clearNPCStateExcept(s.acMalfunctionDischarges, isKept)
+	clearNPCStateExcept(s.fireVents, isKept)
+	clearNPCStateExcept(s.fireVentWarnings, isKept)
+	clearNPCStateExcept(s.fireVentEruptions, isKept)
+	clearNPCStateExcept(s.warpTotems, isKept)
+	clearNPCStateExcept(s.warpTotemWarnings, isKept)
+	clearNPCStateExcept(s.warpTotemDischarges, isKept)
 	s.randomTeleport = randomTeleport{}
 	// Boss beam ownership survives hero death so its scheduled finish can
 	// remove source effects even after the selected hero changes.
 	s.pickupPursuit = nil
 	s.interactablePursuit = nil
-	clear(s.campaignNPCRuptionNextMagmas)
-	clear(s.campaignNPCShielderNextGrenades)
-	clear(s.campaignNPCNextSleepMushrooms)
-	clear(s.campaignNPCShielderShieldSetups)
-	clear(s.campaignNashiraCurseReadiness)
-	clear(s.campaignNPCSupportReadiness)
-	clear(s.campaignMerakStormReadiness)
-	s.stopCampaignMerakStorms(0)
-	clear(s.agentSupports)
-	clear(s.droneFollows)
-	s.clearNPCSupportIdles(0)
+	clearNPCStateExcept(s.campaignNPCRuptionNextMagmas, isKept)
+	clearNPCStateExcept(s.campaignNPCShielderNextGrenades, isKept)
+	clearNPCStateExcept(s.campaignNPCNextSleepMushrooms, isKept)
+	clearNPCStateExcept(s.campaignNPCShielderShieldSetups, isKept)
+	clearNPCStateExcept(s.campaignNashiraCurseReadiness, isKept)
+	maps.DeleteFunc(s.campaignNPCSupportReadiness, func(key campaignNPCSupportKey, _ uint64) bool {
+		return !isKept(key.objectID)
+	})
+	clearNPCStateExcept(s.campaignMerakStormReadiness, isKept)
+	for objectID := range s.campaignMerakStormRuns {
+		if !isKept(objectID) {
+			s.stopCampaignMerakStorms(objectID)
+		}
+	}
+	clearNPCStateExcept(s.agentSupports, isKept)
+	maps.DeleteFunc(s.droneFollows, func(objectID uint32, follow *campaignDroneFollowStep) bool {
+		return !isKept(objectID) && (follow == nil || !isKept(follow.ownerObjectID))
+	})
+	for objectID := range s.npcSupportIdles {
+		if !isKept(objectID) {
+			s.clearNPCSupportIdles(objectID)
+		}
+	}
 	for objectID, run := range s.campaignNPCShielderShields {
+		if isKept(objectID) {
+			continue
+		}
 		run.stop()
 		delete(s.campaignNPCShielderShields, objectID)
 	}
@@ -1739,6 +1835,13 @@ func (s *gameplayPeerSession) playerMotionRevision() uint64 {
 		return 0
 	}
 	return s.playerMotion.Revision()
+}
+
+func (s *gameplayPeerSession) playerPlacementRevision() uint64 {
+	if s == nil || s.playerMotion == nil {
+		return 0
+	}
+	return s.playerMotion.PlacementRevision()
 }
 
 func (s *gameplayPeerSession) restorePlayerMotion(
@@ -2134,6 +2237,24 @@ func (e *gameplayPeerSession) resetRejectedActionAdmission(
 			retainedSlots = append(retainedSlots, modifierRun.effectSlot)
 		}
 	}
+	// Passives start on deployment only. Stopping them here would switch them
+	// off for the rest of the mission.
+	firePassive, energyPassive := e.fireTempestPassive, e.energySentinelPassive
+	if firePassive != nil {
+		retainedSlots = append(retainedSlots, firePassive.effectSlot)
+	}
+	e.fireTempestPassive = nil
+	e.energySentinelPassive = nil
+	// An elemental already paid for belongs to the accepted summon.
+	elemental := e.fireTempestActive
+	if elemental != nil && elemental.isSummonPaid {
+		e.fireTempestActive = nil
+	}
+	painHounds := e.plasmaSentinelActive
+	if painHounds != nil && painHounds.isShieldActive {
+		retainedSlots = append(retainedSlots, painHounds.effectSlot)
+	}
+	e.plasmaSentinelActive = nil
 	e.heroModifierRuns = nil
 	e.heroTraps = nil
 	e.heroStatusAreas = nil
@@ -2147,7 +2268,7 @@ func (e *gameplayPeerSession) resetRejectedActionAdmission(
 	e.heroSummons = nil
 	e.heroTimedArea = nil
 	e.ghostFormRun = nil
-	run := e.resetFailedActionAdmission(modifierInstancePool, effectPool, retainedSlots...)
+	run := e.resetActionAdmission(modifierInstancePool, effectPool, retainedSlots...)
 	e.heroTraps = traps
 	e.heroStatusAreas = statusAreas
 	e.heroAuraAreas = auraAreas
@@ -2159,11 +2280,43 @@ func (e *gameplayPeerSession) resetRejectedActionAdmission(
 	e.heroTimedArea = timedArea
 	e.ghostFormRun = ghostForm
 	e.equipmentShock = shock
+	e.fireTempestPassive = firePassive
+	e.energySentinelPassive = energyPassive
+	if elemental != nil && elemental.isSummonPaid {
+		e.fireTempestActive = elemental
+	}
+	e.plasmaSentinelActive = painHounds
 	e.heroModifierRuns = modifierRuns
 	return run
 }
 
 func (e *gameplayPeerSession) resetFailedActionAdmission(
+	modifierInstancePool *modifierPool, effectPool *attachedEffectPool,
+	retainedSlots ...uint8,
+) *abilityraknet.MeleeRun {
+	if e == nil {
+		return nil
+	}
+	dronePackets, droneErr := e.stopFieldMedicDrone()
+	if droneErr != nil {
+		log.Printf("RakNet Field Medic action reset cleanup failed user=%d: %v", e.binding.UserID, droneErr)
+	}
+	// Removing authority must also retire the client object; otherwise the next
+	// Meditron deployment creates a second drone beside the orphaned one.
+	e.queueCampaignPackets(dronePackets)
+	stealthPackets, stealthErr := e.stopTrapperStealth()
+	if stealthErr != nil {
+		log.Printf("RakNet stealth cleanup failed user=%d: %v", e.binding.UserID, stealthErr)
+	}
+	e.queueCampaignPackets(stealthPackets)
+	e.ghostSpeed = nil
+	return e.resetActionAdmission(modifierInstancePool, effectPool, retainedSlots...)
+}
+
+// resetActionAdmission is the part of the reset that a rejected command needs
+// too. The Field Medic drones and Ghostform's speed bonus are no part of it:
+// they have their own lifetime and no command starts them again.
+func (e *gameplayPeerSession) resetActionAdmission(
 	modifierInstancePool *modifierPool, effectPool *attachedEffectPool,
 	retainedSlots ...uint8,
 ) *abilityraknet.MeleeRun {
@@ -2215,13 +2368,6 @@ func (e *gameplayPeerSession) resetFailedActionAdmission(
 	// Retiring the summons cancels their expiry timers, so recovery must also
 	// publish their removal instead of leaving client objects alive indefinitely.
 	e.queueCampaignPackets(plasmaPackets)
-	dronePackets, droneErr := e.stopFieldMedicDrone()
-	if droneErr != nil {
-		log.Printf("RakNet Field Medic action reset cleanup failed user=%d: %v", e.binding.UserID, droneErr)
-	}
-	// Removing authority must also retire the client object; otherwise the next
-	// Meditron deployment creates a second drone beside the orphaned one.
-	e.queueCampaignPackets(dronePackets)
 	beastPackets, beastErr := e.stopBeastPet()
 	if beastErr != nil {
 		log.Printf("RakNet Savage Ally action reset cleanup failed user=%d: %v", e.binding.UserID, beastErr)
@@ -2236,7 +2382,6 @@ func (e *gameplayPeerSession) resetFailedActionAdmission(
 	e.queueCampaignPackets(summonPackets)
 	// Tree of Life owns its independent healing and expiry jobs. Its own failure
 	// callback and world teardown retire it; an unrelated action reset does not.
-	_, _ = e.stopTrapperStealth()
 	for objectID, targetRun := range e.enrageRuns {
 		targetRun.run.Cancel()
 		// Recovery cancels the expiry timer, so perform the modifier's full
@@ -2263,7 +2408,6 @@ func (e *gameplayPeerSession) resetFailedActionAdmission(
 		delete(e.enrageRuns, objectID)
 	}
 	e.retireGhostForm(modifierInstancePool)
-	e.ghostSpeed = nil
 	isEquipmentHastePresent := e.heroModifier(util.HashID(equipmentHasteModifier)) != nil
 	for _, modifierRun := range e.heroModifierRuns {
 		modifierRun.Cancel()
@@ -4579,7 +4723,7 @@ func (s *gameplayPeerSession) restoreLivingZoneSquadManaByMaximum(
 
 type gameplaySwitchRuntime struct {
 	registry      *gameplaySessionRegistry
-	program       Programs
+	program       *Programs
 	npc           campaignNPCActionRuntime
 	damage        campaignDamageRuntime
 	modifierPool  *modifierPool
@@ -6262,7 +6406,7 @@ func (s *gameplayPeerSession) applyCampaignDamageHitPacketsWithCommit(
 	if s.squad.LivingCount() > 0 {
 		s.basicSequenceSession().ReleaseHeld()
 		s.campaignPlayerPursuitSession().Cancel()
-		s.stopCampaignNPCProjectiles()
+		s.stopHeroDeathNPCRuns()
 		if s.zone == nil || s.zone.NPCs() == nil {
 			s.isHeroSelectionPending = true
 			s.isHeroSelectionScheduled = false

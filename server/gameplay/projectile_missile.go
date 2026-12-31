@@ -28,7 +28,13 @@ func (e campaignProjectileSchedule) trackMissileTarget(
 	aim := sim.Position{}
 	nearest := float32(10)
 	enemies := e.runtime.registry.abilityTargetsLocked(e.runtime, member, e.definition, e.packet.SourceTime)
-	for _, target := range enemies.LiveSnapshots() {
+	candidates := nearbyTargets(enemies, game.Vec3(snapshot.Position), nearest)
+	locked, isLockFound := enemies.NPC(snapshot.TargetObjectID)
+	if isLockFound {
+		// A lock is kept at any distance.
+		candidates = append([]zonenpc.Snapshot{locked}, candidates...)
+	}
+	for _, target := range candidates {
 		if !target.IsPublished || target.IsDefeated || target.HitPoint <= 0 ||
 			target.Plan.IsFixture && target.Plan.ObjectID != snapshot.TargetObjectID ||
 			target.Faction != zonenpc.FactionNonPlayerAligned ||

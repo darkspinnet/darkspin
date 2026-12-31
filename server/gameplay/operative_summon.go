@@ -51,7 +51,11 @@ func (e campaignNPCActionRuntime) produceAgentPetAction(packet raknet.Packet, se
 		return nil, false, nil
 	}
 	if state.isSummoning {
+		isStale := state.summonGeneration != enemy.ActionGeneration
 		e.registry.mutex.Unlock()
+		if isStale {
+			e.releaseActionGeneration(sessionKey, generation, objectID, enemy.ActionGeneration)
+		}
 		return nil, true, nil
 	}
 	slotIndex := -1
@@ -103,6 +107,7 @@ func (e campaignNPCActionRuntime) produceAgentPetAction(packet raknet.Packet, se
 		return nil, false, nil
 	}
 	state.isSummoning = true
+	state.summonGeneration = enemy.ActionGeneration
 	state.summonSlot = slotIndex
 	state.timestamp = timestamp + 1133
 	e.registry.mutex.Unlock()

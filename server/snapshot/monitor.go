@@ -19,6 +19,7 @@ const (
 	automaticNPCDriftDistance     = 5.0
 	automaticNPCDriftSampleCount  = 3
 	automaticStateCaptureDeadline = 500 * time.Millisecond
+	minimumDriftCaptureInterval   = 400 * time.Millisecond
 )
 
 type clientObjectProbe struct {
@@ -239,7 +240,21 @@ func (e *Service) pollClientObjectDrift() {
 	if mode == ModeOff || provider == nil {
 		return
 	}
+	// A full state capture holds the gameplay lock. Drift detection only works
+	// with a single client and needs samples at most one second apart.
+	for _, probe := range probes[1:] {
+		if probe.source != probes[0].source {
+			return
+		}
+	}
 	requestedAt := time.Now().UTC()
+	e.mu.Lock()
+	if requestedAt.Sub(e.driftCapturedAt) < minimumDriftCaptureInterval {
+		e.mu.Unlock()
+		return
+	}
+	e.driftCapturedAt = requestedAt
+	e.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), automaticStateCaptureDeadline)
 	state, err := provider.SyncSnapshot(ctx, StateRequest{})
 	cancel()

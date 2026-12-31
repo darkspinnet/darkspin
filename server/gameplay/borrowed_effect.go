@@ -1,6 +1,7 @@
 package gameplay
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -46,10 +47,34 @@ func (e gameplayPendingRuntime) pollBorrowedPassives(req raknet.Packet) ([][]byt
 	now := e.now()
 	next := member.currentBorrowedEffects(now)
 	previous := member.borrowedEffects
-	if previous == next {
+	settled := previous
+	settled.isIncomplete = false
+	if settled == next && (!previous.isIncomplete || now.Before(member.borrowedRetryAt)) {
 		e.registry.mutex.Unlock()
 		return nil, nil
 	}
+	// A failed grant is repeated, but not with every poll: what it did send
+	// would blink on every screen.
+	member.borrowedRetryAt = now.Add(time.Second)
+	packets, err := e.exchangeBorrowedPassives(req, key, member, previous, next, now)
+	if len(packets) != 0 {
+		// Finished packets go out even when a later passive failed. The state
+		// behind them is committed and would never be sent again.
+		publishErr := publishCampaignPeersAfterCommit(e.registry, req, packets)
+		if publishErr != nil {
+			err = errors.Join(err, fmt.Errorf("borrowedPublish: %w", publishErr))
+		}
+	}
+	if err != nil {
+		return packets, fmt.Errorf("borrowedExchange: %w", err)
+	}
+	return packets, nil
+}
+
+// exchangeBorrowedPassives is called with the registry locked and unlocks it.
+func (e gameplayPendingRuntime) exchangeBorrowedPassives(req raknet.Packet, key string, member gameplayPeerSession,
+	previous, next borrowedPassiveEffects, now time.Time,
+) ([][]byte, error) {
 	packets := make([][]byte, 0)
 	if previous.ownerID == member.deployedObjectID {
 		for _, id := range previous.passiveIDs {
@@ -57,7 +82,7 @@ func (e gameplayPendingRuntime) pollBorrowedPassives(req raknet.Packet) ([][]byt
 			if err != nil {
 				e.registry.sessions[key] = member
 				e.registry.mutex.Unlock()
-				return nil, fmt.Errorf("borrowedStop: %w", err)
+				return packets, fmt.Errorf("borrowedStop: %w", err)
 			}
 			packets = append(packets, removed...)
 		}
@@ -78,7 +103,7 @@ func (e gameplayPendingRuntime) pollBorrowedPassives(req raknet.Packet) ([][]byt
 			member.borrowedEffects.isIncomplete = true
 			e.registry.sessions[key] = member
 			e.registry.mutex.Unlock()
-			return nil, fmt.Errorf("borrowedApply: %w", err)
+			return packets, fmt.Errorf("borrowedApply: %w", err)
 		}
 		packets = append(packets, added...)
 	}
@@ -94,15 +119,9 @@ func (e gameplayPendingRuntime) pollBorrowedPassives(req raknet.Packet) ([][]byt
 				e.registry.sessions[key] = current
 			}
 			e.registry.mutex.Unlock()
-			return nil, fmt.Errorf("borrowedTimer: %w", err)
+			return packets, fmt.Errorf("borrowedTimer: %w", err)
 		}
 		packets = append(packets, added...)
-	}
-	if len(packets) != 0 {
-		err := publishCampaignPeersAfterCommit(e.registry, req, packets)
-		if err != nil {
-			return nil, fmt.Errorf("borrowedPublish: %w", err)
-		}
 	}
 	return packets, nil
 }
