@@ -104,6 +104,7 @@ type Snapshot struct {
 	RunSeed                    uint64
 	StarLevel                  uint32
 	IsReplayRandomized         bool
+	IsWarped                   bool
 	PreviousReplayMinions      []string
 	IsNoReplay                 bool
 	ZoneGeneration             uint64

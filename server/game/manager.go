@@ -27,6 +27,7 @@ type ResumeCheckpoint struct {
 	Slot                  uint16
 	ExpectedPlayerCount   uint16
 	StarLevel             uint32
+	IsWarped              bool
 	IsReplayRandomized    bool
 	IsNoReplay            bool
 	CampaignBots          []BotRequest
@@ -1274,6 +1275,7 @@ func (m *Manager) Restore(
 				MaxPlayers: MaxGamePlayers, HostNetwork: m.hostNetwork,
 				Mode: mode, Level: checkpoint.Level,
 				StarLevel:          checkpoint.StarLevel,
+				IsWarped:           checkpoint.IsWarped,
 				IsReplayRandomized: checkpoint.IsReplayRandomized,
 				IsNoReplay:         checkpoint.IsNoReplay,
 			},
@@ -1355,7 +1357,7 @@ func (g *Instance) validateRestore(checkpoint ResumeCheckpoint) error {
 		return errors.New("game restore level mismatch")
 	}
 	if g.Info.StarLevel != checkpoint.StarLevel || g.Info.IsReplayRandomized != checkpoint.IsReplayRandomized ||
-		g.Info.IsNoReplay != checkpoint.IsNoReplay {
+		g.Info.IsNoReplay != checkpoint.IsNoReplay || g.Info.IsWarped != checkpoint.IsWarped {
 		return errors.New("game restore replay mismatch")
 	}
 	if g.RunSeed == 0 || g.RunSeed != checkpoint.RunSeed {

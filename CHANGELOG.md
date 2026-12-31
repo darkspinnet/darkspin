@@ -2,6 +2,7 @@
 
 ### 2026-12-31
 
+- Preserve `/warp` destinations when resuming a mission and recognize older AI arena checkpoints.
 - #373 Include the reporting player’s current mission equipment and item IDs in `/bug` snapshots.
 - #372 Keep Seraph-XS walking into Auto Turret range when the client repeats her squad command as a character ability.
 - #371 Prevent Grappling Pulsars from grabbing Blitz along a beam path the projectile already crossed before Ride the Lightning landed.

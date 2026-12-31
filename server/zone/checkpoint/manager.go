@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"strings"
 	"sync"
 	"time"
 
@@ -164,10 +165,14 @@ func resumeCheckpoint(
 	if runSeed == 0 {
 		return game.ResumeCheckpoint{}, false, errors.New("resume run seed unavailable")
 	}
+	// Older checkpoints omitted warp state. The AI test arena has no campaign slot.
+	isLegacyArena := snapshot.StarLevel == 0 && !snapshot.IsReplayRandomized &&
+		strings.EqualFold(snapshot.Level, "test_AI_arena")
 	return game.ResumeCheckpoint{
 		GameID: uint32(snapshot.ZoneID), RunSeed: runSeed, Level: snapshot.Level,
 		Difficulty: snapshot.Difficulty, Slot: member.Slot,
 		ExpectedPlayerCount:   uint16(len(snapshot.Members)),
+		IsWarped:              snapshot.IsWarped || isLegacyArena,
 		StarLevel:             snapshot.StarLevel,
 		IsReplayRandomized:    snapshot.IsReplayRandomized,
 		PreviousReplayMinions: snapshot.PreviousReplayMinions,

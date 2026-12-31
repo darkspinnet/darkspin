@@ -51,6 +51,7 @@ const (
 )
 
 type ZoneInfo struct {
+	IsWarped                      bool
 	IsAmbientPopulationSuppressed bool
 	Level                         string
 	Difficulty                    uint32
@@ -2664,6 +2665,7 @@ func (e *Zone) SaveCheckpoint(reason zonecheckpoint.Reason) {
 	generation := e.generation
 	runSeed := e.info.RunSeed
 	isReplayRandomized := e.info.DirectorDefinition.IsReplay
+	isWarped := e.info.IsWarped
 	level := e.info.Level
 	difficulty := e.info.Difficulty
 	now := time.Now().UTC()
@@ -2777,6 +2779,7 @@ func (e *Zone) SaveCheckpoint(reason zonecheckpoint.Reason) {
 		Version: zonecheckpoint.Version, ZoneID: zoneID, RunSeed: runSeed,
 		StarLevel:             e.info.DirectorDefinition.StarLevel,
 		IsReplayRandomized:    isReplayRandomized,
+		IsWarped:              isWarped,
 		PreviousReplayMinions: e.info.DirectorDefinition.PreviousReplayMinions,
 		IsNoReplay:            e.info.DirectorDefinition.IsNoReplay,
 		ZoneGeneration:        generation, CompletionID: e.CompletionID(),

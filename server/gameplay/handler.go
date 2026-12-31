@@ -6772,6 +6772,7 @@ func (p campaignPreparation) initialize(
 		},
 		zone.ZoneInfo{
 			Level:                   binding.Level,
+			IsWarped:                binding.IsWarped,
 			Difficulty:              binding.Difficulty,
 			RunSeed:                 binding.RunSeed,
 			ChainLevelIndex:         binding.ChainLevelIndex,
