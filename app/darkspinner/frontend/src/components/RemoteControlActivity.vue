@@ -12,6 +12,7 @@ import ConfigHelp from './ConfigHelp.vue'
 import CampaignCompletionChart from './CampaignCompletionChart.vue'
 import CampaignLevelChart from './CampaignLevelChart.vue'
 import MissionParticipationChart from './MissionParticipationChart.vue'
+import SurvivalStatistics from './SurvivalStatistics.vue'
 import PlayerStateDistributionChart from './PlayerStateDistributionChart.vue'
 import QueueActivityChart from './QueueActivityChart.vue'
 import DashboardPlayerReview from './DashboardPlayerReview.vue'
@@ -347,6 +348,9 @@ function historyPointLabel(point, history) { return translate('{0}: {1} accounts
         <ControlMetric :model-value="graphScope" personal-metric="campaign-level" :is-personal-available="isPersonalAvailable" :personal-activity="personalActivity" :personal-error="personalError" :is-personal-busy="isPersonalBusy" :range="range" @personal="loadPersonalActivity()" :is-player-review-available="isPlayerReviewAvailable" :player-activity="playerActivity" :player-label="playerLabel" :is-player-busy="isPlayerBusy">
         <CampaignLevelChart :activity="activity" />
         </ControlMetric>
+        <ControlMetric class="survival-metric" :model-value="graphScope" personal-metric="survival" :is-personal-available="isPersonalAvailable" :personal-activity="personalActivity" :personal-error="personalError" :is-personal-busy="isPersonalBusy" :range="range" @personal="loadPersonalActivity()" :is-player-review-available="isPlayerReviewAvailable" :player-activity="playerActivity" :player-label="playerLabel" :is-player-busy="isPlayerBusy">
+          <SurvivalStatistics :activity="activity" />
+        </ControlMetric>
         <ControlMetric :model-value="graphScope" personal-metric="mission" :is-personal-available="isPersonalAvailable" :personal-activity="personalActivity" :personal-error="personalError" :is-personal-busy="isPersonalBusy" :range="range" @personal="loadPersonalActivity()" :is-player-review-available="isPlayerReviewAvailable" :player-activity="playerActivity" :player-label="playerLabel" :is-player-busy="isPlayerBusy">
         <MissionParticipationChart :activity="activity" />
         </ControlMetric>
@@ -405,6 +409,7 @@ function historyPointLabel(point, history) { return translate('{0}: {1} accounts
 .activity-range { display:flex; flex-direction:column; gap:6px; min-width:190px; font-size:11px; }
 .activity-scope { display:flex; flex-direction:column; gap:6px; min-width:160px; font-size:11px; }
 .activity-charts { position:relative; z-index:0; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr)); gap:16px; }
+.survival-metric { grid-column:1/-1; }
 .activity-charts > figure { min-width:0; margin:0; background:var(--background); }
 figure { padding:16px; border:1px solid var(--border); border-radius:8px; }
 figcaption { font-size:12px; margin-bottom:12px; }

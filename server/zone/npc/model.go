@@ -35,6 +35,7 @@ const (
 )
 
 type SpawnPlan struct {
+	IsSurvivalWaiting      bool
 	NPCPassiveRank         int32
 	AttributeMirror        AttributeMirror
 	InvincitronRage        InvincitronRage
@@ -109,6 +110,9 @@ func (e SpawnPlan) Clone() SpawnPlan {
 }
 
 func (e SpawnPlan) IsEqual(other SpawnPlan) bool {
+	if e.IsSurvivalWaiting != other.IsSurvivalWaiting {
+		return false
+	}
 	return e.NPCPassiveRank == other.NPCPassiveRank && e.AttributeMirror == other.AttributeMirror && e.InvincitronRage == other.InvincitronRage && e.PetHealthIncrease == other.PetHealthIncrease && e.scenarioControl == other.scenarioControl && e.ObjectID == other.ObjectID &&
 		e.OwnerObjectID == other.OwnerObjectID &&
 		e.InitialTargetObjectID == other.InitialTargetObjectID &&

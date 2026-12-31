@@ -197,7 +197,7 @@ func (r campaignEncounterRuntime) scheduleNamedBossTriggers(
 	// The tutorial reuses this callback on its horde arena marker, but its
 	// wave session owns progression and completion. It has no campaign boss
 	// roster or chain stage for the named-boss planner to select from.
-	if commandSession.binding.Mode == game.ModeTutorial {
+	if commandSession.binding.Mode == game.ModeTutorial || commandSession.binding.IsSurvival {
 		return nil
 	}
 	isNamedBossTrigger := false

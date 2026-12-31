@@ -80,6 +80,14 @@ void fang_request_taskbar_overlay(int is_enabled) {
     }
 }
 
+int fang_display_center(void) {
+    HWND window = (HWND)InterlockedCompareExchangePointer(&display_window, NULL, NULL);
+    RECT area;
+    if (!window || !GetClientRect(window, &area)) return 640;
+    int scale = fang_native_ui_scale();
+    return (area.right - area.left) * 50 / (scale > 0 ? scale : 100);
+}
+
 // Modifies: atomically stores the game window used for display changes.
 void fang_set_display_window(HWND window) {
     InterlockedExchangePointer(&display_window, window);

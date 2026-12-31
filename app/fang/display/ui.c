@@ -1,4 +1,6 @@
 #include "display/display.h"
+#include "hook/text.h"
+#include "hook.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -123,6 +125,109 @@ static int set_boolean(display_value* parent, const char* name, int is_enabled) 
     return set(parent, name, boolean_value(is_enabled));
 }
 
+static volatile LONG survival_update;
+static volatile LONG survival_seconds;
+static volatile LONG survival_notice;
+static fang_hook_set survival_hooks;
+
+static int survival_active(void) {
+    DWORD updated = (DWORD)InterlockedCompareExchange(&survival_update, 0, 0);
+    return updated && GetTickCount() - updated <= 3000;
+}
+
+static unsigned long long __cdecl survival_elapsed(void* state) {
+    typedef unsigned long long (__cdecl *elapsed_fn)(void*);
+    if (!survival_active()) return ((elapsed_fn)(display_image + 0x5bd1b0))(state);
+    LONG seconds = InterlockedCompareExchange(&survival_seconds, 0, 0);
+    LONG duration = (LONG)*(float*)(display_image + 0x10cb144);
+    return (duration - (seconds > 600 ? 600 : seconds)) * 1000ULL;
+}
+
+static unsigned char __cdecl survival_mode(unsigned* mode) {
+    typedef unsigned char (__cdecl *mode_fn)(unsigned*);
+    unsigned char found = ((mode_fn)(display_image + 0xe5090))(mode);
+    if (found && *mode == 2 && survival_active()) *mode = 3;
+    return found;
+}
+
+void fang_survival_clock(unsigned seconds) {
+    if (seconds > 610) return;
+    InterlockedExchange(&survival_seconds, seconds);
+    InterlockedExchange(&survival_update, GetTickCount());
+}
+
+void fang_survival_notice(unsigned data) {
+    InterlockedExchange(&survival_notice, (LONG)data);
+}
+
+static int survival_phase(LONG seconds, unsigned notice) {
+    if (seconds > 607) return 0;
+    if (!(notice & 3)) return seconds > 600 ? 1 : 0;
+    if (seconds > 603) return 1;
+    if (seconds > 597) return 2;
+    return (notice & 4) && seconds > 592 ? 3 : 0;
+}
+
+static const char* survival_caption(int phase, unsigned notice, char* buffer, size_t capacity) {
+    static const char* modifiers[] = {
+        "", "Two extra enemies per wave", "Wave enemies have 25% more health", "An extra elite in every wave"
+    };
+    if (phase == 1) return fang_text("Survive waves of enemies for 10 minutes");
+    char round[16], bonus[16];
+    _snprintf(round, sizeof(round), "%u", notice >> 10);
+    _snprintf(bonus, sizeof(bonus), "%u", (notice >> 3) & 127);
+    const char* args[] = {round, fang_text(modifiers[notice & 3]), bonus};
+    fang_format_text(buffer, capacity, phase == 3 ? "New personal best! Survival round {0}" :
+        "Survival round {0} · {1} · +{2}% XP", args, 3);
+    return buffer;
+}
+
+// Build 103 Container.ShowSimpleToolTip returns a movie owned by mRoot.
+// Keep the handle on that root so a HUD reload cannot retain a stale clip.
+static void survival_tooltip(display_value* container, display_value* root) {
+    static const char key[] = "fangSurvivalTooltip";
+    LONG update = InterlockedCompareExchange(&survival_update, 0, 0);
+    if (!update) return;
+    LONG seconds = InterlockedCompareExchange(&survival_seconds, 0, 0);
+    int expired = GetTickCount() - (DWORD)update > 3000;
+    unsigned notice = (unsigned)InterlockedCompareExchange(&survival_notice, 0, 0);
+    int phase = expired ? 0 : survival_phase(seconds, notice);
+    double previous = 0;
+    display_value tip = {0};
+    int exists = get(root, key, &tip) && is_object(&tip);
+    if (exists && (!phase || !read_number(&tip, "fangPhase", &previous) || previous != phase)) {
+        invoke(&tip, "removeMovieClip", NULL, NULL, 0);
+        set(root, key, (display_value){0});
+        exists = 0;
+    }
+    if (!phase) {
+        if (expired) InterlockedCompareExchange(&survival_update, 0, update);
+        goto done;
+    }
+    if (!exists) {
+        char caption[512];
+        display_value args[] = {
+            string_value(survival_caption(phase, notice, caption, sizeof(caption))),
+            number_value(8), *root // kToolTipAlign_None
+        };
+        release_value(&tip);
+        memset(&tip, 0, sizeof(tip));
+        if (!invoke(container, "ShowSimpleToolTip", &tip, args, 3) || !is_object(&tip)) goto done;
+        if (!set(&tip, "fangPhase", number_value(phase)) || !set(root, key, tip)) {
+            invoke(&tip, "removeMovieClip", NULL, NULL, 0);
+            goto done;
+        }
+        set(&tip, "hitTestDisable", boolean_value(1));
+    }
+    // SimpleToolTip.draw sizes its backing after the first frame.
+    double width = 0;
+    if (read_number(&tip, "_width", &width))
+        set(&tip, "_x", number_value(fang_display_center() - width / 2));
+    set(&tip, "_y", number_value(76));
+done:
+    release_value(&tip);
+}
+
 /* Build 103: Party.swf HUDParty.ShowContextMenu calls Container.ShowContextMenu,
  * which attaches a clip named ContextMenu to mContainer.mRoot. 442350 retains
  * Party's gData at controller+1360 and marks it ready at +1376; 4258E0 resolves
@@ -141,7 +246,9 @@ static void update_context_menu_scale(void) {
     party = *(BYTE**)(gameui + 1732);
     if (!readable_range(party, 1377) || !party[1376]) return;
     if (!get((display_value*)(party + 1360), "mContainer", &container) ||
-        !get(&container, "mRoot", &root) || !get(&root, "ContextMenu", &menu) ||
+        !get(&container, "mRoot", &root)) goto done;
+    survival_tooltip(&container, &root);
+    if (!get(&root, "ContextMenu", &menu) ||
         !is_object(&menu)) goto done;
     /* The named child lookup is the scope boundary. GFx managed strings and
      * display-object wrappers cannot be compared as raw C strings/pointers. */
@@ -759,6 +866,15 @@ int fang_install_display_ui(BYTE* base) {
         goto restore_save;
     }
     display_image = base;
+    fang_hook_begin(&survival_hooks, "survivalTimer");
+    if (fang_hook_call(&survival_hooks, "elapsed", base + 0x23154, base + 0x5bd1b0, survival_elapsed,
+            "103 HUD elapsed milliseconds") &&
+        fang_hook_call(&survival_hooks, "mode", base + 0x23171, base + 0xe5090, survival_mode,
+            "103 HUD local countdown selection")) {
+        fang_hook_commit(&survival_hooks);
+    } else if (!fang_hook_rollback(&survival_hooks)) {
+        trace_client_state("survival_timer_rollback_failed", 1);
+    }
     return 1;
 restore_save:
     if (!patch_pointer(save_slot, hooked_save_settings, save_settings)) {

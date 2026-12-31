@@ -129,6 +129,7 @@ func (e RewardStore) CommitCampaignReward(
 		storage.CampaignCashOutReward{
 			ResultID:                 req.ResultID,
 			CompletedIndex:           req.CompletedIndex,
+			IsSurvival:               req.IsSurvival,
 			StarLevel:                req.StarLevel,
 			ExpectedCashoutBonusTime: req.ExpectedCashoutBonusTime,
 			Parts:                    parts,

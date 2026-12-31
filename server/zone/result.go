@@ -38,6 +38,20 @@ func (e *Zone) ReserveResult(member Member) (uint32, bool) {
 	return boss.LeaderObjectID, true
 }
 
+// MissionActivity counts pickups even when the player subsequently converts a part.
+func (e *Zone) MissionActivity(userID uint64, now time.Time) (time.Duration, uint32, uint32) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	start := e.startedAt
+	if !e.survival.startedAt.IsZero() {
+		start = e.survival.startedAt
+	}
+	if !e.missionCompletedAt.IsZero() {
+		now = e.missionCompletedAt
+	}
+	return max(0, now.Sub(start)), e.missionPickupCounts[userID], e.missionDNAAwards[userID]
+}
+
 func (e *Zone) MissionCompletionDuration() time.Duration {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -218,17 +232,17 @@ func (e *Zone) ResultVoteCountdown(member Member, epoch uint64) (time.Duration, 
 	return e.info.ResultVote.Countdown(resultVoter(member), epoch)
 }
 
-// CompleteForDeveloper advances the ordinary boss authority to its completed
+// CompleteMission advances the ordinary boss authority to its completed
 // phase. It creates only the stable leader identity needed by the normal
 // result transaction when the authored boss was not spawned.
-func (e *Zone) CompleteForDeveloper() (uint32, error) {
+func (e *Zone) CompleteMission() (uint32, error) {
 	if e == nil {
 		return 0, errors.New("nil zone")
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.info.Boss == nil || e.info.ObjectID == nil {
-		return 0, errors.New("zone developer completion unavailable")
+		return 0, errors.New("zone completion unavailable")
 	}
 	bossObjectID := e.info.Boss.Snapshot().LeaderObjectID
 	if bossObjectID == 0 {
@@ -238,7 +252,7 @@ func (e *Zone) CompleteForDeveloper() (uint32, error) {
 			return 0, fmt.Errorf("resultObjectID: %w", err)
 		}
 	}
-	err := e.info.Boss.CompleteWithLeaderForDeveloper(bossObjectID)
+	err := e.info.Boss.CompleteWithLeader(bossObjectID)
 	if err != nil {
 		return 0, fmt.Errorf("resultBoss: %w", err)
 	}

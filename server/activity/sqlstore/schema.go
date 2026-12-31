@@ -20,6 +20,32 @@ func (e *Store) EnsureSchema(ctx context.Context) error {
 		return fmt.Errorf("schemaLock: %w", err)
 	}
 	statements := []string{
+		`CREATE TABLE IF NOT EXISTS activity_mode_round (
+ user_id BIGINT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE, result_id BIGINT NOT NULL,
+ mode_name TEXT NOT NULL, map_name TEXT NOT NULL, round_number BIGINT NOT NULL, started_at BIGINT NOT NULL,
+ is_completed BIGINT NOT NULL DEFAULT 0, elapsed_second BIGINT NOT NULL DEFAULT 0,
+ kill_count BIGINT NOT NULL DEFAULT 0, boss_count BIGINT NOT NULL DEFAULT 0,
+ equipment_count BIGINT NOT NULL DEFAULT 0, dna_earned BIGINT NOT NULL DEFAULT 0,
+ PRIMARY KEY (user_id, result_id))`,
+		`CREATE INDEX IF NOT EXISTS activity_mode_started ON activity_mode_round (started_at)`,
+		`CREATE TABLE IF NOT EXISTS activity_survival_record (
+ user_id BIGINT PRIMARY KEY REFERENCES "user"(id) ON DELETE CASCADE, fastest_ms BIGINT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS activity_round_stat (
+ user_id BIGINT NOT NULL, result_id BIGINT NOT NULL, party_size BIGINT NOT NULL, squad TEXT NOT NULL,
+ difficulty BIGINT NOT NULL, defeat_wave BIGINT NOT NULL DEFAULT 0, peak BIGINT NOT NULL DEFAULT 0,
+ cleared BIGINT NOT NULL DEFAULT 0, clear_ms BIGINT NOT NULL DEFAULT 0, boss_ms BIGINT NOT NULL DEFAULT 0,
+ deaths BIGINT NOT NULL DEFAULT 0, revives BIGINT NOT NULL DEFAULT 0, health BIGINT NOT NULL DEFAULT 0,
+ energy BIGINT NOT NULL DEFAULT 0, obelisks BIGINT NOT NULL DEFAULT 0, drops BIGINT NOT NULL DEFAULT 0,
+ catalysts BIGINT NOT NULL DEFAULT 0, xp BIGINT NOT NULL DEFAULT 0, rewards BIGINT NOT NULL DEFAULT 0,
+ basic_count BIGINT NOT NULL DEFAULT 0, uncommon_count BIGINT NOT NULL DEFAULT 0, rare_count BIGINT NOT NULL DEFAULT 0,
+ epic_count BIGINT NOT NULL DEFAULT 0, unique_count BIGINT NOT NULL DEFAULT 0, rare_unique BIGINT NOT NULL DEFAULT 0,
+ epic_unique BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (user_id,result_id),
+ FOREIGN KEY (user_id,result_id) REFERENCES activity_mode_round(user_id,result_id) ON DELETE CASCADE)`,
+		`CREATE TABLE IF NOT EXISTS activity_survival_archive (
+ user_id BIGINT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE, map_name TEXT NOT NULL,
+ run_count BIGINT NOT NULL, round_count BIGINT NOT NULL, completed_count BIGINT NOT NULL, highest_round BIGINT NOT NULL,
+ elapsed_second BIGINT NOT NULL, kill_count BIGINT NOT NULL, boss_count BIGINT NOT NULL,
+ equipment_count BIGINT NOT NULL, dna_earned BIGINT NOT NULL, PRIMARY KEY (user_id, map_name))`,
 		`CREATE TABLE IF NOT EXISTS activity_mission (user_id BIGINT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE, result_id BIGINT NOT NULL, campaign_number BIGINT NOT NULL, level_number BIGINT NOT NULL, map_name TEXT NOT NULL, difficulty BIGINT NOT NULL, started_at BIGINT NOT NULL, completed_at BIGINT NOT NULL DEFAULT 0 CHECK (completed_at = 0 OR completed_at >= started_at), PRIMARY KEY (user_id, result_id))`,
 		`CREATE INDEX IF NOT EXISTS activity_mission_started ON activity_mission (started_at)`,
 		`CREATE INDEX IF NOT EXISTS activity_mission_completed ON activity_mission (user_id, completed_at)`,

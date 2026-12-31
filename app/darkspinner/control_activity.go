@@ -77,7 +77,25 @@ type RemoteControlCampaignLevel struct {
 	RepeatCount     int64  `json:"repeat_count"`
 }
 
+type RemoteControlModeTotal struct {
+	Mode           string `json:"mode"`
+	Map            string `json:"map"`
+	RunCount       uint64 `json:"run_count"`
+	RoundCount     uint64 `json:"round_count"`
+	CompletedCount uint64 `json:"completed_count"`
+	HighestRound   uint64 `json:"highest_round"`
+	ElapsedSecond  uint64 `json:"elapsed_second"`
+	KillCount      uint64 `json:"kill_count"`
+	BossCount      uint64 `json:"boss_count"`
+	EquipmentCount uint64 `json:"equipment_count"`
+	DNAEarned      uint64 `json:"dna_earned"`
+	IsLifetime     bool   `json:"is_lifetime"`
+}
+
 type RemoteControlActivity struct {
+	RoundTotals                []RemoteControlRoundTotal         `json:"round_totals"`
+	SurvivalLeaders            []RemoteControlSurvivalLeader     `json:"survival_leaders"`
+	ModeTotals                 []RemoteControlModeTotal          `json:"mode_totals"`
 	MissionStartedAt           string                            `json:"mission_started_at"`
 	MissionSamples             []RemoteControlMissionSample      `json:"mission_samples"`
 	CampaignLevelStartedAt     string                            `json:"campaign_level_started_at"`

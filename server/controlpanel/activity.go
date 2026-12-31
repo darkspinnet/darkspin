@@ -107,7 +107,38 @@ func campaignSampleDTOs(samples []activity.CampaignSample) []activityCampaignSam
 	return responses
 }
 
+type modeTotalDTO struct {
+	Mode           string `json:"mode"`
+	Map            string `json:"map"`
+	RunCount       uint64 `json:"run_count"`
+	RoundCount     uint64 `json:"round_count"`
+	CompletedCount uint64 `json:"completed_count"`
+	HighestRound   uint64 `json:"highest_round"`
+	ElapsedSecond  uint64 `json:"elapsed_second"`
+	KillCount      uint64 `json:"kill_count"`
+	BossCount      uint64 `json:"boss_count"`
+	EquipmentCount uint64 `json:"equipment_count"`
+	DNAEarned      uint64 `json:"dna_earned"`
+	IsLifetime     bool   `json:"is_lifetime"`
+}
+
+func modeTotalDTOs(totals []activity.ModeTotal) []modeTotalDTO {
+	responses := make([]modeTotalDTO, 0, len(totals))
+	for _, total := range totals {
+		responses = append(responses, modeTotalDTO{
+			Mode: total.Mode, Map: total.Map, RunCount: total.RunCount, RoundCount: total.RoundCount,
+			CompletedCount: total.CompletedCount, HighestRound: total.HighestRound,
+			ElapsedSecond: total.ElapsedSecond, KillCount: total.KillCount, BossCount: total.BossCount,
+			EquipmentCount: total.EquipmentCount, DNAEarned: total.DNAEarned, IsLifetime: total.IsLifetime,
+		})
+	}
+	return responses
+}
+
 type activityDTO struct {
+	RoundTotals                []roundTotalDTO                 `json:"round_totals"`
+	SurvivalLeaders            []survivalLeaderDTO             `json:"survival_leaders"`
+	ModeTotals                 []modeTotalDTO                  `json:"mode_totals"`
 	MissionStartedAt           time.Time                       `json:"mission_started_at"`
 	MissionSamples             []activityMissionSampleDTO      `json:"mission_samples"`
 	CampaignLevelStartedAt     time.Time                       `json:"campaign_level_started_at"`
@@ -187,6 +218,8 @@ func (e *Service) serverActivity(writer http.ResponseWriter, req *http.Request) 
 		return
 	}
 	response := activityDTO{
+		RoundTotals: roundTotalDTOs(summary.RoundTotals), SurvivalLeaders: survivalLeaderDTOs(summary.SurvivalLeaders),
+		ModeTotals:       modeTotalDTOs(summary.ModeTotals),
 		MissionStartedAt: summary.MissionStartedAt.UTC(), MissionSamples: missionSampleDTOs(summary.MissionSamples),
 		CampaignLevelStartedAt:  summary.CampaignLevelStartedAt.UTC(),
 		CampaignLevels:          campaignLevelDTOs(summary.CampaignLevels),

@@ -6,6 +6,7 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/util"
+	"github.com/darkspinnet/darkspin/server/zone"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
 	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	actionraknet "github.com/darkspinnet/darkspin/server/zone/action/raknet103"
@@ -165,6 +166,7 @@ func (e resurrectionPickupStep) produce() ([][]byte, error) {
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	packets := [][]byte{deletePacket}
 	for _, recovery := range recoveries {
+		peerSession.zone.CountRoundEvent(recovery.nextSession.binding.UserID, zone.RoundCounters{Revive: 1})
 		packets = append(packets, recovery.packets...)
 	}
 	for candidateSessionKey, candidate := range e.runtime.registry.sessions {

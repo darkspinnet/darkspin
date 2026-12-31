@@ -83,6 +83,9 @@ type Coverage struct {
 }
 
 type Summary struct {
+	RoundTotals                []RoundTotal
+	SurvivalLeaders            []SurvivalLeader
+	ModeTotals                 []ModeTotal
 	MissionStartedAt           time.Time
 	MissionSamples             []MissionSample
 	CampaignLevelStartedAt     time.Time
@@ -132,6 +135,9 @@ type Window struct {
 }
 
 type Snapshot struct {
+	RoundTotals                []RoundTotal
+	SurvivalLeaders            []SurvivalLeader
+	ModeTotals                 []ModeTotal
 	MissionStartedAt           time.Time
 	MissionSamples             []MissionSample
 	CampaignLevelStartedAt     time.Time
@@ -270,8 +276,10 @@ func (e *Service) Read(ctx context.Context, rangeCode string) (Summary, error) {
 	expectedCount := int64(until.Truncate(time.Hour).Sub(since) / time.Hour)
 	return Summary{
 		MissionStartedAt: daily.snapshot.MissionStartedAt,
-		MissionSamples:   daily.snapshot.MissionSamples,
-		QueueStartedAt:   snapshot.QueueStartedAt, QueueSamples: snapshot.QueueSamples,
+		ModeTotals:       snapshot.ModeTotals,
+		RoundTotals:      snapshot.RoundTotals, SurvivalLeaders: snapshot.SurvivalLeaders,
+		MissionSamples: daily.snapshot.MissionSamples,
+		QueueStartedAt: snapshot.QueueStartedAt, QueueSamples: snapshot.QueueSamples,
 		DistributionStartedAt: snapshot.DistributionStartedAt,
 		DistributionSamples:   snapshot.DistributionSamples,
 		DNAEarned:             snapshot.DNAEarned, DNAStartedAt: snapshot.DNAStartedAt,

@@ -910,7 +910,138 @@ export namespace main {
 	        this.unresolved_count = source["unresolved_count"];
 	    }
 	}
+	export class RemoteControlModeTotal {
+	    mode: string;
+	    map: string;
+	    run_count: number;
+	    round_count: number;
+	    completed_count: number;
+	    highest_round: number;
+	    elapsed_second: number;
+	    kill_count: number;
+	    boss_count: number;
+	    equipment_count: number;
+	    dna_earned: number;
+	    is_lifetime: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new RemoteControlModeTotal(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.mode = source["mode"];
+	        this.map = source["map"];
+	        this.run_count = source["run_count"];
+	        this.round_count = source["round_count"];
+	        this.completed_count = source["completed_count"];
+	        this.highest_round = source["highest_round"];
+	        this.elapsed_second = source["elapsed_second"];
+	        this.kill_count = source["kill_count"];
+	        this.boss_count = source["boss_count"];
+	        this.equipment_count = source["equipment_count"];
+	        this.dna_earned = source["dna_earned"];
+	        this.is_lifetime = source["is_lifetime"];
+	    }
+	}
+	export class RemoteControlSurvivalLeader {
+	    player: string;
+	    squad: string;
+	    map: string;
+	    party_size: number;
+	    round: number;
+	    difficulty: number;
+	    boss_ms: number;
+	    deaths: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new RemoteControlSurvivalLeader(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.player = source["player"];
+	        this.squad = source["squad"];
+	        this.map = source["map"];
+	        this.party_size = source["party_size"];
+	        this.round = source["round"];
+	        this.difficulty = source["difficulty"];
+	        this.boss_ms = source["boss_ms"];
+	        this.deaths = source["deaths"];
+	    }
+	}
+	export class RemoteControlRoundTotal {
+	    mode: string;
+	    party_size: number;
+	    round: number;
+	    defeat_wave: number;
+	    started: number;
+	    completed: number;
+	    peak: number;
+	    cleared: number;
+	    clear_ms: number;
+	    boss_ms: number;
+	    boss_count: number;
+	    fastest_ms: number;
+	    deaths: number;
+	    revives: number;
+	    health: number;
+	    energy: number;
+	    obelisks: number;
+	    drops: number;
+	    catalysts: number;
+	    xp: number;
+	    basic: number;
+	    uncommon: number;
+	    rare: number;
+	    epic: number;
+	    unique: number;
+	    rare_unique: number;
+	    epic_unique: number;
+	    cash_outs: number;
+	    rewards: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new RemoteControlRoundTotal(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.mode = source["mode"];
+	        this.party_size = source["party_size"];
+	        this.round = source["round"];
+	        this.defeat_wave = source["defeat_wave"];
+	        this.started = source["started"];
+	        this.completed = source["completed"];
+	        this.peak = source["peak"];
+	        this.cleared = source["cleared"];
+	        this.clear_ms = source["clear_ms"];
+	        this.boss_ms = source["boss_ms"];
+	        this.boss_count = source["boss_count"];
+	        this.fastest_ms = source["fastest_ms"];
+	        this.deaths = source["deaths"];
+	        this.revives = source["revives"];
+	        this.health = source["health"];
+	        this.energy = source["energy"];
+	        this.obelisks = source["obelisks"];
+	        this.drops = source["drops"];
+	        this.catalysts = source["catalysts"];
+	        this.xp = source["xp"];
+	        this.basic = source["basic"];
+	        this.uncommon = source["uncommon"];
+	        this.rare = source["rare"];
+	        this.epic = source["epic"];
+	        this.unique = source["unique"];
+	        this.rare_unique = source["rare_unique"];
+	        this.epic_unique = source["epic_unique"];
+	        this.cash_outs = source["cash_outs"];
+	        this.rewards = source["rewards"];
+	    }
+	}
 	export class RemoteControlActivity {
+	    round_totals: RemoteControlRoundTotal[];
+	    survival_leaders: RemoteControlSurvivalLeader[];
+	    mode_totals: RemoteControlModeTotal[];
 	    mission_started_at: string;
 	    mission_samples: RemoteControlMissionSample[];
 	    campaign_level_started_at: string;
@@ -958,6 +1089,9 @@ export namespace main {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.round_totals = this.convertValues(source["round_totals"], RemoteControlRoundTotal);
+	        this.survival_leaders = this.convertValues(source["survival_leaders"], RemoteControlSurvivalLeader);
+	        this.mode_totals = this.convertValues(source["mode_totals"], RemoteControlModeTotal);
 	        this.mission_started_at = source["mission_started_at"];
 	        this.mission_samples = this.convertValues(source["mission_samples"], RemoteControlMissionSample);
 	        this.campaign_level_started_at = source["campaign_level_started_at"];
@@ -1596,6 +1730,7 @@ export namespace main {
 	    }
 	}
 	
+	
 	export class remoteControlServer {
 	    name: string;
 	    description: string;
@@ -1767,6 +1902,9 @@ export namespace main {
 	    }
 	}
 	export class RemoteControlPersonalActivity {
+	    fastest_boss_ms: number;
+	    round_totals: RemoteControlRoundTotal[];
+	    mode_totals: RemoteControlModeTotal[];
 	    mission_started_at: string;
 	    mission_samples: RemoteControlMissionSample[];
 	    campaign_level_started_at: string;
@@ -1794,6 +1932,9 @@ export namespace main {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.fastest_boss_ms = source["fastest_boss_ms"];
+	        this.round_totals = this.convertValues(source["round_totals"], RemoteControlRoundTotal);
+	        this.mode_totals = this.convertValues(source["mode_totals"], RemoteControlModeTotal);
 	        this.mission_started_at = source["mission_started_at"];
 	        this.mission_samples = this.convertValues(source["mission_samples"], RemoteControlMissionSample);
 	        this.campaign_level_started_at = source["campaign_level_started_at"];
@@ -1834,6 +1975,7 @@ export namespace main {
 		    return a;
 		}
 	}
+	
 	
 	
 	
@@ -1903,6 +2045,7 @@ export namespace main {
 	        this.revoked_count = source["revoked_count"];
 	    }
 	}
+	
 	export class RemoteControlUpdate {
 	    installed_version: string;
 	    installed_build_id: string;

@@ -1099,7 +1099,17 @@ func (o *CampaignSetup) Execute(ctx context.Context, binding GameplayBinding) (C
 		}
 		pool.Entries = eligibleEntries
 	}
-	if !binding.IsWarped {
+	if binding.IsSurvival {
+		director, err = survivalDirector(director, binding.SurvivalRound)
+		if err != nil {
+			return CampaignDirector{}, fmt.Errorf("setupSurvival: %w", err)
+		}
+		// Apply endless scaling only for rounds past the last native threat.
+		stage := binding.SurvivalStart + binding.SurvivalRound - 1
+		if stage > FinalCampaignStage {
+			director.StarLevel = stage - FinalCampaignStage
+		}
+	} else if !binding.IsWarped {
 		director.LocalPools = slices.Clone(director.Pools)
 		director, err = composeCampaignRoster(director, binding.RunSeed, binding.PartyCompletedStages)
 		if err != nil {

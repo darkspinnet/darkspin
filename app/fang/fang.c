@@ -4,6 +4,7 @@
 #include "editor/editor.h"
 #include "orion/orion.h"
 #include "display/display.h"
+#include "destination/ui.h"
 #include "shop/shop.h"
 #include "bug/bug.h"
 #include "scenario/camera.h"
@@ -3011,6 +3012,15 @@ static unsigned char __cdecl hooked_server_event_decode(void* stream, void* even
         return result;
     }
     signature = *(const unsigned int*)(value + effect_preview_field.client_event_id);
+    if (signature == 0x53555256 || signature == 0x53555252 || signature == 0x5355524e) {
+        unsigned data = *(const unsigned int*)(value + effect_preview_field.text_value);
+        if (signature == 0x53555256) fang_survival_clock(data);
+        else if (signature == 0x5355524e) fang_survival_notice(data);
+        else fang_survival_round(data);
+        *(unsigned int*)(value + effect_preview_field.client_event_id) = 0;
+        *(unsigned int*)(value + effect_preview_field.text_value) = 0;
+        return result;
+    }
     if (signature != effect_preview_signature) {
         return result;
     }
@@ -4892,11 +4902,11 @@ int fang_install(const char* hostname, unsigned short port, unsigned short party
     trace_client_state("snapshot_capture_mode",
         (unsigned int)InterlockedCompareExchange(
             &snapshot_capture_enabled, 0, 0));
+    trace_client_state("destination_map_hook", (unsigned int)fang_control_map_install(executable));
+    trace_client_state("deployment_hook", (unsigned int)fang_control_deployment_install(executable));
 #if FANG_SCENARIO
     trace_client_state("scenario_scene_hook", (unsigned int)fang_control_scene_install(executable));
     trace_client_state("scenario_screen_hook", (unsigned int)fang_control_screen_install(executable));
-    trace_client_state("scenario_map_hook", (unsigned int)fang_control_map_install(executable));
-    trace_client_state("scenario_deployment_hook", (unsigned int)fang_control_deployment_install(executable));
     trace_client_state("scenario_arena_hook", (unsigned int)fang_control_arena_install(executable));
     trace_client_state("scenario_gameplay_hook", (unsigned int)fang_control_gameplay_install(executable));
     if (!install_scenario_renderer_observation(executable)) {

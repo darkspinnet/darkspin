@@ -1,6 +1,8 @@
 #include "hook.h"
 #include "scenario/control.h"
-#if FANG_SCENARIO
+#include "destination/ui.h"
+#include "hook/text.h"
+#include <stdio.h>
 #include <string.h>
 
 /* PlanetScreen owns two GFx Values, not a virtual native controller. Capture
@@ -8,7 +10,7 @@
 typedef struct deploy_value {
     void* object_interface;
     uint32_t type;
-    union { double number; void* object; unsigned char is_true; } data;
+    union { double number; void* object; unsigned char is_true; const char* text; } data;
 } deploy_value;
 typedef char deploy_value_size[sizeof(deploy_value) == 16 ? 1 : -1];
 typedef void (FANG_THISCALL* deploy_enter_fn)(BYTE*, const void*, const void*);
@@ -30,6 +32,16 @@ static deploy_member_fn deploy_member;
 static deploy_copy_fn deploy_copy;
 static deploy_release_fn deploy_release;
 static deploy_invoke_fn deploy_invoke;
+static deploy_member_fn deploy_set;
+static volatile LONG survival_round;
+static UINT_PTR preview_timer;
+static DWORD preview_start;
+static int preview_group;
+static void CALLBACK update_preview(HWND, UINT, UINT_PTR, DWORD);
+
+void fang_survival_round(unsigned round) {
+    InterlockedExchange(&survival_round, (LONG)round);
+}
 
 #if defined(__GNUC__)
 #define DEPLOY_FASTCALL __attribute__((fastcall))
@@ -48,6 +60,9 @@ static void DEPLOY_FASTCALL observe_deploy_enter(BYTE* owner, void* ignored, con
     SetLastError(last_error);
     native_deploy_enter(owner, req, detail);
     last_error = GetLastError();
+    preview_start = GetTickCount();
+    preview_group = -1;
+    if (!preview_timer) preview_timer = SetTimer(NULL, 0, 80, update_preview);
     LeaveCriticalSection(&deploy_lock);
     SetLastError(last_error);
 }
@@ -58,6 +73,9 @@ static void DEPLOY_FASTCALL observe_deploy_leave(BYTE* owner, void* ignored) {
     (void)ignored;
     EnterCriticalSection(&deploy_lock);
     if (deploy_owner == owner) {
+        if (preview_timer) KillTimer(NULL, preview_timer);
+        preview_timer = 0;
+        fang_survival_round(0);
         deploy_owner = NULL;
         deploy_thread = 0;
         ++deploy_generation;
@@ -90,6 +108,7 @@ int fang_control_deployment_install(HMODULE executable) {
     native_deploy_enter = (deploy_enter_fn)(base + 0x127C80);
     native_deploy_leave = (deploy_leave_fn)(base + 0x127A50);
     deploy_member = (deploy_member_fn)(base + 0x14DAE0);
+    deploy_set = (deploy_member_fn)(base + 0x14B510);
     deploy_copy = (deploy_copy_fn)(base + 0x17F0);
     deploy_release = (deploy_release_fn)(base + 0x17C0);
     deploy_invoke = (deploy_invoke_fn)(base + 0x15A0);
@@ -112,6 +131,65 @@ static int deployment_member(BYTE* owner, uint64_t generation, deploy_value* par
     return deploy_member(parent->object_interface, parent->data.object, name, result, type == 8) != 0;
 }
 
+static void preview_property(deploy_value* clip, const char* key, deploy_value property) {
+    unsigned type = clip->type & 0x8f;
+    if (clip->object_interface && type >= 6 && type <= 8)
+        deploy_set(clip->object_interface, clip->data.object, key, &property, type == 8);
+}
+
+static void preview_caption(deploy_value* parent, const char* key, const char* title) {
+    deploy_value field = {0};
+    if (deployment_member(deploy_owner, deploy_generation, parent, key, &field))
+        preview_property(&field, "text", (deploy_value){.type=4, .data.text=title});
+    deploy_release(&field);
+}
+
+// Build 103 PlanetScreen recreates its labels during planetIntro. NPCThumbnail.draw
+// uses the same one-based index for both the portrait and its hover tooltip.
+static void CALLBACK update_preview(HWND window, UINT message, UINT_PTR timer, DWORD time) {
+    LONG round = InterlockedCompareExchange(&survival_round, 0, 0);
+    if (!round || timer != preview_timer || deploy_thread != GetCurrentThreadId()) return;
+    deploy_value controller = {0}, root = {0}, group = {0};
+    EnterCriticalSection(&deploy_lock);
+    BYTE* owner = deploy_owner;
+    if (!owner || !readable_range(owner, 0x188) || !owner[32]) goto done;
+    deploy_copy(&controller, (const deploy_value*)(owner + 16));
+    if (!deployment_member(owner, deploy_generation, &controller, "mRoot", &root) ||
+        !deployment_member(owner, deploy_generation, &root, "NPCGroupMC", &group)) goto done;
+    char number[16], title[192];
+    const char* args[] = {number};
+    snprintf(number, sizeof(number), "%ld", round);
+    fang_format_text(title, sizeof(title), "SURVIVAL · ROUND {0}", args, 1);
+    preview_caption(&root, "TopTitle", title);
+    if (owner[64]) {
+        preview_caption(&group, "ThreatLevelMC", "");
+        snprintf(number, sizeof(number), "%ld", round + 1);
+        fang_format_text(title, sizeof(title), "SURVIVAL · ROUND {0}", args, 1);
+        preview_caption(&group, "nextPlanetTitle", title);
+    }
+    int phase = ((time - preview_start) / 3000) % 2;
+    if (phase != preview_group) {
+        int count = 0;
+        for (int i = 0; i < 6; ++i) {
+            char name[] = "NPC1";
+            name[3] += i;
+            deploy_value portrait = {0};
+            if (deployment_member(owner, deploy_generation, &group, name, &portrait) && portrait.object_interface) {
+                preview_property(&portrait, "index", (deploy_value){.type=3, .data.number=1+(i+3*phase)%6});
+                count += deploy_invoke(&portrait, "invalidate", NULL, NULL, 0) != 0;
+            }
+            deploy_release(&portrait);
+        }
+        if (count == 6) preview_group = phase;
+    }
+done:
+    deploy_release(&group);
+    deploy_release(&root);
+    deploy_release(&controller);
+    LeaveCriticalSection(&deploy_lock);
+}
+
+#if FANG_SCENARIO
 // Reads/modifies: copies a typed native GFx scalar and availability bit out, then releases its temporary reference.
 static void deployment_scalar(BYTE* owner, uint64_t generation, deploy_value* parent, const char* name,
     uint32_t* scalar, uint32_t bit, uint32_t* fields, int is_boolean) {

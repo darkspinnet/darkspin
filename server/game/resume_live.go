@@ -25,6 +25,9 @@ func (e *Manager) FindLiveResume(userID int64) (ResumeCheckpoint, bool, error) {
 			ExpectedPlayerCount: instance.Info.ExpectedPlayerCount,
 			StarLevel:           instance.Info.StarLevel,
 			IsWarped:            instance.Info.IsWarped,
+			IsSurvival:          instance.Info.IsSurvival,
+			SurvivalRound:       instance.Info.SurvivalRound,
+			SurvivalStart:       instance.Info.SurvivalStart,
 			IsReplayRandomized:  instance.Info.IsReplayRandomized,
 			IsNoReplay:          instance.Info.IsNoReplay,
 		}

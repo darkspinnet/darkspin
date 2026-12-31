@@ -78,6 +78,15 @@ func (e *Zone) CollectMissionEquipment(
 	}
 	inventory.UserID = member.UserID
 	inventory.Equipments = append(inventory.Equipments, req.Equipment)
+	e.missionPickupCounts[member.UserID]++
+	if e.roundActivity.players == nil {
+		e.roundActivity.players = make(map[uint64]RoundCounters)
+	}
+	total := e.roundActivity.players[member.UserID]
+	if int(req.Equipment.Rarity) < len(total.Rarities) {
+		total.Rarities[req.Equipment.Rarity]++
+	}
+	e.roundActivity.players[member.UserID] = total
 	if req.IsLimitedEditionPending {
 		inventory.LimitedEditionMissCount = req.LimitedEditionMissCount
 		inventory.LimitedEditionUsedMask = req.LimitedEditionUsedMask

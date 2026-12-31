@@ -77,6 +77,7 @@ func (r gameplayPendingRuntime) consumePlayerEventCommand(
 		return r.completeDeveloperTutorialVictory(ctx, packet, queuedSession)
 	}
 	if command.Name == "victory" &&
+		!queuedSession.binding.IsSurvival &&
 		queuedSession.binding.Mode == game.ModeChain &&
 		queuedSession.binding.ChainLevelIndex == zoneunlock.OverdriveChainLevelIndex &&
 		!queuedSession.binding.IsOverdriveUnlocked {

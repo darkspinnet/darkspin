@@ -17,6 +17,9 @@ import (
 // Using that recovered circle for automatic acquisition is a scoped
 // compatibility rule, not a reconstruction of the native proximity updater.
 func AcquisitionRange(plan SpawnPlan, fallback float32) float32 {
+	if plan.IsSurvivalWaiting {
+		return 5
+	}
 	profile := plan.NPCProfile
 	if !profile.IsClassKnown || profile.IsPlayerPet {
 		return EffectiveAggroRange(profile, fallback)

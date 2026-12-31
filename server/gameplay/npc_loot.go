@@ -8,6 +8,7 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/sim"
+	"github.com/darkspinnet/darkspin/server/zone"
 	zoneloot "github.com/darkspinnet/darkspin/server/zone/loot"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	zoneunlock "github.com/darkspinnet/darkspin/server/zone/unlock"
@@ -181,6 +182,7 @@ func (s *gameplayPeerSession) spawnCampaignNPCEquipment(
 		reservation.Release()
 		return nil, 0, fmt.Errorf("enemyEquipmentCommit: %w", err)
 	}
+	s.zone.CountRoundEvent(s.binding.UserID, zone.RoundCounters{EquipmentDrop: uint32(len(objectIDs))})
 	if isLootBagEnabled {
 		s.campaignEquipmentDropBag = pendingEquipmentDropBag
 	}
@@ -236,6 +238,7 @@ func (s *gameplayPeerSession) spawnCampaignNPCCrystal(
 		reservation.Release()
 		return nil, 0, fmt.Errorf("enemyCrystalCommit: %w", err)
 	}
+	s.zone.CountRoundEvent(s.binding.UserID, zone.RoundCounters{Catalyst: uint32(len(objectIDs))})
 	if len(objectIDs) == 0 {
 		return packets, 0, nil
 	}

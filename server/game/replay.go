@@ -249,6 +249,19 @@ func (e *Manager) ValidateCampaignAdmission(instance *Instance, completed uint32
 func (e *GameplayJoin) ResolveCampaignDestination(
 	ctx context.Context, binding GameplayBinding,
 ) (CampaignDestination, error) {
+	if binding.IsSurvival {
+		instance := e.gameManager.Game(binding.GameID)
+		if instance == nil {
+			return CampaignDestination{}, errors.New("survival game unavailable")
+		}
+		instance.mu.RLock()
+		defer instance.mu.RUnlock()
+		if !instance.Info.IsSurvival || instance.RunSeed != binding.RunSeed ||
+			(binding.SurvivalRound != instance.Info.SurvivalRound && binding.SurvivalRound != instance.Info.SurvivalRound+1) {
+			return CampaignDestination{}, errors.New("survival offer mismatch")
+		}
+		return CampaignDestination{Level: SurvivalLevel(binding.RunSeed, binding.SurvivalRound)}, nil
+	}
 	if binding.Difficulty < 2 {
 		return CampaignDestination{}, errors.New("next campaign difficulty invalid")
 	}
@@ -351,7 +364,21 @@ func (e *GameplayJoin) RetainCampaignDestination(binding *GameplayBinding, cashO
 	if err != nil {
 		return 0, fmt.Errorf("retentionDifficulty: %w", err)
 	}
-	if binding.StarLevel != 0 && binding.StarLevel == instance.Info.StarLevel+1 {
+	if instance.Info.IsSurvival || binding.IsSurvival {
+		expected := difficulty
+		if binding.SurvivalRound == instance.Info.SurvivalRound+1 {
+			expected = min(FinalCampaignStage, difficulty+1)
+		} else if binding.SurvivalRound != instance.Info.SurvivalRound {
+			return 0, errors.New("survival round mismatch")
+		}
+		if !instance.Info.IsSurvival || !binding.IsSurvival || binding.Difficulty != expected ||
+			binding.Level != SurvivalLevel(binding.RunSeed, binding.SurvivalRound) {
+			return 0, errors.New("survival retention mismatch")
+		}
+		instance.Info.SurvivalRound = binding.SurvivalRound
+		instance.Info.Level = binding.Level
+		instance.Info.Attributes["SelectedDifficulty"] = fmt.Sprintf("%d", binding.Difficulty)
+	} else if binding.StarLevel != 0 && binding.StarLevel == instance.Info.StarLevel+1 {
 		if difficulty != FinalCampaignStage || instance.Info.IsWarped {
 			return 0, errors.New("endless retention mismatch")
 		}

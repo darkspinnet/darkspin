@@ -107,6 +107,7 @@ func (e *Session) AlertAllies(req AllyAlertRequest) ([]AllyAlert, error) {
 		for _, objectID := range e.objectIDs {
 			recipient := e.npcs[objectID]
 			if !isAllyAlertActor(recipient) || recipient.Plan.IsBoss ||
+				recipient.Plan.IsSurvivalWaiting && !source.NPC.Plan.IsSurvivalWaiting ||
 				recipient.TargetObjectID != 0 || recipient.IsActionStarted ||
 				recipient.Faction != source.NPC.Faction ||
 				recipient.Plan.NPCProfile.AggroType != 0 {

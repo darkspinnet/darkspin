@@ -71,6 +71,9 @@ type GameplayBinding struct {
 	IsReplayRandomized          bool
 	IsNoReplay                  bool
 	IsWarped                    bool
+	IsSurvival                  bool
+	SurvivalRound               uint32
+	SurvivalStart               uint32
 	IsCheckpointRestore         bool
 	DNA                         uint32
 	Difficulty                  uint32
@@ -479,6 +482,9 @@ func (o *GameplayJoin) Execute(ctx context.Context, userID int64) (GameplayBindi
 		ParticipantCount:       instance.RosterParticipantCount(),
 		CombatParticipantCount: instance.CombatParticipantCount(),
 		IsWarped:               instance.Info.IsWarped,
+		IsSurvival:             instance.Info.IsSurvival,
+		SurvivalRound:          instance.Info.SurvivalRound,
+		SurvivalStart:          instance.Info.SurvivalStart,
 		StarLevel:              instance.Info.StarLevel,
 		IsReplayRandomized:     instance.Info.IsReplayRandomized,
 		IsNoReplay:             instance.Info.IsNoReplay,

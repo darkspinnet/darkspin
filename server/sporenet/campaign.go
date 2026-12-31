@@ -35,6 +35,7 @@ type CampaignExperience struct {
 type CampaignCashOutReward struct {
 	ResultID                 uint64
 	CompletedIndex           uint32
+	IsSurvival               bool
 	StarLevel                uint32
 	ExpectedCashoutBonusTime uint32
 	Parts                    []Part
@@ -361,12 +362,14 @@ func (m *UserManager) CommitCampaignCashOut(
 		partIDs = append(partIDs, strconv.FormatUint(part.ID, 10))
 	}
 	user.Parts = append(user.Parts, parts...)
-	user.Account.ChainProgression = max(user.Account.ChainProgression, reward.CompletedIndex)
-	user.Account.StarLevel = max(user.Account.StarLevel, reward.StarLevel)
+	if !reward.IsSurvival {
+		user.Account.ChainProgression = max(user.Account.ChainProgression, reward.CompletedIndex)
+		user.Account.StarLevel = max(user.Account.StarLevel, reward.StarLevel)
+	}
 	if reward.IsDailyBonusGranted {
 		user.Account.CashoutBonusTime = uint32(now.Unix())
 	}
-	if reward.CompletedIndex >= overdriveCampaignIndex {
+	if !reward.IsSurvival && reward.CompletedIndex >= overdriveCampaignIndex {
 		user.Account.IsOverdriveUnlocked = true
 	}
 	user.Events = append(user.Events, UserEvent{

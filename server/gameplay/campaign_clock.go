@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sync/atomic"
 	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
@@ -14,16 +15,19 @@ import (
 const campaignClockPublishInterval = time.Second
 
 type campaignClockRun struct {
-	landedPickups       map[uint32]bool
-	registry            *gameplaySessionRegistry
-	packet              raknet.Packet
-	sessionKey          string
-	generation          uint64
-	transportGeneration uint64
-	sourceTime          uint64
-	sourceStartedAt     time.Time
-	now                 func() time.Time
-	logger              *log.Logger
+	nextObservation       time.Time
+	isObservationFinished atomic.Bool
+	survival              *survivalClock
+	landedPickups         map[uint32]bool
+	registry              *gameplaySessionRegistry
+	packet                raknet.Packet
+	sessionKey            string
+	generation            uint64
+	transportGeneration   uint64
+	sourceTime            uint64
+	sourceStartedAt       time.Time
+	now                   func() time.Time
+	logger                *log.Logger
 }
 
 func campaignElapsedMilliseconds(currentZone *zone.Zone, now time.Time) uint64 {
@@ -95,6 +99,14 @@ func (e *campaignClockRun) publish() ([][]byte, error) {
 		return nil, nil
 	}
 	now := e.now()
+	if !e.isObservationFinished.Load() && peerSession.binding.Mode == game.ModeChain && peerSession.chainResult == nil {
+		isDefeated := peerSession.isZoneGameOver()
+		if isDefeated || !now.Before(e.nextObservation) {
+			e.registry.observeMissionProgress(peerSession, now, false)
+			e.isObservationFinished.Store(isDefeated)
+			e.nextObservation = now.Add(time.Minute)
+		}
+	}
 	sourceElapsed := now.Sub(e.sourceStartedAt)
 	if sourceElapsed < 0 {
 		sourceElapsed = 0
@@ -108,10 +120,17 @@ func (e *campaignClockRun) publish() ([][]byte, error) {
 			e.sessionKey, objectiveErr,
 		)
 	}
+	sourceTime := e.sourceTime + uint64(sourceElapsed/time.Millisecond)
+	var events [][]byte
+	if e.survival != nil && !peerSession.isZoneTerminal() {
+		var waveErr error
+		events, waveErr = e.publishSurvival(now, sourceTime)
+		if waveErr != nil && e.logger != nil {
+			e.logger.Printf("Survival game=%d tick failed: %v", peerSession.binding.GameID, waveErr)
+		}
+	}
 	packet, err := marshalCampaignClock(
-		peerSession.binding,
-		e.sourceTime+uint64(sourceElapsed/time.Millisecond),
-		campaignElapsedMilliseconds(peerSession.zone, now),
+		peerSession.binding, sourceTime, campaignElapsedMilliseconds(peerSession.zone, now),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("campaignClockPublish: %w", err)
@@ -128,6 +147,7 @@ func (e *campaignClockRun) publish() ([][]byte, error) {
 		)
 	}
 	packets := [][]byte{packet}
+	packets = append(packets, events...)
 	for _, pickup := range peerSession.zone.Pickups().SnapshotsAt(zoneElapsed) {
 		flight := pickup.Flight
 		if flight.StartedAt.IsZero() || flight.IsProjectilePresent || flight.MovementType != 6 || e.landedPickups[pickup.ObjectID] {
@@ -158,14 +178,19 @@ func (e *campaignClockRun) publish() ([][]byte, error) {
 func (r gameplaySetupRuntime) campaignClockRun(
 	packet raknet.Packet, peerSession gameplayPeerSession,
 ) *campaignClockRun {
-	return &campaignClockRun{
-		landedPickups: make(map[uint32]bool),
-		registry:      r.registry, packet: packet.Autonomous(),
+	run := &campaignClockRun{
+		nextObservation: r.now().Add(time.Minute),
+		landedPickups:   make(map[uint32]bool),
+		registry:        r.registry, packet: packet.Autonomous(),
 		sessionKey: packet.Address.String(), generation: peerSession.generation,
 		transportGeneration: peerSession.transportGeneration,
 		sourceTime:          packet.SourceTime, sourceStartedAt: r.now(),
 		now: r.now, logger: r.logger,
 	}
+	if peerSession.binding.IsSurvival {
+		run.survival = &survivalClock{npc: r.damage.npc}
+	}
+	return run
 }
 
 func (e *campaignClockRun) start() error {
@@ -188,6 +213,9 @@ func (e *campaignClockRun) start() error {
 	// remote-clock estimator consume near-identical, sometimes backward times.
 	// Publish ownership only after scheduling succeeds so a failed replacement
 	// leaves the previous stream running.
+	if peerSession.binding.IsSurvival {
+		peerSession.zone.StartSurvival(e.now(), peerSession.binding.SurvivalRound)
+	}
 	peerSession.campaignClock = e
 	e.registry.sessions[e.sessionKey] = peerSession
 	e.registry.mutex.Unlock()

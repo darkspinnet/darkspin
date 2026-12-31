@@ -2334,6 +2334,7 @@ type gameplaySessionRegistry struct {
 	nextGeneration       uint64
 	nextActionGeneration uint64
 	playerStatRecorder   *playerstat.Recorder
+	missionObserver      missionProgressObserver
 	scenarioAbilityCatalog
 	scenarioSpawnState
 	scenarioNPCControlQueue
@@ -2806,6 +2807,7 @@ func (e gameplaySessionLifecycle) discardGame(
 		cancel()
 	}
 	for _, peerSession := range peerSessions {
+		e.registry.observeMissionExit(peerSession)
 		stopGameplayPeerSession(
 			peerSession, modifierInstancePool, effectPool,
 		)
@@ -2928,6 +2930,7 @@ func (e gameplaySessionLifecycle) discardMember(
 		cancel()
 	}
 	for _, peerSession := range peerSessions {
+		e.registry.observeMissionExit(peerSession)
 		stopGameplayPeerSession(
 			peerSession, modifierInstancePool, effectPool,
 		)
@@ -3051,6 +3054,7 @@ func (e gameplaySessionLifecycle) cleanup(
 		cancel()
 	}
 	for _, peerSession := range peerSessions {
+		e.registry.observeMissionExit(peerSession)
 		stopGameplayPeerSession(peerSession, modifierInstancePool, effectPool)
 	}
 	for _, peerSession := range retainedSessions {
@@ -3276,6 +3280,7 @@ func (e gameplaySessionLifecycle) disconnectMember(
 	e.registry.mutex.Unlock()
 	fixtureBatch.complete()
 	disconnectedAt := e.registry.now()
+	e.registry.observeMissionExit(peerSession)
 	moveErr := peerSession.stopPlayerMovement(disconnectedAt)
 	if moveErr != nil && e.registry.logger != nil {
 		e.registry.logger.Printf(

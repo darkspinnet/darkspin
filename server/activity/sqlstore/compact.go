@@ -22,6 +22,8 @@ func maintain(ctx context.Context, tx *sqlx.Tx, at time.Time) error {
 	}
 	retentionCutoff := retentionDay.Unix()
 	pruneStatements := []string{
+		archiveSurvival,
+		`DELETE FROM activity_mode_round WHERE started_at < ?`,
 		`DELETE FROM activity_mission WHERE started_at < ?`,
 		`DELETE FROM activity_mission_day WHERE day_at < ?`,
 		`DELETE FROM activity_campaign_level WHERE day_at < ?`,

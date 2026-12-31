@@ -113,11 +113,25 @@ func (e *Store) ReadHourly(ctx context.Context, req activity.Window) (activity.S
 	if err != nil {
 		return activity.Snapshot{}, fmt.Errorf("readQueues: %w", err)
 	}
+	modeTotals, err := readModeTotals(ctx, tx, req, 0)
+	if err != nil {
+		return activity.Snapshot{}, fmt.Errorf("readModes: %w", err)
+	}
+	roundTotals, err := readRoundTotals(ctx, tx, req, 0)
+	if err != nil {
+		return activity.Snapshot{}, fmt.Errorf("readRoundTotals: %w", err)
+	}
+	leaders, err := readSurvivalLeaders(ctx, tx, req)
+	if err != nil {
+		return activity.Snapshot{}, fmt.Errorf("readLeaders: %w", err)
+	}
 	err = tx.Commit()
 	if err != nil {
 		return activity.Snapshot{}, fmt.Errorf("readCommit: %w", err)
 	}
 	result := activity.Snapshot{
+		ModeTotals:  modeTotals,
+		RoundTotals: roundTotals, SurvivalLeaders: leaders,
 		QueueStartedAt: queueStartedAt, QueueSamples: queueSamples,
 		DistributionStartedAt: distributionStartedAt, DistributionSamples: distributionSamples,
 		SignupStartedAt: signupStartedAt, SignupSamples: signupSamples,

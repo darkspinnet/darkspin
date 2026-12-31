@@ -1,13 +1,8 @@
 #include "hook.h"
 #include "scenario/control.h"
-#if FANG_SCENARIO
+#include "destination/ui.h"
 #include <string.h>
 
-typedef struct map_value {
-    void* object_interface;
-    uint32_t type;
-    union { double number; void* object; unsigned char is_true; } data;
-} map_value;
 typedef char map_value_size[sizeof(map_value) == 16 ? 1 : -1];
 typedef int (FANG_THISCALL* map_enter_fn)(BYTE*);
 typedef void (FANG_THISCALL* map_leave_fn)(BYTE*);
@@ -33,6 +28,8 @@ static map_member_fn map_member;
 static map_copy_fn map_copy;
 static map_release_fn map_release;
 static map_invoke_fn map_invoke;
+static UINT_PTR destination_timer;
+static void CALLBACK update_destination(HWND, UINT, UINT_PTR, DWORD);
 
 #if defined(__GNUC__)
 #define MAP_FASTCALL __attribute__((fastcall))
@@ -52,6 +49,8 @@ static int MAP_FASTCALL observe_map_enter(BYTE* controller, void* ignored) {
     SetLastError(last_error);
     result = native_map_enter(controller);
     last_error = GetLastError();
+    if (controller && map_controller == controller && !destination_timer)
+        destination_timer = SetTimer(NULL, 0, 16, update_destination);
     LeaveCriticalSection(&map_lock);
     SetLastError(last_error);
     return result;
@@ -63,6 +62,8 @@ static void MAP_FASTCALL observe_map_leave(BYTE* controller, void* ignored) {
     (void)ignored;
     EnterCriticalSection(&map_lock);
     if (map_controller == controller) {
+        if (destination_timer) KillTimer(NULL, destination_timer);
+        destination_timer = 0;
         map_controller = NULL;
         map_thread = 0;
         ++map_generation;
@@ -101,6 +102,7 @@ int fang_control_map_install(HMODULE executable) {
     map_copy = (map_copy_fn)(base + 0x17F0);
     map_release = (map_release_fn)(base + 0x17C0);
     map_invoke = (map_invoke_fn)(base + 0x15A0);
+    fang_destination_init(base);
     if (!patch_call(base + 0x1184F7, (void*)native_map_enter, (void*)observe_map_enter)) return 0;
     if (!patch_call(base + 0x118504, (void*)native_map_enter, (void*)observe_map_enter)) goto rollback_enter;
     if (!patch_call(base + 0x1160EB, (void*)native_map_leave, (void*)observe_map_leave)) goto rollback_null;
@@ -147,6 +149,26 @@ static void read_map_boolean(const map_read_context* context, map_value* parent,
     map_release(&result);
 }
 
+// Only access the live map movie from the thread which entered the room.
+static void CALLBACK update_destination(HWND window, UINT message, UINT_PTR timer, DWORD time) {
+    map_value controller = {0}, root = {0};
+    uint32_t state = 0, fields = 0;
+    EnterCriticalSection(&map_lock);
+    map_read_context context = {map_controller, map_generation};
+    BYTE* owner = context.owner;
+    if (timer != destination_timer || !is_map_installed || map_thread != GetCurrentThreadId() ||
+        !owner || !readable_range(owner, 72) || *(void**)owner != map_image + 0xBDFC60 || !owner[48]) goto done;
+    map_copy(&controller, (const map_value*)(owner + 32));
+    read_map_number(&context, &controller, "mState", &state, 1, &fields);
+    if (fields && read_map_member(&context, &controller, "mRoot", &root) &&
+        context.generation == map_generation) fang_destination_update(&controller, &root, state == 1);
+done:
+    map_release(&root);
+    map_release(&controller);
+    LeaveCriticalSection(&map_lock);
+}
+
+#if FANG_SCENARIO
 // Reads/modifies: queries native button visibility/enabled state and balances temporary GFx references.
 static int is_map_button_ready(const map_read_context* context, map_value* parent, const char* name) {
     map_value button = {0};

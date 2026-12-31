@@ -1340,6 +1340,9 @@ func newGameplayHandlerWithDependencies(
 		dependency.accountTransportSource.registry = sessionRegistry
 	}
 	sessionRegistry.playerStatRecorder = statsRecorder
+	if observer, isSupported := progression.(missionProgressObserver); isSupported {
+		sessionRegistry.missionObserver = observer
+	}
 	sessionRegistry.companionAggroRanges = program.NonPlayerAggroRanges
 	sessionRegistry.configureScenarioAbility(program)
 	if dependency.registerBugContext != nil {
@@ -5079,9 +5082,9 @@ func helloPlayerResponses(ctx context.Context, gameplayJoin *game.GameplayJoin, 
 func marshalZoneChainVote(
 	binding game.GameplayBinding, director game.CampaignDirector,
 ) ([]byte, error) {
-	enemyNoun, err := zonepreview.Nouns(director, binding.Level, binding.Difficulty)
+	enemyNoun, err := deploymentNouns(director, binding)
 	if err != nil {
-		if !binding.IsWarped {
+		if !binding.IsWarped || binding.IsSurvival {
 			return nil, fmt.Errorf("votePreview: %w", err)
 		}
 		enemyNoun = zonepreview.HashNouns(zonepreview.InitialNounNames())
@@ -5089,6 +5092,9 @@ func marshalZoneChainVote(
 	presentation := zonepreview.CampaignEntryPresentation(
 		binding.ChainLevelIndex, binding.ChainProgression,
 	)
+	if binding.IsSurvival {
+		presentation = zonepreview.Presentation{}
+	}
 	message := raknet.ChainSelectionMessage{
 		Level:         util.HashID(binding.Level + ".Level"),
 		Difficulty:    binding.ChainLevelIndex,
@@ -6174,7 +6180,11 @@ func (r gameplaySetupRuntime) publishVote(
 		return nil, fmt.Errorf("pingVote: %w", err)
 	}
 	r.logger.Printf("RakNet campaign initial chain vote sent to %s", packet.Address)
-	return [][]byte{votePacket}, nil
+	packets, err := deploymentPackets(peerSession.binding.SurvivalRound, votePacket)
+	if err != nil {
+		return nil, fmt.Errorf("initialVote: %w", err)
+	}
+	return packets, nil
 }
 
 // campaignPreparation owns director loading and the prepare transition shared
@@ -6250,9 +6260,11 @@ func (p campaignPreparation) loadDirector(
 	}
 	director.BossSpawnRules = director.ZoneRules.BossSpawning
 	director.EnemyPopulationRules = director.ZoneRules.EnemyPopulation
-	director, err = game.ApplyPopulationRules(director)
-	if err != nil {
-		return game.CampaignDirector{}, fmt.Errorf("directorPopulation: %w", err)
+	if !binding.IsSurvival {
+		director, err = game.ApplyPopulationRules(director)
+		if err != nil {
+			return game.CampaignDirector{}, fmt.Errorf("directorPopulation: %w", err)
+		}
 	}
 	if p.logger != nil {
 		p.logger.Printf("Dark Spin NPC policy game=%d stage=%d party=%d rule_key=%q target=%d population=%+v boss=%+v agents=%d leader_result=%s", binding.GameID, binding.Difficulty, binding.CombatParticipantCount, director.ZoneRules.Key, director.PopulationTarget(), director.EnemyPopulationRules, director.BossSpawnRules, len(director.OrdinaryAgentEntries), zoneboss.LeaderPolicyResult(director))
@@ -6307,6 +6319,9 @@ func (p campaignPreparation) loadDirector(
 				)
 			}
 		}
+	}
+	if binding.IsSurvival {
+		director.EntryPositions = []game.Vec3{zone.SurvivalCenter(binding.Level)}
 	}
 	return director, nil
 }
@@ -6561,6 +6576,16 @@ func (p campaignPreparation) initialize(
 	if objectErr != nil {
 		return fmt.Errorf("statusChainScriptObjects: %w", objectErr)
 	}
+	if binding.IsSurvival {
+		obelisks, placementErr := p.survivalObelisks(ctx, scriptRegistry, binding.Level, campaignNav)
+		if placementErr != nil {
+			return fmt.Errorf("survivalPlacement: %w", placementErr)
+		}
+		scriptObjects = slices.DeleteFunc(scriptObjects, func(obj game.CampaignScriptObject) bool {
+			return obj.InteractableAbility == "InteractHealthObelisk"
+		})
+		scriptObjects = append(scriptObjects, obelisks...)
+	}
 	firstObjectID := zonehero.FirstSharedObjectID()
 	scriptObjectPlans, nextObjectID, planErr := zoneobject.PlanScripts(
 		scriptRegistry, scriptObjects, firstObjectID,
@@ -6709,8 +6734,13 @@ func (p campaignPreparation) initialize(
 		zoneRegistry = zone.NewRegistry()
 	}
 	var restoreSnapshot *zonecheckpoint.Snapshot
-	if p.checkpoint != nil {
-		checkpointSnapshot, isFound, checkpointErr := p.checkpoint.Load(
+	checkpoint := p.checkpoint
+	if binding.IsSurvival {
+		// Live rejoins share the running zone. Campaign saves cannot restore a wave clock.
+		checkpoint = nil
+	}
+	if checkpoint != nil {
+		checkpointSnapshot, isFound, checkpointErr := checkpoint.Load(
 			ctx, uint64(binding.GameID),
 		)
 		if checkpointErr != nil {
@@ -6724,7 +6754,7 @@ func (p campaignPreparation) initialize(
 			if checkpointErr == nil && checkpointSnapshot.StarLevel == binding.StarLevel {
 				restoreSnapshot = &checkpointSnapshot
 			} else {
-				p.checkpoint.Discard(uint64(binding.GameID))
+				checkpoint.Discard(uint64(binding.GameID))
 			}
 		}
 	}
@@ -6756,6 +6786,9 @@ func (p campaignPreparation) initialize(
 	recipeRunID, isAmbientPopulationSuppressed := binding.FocusedRecipeInputs()
 	if recipeRunID == "" {
 		isAmbientPopulationSuppressed = false
+	}
+	if binding.IsSurvival {
+		isAmbientPopulationSuppressed = true
 	}
 	zone, _, zoneErr := zoneRegistry.Resolve(
 		uint64(binding.GameID),
@@ -6825,7 +6858,7 @@ func (p campaignPreparation) initialize(
 			NPCRandom:                     dropRandom,
 			DropRandom:                    dropRandom,
 			CapsuleRandom:                 capsuleRandom,
-			Checkpoint:                    p.checkpoint,
+			Checkpoint:                    checkpoint,
 			Restore:                       restoreSnapshot,
 		},
 	)

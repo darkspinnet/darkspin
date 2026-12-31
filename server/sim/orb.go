@@ -26,17 +26,18 @@ type OrbResourceSample struct {
 }
 
 type OrbDropInput struct {
-	ScaledBudget          uint32
-	SourceRole            Role
-	SourcePosition        Position
-	SimulationTime        time.Duration
-	PickupLifetime        time.Duration
-	Roster                []OrbResourceSample
-	Destinations          []Position
-	PickupRoles           []Role
-	Random                *SimulatorRandom
-	SelectionRandom       *CapsuleRandom
-	IsResurrectionEnabled bool
+	ScaledBudget            uint32
+	SourceRole              Role
+	SourcePosition          Position
+	SimulationTime          time.Duration
+	PickupLifetime          time.Duration
+	Roster                  []OrbResourceSample
+	Destinations            []Position
+	PickupRoles             []Role
+	Random                  *SimulatorRandom
+	SelectionRandom         *CapsuleRandom
+	IsResurrectionEnabled   bool
+	IsFirstHealthGuaranteed bool
 }
 
 type OrbPickupRequest struct {
@@ -125,6 +126,9 @@ func (e *orbDropBuilder) append(index uint32) error {
 		return fmt.Errorf("destination[%d]: invalid", index)
 	}
 	kind := selectOrbDropKind(e.input.SelectionRandom.Float64(), e.health, e.mana)
+	if index == 0 && e.input.IsFirstHealthGuaranteed {
+		kind = HealthOrbDrop
+	}
 	if kind == HealthOrbDrop && e.input.IsResurrectionEnabled {
 		kind = ResurrectionOrbDrop
 		// One capsule revives the party; later health rolls in this batch

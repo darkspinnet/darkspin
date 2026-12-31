@@ -16,6 +16,9 @@ type UserDay struct {
 }
 
 type UserSummary struct {
+	FastestBossMS                                                     uint32
+	RoundTotals                                                       []RoundTotal
+	ModeTotals                                                        []ModeTotal
 	MissionStartedAt                                                  time.Time
 	MissionSamples                                                    []MissionSample
 	CampaignLevelStartedAt                                            time.Time
@@ -218,6 +221,8 @@ func (e *Service) readUserCached(ctx context.Context, store UserStore, key userC
 
 func (e UserSummary) copy() UserSummary {
 	e.MissionSamples = slices.Clone(e.MissionSamples)
+	e.ModeTotals = slices.Clone(e.ModeTotals)
+	e.RoundTotals = slices.Clone(e.RoundTotals)
 	e.CampaignLevels = slices.Clone(e.CampaignLevels)
 	e.CampaignSamples = slices.Clone(e.CampaignSamples)
 	e.Days = slices.Clone(e.Days)

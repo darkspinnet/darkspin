@@ -238,6 +238,7 @@ func (e *gameplayPeerSession) spawnDestructorEquipment(
 	if len(drops) == 0 {
 		return packets, 0, nil
 	}
+	e.zone.CountRoundEvent(e.binding.UserID, zone.RoundCounters{EquipmentDrop: uint32(len(drops))})
 	return packets, drops[0].pickup.ObjectID, nil
 }
 

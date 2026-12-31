@@ -176,7 +176,14 @@ func resetDedicatedServerHandler(
 				}
 				selection = uint32(parsedSelection)
 			}
-			if selection == 0 || selection > account.ChainProgression+1 {
+			// Fang reserves selection 73 for the Darkspin Survival button.
+			if selection == 73 {
+				instance.Info.IsSurvival = true
+				instance.Info.SurvivalRound = 1
+				selection = max(1, min(game.FinalCampaignStage, account.Level))
+				instance.Info.SurvivalStart = selection
+			}
+			if selection == 0 || !instance.Info.IsSurvival && selection > account.ChainProgression+1 {
 				gameManager.Remove(instance.ID)
 				return &Response{ErrorCode: gameManagerErrorEntryCriteria}, nil
 			}
@@ -191,7 +198,10 @@ func resetDedicatedServerHandler(
 		warpLevel := ""
 		if !isRestored && instance.Info.Mode == game.ModeChain {
 			queuedLevel, isWarpFound := gameManager.CampaignWarp(user.Account.ID)
-			if isWarpFound {
+			if instance.Info.IsSurvival {
+				instance.Info.Level = game.SurvivalLevel(instance.RunSeed, 1)
+				instance.Info.IsWarped = true
+			} else if isWarpFound {
 				warpLevel = queuedLevel
 				instance.Info.Level = queuedLevel
 				instance.Info.IsWarped = true

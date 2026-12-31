@@ -12,6 +12,7 @@ import ConfigHelp from './ConfigHelp.vue'
 import CampaignCompletionChart from './CampaignCompletionChart.vue'
 import CampaignLevelChart from './CampaignLevelChart.vue'
 import MissionParticipationChart from './MissionParticipationChart.vue'
+import SurvivalStatistics from './SurvivalStatistics.vue'
 
 const props = defineProps({ profile:Object, range:{ type:String, default:'day' }, targetUserID:{ type:Number, default:0 }, isReview:{ type:Boolean, default:false }, isRangeSelectable:{ type:Boolean, default:false }, serverActivity:{ type:Object, default:null }, isEmbedded:Boolean, metric:String, suppliedActivity:{ type:Object, default:null } })
 const emit = defineEmits(['busy', 'invalidated'])
@@ -177,6 +178,7 @@ function pvpPointLabel(point, series) {
     <p v-if="isBusy" role="status">{{ $t('LOADING...') }}</p>
     <template v-if="activity">
       <div class="personal-charts">
+        <SurvivalStatistics v-if="!isEmbedded || metric === 'survival'" :activity="activity" is-personal />
         <CampaignCompletionChart v-if="!isEmbedded || metric === 'campaign'" :activity="activity" is-personal />
         <CampaignLevelChart v-if="!isEmbedded || metric === 'campaign-level'" :activity="activity" is-personal />
         <MissionParticipationChart v-if="!isEmbedded || metric === 'mission'" :activity="activity" is-personal />

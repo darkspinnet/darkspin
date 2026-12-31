@@ -8,6 +8,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/squad"
+	"github.com/darkspinnet/darkspin/server/zone"
 	heroraknet "github.com/darkspinnet/darkspin/server/zone/hero/raknet103"
 )
 
@@ -58,6 +59,10 @@ func (e gameplayPendingRuntime) recapParty(
 			e.registry.clearActionLeasesLocked(sessionKey, next.transportGeneration)
 		}
 		e.registry.sessions[sessionKey] = next
+		revived := next.squad.LivingCount() - member.squad.LivingCount()
+		if revived > 0 {
+			next.zone.CountRoundEvent(next.binding.UserID, zone.RoundCounters{Revive: uint32(revived)})
+		}
 		sharedPackets := gameplayPeerPresentationPackets(packets)
 		for targetKey, target := range e.registry.sessions {
 			if target.zone != caller.zone || target.isRejoinPending ||

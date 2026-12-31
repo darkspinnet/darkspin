@@ -187,6 +187,8 @@ type NPCTargetDamage struct {
 // Zone owns the state shared by every peer participating in one campaign
 // run. Connection-local presentation and transport state remain outside it.
 type Zone struct {
+	survival               Survival
+	roundActivity          roundActivity
 	corruptorMask          *zoneobject.SceneryPlan
 	cryosGeysers           map[uint32]CryosGeyser
 	nextCryosGeyserCycle   uint64
@@ -215,6 +217,7 @@ type Zone struct {
 	experienceTotals       map[uint64]uint32
 	experienceCommits      map[uint64]ExperienceCommit
 	missionDNAAwards       map[uint64]uint32
+	missionPickupCounts    map[uint64]uint32
 	completedDNAAwards     [4]uint32
 	completedXPAwards      [4]uint32
 	projection             *zoneprojection.Session
@@ -290,17 +293,18 @@ func New(id uint64, generation uint64, info ZoneInfo) (*Zone, error) {
 		id: id, generation: generation, completionID: completionID,
 		state: StateActive, startedAt: time.Now(),
 		info: info, members: make(map[uint64]Member),
-		crystals:           make(map[uint64]sim.CrystalInventory),
-		missionEquipments:  make(map[uint64]zoneloot.EquipmentInventory),
-		unlocks:            make(map[uint64]*zoneunlock.Session),
-		experienceAwards:   make(map[uint32]ExperienceAward),
-		experienceTotals:   make(map[uint64]uint32),
-		experienceCommits:  make(map[uint64]ExperienceCommit),
-		missionDNAAwards:   make(map[uint64]uint32),
-		projection:         zoneprojection.NewSession(),
-		clearedSpawnGroups: make(map[uint32]struct{}),
-		checkpointHeroes:   make(map[uint64]zonecheckpoint.Hero),
-		checkpointSquads:   make(map[uint64]zonecheckpoint.Squad),
+		crystals:            make(map[uint64]sim.CrystalInventory),
+		missionEquipments:   make(map[uint64]zoneloot.EquipmentInventory),
+		unlocks:             make(map[uint64]*zoneunlock.Session),
+		experienceAwards:    make(map[uint32]ExperienceAward),
+		experienceTotals:    make(map[uint64]uint32),
+		experienceCommits:   make(map[uint64]ExperienceCommit),
+		missionDNAAwards:    make(map[uint64]uint32),
+		missionPickupCounts: make(map[uint64]uint32),
+		projection:          zoneprojection.NewSession(),
+		clearedSpawnGroups:  make(map[uint32]struct{}),
+		checkpointHeroes:    make(map[uint64]zonecheckpoint.Hero),
+		checkpointSquads:    make(map[uint64]zonecheckpoint.Squad),
 	}
 	if info.Restore != nil {
 		err := zone.restoreCheckpoint(*info.Restore)
@@ -1114,6 +1118,9 @@ func (e *Zone) ObserveNPCDamage(
 	if err != nil {
 		return zoneencounter.DamageTransition{},
 			fmt.Errorf("instanceDamageObserve: %w", err)
+	}
+	if result.IsDefeated && !result.IsSelfResurrectionStarted && e.roundActivity.waves != nil {
+		e.survivalDefeatLocked(result.ObjectID, time.Now())
 	}
 	if transition.Boss.IsComplete && e.missionCompletedAt.IsZero() {
 		e.missionCompletedAt = time.Now()
@@ -2236,6 +2243,7 @@ func (e *Zone) restoreCheckpoint(snapshot zonecheckpoint.Snapshot) error {
 	}
 	for _, inventory := range snapshot.MissionEquipments {
 		e.missionEquipments[inventory.UserID] = inventory.Clone()
+		e.missionPickupCounts[inventory.UserID] = uint32(len(inventory.Equipments))
 	}
 	for index, member := range snapshot.Members {
 		restoredMember := Member{

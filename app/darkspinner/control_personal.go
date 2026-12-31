@@ -16,6 +16,9 @@ type RemoteControlPersonalDay struct {
 }
 
 type RemoteControlPersonalActivity struct {
+	FastestBossMS          uint32                          `json:"fastest_boss_ms"`
+	RoundTotals            []RemoteControlRoundTotal       `json:"round_totals"`
+	ModeTotals             []RemoteControlModeTotal        `json:"mode_totals"`
 	MissionStartedAt       string                          `json:"mission_started_at"`
 	MissionSamples         []RemoteControlMissionSample    `json:"mission_samples"`
 	CampaignLevelStartedAt string                          `json:"campaign_level_started_at"`

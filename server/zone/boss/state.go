@@ -565,9 +565,9 @@ func (s *Session) CompleteForDeveloper() (uint32, error) {
 	return s.leaderObjectID, nil
 }
 
-func (s *Session) CompleteWithLeaderForDeveloper(leaderObjectID uint32) error {
+func (s *Session) CompleteWithLeader(leaderObjectID uint32) error {
 	if s == nil || leaderObjectID == 0 {
-		return errors.New("boss developer victory unavailable")
+		return errors.New("boss victory unavailable")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

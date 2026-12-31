@@ -121,6 +121,9 @@ func (e *snapshotEntry) copy() snapshotEntry {
 
 func (e Snapshot) copy() Snapshot {
 	e.MissionSamples = slices.Clone(e.MissionSamples)
+	e.ModeTotals = slices.Clone(e.ModeTotals)
+	e.RoundTotals = slices.Clone(e.RoundTotals)
+	e.SurvivalLeaders = slices.Clone(e.SurvivalLeaders)
 	e.CampaignLevels = slices.Clone(e.CampaignLevels)
 	e.QueueSamples = slices.Clone(e.QueueSamples)
 	e.DistributionSamples = slices.Clone(e.DistributionSamples)

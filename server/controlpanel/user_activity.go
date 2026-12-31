@@ -37,6 +37,9 @@ type userActivityPVPDTO struct {
 }
 
 type userActivityDTO struct {
+	FastestBossMS          uint32                      `json:"fastest_boss_ms"`
+	RoundTotals            []roundTotalDTO             `json:"round_totals"`
+	ModeTotals             []modeTotalDTO              `json:"mode_totals"`
 	MissionStartedAt       time.Time                   `json:"mission_started_at"`
 	MissionSamples         []activityMissionSampleDTO  `json:"mission_samples"`
 	CampaignLevelStartedAt time.Time                   `json:"campaign_level_started_at"`
@@ -141,7 +144,10 @@ func (e *Service) reviewUserActivity(writer http.ResponseWriter, req *http.Reque
 
 func userActivityResponse(summary activity.UserSummary) userActivityDTO {
 	response := userActivityDTO{
+		FastestBossMS:    summary.FastestBossMS,
 		MissionStartedAt: summary.MissionStartedAt.UTC(), MissionSamples: missionSampleDTOs(summary.MissionSamples),
+		ModeTotals:             modeTotalDTOs(summary.ModeTotals),
+		RoundTotals:            roundTotalDTOs(summary.RoundTotals),
 		CampaignLevelStartedAt: summary.CampaignLevelStartedAt.UTC(),
 		CampaignLevels:         campaignLevelDTOs(summary.CampaignLevels),
 		CampaignStartedAt:      summary.CampaignStartedAt.UTC(),

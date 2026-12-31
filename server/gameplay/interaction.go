@@ -1094,6 +1094,7 @@ func (s *gameplayPeerSession) spawnCampaignEquipment(
 		}
 		packets = append(packets, dropPackets...)
 	}
+	s.zone.CountRoundEvent(s.binding.UserID, zone.RoundCounters{EquipmentDrop: uint32(len(objectIDs))})
 	if len(objectIDs) == 0 {
 		return packets, 0, nil
 	}
@@ -1797,7 +1798,8 @@ func (s *gameplayPeerSession) spawnCampaignResourceOrb(
 		PickupLifetime: campaignOrbLifetime, Roster: roster,
 		Destinations: destinations, PickupRoles: roles,
 		Random: s.zone.DropRandom(), SelectionRandom: s.zone.CapsuleRandom(),
-		IsResurrectionEnabled: isResurrectionEnabled,
+		IsResurrectionEnabled:   isResurrectionEnabled,
+		IsFirstHealthGuaranteed: s.binding.IsSurvival && invocation.CallbackName == "InteractHealthObelisk",
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("orbPlan: %w", err)
@@ -2059,6 +2061,11 @@ func (s *gameplayPeerSession) collectCampaignOrbs(
 			s.rollbackZoneSquadManaRestoration(manaRestorations)
 			registry.rollbackAlliedZoneSquadRestorationsLocked(alliedRestorations)
 			return nil, errors.New("campaign orb commit missing")
+		}
+		if kind == zoneHealthOrb {
+			s.zone.CountRoundEvent(s.binding.UserID, zone.RoundCounters{Health: 1})
+		} else {
+			s.zone.CountRoundEvent(s.binding.UserID, zone.RoundCounters{Energy: 1})
 		}
 		s.zone.Orbs().Remove(pickup.ObjectID)
 		s.publishCommittedPickupLocked(registry, encoded, partyResourcePackets)
@@ -2729,12 +2736,16 @@ func (s campaignInteractableDropStep) produce() ([][]byte, error) {
 		dropPacket, _, err = peerSession.spawnHealthObeliskCapsules(
 			s.use.Invocation, dropSourceTime, s.runtime.now(), s.runtime.registry,
 		)
+		if err == nil {
+			peerSession.zone.CountRoundEvent(peerSession.binding.UserID, zone.RoundCounters{Obelisk: 1})
+		}
 	case "InteractWithObelisk":
 		crystalPackets, crystalObjectIDs, crystalErr := peerSession.spawnCampaignCrystalAttempts(
 			s.use.Invocation, s.runtime.crystalDefinitions,
 			s.runtime.crystalLevelOffsets, dropSourceTime, 4, nil, 0, 0,
 		)
 		dropPacket = append(dropPacket, crystalPackets...)
+		peerSession.zone.CountRoundEvent(peerSession.binding.UserID, zone.RoundCounters{Catalyst: uint32(len(crystalObjectIDs))})
 		equipmentPackets, equipmentObjectID, equipmentErr := peerSession.spawnCampaignEquipment(
 			s.use.Invocation, s.runtime.gameplayJoin, dropSourceTime,
 			campaignLootObeliskDropMask, false,

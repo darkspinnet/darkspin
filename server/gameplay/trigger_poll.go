@@ -15,6 +15,9 @@ import (
 func (e *gameplaySessionRegistry) advanceCampaignTriggersLocked(
 	actor gameplayPeerSession, previous game.Vec3, current game.Vec3, now time.Time, timestamp uint64,
 ) ([]game.CampaignDirectorPublication, error) {
+	if actor.binding.IsSurvival {
+		return nil, nil
+	}
 	if actor.binding.Mode != game.ModeChain {
 		publications, err := actor.zone.AdvanceDirector(previous, current)
 		if err != nil {

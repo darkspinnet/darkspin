@@ -405,6 +405,7 @@ func (e *beastPetResurrectionRun) hit(peerSession *gameplayPeerSession, at time.
 	peerSession.heroInputLockedObjectID = 0
 	peerSession.heroInputLockedUntil = time.Time{}
 	peerSession.isPartyDefeatQueued = false
+	peerSession.zone.CountRoundEvent(peerSession.binding.UserID, zone.RoundCounters{Revive: 1})
 	return [][]byte{heal, revive, resource, world}, nil
 }
 

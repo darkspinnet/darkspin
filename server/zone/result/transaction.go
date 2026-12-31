@@ -34,6 +34,8 @@ type Snapshot struct {
 	UserID                 uint64
 	Level                  string
 	IsReplayRandomized     bool
+	IsSurvival             bool
+	SurvivalRound          uint32
 	Difficulty             uint32
 	BossObjectID           uint32
 	CompletedTime          uint64
@@ -230,14 +232,18 @@ func NewSnapshotWithResultID(
 		planetsCompleted == 0 {
 		return Snapshot{}, errors.New("campaign result snapshot: invalid")
 	}
-	offer, err := ResolveOffer(OfferCommand{
-		CurrentLevel:       binding.Level,
-		ChainLevelIndex:    binding.ChainLevelIndex,
-		ChainLevel:         chainLevel,
-		IsReplayRandomized: binding.IsReplayRandomized,
-	})
-	if err != nil {
-		return Snapshot{}, fmt.Errorf("campaign result chain: %w", err)
+	offer := Offer{CompletedIndex: binding.Difficulty, NextLevel: binding.Level}
+	if !binding.IsSurvival {
+		var err error
+		offer, err = ResolveOffer(OfferCommand{
+			CurrentLevel:       binding.Level,
+			ChainLevelIndex:    binding.ChainLevelIndex,
+			ChainLevel:         chainLevel,
+			IsReplayRandomized: binding.IsReplayRandomized,
+		})
+		if err != nil {
+			return Snapshot{}, fmt.Errorf("campaign result chain: %w", err)
+		}
 	}
 	nextStar := uint32(0)
 	if offer.IsTerminal && binding.ChainLevelIndex == game.FinalCampaignStage &&
@@ -245,11 +251,13 @@ func NewSnapshotWithResultID(
 		nextStar = binding.StarLevel + 1
 	}
 	isTerminal := offer.IsTerminal && nextStar == 0
-	isFuelLimited := !isTerminal && binding.FuelTankCapacity < unlimitedFuelTier &&
+	isFuelLimited := !binding.IsSurvival && !isTerminal && binding.FuelTankCapacity < unlimitedFuelTier &&
 		uint32(planetsCompleted) >= binding.FuelTankCapacity
 	snapshot := Snapshot{
 		ResultID: resultID,
 		GameID:   binding.GameID, UserID: binding.UserID, Level: binding.Level,
+		IsSurvival:         binding.IsSurvival,
+		SurvivalRound:      binding.SurvivalRound,
 		IsReplayRandomized: binding.IsReplayRandomized,
 		Difficulty:         binding.Difficulty, BossObjectID: bossObjectID,
 		CompletedTime: completedTime, Phase: ChainVoting,
@@ -268,6 +276,9 @@ func NewSnapshotWithResultID(
 
 // NextDifficulty keeps Star Mode on the completed threat.
 func (e Snapshot) NextDifficulty() uint32 {
+	if e.IsSurvival {
+		return min(game.FinalCampaignStage, e.CompletedIndex+1)
+	}
 	if e.NextStarLevel != 0 {
 		return e.CompletedIndex
 	}

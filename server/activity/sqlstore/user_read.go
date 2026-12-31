@@ -29,6 +29,19 @@ func (e *Store) ReadUserHourly(ctx context.Context, userID int64, req activity.W
 	if startedAt != 0 {
 		result.CollectionStartedAt = time.Unix(startedAt, 0).UTC()
 	}
+	err = tx.GetContext(ctx, &result.FastestBossMS, tx.Rebind(`SELECT COALESCE(MIN(fastest_ms),0)
+ FROM activity_survival_record WHERE user_id = ?`), userID)
+	if err != nil {
+		return activity.UserSummary{}, fmt.Errorf("userFastest: %w", err)
+	}
+	result.RoundTotals, err = readRoundTotals(ctx, tx, req, userID)
+	if err != nil {
+		return activity.UserSummary{}, fmt.Errorf("userRoundTotals: %w", err)
+	}
+	result.ModeTotals, err = readModeTotals(ctx, tx, req, userID)
+	if err != nil {
+		return activity.UserSummary{}, fmt.Errorf("userReadModes: %w", err)
+	}
 	result.DNAEarned, result.DNASamples, err = readUserDNA(ctx, tx, userID, req)
 	if err != nil {
 		return activity.UserSummary{}, fmt.Errorf("userReadDNA: %w", err)

@@ -2,6 +2,16 @@
 
 ### 2026-12-31
 
+- Add solo and co-op Survival leaderboards, wave and boss timings, defeat counts, loot rarity, capsule use and Cash Out averages to Statistics.
+- Add elite enemies every third Survival wave and a mini-boss at five minutes.
+- Give consecutive Survival rounds a random modifier and 10% more XP per round up to double XP, with in-game tooltips for modifiers and personal bests.
+- Track Survival runs, rounds, personal bests and loot in Statistics and compare kills, equipment and DNA per minute with Campaign and Replay.
+- Keep new Survival starts and wins separate from campaign participation and first clears.
+- Align the PvP button with Campaign and DARKSPIN on the destination screen.
+- Show the Survival objective in the game's standard tooltip.
+- Use two shared healing obelisks in Survival. Spent obelisks recharge when five minutes remain.
+- Pull waiting Survival enemies from the edge before they charge. The first wave attacks after 10 seconds and later waves wait up to 55 seconds.
+- Play Survival solo or with a party on Cryos, Nocturna and Survivor Arena. Survive ten waves, defeat the untimed boss, then cash out or continue to a harder round.
 - Preserve `/warp` destinations when resuming a mission and recognize older AI arena checkpoints.
 - #373 Include the reporting player’s current mission equipment and item IDs in `/bug` snapshots.
 - #372 Keep Seraph-XS walking into Auto Turret range when the client repeats her squad command as a character ability.
