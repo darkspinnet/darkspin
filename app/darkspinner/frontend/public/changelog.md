@@ -2,15 +2,11 @@
 
 ### 2026-12-31
 
-- Add DB’s Palace to random campaign replays when its build 127 add-on is enabled. Its /warp command queues a fresh seeded replay, also available through the db_palace scenario. Scaldron Battleground and Cryos Tutorial V2 remain disabled.
-- Keep addon details and folder controls visible while scrolling the addon list.
-- Move Spore creature bindings to each local Crogenitor’s Actions menu when the Spore addon is enabled.
-- Automatically save scan folder changes and addon toggles from both the list and the details pane in Config → Addons.
+- Add DB’s Palace to random campaign replays when its build 127 add-on is enabled. Its /warp command queues a fresh seeded replay, also available through the db_palace scenario
 
 ### 2026-12-30
 
 - Move existing Modded Crogenitors into local profiles and make Spore bindings, the editor and emotes optional in Config → Addons.
-- Add experimental local build 127 levels from the player’s own installation in Config → Addons, with DB’s Palace in replays, Cryos Tutorial V2 and a Scaldron Battleground warp.
 - [#355](https://github.com/darkspinnet/darkspin/issues/355) Increase enemy recovery after landing from hero swap knockback from 500 ms to 700 ms.
 - [#355](https://github.com/darkspinnet/darkspin/issues/355) Keep campaign enemies from targeting a replacement hero until the beam-in animation finishes.
 - [#356](https://github.com/darkspinnet/darkspin/issues/356) Give every active campaign player and AI companion with Overdrive unlocked full charge credit for each eligible enemy kill.

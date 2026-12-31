@@ -8301,10 +8301,11 @@ func (r campaignNPCActionRuntime) applyEnemyDamage(
 		return nil, sporenet.PlayerStatDelta{}, false, nil
 	}
 	damageEventSourceID := plan.SourceObjectID
-	if plan.Profile.AbilityName == "PlasmaWall" && plan.Profile.IsRetainedVolumeDamage && plan.InitiatorObjectID != 0 {
-		// Build 103's damage display dereferences the source's NPC class.
-		// FireWallSegment has none, so credit the Blazer on the wire and
-		// retain the segment as the source of the authoritative burn.
+	isPlasmaWall := plan.Profile.AbilityName == "PlasmaWall" && plan.Profile.IsRetainedVolumeDamage
+	isFrogPoison := plan.Profile.ModifierName == "NomadSpecialFour_Poison" && isRetainedStatus
+	if plan.InitiatorObjectID != 0 && (isPlasmaWall || isFrogPoison) {
+		// Build 103 reads the attacker's NPC class at 0x4E353F. Neither
+		// firewall segments nor poison pools have one.
 		damageEventSourceID = plan.InitiatorObjectID
 	}
 	defenseReq := enemyDefenseRequest(plan.Profile, result.Damage, isAreaAttack, isRetainedStatus)
