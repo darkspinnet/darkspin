@@ -1288,19 +1288,6 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileBurst(
 	runTargetObjectID := command.Common.ObjectID
 	projectileGeometry := zonenpc.ProjectileGeometry{}
 	if isTargetFound {
-		if peerSession.zone != nil && targetNPC.TargetObjectID == 0 && !targetNPC.Plan.IsFixture {
-			acquired, isAcquired, acquireErr := peerSession.zone.NPCs().AcquireTarget(
-				targetObjectID, command.Common.ObjectID,
-			)
-			if acquireErr != nil {
-				peerSession.restoreCampaignProjectileID(previousProjectileObjectID)
-				r.registry.mutex.Unlock()
-				return request.rejectScenarioAbility(acquireErr.Error())
-			}
-			if isAcquired {
-				targetNPC = acquired
-			}
-		}
 		projectileGeometry, _, err = abilityTargetProjectileGeometryLocked(r, peerSession, targetNPC)
 		if err != nil {
 			peerSession.restoreCampaignProjectileID(previousProjectileObjectID)

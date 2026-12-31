@@ -29,7 +29,6 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 	activeAbilityID uint32, isElectronSphereRequest bool,
 	isBasicHeldRepeat bool, isBasicHeldInput bool,
 	sessionKey string, abilityStartTime time.Time,
-	directAggro campaignDirectAggroPublication,
 ) ([][]byte, error) {
 	var err error
 	packet := request.packet
@@ -644,5 +643,5 @@ func (r campaignAbilityCommandRuntime) handleProjectileBasic(
 	}
 	responsePackets := append([][]byte{ackPacket}, movementPackets...)
 	responsePackets = append(responsePackets, startPackets...)
-	return directAggro.publish(responsePackets)
+	return responsePackets, nil
 }

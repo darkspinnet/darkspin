@@ -959,6 +959,13 @@ func (r campaignDamageRuntime) publishAreaResults(
 	if err != nil {
 		return nil, fmt.Errorf("areaStats: %w", err)
 	}
+	if binding.Mode == game.ModeChain {
+		alertPackets, alertErr := r.projectileHitAlerts(packet, sessionKey, generation, sourceObjectID, timestamp, results)
+		if alertErr != nil {
+			r.logger.Printf("Campaign projectile alert failed source=%d: %v", sourceObjectID, alertErr)
+		}
+		packets = append(packets, alertPackets...)
+	}
 	return packets, nil
 }
 
@@ -2055,13 +2062,12 @@ func (r campaignDamageRuntime) publishTransition(
 		r.npc.stopVoltroidBeamsForObject(
 			sessionKey, generation, transition.defeatedObjectID,
 		)
-		copterPackets, copterErr := r.npc.stopCopterLinks(
+		copterErr := r.npc.stopCopterLinks(
 			sessionKey, generation, transition.defeatedObjectID,
 		)
 		if copterErr != nil {
 			return nil, fmt.Errorf("transitionCopter: %w", copterErr)
 		}
-		packets = append(packets, copterPackets...)
 		fearPackets, err := r.npc.stopCampaignNPCFearSource(
 			sessionKey, generation, transition.defeatedObjectID,
 		)

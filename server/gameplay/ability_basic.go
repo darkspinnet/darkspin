@@ -30,7 +30,6 @@ import (
 const campaignHeldMeleeCursorRadius = float32(3)
 const campaignProjectileCursorRadius = float32(3)
 
-const campaignDirectAggroNeighborGap = float32(3)
 const campaignPursuitCheckInterval = 100 * time.Millisecond
 const campaignPlayerPursuitRedirectDistance = float32(0.75)
 
@@ -838,8 +837,8 @@ func (r campaignAbilityCommandRuntime) handleBasic(
 		maximumRange += campaignPlayerPursuitRedirectDistance
 	}
 	targetFootprint := float32(0)
-	directAggroPlans := make([]zonenpc.SpawnPlan, 0, 4)
-	directAggroPackets := make([][]byte, 0, 1)
+	var directAggroPlans []zonenpc.SpawnPlan
+	var directAggroPackets [][]byte
 	if targetObjectID != 0 {
 		// Native 103 sub_9DE710 uses both scaled actor footprints for
 		// object-target admission, including ranged attacks. Physics collision
@@ -849,49 +848,18 @@ func (r campaignAbilityCommandRuntime) handleBasic(
 		if isTargetFound && zoneability.IsHostileTarget(targetEnemy) {
 			targetFootprint = targetEnemy.Plan.ActorFootprintRadius()
 			maximumRange += actorFootprint + targetFootprint
-			if peerSession.binding.Mode != game.ModeArena && !targetEnemy.Plan.IsFixture {
-				aggroCandidates := []zonenpc.Snapshot{targetEnemy}
-				if definition.Kind == sim.AbilityKindProjectile {
-					for _, candidate := range enemies.LiveSnapshots() {
-						if candidate.Plan.ObjectID == targetObjectID ||
-							candidate.Plan.IsFixture || candidate.TargetObjectID != 0 {
-							continue
-						}
-						maximumNeighborDistance := campaignDirectAggroNeighborGap +
-							max(float32(0), targetEnemy.Plan.NPCProfile.FootprintRadius) +
-							max(float32(0), candidate.Plan.NPCProfile.FootprintRadius)
-						if zonegeometry.Distance(
-							targetEnemy.Plan.Position, candidate.Plan.Position,
-						) > maximumNeighborDistance {
-							continue
-						}
-						aggroCandidates = append(aggroCandidates, candidate)
-					}
+			if definition.Kind != sim.AbilityKindProjectile &&
+				peerSession.binding.Mode != game.ModeArena && !targetEnemy.Plan.IsFixture {
+				enemy, isAcquired, acquireErr := peerSession.zone.NPCs().AcquireTarget(targetObjectID, command.Common.ObjectID)
+				if acquireErr != nil {
+					r.registry.mutex.Unlock()
+					return request.reject(acquireErr.Error())
 				}
-				acquiredEnemies := make([]zonenpc.Snapshot, 0, len(aggroCandidates))
-				for _, candidate := range aggroCandidates {
-					acquiredEnemy, isAcquired, acquireErr :=
-						peerSession.zone.NPCs().AcquireTarget(
-							candidate.Plan.ObjectID, command.Common.ObjectID,
-						)
-					if acquireErr != nil {
-						r.registry.mutex.Unlock()
-						return request.reject(acquireErr.Error())
-					}
-					if !isAcquired {
-						if acquiredEnemy.TargetObjectID == command.Common.ObjectID &&
-							!acquiredEnemy.IsActionStarted {
-							directAggroPlans = append(
-								directAggroPlans, acquiredEnemy.Plan,
-							)
-						}
-						continue
-					}
-					acquiredEnemies = append(acquiredEnemies, acquiredEnemy)
-					directAggroPlans = append(directAggroPlans, acquiredEnemy.Plan)
+				if isAcquired || enemy.TargetObjectID == command.Common.ObjectID && !enemy.IsActionStarted {
+					directAggroPlans = append(directAggroPlans, enemy.Plan)
 				}
-				if len(acquiredEnemies) != 0 {
-					directAggroPackets, err = npcraknet.TargetUpdates(acquiredEnemies)
+				if isAcquired {
+					directAggroPackets, err = npcraknet.TargetUpdates([]zonenpc.Snapshot{enemy})
 					if err != nil {
 						r.registry.mutex.Unlock()
 						return nil, fmt.Errorf("campaignBasicAcquireMarshal: %w", err)
@@ -994,7 +962,7 @@ func (r campaignAbilityCommandRuntime) handleBasic(
 		return r.handleProjectileBasic(
 			request, peerSession, creature, definition, plan, targetObjectID, maximumRange,
 			activeAbilityID, isElectronSphereRequest, isBasicHeldRepeat, isBasicHeldInput,
-			sessionKey, abilityStartTime, directAggro,
+			sessionKey, abilityStartTime,
 		)
 	}
 	return r.handleMeleeBasic(
@@ -1130,6 +1098,61 @@ func (r campaignCharacterAbilityRequest) reject(
 		r.command.Ability.TargetPosition.Z,
 	)
 	return [][]byte{ackPacket}, nil
+}
+
+func (e campaignDamageRuntime) projectileHitAlerts(
+	packet raknet.Packet, sessionKey string, generation uint64, sourceID uint32,
+	timestamp uint64, results []zoneability.AreaResult,
+) ([][]byte, error) {
+	var hitIDs []uint32
+	areNeighborsIncluded := false
+	for _, result := range results {
+		if result.Damage.Damage <= 0 || result.Snapshot.Plan.IsFixture {
+			continue
+		}
+		kind := result.Definition.Kind
+		if kind != sim.AbilityKindProjectile && kind != sim.AbilityKindProjectileBurst {
+			continue
+		}
+		areNeighborsIncluded = areNeighborsIncluded || kind == sim.AbilityKindProjectile
+		hitIDs = append(hitIDs, result.Damage.ObjectID)
+	}
+	if len(hitIDs) == 0 {
+		return nil, nil
+	}
+	e.registry.mutex.RLock()
+	member, isFound := e.registry.sessions[sessionKey]
+	if !isFound || member.generation != generation || member.transportGeneration != packet.TransportGeneration ||
+		member.zone == nil || member.zone.NPCs() == nil ||
+		member.deployedObjectID != sourceID || member.deployedHitPoint() <= 0 || member.isZoneTerminal() {
+		e.registry.mutex.RUnlock()
+		return nil, nil
+	}
+	alerts, err := member.zone.NPCs().AlertProjectileHits(sourceID, hitIDs, areNeighborsIncluded)
+	e.registry.mutex.RUnlock()
+	if err != nil {
+		return nil, fmt.Errorf("impactAlert: %w", err)
+	}
+	if len(alerts) == 0 {
+		return nil, nil
+	}
+	updates, err := npcraknet.TargetUpdates(alerts)
+	if err != nil {
+		return nil, fmt.Errorf("impactTargets: %w", err)
+	}
+	packet.SourceTime = timestamp
+	publication := campaignDirectAggroPublication{
+		runtime: e.npc, logger: e.logger, packet: packet,
+		sessionKey: sessionKey, generation: generation, packetDataItems: updates,
+	}
+	for _, enemy := range alerts {
+		publication.plans = append(publication.plans, enemy.Plan)
+	}
+	packets, err := publication.publish(nil)
+	if err != nil {
+		return nil, fmt.Errorf("impactActions: %w", err)
+	}
+	return packets, nil
 }
 
 type campaignDirectAggroPublication struct {

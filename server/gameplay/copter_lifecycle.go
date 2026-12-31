@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/zone"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
@@ -38,16 +39,38 @@ func (e campaignNPCActionRuntime) startCopterControllers(
 	return packets, nil
 }
 
+// Keep links out of action responses that can also be forwarded to the bot owner.
+func (e *gameplaySessionRegistry) queueCopterLinksLocked(campaignZone *zone.Zone, packets [][]byte, isRemovalOnly bool) {
+	if campaignZone == nil || len(packets) == 0 {
+		return
+	}
+	for key, member := range e.sessions {
+		if member.zone != campaignZone || member.binding.IsServerBot || member.isRejoinPending ||
+			!member.isCampaignPresentationAvailable() {
+			continue
+		}
+		if isRemovalOnly {
+			member.queueCampaignPackets(packets)
+		} else {
+			err := member.queueCampaignPresentation(packets)
+			if err != nil && e.logger != nil {
+				e.logger.Printf("Copter link presentation failed user=%d: %v", member.binding.UserID, err)
+			}
+		}
+		e.sessions[key] = member
+	}
+}
+
 // ScaldronBasicCopter_Passive deactivates on death. Remove both beams owned
 // by the dead bot and incoming links owned by surviving peers immediately.
 func (e campaignNPCActionRuntime) stopCopterLinks(
 	sessionKey string, generation uint64, defeatedObjectID uint32,
-) ([][]byte, error) {
+) error {
 	e.registry.mutex.Lock()
 	defer e.registry.mutex.Unlock()
 	source, isFound := e.registry.sessions[sessionKey]
 	if !isFound || source.generation != generation || source.zone == nil {
-		return nil, nil
+		return nil
 	}
 	packets := make([][]byte, 0)
 	for key, member := range e.registry.sessions {
@@ -58,7 +81,7 @@ func (e campaignNPCActionRuntime) stopCopterLinks(
 			if objectID == defeatedObjectID {
 				cleanupPackets, err := run.releaseLinks()
 				if err != nil {
-					return nil, fmt.Errorf("copterDeathLinks: %w", err)
+					return fmt.Errorf("copterDeathLinks: %w", err)
 				}
 				packets = append(packets, cleanupPackets...)
 				delete(member.campaignNPCCopterRuns, objectID)
@@ -70,7 +93,7 @@ func (e campaignNPCActionRuntime) stopCopterLinks(
 			}
 			packet, err := npcraknet.CopterLinkEffect(objectID, 0, slot, "", true)
 			if err != nil {
-				return nil, fmt.Errorf("copterDeathIncoming: %w", err)
+				return fmt.Errorf("copterDeathIncoming: %w", err)
 			}
 			run.runtime.effectPool.Release(objectID, slot)
 			delete(run.effectSlots, defeatedObjectID)
@@ -78,5 +101,6 @@ func (e campaignNPCActionRuntime) stopCopterLinks(
 		}
 		e.registry.sessions[key] = member
 	}
-	return packets, nil
+	e.registry.queueCopterLinksLocked(source.zone, packets, true)
+	return nil
 }

@@ -2,6 +2,9 @@
 
 ### 2026-12-31
 
+- #376 Let fallen AI teammates qualify the party for resurrection capsules and count eligible summoned enemies, including Orcus’s minions, toward the defeat requirement.
+- #375 Alert campaign enemies when a projectile deals damage instead of when the player selects a target.
+- #374 Prevent duplicate Scaldron Copter beams and remove links when either Copter dies.
 - Add solo and co-op Survival leaderboards, wave and boss timings, defeat counts, loot rarity, capsule use and Cash Out averages to Statistics.
 - Add elite enemies every third Survival wave and a mini-boss at five minutes.
 - Give consecutive Survival rounds a random modifier and 10% more XP per round up to double XP, with in-game tooltips for modifiers and personal bests.

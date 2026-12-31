@@ -76,6 +76,54 @@ func (e *Session) alertObjectLocked(objectID, targetObjectID uint32) (Snapshot, 
 	return npc, true, nil
 }
 
+// AlertProjectileHits alerts the struck enemies and, for basic shots, nearby idle allies.
+func (e *Session) AlertProjectileHits(sourceID uint32, hitIDs []uint32, areNeighborsIncluded bool) ([]Snapshot, error) {
+	if sourceID == 0 || len(hitIDs) == 0 {
+		return nil, nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var alerts []Snapshot
+	candidateIDs := hitIDs
+	if areNeighborsIncluded {
+		candidateIDs = e.objectIDs
+	}
+	for _, id := range candidateIDs {
+		candidate, isFound := e.npcs[id]
+		if !isFound || !candidate.IsPublished || candidate.IsDefeated || candidate.IsBirthPending ||
+			candidate.HitPoint <= 0 || candidate.Plan.IsFixture || candidate.Faction != FactionNonPlayerAligned {
+			continue
+		}
+		if areNeighborsIncluded && !slices.Contains(hitIDs, id) &&
+			(candidate.TargetObjectID != 0 || !e.nearProjectileHit(candidate.Plan, hitIDs)) {
+			continue
+		}
+		enemy, isAdded, err := e.alertObjectLocked(id, sourceID)
+		if err != nil {
+			return nil, fmt.Errorf("projectileAlert[%d]: %w", id, err)
+		}
+		if enemy.TargetObjectID == sourceID && (isAdded || !enemy.IsActionStarted) {
+			alerts = append(alerts, enemy)
+		}
+	}
+	return alerts, nil
+}
+
+func (e *Session) nearProjectileHit(candidate SpawnPlan, hitIDs []uint32) bool {
+	const gap = float32(3)
+	for _, id := range hitIDs {
+		hit, isFound := e.npcs[id]
+		if !isFound {
+			continue
+		}
+		distance := gap + max(0, hit.Plan.NPCProfile.FootprintRadius) + max(0, candidate.NPCProfile.FootprintRadius)
+		if zonegeometry.Distance(hit.Plan.Position, candidate.Position) <= distance {
+			return true
+		}
+	}
+	return false
+}
+
 // AddThreat ports build-103 sub_9E4640, including target attributes 86/87 and
 // its positive minimum contribution. Combat still acquires eligible targets
 // at the existing action boundaries.

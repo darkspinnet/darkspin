@@ -113,9 +113,9 @@ func (e *campaignScaldronCopterRun) fail(
 		if cleanupErr != nil {
 			err = errors.Join(err, cleanupErr)
 		}
-		member.queueCampaignPackets(packets)
 		delete(member.campaignNPCCopterRuns, e.objectID)
 		e.runtime.registry.sessions[e.sessionKey] = member
+		e.runtime.registry.queueCopterLinksLocked(member.zone, packets, true)
 	}
 	e.runtime.registry.mutex.Unlock()
 	return nil, fmt.Errorf("%s: %w", step, err)
@@ -185,15 +185,16 @@ func (e *campaignScaldronCopterRun) passive() ([][]byte, error) {
 	isCurrent := isFound && e.isCurrent(peerSession)
 	if !isCurrent {
 		packets, err := e.releaseLinks()
-		if isFound && peerSession.campaignNPCCopterRuns[e.objectID] == e {
+		if isFound && peerSession.generation == e.generation && peerSession.campaignNPCCopterRuns[e.objectID] == e {
 			delete(peerSession.campaignNPCCopterRuns, e.objectID)
 			e.runtime.registry.sessions[e.sessionKey] = peerSession
+			e.runtime.registry.queueCopterLinksLocked(peerSession.zone, packets, true)
 		}
 		e.runtime.registry.mutex.Unlock()
 		if err != nil {
 			return e.fail("copterLinkStop", err)
 		}
-		return packets, nil
+		return nil, nil
 	}
 	source, isSourceFound := peerSession.zone.NPCs().NPC(e.objectID)
 	profile, isProfileFound := zonenpc.ActionProfileForPlan(source.Plan)
@@ -202,21 +203,27 @@ func (e *campaignScaldronCopterRun) passive() ([][]byte, error) {
 		packets, err := e.releaseLinks()
 		delete(peerSession.campaignNPCCopterRuns, e.objectID)
 		e.runtime.registry.sessions[e.sessionKey] = peerSession
+		e.runtime.registry.queueCopterLinksLocked(peerSession.zone, packets, true)
 		e.runtime.registry.mutex.Unlock()
 		if err != nil {
 			return e.fail("copterLinkStop", err)
 		}
-		return packets, nil
+		return nil, nil
 	}
 	helpers := campaignScaldronCopterHelpers(
 		source, peerSession.zone.NPCs().LiveSnapshots(), profile,
 	)
 	targets := peerSession.zone.LiveNPCTargets()
-	packets, err := e.syncLinks(helpers, profile.TrailEffectName)
+	linkPackets, err := e.syncLinks(helpers, profile.TrailEffectName)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		return e.fail("copterLinkSync", err)
 	}
+	if len(linkPackets) > 0 {
+		e.runtime.registry.queueCopterLinksLocked(peerSession.zone, linkPackets, false)
+		peerSession = e.runtime.registry.sessions[e.sessionKey]
+	}
+	var packets [][]byte
 	statDelta := sporenet.PlayerStatDelta{}
 	for _, helper := range helpers {
 		// TargetUtils queries the objects' positions, not the visual beam's

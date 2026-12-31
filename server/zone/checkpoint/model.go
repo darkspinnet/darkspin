@@ -85,9 +85,10 @@ type ExperienceAward struct {
 // ResurrectionGate stores the deadline in mission time so offline time
 // cannot satisfy the wait when a checkpoint resumes.
 type ResurrectionGate struct {
-	ReadyAfter     time.Duration
-	DefeatBaseline int
-	DropCount      int
+	ReadyAfter           time.Duration
+	DefeatBaseline       int
+	AuxiliaryDefeatCount int
+	DropCount            int
 }
 
 type Snapshot struct {

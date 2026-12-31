@@ -1688,7 +1688,7 @@ func (s *gameplayPeerSession) spawnCampaignHealthOrb(
 	invocation game.CampaignScriptInvocation, sourceTime uint64, now time.Time,
 	registry *gameplaySessionRegistry,
 ) ([][]byte, []uint32, error) {
-	packets, objectIDs, err := s.spawnCampaignResourceOrb(invocation, sourceTime, now, true, registry)
+	packets, objectIDs, err := s.spawnCampaignResourceOrb(invocation, sourceTime, now, false, registry)
 	if err != nil {
 		return nil, nil, fmt.Errorf("healthOrb: %w", err)
 	}
@@ -1720,18 +1720,6 @@ func (s *gameplayPeerSession) spawnCampaignResourceOrb(
 		strings.EqualFold(s.binding.Level, game.InitialChainLevel)
 	isResurrectionEnabled := isResurrectionAllowed && !isInitialCampaignMission &&
 		invocation.CallbackName != "InteractHealthObelisk"
-	isDeadSquadMemberFound := false
-	for index, creature := range s.binding.Creatures {
-		character, isFound := s.squad.Character(uint32(index))
-		if !isFound || !character.IsAvailable || creature.Noun == 0 {
-			continue
-		}
-		if character.HitPoints <= 0 {
-			isDeadSquadMemberFound = true
-		}
-	}
-	isResurrectionEnabled = isResurrectionEnabled && isDeadSquadMemberFound &&
-		s.zone.CanDropResurrection(now, invocation.TargetObjectID)
 	if isResurrectionEnabled {
 		for _, orb := range s.zone.Orbs().Orbs() {
 			if orb.Request.Kind == sim.ResurrectionOrbDrop {
@@ -1883,13 +1871,15 @@ func (s *gameplayPeerSession) spawnCampaignNPCOrb(
 	if !isReserved {
 		return nil, nil, nil
 	}
+	isAuxiliary := enemy.Plan.IsEncounterAuxiliary && !enemy.Plan.IsFixture
+	isResurrectionAllowed := s.zone.CanDropResurrection(now, enemy.Plan.ObjectID, isAuxiliary)
 	packets, objectIDs, err := s.spawnCampaignResourceOrb(
 		game.CampaignScriptInvocation{
 			TargetObjectID: enemy.Plan.ObjectID,
 			Position:       enemy.Plan.Position,
 			Challenge:      sourceAmount,
 		},
-		sourceTime, now, true, registry,
+		sourceTime, now, isResurrectionAllowed, registry,
 	)
 	if err != nil {
 		reservation.Release()
@@ -1900,13 +1890,15 @@ func (s *gameplayPeerSession) spawnCampaignNPCOrb(
 		rollbackErr := s.rollbackCampaignOrbs(objectIDs)
 		return nil, nil, fmt.Errorf("enemyOrbCommit: %w", errors.Join(err, rollbackErr))
 	}
+	isDropped := false
 	for _, objectID := range objectIDs {
 		orb, isFound := s.zone.Orbs().Orb(objectID)
 		if isFound && orb.Request.Kind == sim.ResurrectionOrbDrop {
-			s.zone.RecordResurrectionDrop(now, enemy.Plan.ObjectID)
+			isDropped = true
 			break
 		}
 	}
+	s.zone.RecordResurrectionRoll(now, enemy.Plan.ObjectID, isAuxiliary, isDropped)
 	return packets, objectIDs, nil
 }
 

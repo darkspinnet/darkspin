@@ -16,7 +16,7 @@ func (e *Zone) syncResurrectionGateLocked() {
 		return
 	}
 	for userID, memberSquad := range e.checkpointSquads {
-		if e.members[userID].IsServerBot {
+		if !e.members[userID].IsConnected {
 			continue
 		}
 		for _, character := range memberSquad.State.Characters {
@@ -32,27 +32,39 @@ func (e *Zone) syncResurrectionGateLocked() {
 	}
 	gate.ReadyAfter = 0
 	gate.DefeatBaseline = 0
+	gate.AuxiliaryDefeatCount = 0
 }
 
 // CanDropResurrection checks the shared mission budget before a health roll.
-func (e *Zone) CanDropResurrection(now time.Time, objectID uint32) bool {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
+func (e *Zone) CanDropResurrection(now time.Time, objectID uint32, isAuxiliary bool) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.syncResurrectionGateLocked()
 	gate := e.resurrectionGate
 	if gate.DropCount >= resurrectionDropLimit || gate.ReadyAfter == 0 ||
 		now.Sub(e.startedAt) <= gate.ReadyAfter {
 		return false
 	}
-	count := e.info.ObjectiveProgress.DefeatCountIncluding(objectID)
+	count := e.info.ObjectiveProgress.DefeatCountIncluding(objectID) + gate.AuxiliaryDefeatCount
+	if isAuxiliary {
+		count++
+	}
 	return count-gate.DefeatBaseline > resurrectionDefeatThreshold
 }
 
-// RecordResurrectionDrop charges a committed substitution even if it expires.
-func (e *Zone) RecordResurrectionDrop(now time.Time, objectID uint32) {
+// RecordResurrectionRoll counts committed summon kills separately from mission objectives.
+func (e *Zone) RecordResurrectionRoll(now time.Time, objectID uint32, isAuxiliary, isDropped bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	gate := &e.resurrectionGate
+	if !isDropped {
+		if isAuxiliary && gate.ReadyAfter != 0 && gate.DropCount < resurrectionDropLimit {
+			gate.AuxiliaryDefeatCount++
+		}
+		return
+	}
 	gate.DropCount++
+	gate.AuxiliaryDefeatCount = 0
 	gate.ReadyAfter = now.Sub(e.startedAt) + resurrectionWait
 	gate.DefeatBaseline = e.info.ObjectiveProgress.DefeatCountIncluding(objectID)
 }
