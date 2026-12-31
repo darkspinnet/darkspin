@@ -1054,30 +1054,6 @@ func (r campaignAbilityCommandRuntime) purgeHeroDebuffsLocked(
 		}
 		packets = append(packets, attributePacket)
 	}
-	for key, run := range peerSession.campaignNPCPoisons {
-		if key.targetObjectID != objectID || run == nil {
-			continue
-		}
-		if run.cancel != nil {
-			run.cancel()
-			run.cancel = nil
-		}
-		if run.disease != nil {
-			run.disease.expire(objectID)
-		}
-		delete(peerSession.campaignNPCPoisons, key)
-		peerSession.untrackCampaignNPCModifier(run.modifier)
-		packet, err := purgeHeroSpecialDebuff(
-			objectID, run.modifier, r.modifierPool,
-		)
-		if err != nil {
-			r.registry.sessions[sessionKey] = peerSession
-			return packets, fmt.Errorf("heroPoisonPurge: %w", err)
-		}
-		if packet != nil {
-			packets = append(packets, packet)
-		}
-	}
 	if run := peerSession.campaignNPCSilences[objectID]; run != nil {
 		if run.cancel != nil {
 			run.cancel()
@@ -1164,6 +1140,44 @@ func (r campaignAbilityCommandRuntime) purgeHeroDebuffsLocked(
 		}
 	}
 	r.registry.sessions[sessionKey] = peerSession
+	poisonPackets, poisonErr := r.purgeTargetPoisonsLocked(peerSession.zone, objectID)
+	packets = append(packets, poisonPackets...)
+	if poisonErr != nil {
+		return packets, fmt.Errorf("heroPoisonPurge: %w", poisonErr)
+	}
+	return packets, nil
+}
+
+func (r campaignAbilityCommandRuntime) purgeTargetPoisonsLocked(world *zone.Zone, objectID uint32) ([][]byte, error) {
+	var packets [][]byte
+	// Spread keeps the original victim's session as the timer owner.
+	for sessionKey, owner := range r.registry.sessions {
+		if owner.zone != world {
+			continue
+		}
+		for key, run := range owner.campaignNPCPoisons {
+			if key.targetObjectID != objectID || run == nil {
+				continue
+			}
+			if run.cancel != nil {
+				run.cancel()
+				run.cancel = nil
+			}
+			if run.disease != nil {
+				run.disease.expire(objectID)
+			}
+			delete(owner.campaignNPCPoisons, key)
+			owner.untrackCampaignNPCModifier(run.modifier)
+			r.registry.sessions[sessionKey] = owner
+			packet, err := purgeHeroSpecialDebuff(objectID, run.modifier, r.modifierPool)
+			if err != nil {
+				return packets, fmt.Errorf("poisonDelete: %w", err)
+			}
+			if packet != nil {
+				packets = append(packets, packet)
+			}
+		}
+	}
 	return packets, nil
 }
 

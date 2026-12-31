@@ -224,6 +224,13 @@ func (e *sporogenesisHot) apply() error {
 
 func (e *sporogenesisHot) purgeTargetLocked() ([][]byte, error) {
 	packets := make([][]byte, 0)
+	if e.target.isCompanion {
+		poisonPackets, err := e.runtime.purgeTargetPoisonsLocked(e.originZone, e.target.objectID)
+		packets = append(packets, poisonPackets...)
+		if err != nil {
+			return packets, fmt.Errorf("companionPoisonPurge: %w", err)
+		}
+	}
 	if e.isNPC {
 		isFirePurged, fireErr := e.runtime.registry.retireFireVulnerabilityLocked(e.originZone, e.target.objectID)
 		if fireErr != nil {

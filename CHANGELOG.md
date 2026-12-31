@@ -2,6 +2,8 @@
 
 ### 2026-12-31
 
+- #382 Prevent repeated Kinetic Wave inputs from restarting the windup and delaying damage and knockback in campaign missions.
+- #380 Fix Tork’s Sporogenesis leaving spreading plague and poison on allies when another teammate’s session tracked the damage.
 - #368 Keep multiplayer sessions running when teammates reconnect or a player becomes unreachable.
 - #368 Acknowledge packets sooner and group small updates to reduce network traffic in busy fights.
 - #368 Keep enemies fighting after a teammate dies and prevent extra attacks after knockback.

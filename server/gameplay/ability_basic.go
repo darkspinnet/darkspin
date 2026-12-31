@@ -591,6 +591,14 @@ func (r campaignAbilityCommandRuntime) handleBasic(
 		peerSession.abilityCooldownSession().IsReady(
 			zoneability.HeroAbilityCooldown(activeAbilityID), abilityStartTime,
 		)
+	// Build 103 can repeat Kinetic Wave before its 230 ms hit starts the cooldown.
+	windup := peerSession.kineticWaveWindup
+	if isActiveCooldownReady && activeDefinition.Name == binarySentinelSupportName &&
+		windup.objectID == command.Common.ObjectID && windup.areaGeneration == peerSession.areaBasicGeneration &&
+		abilityStartTime.Before(windup.releaseAt) {
+		r.registry.mutex.Unlock()
+		return request.reject("kinetic wave already in progress")
+	}
 	if isActiveCooldownReady && peerSession.basicAttack != nil {
 		// Payment waits for impact. Repeated inputs during the windup must
 		// not restart the same swing before it reaches its hit frame.
@@ -1574,6 +1582,12 @@ func (e campaignPointBlankImpact) marshal(
 	})
 }
 
+type kineticWaveWindup struct {
+	objectID       uint32
+	areaGeneration uint64
+	releaseAt      time.Time
+}
+
 type campaignAreaHitStep struct {
 	runtime             campaignAbilityCommandRuntime
 	packet              raknet.Packet
@@ -1616,6 +1630,10 @@ func (e campaignAreaHitStep) produce() ([][]byte, error) {
 	if !isCurrent {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
+	}
+	if current.kineticWaveWindup.areaGeneration == e.areaGeneration && e.definition.Name == binarySentinelSupportName {
+		current.kineticWaveWindup = kineticWaveWindup{}
+		e.runtime.registry.sessions[e.sessionKey] = current
 	}
 	if e.payment != nil && !e.payment.isPaid {
 		now := e.runtime.now()
@@ -2052,6 +2070,7 @@ func (e campaignAreaScheduleFailure) handle(scheduleErr error) {
 	isCurrent := isFound && current.generation == e.generation &&
 		current.areaBasicGeneration == e.areaGeneration
 	if isCurrent {
+		current.kineticWaveWindup = kineticWaveWindup{}
 		current.basicSequenceSession().ReleaseHeld()
 		e.registry.sessions[e.sessionKey] = current
 	}
@@ -2398,6 +2417,12 @@ func (r campaignAbilityCommandRuntime) handleAreaBasic(
 	}
 	peerSession.areaBasicGeneration++
 	areaGeneration := peerSession.areaBasicGeneration
+	if definition.Name == binarySentinelSupportName && payment != nil && peerSession.binding.Mode == game.ModeChain {
+		peerSession.kineticWaveWindup = kineticWaveWindup{
+			objectID: command.Common.ObjectID, areaGeneration: areaGeneration,
+			releaseAt: abilityStartTime.Add(selection.ReleaseDelay),
+		}
+	}
 	generation := peerSession.generation
 	binding := peerSession.binding
 	r.registry.sessions[sessionKey] = peerSession
@@ -2532,6 +2557,9 @@ func (r campaignAbilityCommandRuntime) handleAreaBasic(
 				)
 			}
 			currentSession.areaBasicGeneration = previousAreaGeneration
+			if currentSession.kineticWaveWindup.areaGeneration == areaGeneration {
+				currentSession.kineticWaveWindup = kineticWaveWindup{}
+			}
 			currentSession.restorePlayerMotion(previousPlayerMotion, playerMotionRevision)
 			if isActiveRequest && payment == nil {
 				_ = currentSession.setCampaignCharacterManaPoints(

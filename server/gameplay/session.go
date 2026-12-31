@@ -346,6 +346,7 @@ type controlledHeroState struct {
 	physicsByNoun                 map[string]zoneNounPhysics
 	wraithActiveGeneration        uint64
 	areaBasicGeneration           uint64
+	kineticWaveWindup             kineticWaveWindup
 	movementContactGeneration     uint64
 	nextProjectileObjectID        uint32
 	heroControls                  map[uint32]heroControlContribution
