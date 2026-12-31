@@ -191,8 +191,8 @@ func (e campaignResurrectionSchedule) fail(
 
 func isRezzerCorpseEligible(member gameplayPeerSession, source, corpse zonenpc.Snapshot) bool {
 	objectID := corpse.Plan.ObjectID
-	if objectID == source.Plan.ObjectID || !corpse.IsDefeated || !corpse.IsPublished ||
-		corpse.Faction != source.Faction || corpse.Plan.IsFixture || zonenpc.IsResurrectionBlocked(corpse.Plan) ||
+	if objectID == source.Plan.ObjectID || !corpse.CanRevive() ||
+		corpse.Faction != source.Faction ||
 		member.zone.NPCs().IsCorpseFading(objectID) {
 		return false
 	}
@@ -204,6 +204,10 @@ func (e campaignResurrectionSchedule) cast() ([][]byte, error) {
 	member, isFound := e.runtime.registry.sessions[e.sessionKey]
 	isCurrent := isFound && member.isCampaignNPCSourceGenerationActive(e.generation, e.sourceObjectID, e.actionGeneration)
 	isAbleToCast := isCurrent && member.isCampaignNPCActionActiveAt(e.generation, e.sourceObjectID, e.runtime.now())
+	if isAbleToCast {
+		corpse, isCorpseFound := member.zone.NPCs().NPC(e.targetObjectID)
+		isAbleToCast = isCorpseFound && corpse.CanRevive()
+	}
 	e.runtime.registry.mutex.RUnlock()
 	if !isCurrent {
 		return nil, nil

@@ -77,7 +77,7 @@ func (e *stalkerResurrectionCycle) revive(at time.Time) {
 
 func (e Snapshot) IsStalkerResurrectionEffectActive(at time.Time) bool {
 	return e.IsPublished && !e.IsBirthPending && !e.IsDefeated && e.HitPoint > 0 &&
-		!e.stalkerResurrection.armedWindow(at).IsZero()
+		e.hasReviveLeft() && !e.stalkerResurrection.armedWindow(at).IsZero()
 }
 
 type StalkerResurrectionEffect struct {
@@ -105,7 +105,7 @@ func (e Snapshot) TimedPassive(at time.Time) TimedPassive {
 	case e.IsShieldActive && at.Before(e.invincitronShieldEnd):
 		name = "NomadWithDroneShield"
 		remaining = e.invincitronShieldEnd.Sub(at)
-	case cycle.period > 0 && !at.Before(cycle.startedAt):
+	case e.hasReviveLeft() && cycle.period > 0 && !at.Before(cycle.startedAt):
 		// Chunk 337 starts the buff before the resurrection visual arms.
 		name = "NomadBioSpecialTwoResurrectModifier"
 		remaining = cycle.period - at.Sub(cycle.startedAt)%cycle.period

@@ -55,7 +55,7 @@ func (e *Session) ShouldRepair(req ShouldRepairRequest) (Snapshot, bool, error) 
 	for _, objectID := range req.CandidateObjectIDs {
 		target, isTargetFound := e.npcs[objectID]
 		if !isTargetFound || objectID == req.SourceObjectID ||
-			!target.IsPublished || !target.IsDefeated || target.Plan.IsFixture ||
+			!target.CanRevive() ||
 			target.Faction != source.Faction || target.status.isCorpseFading ||
 			target.Plan.NPCProfile.CreatureType != 0 ||
 			!zonegeometry.ContainsSphereStrict(source.Plan.Position, target.Plan.Position, RepairRadius+target.Plan.SpatialRadius()) {
@@ -75,7 +75,7 @@ func (e *Session) ApplyRepairStack(objectID, minionThreshold, otherThreshold uin
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	target, isFound := e.npcs[objectID]
-	if !isFound || !target.IsPublished || !target.IsDefeated || target.Plan.IsFixture {
+	if !isFound || !target.CanRevive() {
 		return false, fmt.Errorf("repairTarget: %d", objectID)
 	}
 	threshold := otherThreshold

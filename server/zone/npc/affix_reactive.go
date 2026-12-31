@@ -67,7 +67,7 @@ func thornsDamage(npc Snapshot, sourceObjectID uint32, damage float32,
 // Persistent affix's rezzing child or the Persistent aura's Resurrect child.
 // The no-resurrect child makes either path one-shot for an actor lifetime.
 func AffixResurrectionFraction(npc Snapshot) float32 {
-	if npc.IsAffixResurrectionTriggered || !canReceiveResurrection(npc.Plan) {
+	if !npc.canReceiveAffixResurrection() {
 		return 0
 	}
 	if npc.HasAffixModifier("Persistent_NPCAffixModifier") {
@@ -80,9 +80,10 @@ func AffixResurrectionFraction(npc Snapshot) float32 {
 	return 0
 }
 
-func canReceiveResurrection(plan SpawnPlan) bool {
-	return !plan.IsFixture && !IsResurrectionBlocked(plan) &&
-		(!plan.NPCProfile.IsClassKnown || plan.NPCProfile.NPCType != eliteMinionNPCType)
+func (e Snapshot) canReceiveAffixResurrection() bool {
+	return e.hasReviveLeft() && !e.IsAffixResurrectionTriggered &&
+		!e.Plan.IsFixture && !IsResurrectionBlocked(e.Plan) &&
+		(!e.Plan.NPCProfile.IsClassKnown || e.Plan.NPCProfile.NPCType != eliteMinionNPCType)
 }
 
 // Sau and Astri stay defeated while their remaining encounter adds are alive.
@@ -130,7 +131,7 @@ func (e Snapshot) IsAffixResurrectionEffectActive(at time.Time) bool {
 		return false
 	}
 	if !e.IsAffixResurrectionTriggered || e.IsAffixResurrectionPending {
-		return e.HasAffixModifier("ResurrectModifier") || e.isPersistentResurrectionReady(at)
+		return e.hasReviveLeft() && (e.HasAffixModifier("ResurrectModifier") || e.isPersistentResurrectionReady(at))
 	}
 	return at.Before(e.status.affixResurrectionEffectEnd)
 }

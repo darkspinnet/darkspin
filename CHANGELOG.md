@@ -2,6 +2,7 @@
 
 ### 2026-12-31
 
+- #359 Limit each enemy to two revives per lifetime across all resurrection sources.
 - #357 Fix a client crash when a Vaulting Amphiod’s poison pool damages the local hero.
 - Add DB’s Palace to random campaign replays when its build 127 add-on is enabled. Its /warp command queues a fresh seeded replay, also available through the db_palace scenario
 

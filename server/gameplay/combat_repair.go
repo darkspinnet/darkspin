@@ -43,7 +43,7 @@ func (e campaignReparatronSchedule) approach(timestamp uint64) ([][]byte, error)
 	source, isSourceFound := peerSession.zone.NPCs().NPC(e.sourceObjectID)
 	target, isTargetFound := peerSession.zone.NPCs().NPC(e.targetObjectID)
 	e.runtime.registry.mutex.RUnlock()
-	if !isSourceFound || !isTargetFound || !target.IsPublished || !target.IsDefeated {
+	if !isSourceFound || !isTargetFound || !target.CanRevive() {
 		return e.next()
 	}
 	profile := e.profile
@@ -97,7 +97,7 @@ func (e campaignReparatronSchedule) repair(timestamp uint64) ([][]byte, error) {
 	}
 	source, isSourceFound := peerSession.zone.NPCs().NPC(e.sourceObjectID)
 	target, isTargetFound := peerSession.zone.NPCs().NPC(e.targetObjectID)
-	if !isSourceFound || !isTargetFound || !target.IsDefeated || !target.IsPublished {
+	if !isSourceFound || !isTargetFound || !target.CanRevive() {
 		e.runtime.registry.mutex.RUnlock()
 		return e.next()
 	}
@@ -158,7 +158,7 @@ func (e campaignReparatronSchedule) hit() ([][]byte, error) {
 		return nil, nil
 	}
 	target, isTargetFound := peerSession.zone.NPCs().NPC(e.targetObjectID)
-	if !isTargetFound || !target.IsDefeated {
+	if !isTargetFound || !target.CanRevive() {
 		e.runtime.registry.mutex.Unlock()
 		return e.next()
 	}

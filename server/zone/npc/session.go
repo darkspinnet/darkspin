@@ -368,6 +368,8 @@ func (s *Session) Restore(snapshots []Snapshot) error {
 			AdditionalKit: RestoreAdditionalKit(snapshot.AdditionalKit),
 			// Consumed one-time abilities belong to the actor's saved life,
 			// even though active combat actions and modifiers restart idle.
+			ReviveCount:                  snapshot.ReviveCount,
+			IsCorruptorStageTwo:          snapshot.IsCorruptorStageTwo,
 			IsSelfResurrectionTriggered:  snapshot.IsSelfResurrectionTriggered,
 			IsAffixResurrectionTriggered: snapshot.IsAffixResurrectionTriggered,
 			IsShieldTriggered:            snapshot.IsShieldTriggered,
@@ -394,6 +396,15 @@ func (s *Session) Restore(snapshots []Snapshot) error {
 			IsNavigationCollisionEnabled:    isNavigationCollisionEnabled,
 			IsInvisibleToSecurityTeleporter: plan.IsIntroductionHidden && !isDefeated,
 			status:                          s.initialStatus(plan),
+		}
+		if restored.ReviveCount == 0 {
+			// Older checkpoints only identify the first revive from each source.
+			if snapshot.IsSelfResurrectionTriggered {
+				restored.ReviveCount++
+			}
+			if snapshot.IsAffixResurrectionTriggered {
+				restored.ReviveCount++
+			}
 		}
 		if restored.IsPublished && !restored.IsDefeated {
 			restored.startBirthPassives(time.Now())
@@ -1452,7 +1463,7 @@ func (s *Session) damage(
 	}
 	npc.IsDefeated = npc.HitPoint == 0
 	markScenarioSelfDeath(&npc, sourceObjectID, targetObjectID, meta.isForcedDefeat)
-	isSelfResurrectionStarted := npc.IsDefeated && npc.stalkerResurrection.defeat(now, meta.isForcedDefeat)
+	isSelfResurrectionStarted := npc.IsDefeated && npc.hasReviveLeft() && npc.stalkerResurrection.defeat(now, meta.isForcedDefeat)
 	if isSelfResurrectionStarted {
 		npc.IsSelfResurrectionTriggered = true
 	}
@@ -1471,7 +1482,7 @@ func (s *Session) damage(
 		npc.stalkerResurrection.isEffectPublished = false
 	}
 	isCorruptorStageTwoStarted := !meta.isForcedDefeat && npc.IsDefeated &&
-		!npc.IsCorruptorStageTwo &&
+		npc.hasReviveLeft() && !npc.IsCorruptorStageTwo &&
 		nounSpecies(npc.Plan.NounName) == "scaldronboss"
 	if isCorruptorStageTwoStarted {
 		npc.IsCorruptorStageTwo = true
@@ -1769,6 +1780,14 @@ func (e *Session) ResurrectFromAffix(objectID uint32, hitPointFraction float32) 
 	return npc, nil
 }
 
+func (e Snapshot) hasReviveLeft() bool {
+	return e.ReviveCount < 2
+}
+
+func (e Snapshot) CanRevive() bool {
+	return e.IsPublished && e.IsDefeated && !e.Plan.IsFixture && e.hasReviveLeft() && !IsResurrectionBlocked(e.Plan)
+}
+
 func (s *Session) resurrect(
 	objectID uint32, hitPointFraction float32, isLootSuppressed bool, damageImmunityDuration time.Duration,
 ) (Snapshot, error) {
@@ -1780,7 +1799,7 @@ func (s *Session) resurrect(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	npc, isFound := s.npcs[objectID]
-	if !isFound || !npc.IsPublished || !npc.IsDefeated || npc.Plan.IsFixture {
+	if !isFound || !npc.CanRevive() {
 		return Snapshot{}, fmt.Errorf("npcResurrectionUnavailable: %d", objectID)
 	}
 	maximumHitPoint := npc.Plan.NPCProfile.HitPoint
@@ -1789,6 +1808,7 @@ func (s *Session) resurrect(
 	}
 	npc.HitPoint = maximumHitPoint * hitPointFraction
 	npc.ManaPoint = npc.Plan.NPCProfile.PowerPoint
+	npc.ReviveCount++
 	npc.IsDefeated = false
 	npc.IsBlastopodDeployed = false
 	isAffixResurrection := npc.IsAffixResurrectionPending
@@ -1933,7 +1953,7 @@ func (s *Session) DefeatedCandidates(
 	candidate := make([]Snapshot, 0)
 	for _, objectID := range s.objectIDs {
 		npc := s.npcs[objectID]
-		if !npc.IsDefeated || !npc.IsPublished || npc.Plan.IsFixture || IsResurrectionBlocked(npc.Plan) ||
+		if !npc.CanRevive() ||
 			!zonegeometry.ContainsSphereStrict(source, npc.Plan.Position, maximumRange+npc.Plan.SpatialRadius()) {
 			continue
 		}

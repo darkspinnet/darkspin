@@ -70,7 +70,7 @@ func (e *Snapshot) startBirthPassives(at time.Time) {
 }
 
 func (e *Snapshot) armPersistentResurrection(at time.Time) {
-	if e.HasAffixModifier("Persistent_NPCAffixModifier") && canReceiveResurrection(e.Plan) {
+	if e.HasAffixModifier("Persistent_NPCAffixModifier") && e.canReceiveAffixResurrection() {
 		// Build 103's rezzing child waits before attaching the status and
 		// starts monitoring for a lethal hit only while its agent is alive.
 		e.status.persistentResurrectReadyAt = at.Add(500 * time.Millisecond)

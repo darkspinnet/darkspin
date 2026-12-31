@@ -226,6 +226,7 @@ type Snapshot struct {
 	IsSpawnStealthActive            bool
 	IsTurtleTriggered               bool
 	IsTurtleActive                  bool
+	ReviveCount                     uint8
 	IsSelfResurrectionTriggered     bool
 	stalkerResurrection             stalkerResurrectionCycle
 	invincitronShieldEnd            time.Time
