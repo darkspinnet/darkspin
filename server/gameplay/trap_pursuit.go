@@ -10,6 +10,19 @@ import (
 	actionraknet "github.com/darkspinnet/darkspin/server/zone/action/raknet103"
 )
 
+// Build 103 repeats Seraph's own squad placement as character slot 4 after
+// pursuit transfer. The original scheduled cast still owns the response.
+func (e gameplayPeerSession) isTurretPursuitRepeat(command raknet.ActionCommandData) bool {
+	original := e.nativeAbilityCancellation
+	return original.isSet && original.turretPlacement != nil &&
+		command.Common.Type == raknet.ActionUseCharacterAbility && command.Ability != nil &&
+		command.Ability.Index == 4 && command.Ability.TargetID == 0 &&
+		command.Common.ObjectID == original.objectID && command.Common.Unknown[0] == original.syncStamp &&
+		e.deployedObjectID == original.objectID && e.deployedCreatureIndex == original.creatureIndex &&
+		e.generation == original.generation && e.transportGeneration == original.transportGeneration &&
+		command.Ability.TargetPosition == *original.turretPlacement
+}
+
 // The caller holds the registry lock; every return releases it.
 func (e campaignAbilityCommandRuntime) pursueTrapLocked(
 	req campaignCharacterAbilityRequest, peerSession gameplayPeerSession,

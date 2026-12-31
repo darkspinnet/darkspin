@@ -187,7 +187,11 @@ func (e campaignNPCProjectileStep) produce() ([][]byte, error) {
 	travel := zoneability.Distance(launch, game.Vec3(contact))
 	collision := sim.ProjectileBoxCollision{Position: contact}
 	if travel > 0 {
-		collision, err = zonenpc.ResolveProjectileCollision(launch, game.Vec3(contact), currentTarget.Position, travel, geometry)
+		if !isDeflected && schedule.retirement != nil && schedule.retirement.pullTarget != nil && schedule.retirement.pullTarget.isTeleported {
+			collision, err = schedule.retirement.pullTarget.collision(launch, game.Vec3(contact), currentTarget.Position, travel, geometry)
+		} else {
+			collision, err = zonenpc.ResolveProjectileCollision(launch, game.Vec3(contact), currentTarget.Position, travel, geometry)
+		}
 		if err != nil {
 			runtime.registry.mutex.Unlock()
 			return schedule.fail("enemyProjectileCollision", err)

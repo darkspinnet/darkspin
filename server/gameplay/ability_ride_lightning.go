@@ -87,7 +87,9 @@ func (e rideLightningSchedule) produceArrival() ([][]byte, error) {
 		return nil, fmt.Errorf("rideTeleport: %w", err)
 	}
 	previousMotion := peerSession.playerMotionSnapshot()
-	err = peerSession.teleportPlayer(e.runtime.now(), e.destination)
+	previousPosition := peerSession.playerPosition
+	arrival := e.runtime.now()
+	err = peerSession.teleportPlayer(arrival, e.destination)
 	if err != nil {
 		e.runtime.registry.mutex.Unlock()
 		e.runtime.failScenarioRide(e.sessionKey, e.scenarioCast, "arrival teleport: "+err.Error())
@@ -100,6 +102,7 @@ func (e rideLightningSchedule) produceArrival() ([][]byte, error) {
 		e.runtime.failScenarioRide(e.sessionKey, e.scenarioCast, "arrival hero commit: "+err.Error())
 		return nil, fmt.Errorf("rideArrivalHero: %w", err)
 	}
+	e.runtime.registry.recordPullTeleportLocked(peerSession.zone, e.sourceObjectID, game.Vec3(previousPosition), arrival)
 	peerSession.arriveScenarioRide(e.scenarioCast, e.runtime.now())
 	e.runtime.registry.sessions[e.sessionKey] = peerSession
 	e.runtime.registry.mutex.Unlock()

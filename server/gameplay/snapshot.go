@@ -56,10 +56,18 @@ func (e *gameplaySessionRegistry) SyncSnapshot(
 			frame.Actor.GameID = peerSession.binding.GameID
 			frame.Actor.Remote = remote
 		}
-		frame.Sessions = append(
-			frame.Sessions,
-			e.snapshotSession(remote, peerSession, frame.CapturedAt),
-		)
+		state := e.snapshotSession(remote, peerSession, frame.CapturedAt)
+		if req.Actor.UserID > 0 && state.UserID == uint64(req.Actor.UserID) && peerSession.zone != nil {
+			inventory := peerSession.zone.MissionEquipment(state.UserID)
+			for _, item := range inventory.Equipments {
+				state.MissionItems = append(state.MissionItems, snapshot.MissionItemState{
+					ObjectID: item.ObjectID, ItemID: campaignEquipmentTransientIDMask | uint64(item.ObjectID),
+					RigblockID: item.RigblockID, PrefixID: item.PrefixID, SecondaryPrefixID: item.SecondaryPrefixID,
+					SuffixID: item.SuffixID, Level: item.Level, Rarity: item.Rarity, IsDetail: item.IsDetail,
+				})
+			}
+		}
+		frame.Sessions = append(frame.Sessions, state)
 	}
 	for _, decision := range e.diagnosticDecisions {
 		if req.Actor.Remote != "" && decision.remote != req.Actor.Remote {

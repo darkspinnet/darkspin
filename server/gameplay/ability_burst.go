@@ -1493,6 +1493,11 @@ func (r campaignAbilityCommandRuntime) handleHeroProjectileBurst(
 		return nil, fmt.Errorf("heroBurstSoulPresentation: %w", soulErr)
 	}
 	immediatePackets = append(immediatePackets, soulPackets...)
+	if definition.Name == "PlasmaRandom_WebbedLightning" &&
+		peerSession.nativeAbilityCancellation.isSet &&
+		peerSession.nativeAbilityCancellation.syncStamp == command.Common.Unknown[0] {
+		peerSession.nativeAbilityCancellation.webbedRelease = releaseReservation
+	}
 	scenarioCast := peerSession.prepareScenarioBurst(request, activeAbilityID, abilityStartTime, targetPosition, targetObjectID, len(definition.HitDelays))
 	var channel *rocketBarrageChannel
 	if definition.Name == "MissileTempestActive" {

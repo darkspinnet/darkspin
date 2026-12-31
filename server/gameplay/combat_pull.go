@@ -6,12 +6,58 @@ import (
 	"sync"
 	"time"
 
+	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/util"
 	zone "github.com/darkspinnet/darkspin/server/zone"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
 )
+
+type campaignPullTarget struct {
+	objectID     uint32
+	previous     game.Vec3
+	tip          game.Vec3
+	isTeleported bool
+}
+
+func (e *gameplaySessionRegistry) recordPullTeleportLocked(origin *zone.Zone, objectID uint32, previous game.Vec3, at time.Time) {
+	for run, retirement := range e.projectileRetirements {
+		target := retirement.pullTarget
+		if target == nil || target.objectID != objectID || retirement.originalZone != origin || !retirement.isPublished {
+			continue
+		}
+		shot := run.Snapshot(at)
+		if !shot.IsActive || shot.IsGravityDeflected {
+			continue
+		}
+		target.previous = previous
+		target.tip = game.Vec3(shot.Position)
+		target.isTeleported = true
+	}
+}
+
+func (e *campaignPullTarget) collision(launch, end, current game.Vec3, travel float32, geometry zonenpc.ProjectileGeometry) (sim.ProjectileBoxCollision, error) {
+	// Only the flying tip can grab a hero. The trailing beam is visual.
+	before := min(travel, e.tip.Sub(launch).Length())
+	if before > 0 {
+		hit, err := zonenpc.ResolveProjectileCollision(launch, end, e.previous, before, geometry)
+		if err != nil {
+			return sim.ProjectileBoxCollision{}, fmt.Errorf("pullBeforeTeleport: %w", err)
+		}
+		if hit.IsDirectHit || before >= travel {
+			return hit, nil
+		}
+	}
+	hit, err := zonenpc.ResolveProjectileCollision(e.tip, end, current, travel-before, geometry)
+	if err != nil {
+		return sim.ProjectileBoxCollision{}, fmt.Errorf("pullAfterTeleport: %w", err)
+	}
+	hit.TravelDistance += before
+	hit.ExitTravelDistance += before
+	return hit, nil
+}
 
 // Build 103 projectile template 38 links the caster to the flying tip.
 // Modifier 583 owns a separate link to the victim after contact.

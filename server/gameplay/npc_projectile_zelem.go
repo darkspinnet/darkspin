@@ -910,6 +910,9 @@ func (r campaignNPCActionRuntime) produceZelemShotWithVolley(
 			originalZone: peerSession.zone, generation: generation, objectID: projectileObjectID, run: projectileRun,
 		},
 	}
+	if isControlProjectile {
+		projectileSchedule.retirement.pullTarget = &campaignPullTarget{objectID: target.ObjectID}
+	}
 	if isControlProjectile && r.effectPool != nil {
 		projectileSchedule.retirement.pullBeam = &campaignPullFlight{
 			sourceObjectID: objectID, effectName: profile.ForcedMovementEffectName,

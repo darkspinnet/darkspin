@@ -108,6 +108,26 @@ func (e campaignTossSchedule) advanceGrenadeLocked(member *gameplayPeerSession,
 	return nil
 }
 
+func grenadeContactHeight(mesh *navigation.Mesh, contact, aim sim.Position) (float32, bool) {
+	// Template 630 changes the first hop's XY range but leaves Z at the distant aim point.
+	if contact.X == aim.X && contact.Y == aim.Y {
+		return 0, false
+	}
+	layer, isFound := mesh.SelectDropLayer()
+	if !isFound {
+		return 0, false
+	}
+	surface, err := mesh.Project(navigation.Vec3(contact), navigation.ProjectionOptions{
+		PlanLayer: layer, IsPlanar: true, MaxDistance: 0.05,
+	})
+	if err != nil {
+		return 0, false
+	}
+	// Keep the original arc for small offsets and avoid snapping to a distant floor.
+	offset := math.Abs(float64(surface.Position.Z - contact.Z))
+	return surface.Position.Z, offset > 0.5 && offset <= 2
+}
+
 func grenadeLanding(mesh *navigation.Mesh, layer uint8, start sim.Position, dx, dy float32) (sim.Position, bool) {
 	// Only continue across contiguous walkable ground. A projection across a
 	// platform gap would let a grenade hit enemies on another floor.

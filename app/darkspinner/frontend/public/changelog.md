@@ -2,6 +2,16 @@
 
 ### 2026-12-31
 
+- [#369](https://github.com/darkspinnet/darkspin/issues/369) Clear Blitz’s stuck casting pose when Webbed Lightning is canceled before its bolts launch.
+- [#367](https://github.com/darkspinnet/darkspin/issues/367) Clear boss and captain music cues before Game Over when the party loses an encounter.
+- [#366](https://github.com/darkspinnet/darkspin/issues/366) Let Pouncing Hunters finish their resurrection animation before attacking, including when a Rezzer revives them.
+- [#365](https://github.com/darkspinnet/darkspin/issues/365) Remove lingering campaign projectile effects when a shot finishes without sending its deletion.
+- [#364](https://github.com/darkspinnet/darkspin/issues/364) Resume campaign loading instead of waiting for a new squad vote when a player reconnects after the ten-minute grace period.
+- [#362](https://github.com/darkspinnet/darkspin/issues/362) Require a direct walking path before moving DNA drops away from the hero after breaking scenery.
+- [#361](https://github.com/darkspinnet/darkspin/issues/361) Let Jinx share Voodoo Charm between players and AI companions and require a nearby enemy before campaign bots cast Web Transfusion.
+- [#360](https://github.com/darkspinnet/darkspin/issues/360) Let AI companions cast Savage Ally and prevent short Wild Charge and Roar of Derision casts from leaving the charge animation looping.
+- [#359](https://github.com/darkspinnet/darkspin/issues/359) Limit each enemy to two revives per lifetime across all resurrection sources.
+- [#357](https://github.com/darkspinnet/darkspin/issues/357) Fix a client crash when a Vaulting Amphiod’s poison pool damages the local hero.
 - Add DB’s Palace to random campaign replays when its build 127 add-on is enabled. Its /warp command queues a fresh seeded replay, also available through the db_palace scenario
 
 ### 2026-12-30

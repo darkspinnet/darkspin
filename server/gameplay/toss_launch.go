@@ -53,6 +53,16 @@ func (e campaignTossSchedule) produceLaunch() ([][]byte, error) {
 		return nil, fmt.Errorf("tossRefresh: %w", err)
 	}
 	if mesh := e.runtime.registry.abilityNavigationLocked(peerSession); mesh != nil {
+		if plan.Definition.Toss.Behavior == sim.TossAbilityBehaviorTrapper && plan.Lob.BounceCount > 0 {
+			height, isAdjusted := grenadeContactHeight(mesh, plan.Destination, destination)
+			if isAdjusted {
+				destination.Z = height
+				plan, err = zoneability.RefreshTossLaunch(e.plan, destination, launchTime)
+				if err != nil {
+					return nil, fmt.Errorf("grenadeFlight: %w", err)
+				}
+			}
+		}
 		volume := e.runtime.program.ProjectileDefinition(plan.Definition.Toss.ProjectileNoun, 0).OtherVolume
 		plan, err = clipLobObstacles(mesh, plan, volume)
 		if err != nil {

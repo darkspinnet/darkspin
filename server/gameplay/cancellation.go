@@ -4,6 +4,8 @@ import (
 	"fmt"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
+	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
+	zoneaction "github.com/darkspinnet/darkspin/server/zone/action"
 	actionraknet "github.com/darkspinnet/darkspin/server/zone/action/raknet103"
 )
 
@@ -16,6 +18,9 @@ type nativeAbilityCancellation struct {
 	transportGeneration uint64
 	syncStamp           uint8
 	isSet               bool
+	webbedRelease       zoneaction.ReleaseReservation
+	isWebbedInterrupted bool
+	turretPlacement     *raknet.Vector3
 }
 
 func (e *gameplaySessionRegistry) rememberNativeAbilityRequest(
@@ -82,8 +87,17 @@ func (e gameplaySimpleActionRuntime) cancel(
 	if err != nil {
 		return nil, fmt.Errorf("cancelCompletion: %w", err)
 	}
+	packets = append(packets, completion)
+	if original.isWebbedInterrupted {
+		// Build 103 completes the token on Cancel but keeps the cast pose.
+		reset, resetErr := abilityraknet.AnimationReset(original.objectID, packet.SourceTime)
+		if resetErr != nil {
+			return nil, fmt.Errorf("webbedCancelReset: %w", resetErr)
+		}
+		packets = append(packets, reset)
+	}
 	current.basicSequence.ResetCombo()
 	current.nativeAbilityCancellation = nativeAbilityCancellation{}
 	e.registry.sessions[packet.Address.String()] = current
-	return append(packets, completion), nil
+	return packets, nil
 }

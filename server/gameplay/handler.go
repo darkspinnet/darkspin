@@ -269,6 +269,9 @@ func (r gameplayActionRuntime) handleCommand(
 		}
 		peerSession = currentSession
 		if !isAutonomous && !isPendingBasic {
+			if peerSession.isTurretPursuitRepeat(command) {
+				return nil, nil
+			}
 			r.registry.rememberNativeAbilityRequest(packet.Address.String(), peerSession, command)
 		}
 		if peerSession.campaignTunnelTransfer != nil {

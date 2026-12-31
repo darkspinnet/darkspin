@@ -346,6 +346,18 @@ type DirectorPublicationState struct {
 	ListenerCount    int    `json:"listener_count"`
 }
 
+type MissionItemState struct {
+	ObjectID          uint32 `json:"object_id"`
+	ItemID            uint64 `json:"item_id"`
+	RigblockID        uint16 `json:"rigblock_id"`
+	PrefixID          uint16 `json:"prefix_id"`
+	SecondaryPrefixID uint16 `json:"secondary_prefix_id"`
+	SuffixID          uint16 `json:"suffix_id"`
+	Level             uint16 `json:"level"`
+	Rarity            uint8  `json:"rarity"`
+	IsDetail          bool   `json:"is_detail"`
+}
+
 // SessionState describes one authoritative gameplay binding and its observed
 // zone objects at the snapshot boundary.
 type SessionState struct {
@@ -377,6 +389,7 @@ type SessionState struct {
 	Randoms               []RandomState              `json:"randoms,omitempty"`
 	Squad                 SquadState                 `json:"squad"`
 	CrystalInventory      CrystalInventoryState      `json:"crystal_inventory"`
+	MissionItems          []MissionItemState         `json:"mission_items,omitempty"`
 	AbilityRuntimes       []AbilityRuntimeState      `json:"ability_runtimes,omitempty"`
 	ZoneElapsedMS         int64                      `json:"zone_elapsed_ms,omitempty"`
 	ZoneCompletionID      uint64                     `json:"zone_completion_id,omitempty"`

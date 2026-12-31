@@ -2,6 +2,11 @@
 
 ### 2026-12-31
 
+- #373 Include the reporting player’s current mission equipment and item IDs in `/bug` snapshots.
+- #372 Keep Seraph-XS walking into Auto Turret range when the client repeats her squad command as a character ability.
+- #371 Prevent Grappling Pulsars from grabbing Blitz along a beam path the projectile already crossed before Ride the Lightning landed.
+- #370 Correct Seraph-XS’s Trapper Grenade landing height so it can keep bouncing down slopes.
+- #369 Clear Blitz’s stuck casting pose when Webbed Lightning is canceled before its bolts launch.
 - #367 Clear boss and captain music cues before Game Over when the party loses an encounter.
 - #366 Let Pouncing Hunters finish their resurrection animation before attacking, including when a Rezzer revives them.
 - #365 Remove lingering campaign projectile effects when a shot finishes without sending its deletion.

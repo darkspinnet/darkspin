@@ -3812,6 +3812,9 @@ func (e campaignActionAuthority) cancel(
 		healingChannel = peerSession.heroHealingTicks
 		peerSession.heroHealingTicks = nil
 	}
+	cancel := &peerSession.nativeAbilityCancellation
+	cancel.isWebbedInterrupted = peerSession.abilityReleaseSession().IsCurrent(cancel.webbedRelease) &&
+		!peerSession.isAbilityReleaseReady(now)
 	interruptedBasic := peerSession.resetInterruptibleActionAdmission()
 	// Build 103 sends ActionCancel when held basic input is released. Once the
 	// swing owns a transport schedule, cancellation releases the held-input

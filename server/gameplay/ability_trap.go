@@ -630,6 +630,10 @@ func (r campaignAbilityCommandRuntime) handleHeroTrap(
 			// Admission refreshes the motion clock under the registry lock.
 			// Pursuit must use that time rather than the earlier request time.
 			req.startTime = abilityStartTime
+			if definition.Name == "TurretTrap" && req.command.Ability.Index == 6+peerSession.deployedCreatureIndex &&
+				peerSession.nativeAbilityCancellation.syncStamp == req.command.Common.Unknown[0] {
+				peerSession.nativeAbilityCancellation.turretPlacement = &position
+			}
 			return r.pursueTrapLocked(req, peerSession, sessionKey, position, admissionRange)
 		}
 		r.registry.mutex.Unlock()

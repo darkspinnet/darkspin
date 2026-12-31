@@ -30,6 +30,7 @@ type campaignProjectileRetirement struct {
 	extraPackets         [][]byte
 	arcturusMissile      *campaignArcturusMissile
 	pullBeam             *campaignPullFlight
+	pullTarget           *campaignPullTarget
 	controlPacketBatches []timeBubbleControlBatch
 	ghostContacts        ghostFormProjectileContacts
 	isFlakSampled        bool
