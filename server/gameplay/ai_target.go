@@ -57,7 +57,7 @@ func (e gameplayPendingRuntime) playerAIAllyLocked(member gameplayPeerSession) (
 }
 
 func (e gameplayPendingRuntime) playerAITargetLocked(
-	member *gameplayPeerSession, ally gameplayPeerSession, isAllyFound bool, now time.Time,
+	member *gameplayPeerSession, ally gameplayPeerSession, isAllyFound bool, now time.Time, isRanged bool,
 ) (playerAITarget, bool) {
 	isCampaignBot := member.binding.IsServerBot && member.binding.Mode == game.ModeChain
 	targets := make([]playerAITarget, 0)
@@ -75,6 +75,9 @@ func (e gameplayPendingRuntime) playerAITargetLocked(
 		}
 	} else if member.zone != nil && member.zone.NPCs() != nil {
 		for _, npc := range member.zone.NPCs().TargetSnapshots() {
+			if !isRanged && member.isInsideAcid(npc.Position) {
+				continue
+			}
 			target := playerAITarget{objectID: npc.ObjectID,
 				position: raknet.Vector3(npc.Position), radius: npc.Radius, aggroTargetID: npc.TargetObjectID,
 				healthRatio: npc.HealthRatio, isPriority: npc.IsPriority}

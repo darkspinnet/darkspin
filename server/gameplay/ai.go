@@ -22,6 +22,7 @@ const playerAISwapAdvantage = float32(0.20)
 const playerAIFleeHealthRatio = float32(0.15)
 
 type playerAIState struct {
+	acidClouds         []botAcidCloud
 	medicTargetID      uint32
 	medicPendingUntil  time.Time
 	isEnabled          bool
@@ -255,6 +256,7 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 		member.isEnemyStunActive(now) || member.isEnemySleepActive(now) || member.isEnemyFearActive(now) {
 		return command, false, nil
 	}
+	member.playerAI.acidClouds = e.botAcidCloudsLocked(member)
 	target := e.playerAIRescueTargetLocked(member, now)
 	supportCommand, isSupportReady, supportErr := e.planPlayerAISupportLocked(member, command, now, target.isRescue)
 	if supportErr != nil {
@@ -269,6 +271,13 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 		if member.deployedHitPoint() > incoming*1.5 {
 			// Attacking or swapping would cancel the healing channel.
 			return command, false, nil
+		}
+	}
+	if !member.isEnemyRootActive(now) {
+		goal, isExposed := member.acidEscapeGoal()
+		if isExposed {
+			member.playerAI.moveUntil = time.Time{}
+			return e.playerAIMoveLocked(member, command, goal)
 		}
 	}
 	if !target.isRescue && !member.isOverdriveActiveAt(now) {
@@ -313,7 +322,7 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 	attackRange := heroAbilityAdmissionRange(creature, definition)
 	isTargetFound := target.isRescue
 	if !target.isRescue {
-		target, isTargetFound = e.playerAITargetLocked(member, ally, isAllyFound, now)
+		target, isTargetFound = e.playerAITargetLocked(member, ally, isAllyFound, now, isRanged)
 	}
 	treeGoal, isTreeHealing, rangedThreat := e.playerAITreeGoalLocked(*member, now,
 		attackRange+member.deployedCampaignActorFootprintRadius())
@@ -659,6 +668,7 @@ func playerAIFlee(source, target raknet.Vector3, distance float32) raknet.Vector
 func playerAIMove(member *gameplayPeerSession, command raknet.ActionCommandData,
 	goal raknet.Vector3,
 ) (raknet.ActionCommandData, bool, error) {
+	goal = member.avoidAcidGoal(goal)
 	isMoving := zonegeometry.Distance(game.Vec3(member.playerPosition), game.Vec3(goal)) > 0.5
 	if !isMoving && !member.playerAI.isMoving {
 		return command, false, nil

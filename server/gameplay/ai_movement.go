@@ -179,6 +179,7 @@ func (e gameplayPendingRuntime) playerAIMoveLocked(
 	if isLayerFound {
 		botCount, rank := e.campaignBotFormationLocked(*member)
 		if botCount > 1 && !member.playerAI.isTreeHealing &&
+			!member.isInsideAcid(game.Vec3(member.playerPosition)) &&
 			zonegeometry.Distance(game.Vec3(member.playerPosition), game.Vec3(goal)) > 0.75 &&
 			e.isCampaignBotGoalCrowdedLocked(*member, goal) {
 			angle := 2 * math.Pi * float64(rank) / float64(botCount)
