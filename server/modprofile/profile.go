@@ -1,5 +1,5 @@
 // Package modprofile owns offline, launcher-managed creature bindings.
-// Its repository must be dedicated to modded profiles and have no live sessions.
+// Changes are made while the selected local profile is offline.
 package modprofile
 
 import (
@@ -107,6 +107,63 @@ type appearanceRecovery struct {
 	LargeURL string
 }
 
+// Suspend keeps an edited Spore appearance available while showing the original hero.
+func Suspend(record *sporenet.UserRecord) error {
+	for _, creature := range record.Creatures {
+		if creature == nil {
+			continue
+		}
+		key := "mod.original." + strconv.FormatUint(uint64(creature.ID), 10)
+		if record.Settings[key+".creation"] == "" || record.Settings[key+".suspended"] != "" {
+			continue
+		}
+		payload, err := json.Marshal(appearanceRecovery{creature.Version, creature.ThumbImageURL, creature.LargeImageURL})
+		if err != nil {
+			return fmt.Errorf("appearanceEncode: %w", err)
+		}
+		record.Settings[key+".suspended"] = string(payload)
+		creature.Version = originalVersion(record.Settings[key+".version"])
+		creature.ThumbImageURL = record.Settings[key+".thumb"]
+		creature.LargeImageURL = record.Settings[key+".large"]
+	}
+	return nil
+}
+
+func originalVersion(text string) uint32 {
+	version, err := strconv.ParseUint(text, 10, 32)
+	if err != nil || version == 0 {
+		return 1
+	}
+	return uint32(version)
+}
+
+// Resume restores the private appearance snapshot before rebasing its image URLs.
+func Resume(record *sporenet.UserRecord) error {
+	for _, creature := range record.Creatures {
+		if creature == nil {
+			continue
+		}
+		key := "mod.original." + strconv.FormatUint(uint64(creature.ID), 10)
+		payload := record.Settings[key+".suspended"]
+		if payload == "" {
+			continue
+		}
+		var appearance appearanceRecovery
+		err := json.Unmarshal([]byte(payload), &appearance)
+		if err != nil {
+			return fmt.Errorf("appearanceDecode: %w", err)
+		}
+		record.Settings[key+".thumb"] = creature.ThumbImageURL
+		record.Settings[key+".large"] = creature.LargeImageURL
+		record.Settings[key+".version"] = strconv.FormatUint(uint64(creature.Version), 10)
+		creature.Version = appearance.Version
+		creature.ThumbImageURL = appearance.ThumbURL
+		creature.LargeImageURL = appearance.LargeURL
+		delete(record.Settings, key+".suspended")
+	}
+	return nil
+}
+
 // Resync retains every previous appearance reference and its PNG files. Only
 // unbound creatures select the installed template; inventory is not changed.
 func resyncUnbound(record *sporenet.UserRecord, boundNames map[string]bool) error {
@@ -171,6 +228,10 @@ func ApplyAppearances(
 	if err != nil {
 		return fmt.Errorf("appearanceLoad: %w", err)
 	}
+	err = Resume(&record)
+	if err != nil {
+		return fmt.Errorf("appearanceResume: %w", err)
+	}
 	if record.Settings == nil {
 		record.Settings = make(map[string]string)
 	}
@@ -187,7 +248,8 @@ func ApplyAppearances(
 			if !strings.EqualFold(creature.TemplateName, appearance.HeroName) {
 				continue
 			}
-			if !isOriginal {
+			if !isOriginal || previousCreationID == "" && record.Settings[key+".version"] != "" {
+				record.Settings[key+".version"] = strconv.FormatUint(uint64(creature.Version), 10)
 				record.Settings[key+".thumb"] = creature.ThumbImageURL
 				record.Settings[key+".large"] = creature.LargeImageURL
 			}
@@ -213,7 +275,7 @@ func ApplyAppearances(
 			if previousCreationID != "" && isOriginal {
 				creature.ThumbImageURL = originalThumb
 				creature.LargeImageURL = record.Settings[key+".large"]
-				creature.Version = 1
+				creature.Version = originalVersion(record.Settings[key+".version"])
 			} else {
 				// Mod launches select a fresh loopback port. Stock Body saves
 				// need the same current-server image references as bound saves.

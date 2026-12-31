@@ -46,6 +46,7 @@ type debugProfileCredential struct {
 // debugHost owns an ordinary local loopback server. It does not
 // register a solo mission, force a Continue shell, or infer client readiness.
 type debugHost struct {
+	addonManifest     string
 	server            *serverruntime.Server
 	Address           string
 	GameDirectory     string
@@ -132,6 +133,18 @@ func newDebugHost(ctx context.Context, req debugHostRequest) (*debugHost, error)
 	if input.SHA256 != working.SHA256 {
 		return nil, errors.New("debug working content digest differs from preserved input")
 	}
+	addon := levelAddon{databasePath: working.Path}
+	if !req.IsModded {
+		paths, pathErr := resolveSpinnerBasePaths(req.GameDirectory)
+		if pathErr != nil {
+			return nil, fmt.Errorf("addonPaths: %w", pathErr)
+		}
+		paths.contentPath = working.Path
+		addon, err = loadLevelAddon(startupContext, paths, filepath.Join(runtimePath, "cache", "addon"))
+		if err != nil {
+			return nil, fmt.Errorf("scenarioAddon: %w", err)
+		}
+	}
 	err = content.PrepareWeb(startupContext, content.WebOptions{GamePath: req.GameDirectory,
 		StaticPath: filepath.Join(runtimePath, "cache", "www", "static")})
 	if err != nil {
@@ -175,7 +188,7 @@ func newDebugHost(ctx context.Context, req debugHostRequest) (*debugHost, error)
 	host := &debugHost{runID: req.RunID, secret: secret, GameDirectory: req.GameDirectory,
 		runtimePath: runtimePath, reportDirectory: req.Paths.ReportDirectory,
 		serverLogPath: filepath.Join(req.Paths.ReportDirectory, "server.log"), serverTracePath: filepath.Join(req.Paths.TraceDirectory, "server.jsonl"),
-		FangPath: req.FangPath, ContentPath: working.Path, IsModded: req.IsModded, Address: net.JoinHostPort("127.0.0.1", strconv.Itoa(int(req.Port))),
+		FangPath: req.FangPath, ContentPath: addon.databasePath, addonManifest: addon.manifestPath, IsModded: req.IsModded, Address: net.JoinHostPort("127.0.0.1", strconv.Itoa(int(req.Port))),
 		credentialsByName: make(map[string]debugProfileCredential), done: make(chan struct{}), logOutput: logOutput}
 	routes := []serverruntime.HTTPRoute{{Pattern: "/scenario/ready", Methods: []string{http.MethodGet}, Handler: scenarioReadyHandler{marker: marker}}}
 	if req.LauncherHandler != nil {
@@ -184,10 +197,12 @@ func newDebugHost(ctx context.Context, req debugHostRequest) (*debugHost, error)
 	}
 	host.server, err = serverruntime.New(serverruntime.Options{
 		GamePath: req.GameDirectory, ConfigPath: configPath, RuntimePath: runtimePath,
-		IsModded:   req.IsModded,
-		Logger:     log.New(logOutput, "", log.LstdFlags|log.LUTC),
-		TracePath:  filepath.Join(req.Paths.TraceDirectory, "server.jsonl"),
-		HTTPRoutes: routes,
+		ContentDatabasePath: addon.databasePath, LevelAddons: addon.selection,
+		BaseContentDatabasePath: working.Path,
+		IsModded:                req.IsModded,
+		Logger:                  log.New(logOutput, "", log.LstdFlags|log.LUTC),
+		TracePath:               filepath.Join(req.Paths.TraceDirectory, "server.jsonl"),
+		HTTPRoutes:              routes,
 	})
 	if err != nil {
 		closeErr := logOutput.Close()

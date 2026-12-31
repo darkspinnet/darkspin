@@ -50,10 +50,7 @@ func prepareDebugMod(ctx context.Context, host *debugHost, cacheDirectory string
 		if settingErr != nil {
 			return "", fmt.Errorf("modSettings: %w", settingErr)
 		}
-		sourcePath = settings.Mod.SporePath
-		if sourcePath == "" {
-			sourcePath = detectSporeInstallation()
-		}
+		sourcePath = detectAddon(paths, settings).SporePath
 	}
 	if sourcePath != "" {
 		sourcePath, err = creationreader.Installation(sourcePath)

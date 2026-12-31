@@ -157,6 +157,7 @@ type Instance struct {
 	isStartPublished           bool
 	isAdmissionReserved        bool
 	isCheckpointRestore        bool
+	isReplayWarp               bool
 	gameplayReady              chan struct{}
 	tutorialCompletions        map[int64]struct{}
 	effectPreviews             map[int64]EffectPreview
@@ -344,13 +345,13 @@ func (g *Instance) IsCheckpointRestore() bool {
 	return isCheckpointRestore
 }
 
-// IsWarped reports whether the game was created from a consumed developer warp.
+// IsWarped reports whether admission used a queued warp, including a pinned replay.
 func (g *Instance) IsWarped() bool {
 	if g == nil {
 		return false
 	}
 	g.mu.RLock()
-	isWarped := g.Info.IsWarped
+	isWarped := g.Info.IsWarped || g.isReplayWarp
 	g.mu.RUnlock()
 	return isWarped
 }
@@ -1154,6 +1155,7 @@ func (g *Instance) SetState(state SessionState) {
 
 // Manager owns active game instances.
 type Manager struct {
+	levelAddons LevelAddons
 	scenarioMapState
 	scenarioRecipeState
 	mu                    sync.RWMutex
@@ -1168,8 +1170,14 @@ type Manager struct {
 }
 
 func NewManager() *Manager {
+	return NewManagerWithAddons(LevelAddons{})
+}
+
+// NewManagerWithAddons freezes the local level selection for this server lifetime.
+func NewManagerWithAddons(addons LevelAddons) *Manager {
 	return &Manager{
-		nextID: 1, games: make(map[uint32]*Instance),
+		levelAddons: addons,
+		nextID:      1, games: make(map[uint32]*Instance),
 		pendingCampaignWarps: make(map[int64]string),
 	}
 }
@@ -1229,12 +1237,12 @@ func fallbackCampaignRunSeed(gameID uint32, createdAt time.Time) uint64 {
 func (m *Manager) Restore(
 	checkpoint ResumeCheckpoint, user *sporenet.User,
 ) (*Instance, error) {
-	isTutorial := strings.EqualFold(checkpoint.Level, TutorialLevel) ||
-		strings.EqualFold(checkpoint.Level, TutorialDirectorLevel)
+	isTutorial := IsTutorialLevel(checkpoint.Level)
 	isDifficultyValid := isTutorial && checkpoint.Difficulty == 0 ||
 		!isTutorial && checkpoint.Difficulty > 0
 	if m == nil || user == nil || checkpoint.GameID == 0 || checkpoint.RunSeed == 0 ||
 		checkpoint.Level == "" || !isDifficultyValid ||
+		!isTutorial && !m.levelAddons.allowsLevel(checkpoint.Level, ModeChain) ||
 		checkpoint.Slot >= MaxGamePlayers ||
 		checkpoint.ExpectedPlayerCount == 0 ||
 		checkpoint.ExpectedPlayerCount > MaxGamePlayers ||
@@ -1457,8 +1465,12 @@ func (e *Manager) RequestCampaignWarp(id int64, level string) bool {
 			return false
 		}
 	}
+	canonical, isAvailable := e.levelAddons.ResolveWarp(level)
+	if !isAvailable {
+		return false
+	}
 	e.mu.Lock()
-	e.pendingCampaignWarps[id] = level
+	e.pendingCampaignWarps[id] = canonical
 	e.mu.Unlock()
 	return true
 }

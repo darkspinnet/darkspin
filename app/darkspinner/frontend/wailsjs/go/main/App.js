@@ -6,8 +6,8 @@ export function Authorize(arg1) {
   return window['go']['main']['App']['Authorize'](arg1);
 }
 
-export function BrowseModSporeDirectory(arg1) {
-  return window['go']['main']['App']['BrowseModSporeDirectory'](arg1);
+export function BrowseAddonDirectory(arg1) {
+  return window['go']['main']['App']['BrowseAddonDirectory'](arg1);
 }
 
 export function Cancel() {
@@ -62,10 +62,6 @@ export function CreateProfile(arg1, arg2, arg3) {
   return window['go']['main']['App']['CreateProfile'](arg1, arg2, arg3);
 }
 
-export function DeleteModProfile(arg1) {
-  return window['go']['main']['App']['DeleteModProfile'](arg1);
-}
-
 export function DeleteProfile(arg1) {
   return window['go']['main']['App']['DeleteProfile'](arg1);
 }
@@ -86,10 +82,6 @@ export function DeleteRemoteProfile(arg1, arg2, arg3) {
   return window['go']['main']['App']['DeleteRemoteProfile'](arg1, arg2, arg3);
 }
 
-export function DetectModSporePath() {
-  return window['go']['main']['App']['DetectModSporePath']();
-}
-
 export function DiscardInterruptedMission(arg1) {
   return window['go']['main']['App']['DiscardInterruptedMission'](arg1);
 }
@@ -100,6 +92,10 @@ export function DownloadRemoteControlDiagnostic(arg1, arg2, arg3, arg4) {
 
 export function FilterRemoteControlHistory(arg1, arg2, arg3) {
   return window['go']['main']['App']['FilterRemoteControlHistory'](arg1, arg2, arg3);
+}
+
+export function GetAddonConfiguration() {
+  return window['go']['main']['App']['GetAddonConfiguration']();
 }
 
 export function GetGameSkinAssets(arg1) {
@@ -126,8 +122,8 @@ export function GetLauncherLanguageConfiguration() {
   return window['go']['main']['App']['GetLauncherLanguageConfiguration']();
 }
 
-export function GetLongGamePath(arg1, arg2, arg3) {
-  return window['go']['main']['App']['GetLongGamePath'](arg1, arg2, arg3);
+export function GetLongGamePath(arg1, arg2) {
+  return window['go']['main']['App']['GetLongGamePath'](arg1, arg2);
 }
 
 export function GetLuaConsole() {
@@ -138,8 +134,8 @@ export function GetMatchmakingConfiguration() {
   return window['go']['main']['App']['GetMatchmakingConfiguration']();
 }
 
-export function GetModConfiguration() {
-  return window['go']['main']['App']['GetModConfiguration']();
+export function GetModConfiguration(arg1) {
+  return window['go']['main']['App']['GetModConfiguration'](arg1);
 }
 
 export function GetModPortrait(arg1) {
@@ -202,8 +198,8 @@ export function GetServerConfiguration() {
   return window['go']['main']['App']['GetServerConfiguration']();
 }
 
-export function GetSquadPortraits(arg1, arg2) {
-  return window['go']['main']['App']['GetSquadPortraits'](arg1, arg2);
+export function GetSquadPortraits(arg1) {
+  return window['go']['main']['App']['GetSquadPortraits'](arg1);
 }
 
 export function GetSquadSnapshot(arg1) {
@@ -238,10 +234,6 @@ export function KillLuaSession() {
   return window['go']['main']['App']['KillLuaSession']();
 }
 
-export function LaunchModProfile(arg1) {
-  return window['go']['main']['App']['LaunchModProfile'](arg1);
-}
-
 export function LaunchRemoteProfile(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['LaunchRemoteProfile'](arg1, arg2, arg3, arg4);
 }
@@ -268,6 +260,10 @@ export function LoginRemoteProfile(arg1, arg2, arg3, arg4) {
 
 export function ModerateRemoteControlUser(arg1, arg2, arg3, arg4, arg5) {
   return window['go']['main']['App']['ModerateRemoteControlUser'](arg1, arg2, arg3, arg4, arg5);
+}
+
+export function OpenAddonFolder() {
+  return window['go']['main']['App']['OpenAddonFolder']();
 }
 
 export function OpenControlDiagnosticFolder(arg1) {
@@ -330,10 +326,6 @@ export function RepairLauncherIntegration(arg1) {
   return window['go']['main']['App']['RepairLauncherIntegration'](arg1);
 }
 
-export function ResetModProfileDisplay(arg1) {
-  return window['go']['main']['App']['ResetModProfileDisplay'](arg1);
-}
-
 export function ResetProfileDisplay(arg1, arg2) {
   return window['go']['main']['App']['ResetProfileDisplay'](arg1, arg2);
 }
@@ -354,8 +346,16 @@ export function RunLuaScript(arg1) {
   return window['go']['main']['App']['RunLuaScript'](arg1);
 }
 
+export function SaveAddonConfiguration(arg1) {
+  return window['go']['main']['App']['SaveAddonConfiguration'](arg1);
+}
+
 export function SaveModProfile(arg1) {
   return window['go']['main']['App']['SaveModProfile'](arg1);
+}
+
+export function ScanAddonPaths(arg1) {
+  return window['go']['main']['App']['ScanAddonPaths'](arg1);
 }
 
 export function ScanRemoteServers(arg1) {
@@ -404,10 +404,6 @@ export function SetLocalServicesRequired(arg1) {
 
 export function SetMatchmakingConfiguration(arg1) {
   return window['go']['main']['App']['SetMatchmakingConfiguration'](arg1);
-}
-
-export function SetModSporePath(arg1) {
-  return window['go']['main']['App']['SetModSporePath'](arg1);
 }
 
 export function SetRemoteControlCapacity(arg1, arg2, arg3) {

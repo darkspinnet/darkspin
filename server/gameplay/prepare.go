@@ -31,7 +31,10 @@ func zonePrepareMessage(binding game.GameplayBinding) (raknet.PrepareForStartMes
 	if err != nil {
 		return raknet.PrepareForStartMessage{}, fmt.Errorf("setupStage: %w", err)
 	}
-	levelAsset := strings.TrimSuffix(strings.ToLower(binding.Level), "_v2")
+	levelAsset := strings.ToLower(binding.Level)
+	if !binding.IsTutorialV2Enabled {
+		levelAsset = strings.TrimSuffix(levelAsset, "_v2")
+	}
 	mapSeed, prepareMask, err := prepareMapInputs(binding, levelAsset, levelIndex)
 	if err != nil {
 		return raknet.PrepareForStartMessage{}, fmt.Errorf("setupInputs: %w", err)

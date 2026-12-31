@@ -58,6 +58,10 @@ func (e *App) StartDetachedGameInstance(identity string) error {
 	if !isFound {
 		return errors.New("selected Crogenitor does not exist")
 	}
+	arguments, err = e.localAddonArguments(arguments, identity, serverAddress)
+	if err != nil {
+		return fmt.Errorf("detachedAddons: %w", err)
+	}
 	err = e.recordProfileConnection(identity)
 	if err != nil {
 		return fmt.Errorf("detachedConnection: %w", err)
@@ -151,7 +155,7 @@ func clientConfigPath(basePath, identity string) string {
 }
 
 // GetLongGamePath returns the install folder if a hero portrait may exceed MAX_PATH.
-func (e *App) GetLongGamePath(identity, serverAddress string, isModded bool) (string, error) {
+func (e *App) GetLongGamePath(identity, serverAddress string) (string, error) {
 	if runtime.GOOS != "windows" {
 		return "", nil
 	}
@@ -159,9 +163,7 @@ func (e *App) GetLongGamePath(identity, serverAddress string, isModded bool) (st
 	if err != nil {
 		return "", fmt.Errorf("portraitBase: %w", err)
 	}
-	if isModded {
-		identity = modClientProfile(identity)
-	} else if serverAddress != "" {
+	if serverAddress != "" {
 		address, addressErr := normalizeRemoteServerAddress(serverAddress)
 		if addressErr != nil {
 			return "", fmt.Errorf("portraitAddress: %w", addressErr)

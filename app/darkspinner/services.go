@@ -20,6 +20,9 @@ import (
 )
 
 type spinnerServiceSet struct {
+	addonManifest  string
+	levelSelection game.LevelAddons
+	isSporeEnabled bool
 	paths          *spinnerPathSet
 	cancel         context.CancelFunc
 	initializeDone <-chan struct{}
@@ -198,9 +201,13 @@ func (a *App) prepareProfileStore(ctx context.Context, pathSet *spinnerPathSet) 
 	if err != nil {
 		return fmt.Errorf("profileStore: %w", err)
 	}
+	migrateErr := a.importSporeProfiles(ctx, pathSet, repository)
 	err = repository.Close()
 	if err != nil {
-		return fmt.Errorf("profileClose: %w", err)
+		return fmt.Errorf("profileClose: %w", errors.Join(err, migrateErr))
+	}
+	if migrateErr != nil {
+		return fmt.Errorf("sporeProfiles: %w", migrateErr)
 	}
 	a.setSubsystem("Profile", "Ready", true)
 	return nil
@@ -300,20 +307,53 @@ func (e *App) contentBuildStageTiming(timing contentsqlite.BuildStageTiming) {
 func (a *App) startGameServer(ctx context.Context, pathSet *spinnerPathSet) error {
 	a.setSubsystem("Server", "Starting", false)
 	logger := log.New(&spinnerLogWriter{app: a, prefix: "Server"}, "", 0)
+	settings, err := readLauncherSettingsReadOnly(pathSet.configPath)
+	if err != nil {
+		return fmt.Errorf("addonRead: %w", err)
+	}
+	isSporeEnabled := settings.Addon.IsSporeEnabled
+	var modNames []string
+	if isSporeEnabled {
+		err = validateSporeSource(pathSet)
+		if err != nil {
+			a.log(fmt.Sprintf("Spore addon unavailable: %v", err))
+			isSporeEnabled = false
+		} else {
+			modNames = modReportNames()
+		}
+	}
+	if !isSporeEnabled {
+		err = a.suspendSporeProfiles(ctx, pathSet)
+		if err != nil {
+			return fmt.Errorf("sporeSuspend: %w", err)
+		}
+	}
+	addon, err := loadLevelAddon(ctx, pathSet, filepath.Join(pathSet.runtimePath, "cache", "addon", "active"))
+	if err != nil {
+		a.log(fmt.Sprintf("Level addons unavailable, starting with build 103: %v", err))
+		addon = levelAddon{databasePath: pathSet.contentPath}
+	}
 	gameServer, err := server.New(server.Options{
-		GamePath:            pathSet.gamePath,
-		ConfigPath:          pathSet.configPath,
-		Logger:              logger,
-		RuntimePath:         pathSet.runtimePath,
-		ContentDatabasePath: pathSet.contentPath,
-		StaticPath:          pathSet.staticPath,
-		HTTPRoutes:          a.launcherHTTPRoutes(),
+		IsModded: isSporeEnabled, ModNames: modNames,
+		GamePath:                pathSet.gamePath,
+		ConfigPath:              pathSet.configPath,
+		Logger:                  logger,
+		RuntimePath:             pathSet.runtimePath,
+		ContentDatabasePath:     addon.databasePath,
+		BaseContentDatabasePath: pathSet.contentPath,
+		LevelAddons:             addon.selection,
+		StaticPath:              pathSet.staticPath,
+		HTTPRoutes:              a.launcherHTTPRoutes(),
 	})
 	if err != nil {
 		return fmt.Errorf("serverCreate: %w", err)
 	}
 	a.mu.Lock()
 	a.serviceSet.gameServer = gameServer
+	a.serviceSet.addonManifest = addon.manifestPath
+	a.serviceSet.levelSelection = addon.selection
+	a.serviceSet.isSporeEnabled = isSporeEnabled
+	a.status.IsSporeEnabled = isSporeEnabled
 	serverDone := make(chan struct{})
 	a.serviceSet.serverDone = serverDone
 	a.mu.Unlock()

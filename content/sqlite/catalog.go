@@ -11,6 +11,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/darkspinnet/darkspin/content/dbpf"
 )
 
 const assetCatalogType = uint32(0x2699c284)
@@ -50,6 +52,10 @@ var catalogResourceTypes = map[string]uint32{
 }
 
 func decodeAssetCatalog(payload []byte) ([]AssetCatalogEntry, error) {
+	return decodeCatalogRecords(payload, nil)
+}
+
+func decodeCatalogRecords(payload []byte, ends *[]int) ([]AssetCatalogEntry, error) {
 	if len(payload) < 8 {
 		return nil, errors.New("catalog header truncated")
 	}
@@ -85,6 +91,9 @@ func decodeAssetCatalog(payload []byte) ([]AssetCatalogEntry, error) {
 			return nil, fmt.Errorf("catalogTags[%d]: %w", index, err)
 		}
 		entries = append(entries, entry)
+		if ends != nil {
+			*ends = append(*ends, cursor.offset)
+		}
 	}
 	err = cursor.finish()
 	if err != nil {
@@ -130,8 +139,12 @@ func writeAssetCatalog(ctx context.Context, transaction *sql.Tx, installPath str
 	if err != nil {
 		return fmt.Errorf("catalogPackage: %w", err)
 	}
+	return insertAssetCatalog(ctx, transaction, pkg, lootAssetPackage, assetCatalogInstance, 0)
+}
+
+func insertAssetCatalog(ctx context.Context, transaction *sql.Tx, pkg *dbpf.Reader, packageName string, instance uint64, offset uint32) error {
 	for ordinal, entry := range pkg.Entries {
-		if entry.Type != assetCatalogType || entry.Group != 0 || entry.Instance != assetCatalogInstance {
+		if entry.Type != assetCatalogType || entry.Group != 0 || entry.Instance != instance {
 			continue
 		}
 		payload, readErr := readDecodedResource(ctx, pkg, entry)
@@ -143,13 +156,13 @@ func writeAssetCatalog(ctx context.Context, transaction *sql.Tx, installPath str
 			return fmt.Errorf("catalogDecode: %w", decodeErr)
 		}
 		var resourceID int64
-		err = transaction.QueryRowContext(ctx, `SELECT resource.id FROM content_source_resource AS resource
+		err := transaction.QueryRowContext(ctx, `SELECT resource.id FROM content_source_resource AS resource
 			JOIN content_source_package AS package ON package.id=resource.content_source_package_id
-			WHERE package.package_name=? AND resource.ordinal=?`, lootAssetPackage, ordinal).Scan(&resourceID)
+			WHERE package.package_name=? AND resource.ordinal=?`, packageName, ordinal).Scan(&resourceID)
 		if err != nil {
 			return fmt.Errorf("catalogSource: %w", err)
 		}
-		resourcesByKey, linkErr := catalogResourceIDs(ctx, transaction)
+		resourcesByKey, linkErr := packageResourceIDs(ctx, transaction, packageName)
 		if linkErr != nil {
 			return fmt.Errorf("catalogResources: %w", linkErr)
 		}
@@ -175,7 +188,7 @@ func writeAssetCatalog(ctx context.Context, transaction *sql.Tx, installPath str
 			result, insertErr := transaction.ExecContext(ctx, `INSERT INTO asset_catalog
 				(ordinal, catalog_source_resource_id, asset_name, asset_name_hash, source_file_name,
 				 compile_time, version, type_crc, data_crc, tag, content_source_resource_id)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, catalogEntry.Ordinal, resourceID,
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, offset+catalogEntry.Ordinal, resourceID,
 				catalogEntry.AssetName, catalogEntry.AssetNameHash, catalogEntry.SourceFileName,
 				compileTime, catalogEntry.Version, catalogEntry.TypeCRC, catalogEntry.DataCRC,
 				string(tags), catalogEntry.ContentSourceResourceID)
@@ -196,10 +209,14 @@ func writeAssetCatalog(ctx context.Context, transaction *sql.Tx, installPath str
 }
 
 func catalogResourceIDs(ctx context.Context, transaction *sql.Tx) (resourcesByKey map[catalogResourceKey]int64, resultErr error) {
+	return packageResourceIDs(ctx, transaction, lootAssetPackage)
+}
+
+func packageResourceIDs(ctx context.Context, transaction *sql.Tx, packageName string) (resourcesByKey map[catalogResourceKey]int64, resultErr error) {
 	rows, err := transaction.QueryContext(ctx, `SELECT resource.id, resource.type_id, resource.instance_id
 		FROM content_source_resource AS resource
 		JOIN content_source_package AS package ON package.id=resource.content_source_package_id
-		WHERE package.package_name=? AND resource.group_id=0`, lootAssetPackage)
+		WHERE package.package_name=? AND resource.group_id=0`, packageName)
 	if err != nil {
 		return nil, fmt.Errorf("catalogResourceQuery: %w", err)
 	}

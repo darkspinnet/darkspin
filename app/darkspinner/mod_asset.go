@@ -74,7 +74,7 @@ func (a *App) findModCreation(paths *spinnerPathSet, id string) (creationreader.
 	if err != nil {
 		return creationreader.Creation{}, fmt.Errorf("sourceSettings: %w", err)
 	}
-	creations, err := a.scanModCreations(settings.Mod.SporePath)
+	creations, err := a.scanModCreations(detectAddon(paths, settings).SporePath)
 	if err != nil {
 		return creationreader.Creation{}, fmt.Errorf("sourceScan: %w", err)
 	}

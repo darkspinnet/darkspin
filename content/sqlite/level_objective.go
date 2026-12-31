@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/darkspinnet/darkspin/content/dbpf"
 )
 
 const levelObjectivesAssetType uint32 = 0x68232164
@@ -155,6 +157,15 @@ func writeLevelObjectivePools(ctx context.Context, transaction *sql.Tx, installP
 			}
 		}
 	}
+	err = bindLevelObjectives(ctx, transaction, pkg)
+	if err != nil {
+		return fmt.Errorf("objectivesBind: %w", err)
+	}
+	return nil
+}
+
+func bindLevelObjectives(ctx context.Context, transaction *sql.Tx, pkg *dbpf.Reader) error {
+	var err error
 	for ordinal, entry := range pkg.Entries {
 		if entry.Type != levelAssetType {
 			continue

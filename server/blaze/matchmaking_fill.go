@@ -312,7 +312,7 @@ func queueMatchmakingFormation(
 			sessions[0].ID, "rejected", err)
 		return nil
 	}
-	if instance.Info.IsWarped {
+	if instance.IsWarped() {
 		for _, session := range sessions {
 			gameManager.ConsumeCampaignWarp(session.UserID, instance.Info.Level)
 		}

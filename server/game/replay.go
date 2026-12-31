@@ -24,8 +24,15 @@ func (e *Manager) SelectCampaignDestination(instance *Instance) error {
 	if e == nil || instance == nil {
 		return errors.New("campaign destination unavailable")
 	}
-	if instance.Info.Mode != ModeChain || instance.Info.IsWarped || instance.IsCheckpointRestore() {
+	if instance.Info.Mode != ModeChain || instance.IsCheckpointRestore() {
 		return nil
+	}
+	isPalaceWarp := instance.Info.IsWarped && instance.Info.Level == PalaceLevel
+	if instance.Info.IsWarped && !isPalaceWarp {
+		return nil
+	}
+	if isPalaceWarp && !e.levelAddons.IsPalaceEnabled {
+		return errors.New("palace replay unavailable")
 	}
 	difficulty, err := resolveGameplayDifficulty(instance.Info)
 	if err != nil {
@@ -49,6 +56,8 @@ func (e *Manager) SelectCampaignDestination(instance *Instance) error {
 	}
 	instance.mu.Lock()
 	instance.RunSeed = runSeed
+	instance.isReplayWarp = isPalaceWarp && destination.IsReplayRandomized
+	instance.Info.IsWarped = false
 	instance.Info.Level = destination.Level
 	instance.Info.IsReplayRandomized = destination.IsReplayRandomized
 	instance.Info.IsNoReplay = destination.IsNoReplay
@@ -87,7 +96,7 @@ func (e *Manager) campaignDestinationAfter(
 	if runSeed == 0 {
 		return CampaignDestination{}, errors.New("campaign destination seed unavailable")
 	}
-	levels := e.unlockedCampaignLevels(completed)
+	levels := e.replayLevels(completed)
 	// Replay policy avoids an immediate repeat without changing locked first
 	// runs, retained offers, or the only available destination.
 	if previousLevel != "" && len(levels) > 1 {
@@ -148,6 +157,14 @@ func (e *Manager) endlessDestination(runSeed uint64, star uint32) (CampaignDesti
 	return destination, nil
 }
 
+func (e *Manager) replayLevels(completed uint32) []string {
+	levels := e.unlockedCampaignLevels(completed)
+	if completed > 0 && e.levelAddons.IsPalaceEnabled {
+		levels = append(levels, PalaceLevel)
+	}
+	return levels
+}
+
 func (e *Manager) unlockedCampaignLevels(completed uint32) []string {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -160,7 +177,7 @@ func (e *Manager) unlockedCampaignLevels(completed uint32) []string {
 	for _, reference := range e.chainLevels[:count] {
 		level := strings.TrimSuffix(reference, ".Level")
 		key := strings.ToLower(level)
-		if key == "" {
+		if key == "" || key == PalaceLevel {
 			continue
 		}
 		if _, isSeen := seenLevels[key]; isSeen {
@@ -205,7 +222,7 @@ func (e *Manager) ValidateCampaignAdmission(instance *Instance, completed uint32
 		return nil
 	}
 	unlockedLevels := make(map[string]struct{})
-	for _, candidate := range e.unlockedCampaignLevels(completed) {
+	for _, candidate := range e.replayLevels(completed) {
 		unlockedLevels[strings.ToLower(candidate)] = struct{}{}
 	}
 	if isReplayRandomized {
@@ -388,6 +405,11 @@ func (e *Manager) campaignDestinationForSession(
 	destination, err := e.campaignDestinationAfter(difficulty, runSeed, completedStages, previousLevel)
 	if err != nil {
 		return CampaignDestination{}, fmt.Errorf("sessionDestination: %w", err)
+	}
+	// Pin only the initial replay. A first clear leaves the warp queued.
+	if previousLevel == "" && instance.Info.IsWarped && instance.Info.Level == PalaceLevel && destination.IsReplayRandomized {
+		destination.Level = PalaceLevel
+		return destination, nil
 	}
 	if !instance.IsNoReplayEnabled() {
 		return destination, nil

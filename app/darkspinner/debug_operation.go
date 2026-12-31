@@ -392,7 +392,7 @@ func (e *debugSupervisor) executeSerializedDebugOperation(ctx context.Context, o
 		if !req.IsModded && req.SporePath != "" {
 			return nil, errors.New("spore_path requires a mod client")
 		}
-		manifestPath := ""
+		manifestPath := state.host.addonManifest
 		if req.IsModded {
 			manifestPath, err = prepareDebugMod(ctx, state.host, state.cacheDirectory, req)
 			if err != nil {

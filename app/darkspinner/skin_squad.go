@@ -17,15 +17,15 @@ import (
 )
 
 // GetSquadPortraits returns up to three portraits from the active campaign squad.
-func (e *App) GetSquadPortraits(login string, isMod bool) ([]string, error) {
+func (e *App) GetSquadPortraits(login string) ([]string, error) {
 	paths, err := e.spinnerPaths()
 	if err != nil {
 		return nil, fmt.Errorf("portraitPaths: %w", err)
 	}
 	userPath, runtimePath := paths.userPath, paths.runtimePath
-	if isMod {
-		userPath, runtimePath = modDatabasePath(paths), modRuntimePath(paths)
-	}
+	e.mu.Lock()
+	isSporeEnabled := e.serviceSet.isSporeEnabled
+	e.mu.Unlock()
 	ctx := e.modContext()
 	repository, err := e.openProfileRepositoryAt(ctx, userPath)
 	if err != nil {
@@ -70,7 +70,7 @@ func (e *App) GetSquadPortraits(login string, isMod bool) ([]string, error) {
 		nouns[template.Name] = template.ID
 	}
 	creations := make(map[uint32]string)
-	if isMod {
+	if isSporeEnabled {
 		bindings, err := modprofile.Bindings(record)
 		if err != nil {
 			return nil, fmt.Errorf("portraitBindings: %w", err)

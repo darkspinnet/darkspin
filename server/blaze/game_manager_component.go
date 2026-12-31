@@ -241,7 +241,7 @@ func resetDedicatedServerHandler(
 			rollbackResetGame(gameManager, instance, user, isRestored)
 			return nil, fmt.Errorf("rosterNotify: %w", err)
 		}
-		if warpLevel != "" {
+		if warpLevel != "" && instance.IsWarped() {
 			gameManager.ConsumeCampaignWarp(user.Account.ID, warpLevel)
 		}
 		return &Response{Fields: gameIDFields(instance.ID)}, nil

@@ -133,6 +133,15 @@ func writeLevels(ctx context.Context, transaction *sql.Tx, installPath string) e
 	if err != nil {
 		return fmt.Errorf("spikeSpatialRead: %w", err)
 	}
+	return writeLevelPackage(ctx, transaction, pkg, filepath.Join(installPath, "Data"), spikeSpatialRadius, levelOffsets{})
+}
+
+type levelOffsets struct {
+	resource, level, alias, set, marker, event, director int64
+}
+
+func writeLevelPackage(ctx context.Context, transaction *sql.Tx, pkg *dbpf.Reader, dataPath string,
+	spikeSpatialRadius float32, offsets levelOffsets) error {
 	markerEntry := make(map[uint32]struct {
 		ordinal int
 		entry   dbpf.Entry
@@ -166,11 +175,11 @@ func writeLevels(ctx context.Context, transaction *sql.Tx, installPath string) e
 	if err != nil {
 		return fmt.Errorf("callbackLoad: %w", err)
 	}
-	err = insertLevelAssets(ctx, transaction, pkg, levels, markerEntry, callbackChunkIDs, spikeSpatialRadius)
+	err = insertLevelAssets(ctx, transaction, pkg, levels, markerEntry, callbackChunkIDs, spikeSpatialRadius, offsets)
 	if err != nil {
 		return fmt.Errorf("levelWrite: %w", err)
 	}
-	err = insertLevelNavigation(ctx, transaction, installPath, levels)
+	err = insertLevelNavigation(ctx, transaction, dataPath, levels, offsets.level)
 	if err != nil {
 		return fmt.Errorf("navigationWrite: %w", err)
 	}
@@ -178,9 +187,9 @@ func writeLevels(ctx context.Context, transaction *sql.Tx, installPath string) e
 }
 
 func insertLevelNavigation(
-	ctx context.Context, transaction *sql.Tx, installPath string, levels []levelAsset,
+	ctx context.Context, transaction *sql.Tx, dataPath string, levels []levelAsset, levelOffset int64,
 ) error {
-	packagePath := filepath.Join(installPath, "Data", "Levels.package")
+	packagePath := filepath.Join(dataPath, "Levels.package")
 	r, err := os.Open(packagePath)
 	if err != nil {
 		return fmt.Errorf("navigationOpen: %w", err)
@@ -274,7 +283,7 @@ func insertLevelNavigation(
 		}
 		digest := sha256.Sum256(decoded)
 		_, err = statement.ExecContext(
-			ctx, levelIndex+1, resource.ordinal, resource.entry.Type, resource.entry.Group,
+			ctx, levelOffset+int64(levelIndex)+1, resource.ordinal, resource.entry.Type, resource.entry.Group,
 			resource.entry.Instance, len(decoded), fmt.Sprintf("%x", digest), "zlib", compressed, physicsPayload, sceneryPayload,
 		)
 		if err != nil {
@@ -287,7 +296,7 @@ func insertLevelNavigation(
 func insertLevelAssets(ctx context.Context, transaction *sql.Tx, pkg *dbpf.Reader, levels []levelAsset, markerEntry map[uint32]struct {
 	ordinal int
 	entry   dbpf.Entry
-}, callbackChunkIDs map[string][]int64, spikeSpatialRadius float32) error {
+}, callbackChunkIDs map[string][]int64, spikeSpatialRadius float32, offsets levelOffsets) error {
 	levelStatement, err := transaction.PrepareContext(ctx, `
 		INSERT INTO level
 		(id, content_source_resource_id, name, package_group_id, music, nav_mesh, physics_mesh,
@@ -362,24 +371,24 @@ func insertLevelAssets(ctx context.Context, transaction *sql.Tx, pkg *dbpf.Reade
 		return fmt.Errorf("directorPrepare: %w", err)
 	}
 
-	aliasID := int64(1)
-	setID := int64(1)
-	markerID := int64(1)
-	eventID := int64(1)
-	directorID := int64(1)
+	aliasID := offsets.alias + 1
+	setID := offsets.set + 1
+	markerID := offsets.marker + 1
+	eventID := offsets.event + 1
+	directorID := offsets.director + 1
 	for levelIndex, level := range levels {
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("levelContext: %w", ctx.Err())
 		default:
 		}
-		levelID := int64(levelIndex + 1)
+		levelID := offsets.level + int64(levelIndex+1)
 		sourceDigest := sha256.Sum256(level.payload)
 		compressedPayload, compressErr := compressContent(level.payload)
 		if compressErr != nil {
 			return fmt.Errorf("levelCompress[%s]: %w", level.name, compressErr)
 		}
-		_, err = levelStatement.ExecContext(ctx, levelID, level.ordinal+1, level.name,
+		_, err = levelStatement.ExecContext(ctx, levelID, offsets.resource+int64(level.ordinal)+1, level.name,
 			int64(uint32(level.entry.Instance)), level.music, level.navMesh, level.physicsMesh,
 			level.renderingConfig, level.planetConfig, level.primaryType, level.secondaryType,
 			0, 0, // Legacy schema columns for the padding in Level.
@@ -450,7 +459,7 @@ func insertLevelAssets(ctx context.Context, transaction *sql.Tx, pkg *dbpf.Reade
 				if compressionErr != nil {
 					return fmt.Errorf("setCompress[%s]: %w", markerSetName, compressionErr)
 				}
-				contentSourceResourceID = resource.ordinal + 1
+				contentSourceResourceID = offsets.resource + int64(resource.ordinal) + 1
 				sourceSHA256 = fmt.Sprintf("%x", digest)
 				sourceSize = len(markerPayload)
 				sourceCompression = "zlib"

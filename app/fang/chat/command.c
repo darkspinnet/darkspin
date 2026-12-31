@@ -360,12 +360,14 @@ static const char* find_fang_warp_alias(const char* partial, size_t partial_leng
 
 // Reads: resolves an alias, exact name, or unique partial location name.
 static const char* find_fang_warp_location(const char* partial, size_t partial_length) {
+    static const char palace[] = "tnx173_3_127";
     const char* matched_location = find_fang_warp_alias(partial, partial_length);
     size_t location_index;
     unsigned int match_count = 0;
     if (matched_location != NULL) {
         return matched_location;
     }
+    if (fang_warp_name_equals(palace, partial, partial_length)) return palace;
     for (location_index = 0;
         location_index < sizeof(fang_warp_locations) / sizeof(fang_warp_locations[0]);
         location_index++) {

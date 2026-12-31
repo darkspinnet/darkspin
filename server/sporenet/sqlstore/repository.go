@@ -109,7 +109,7 @@ func (e *Repository) Close() error {
 
 // Create inserts an imported, cloned, or diagnostic profile without signup accounting.
 func (e *Repository) Create(ctx context.Context, record sporenet.UserRecord) (int64, error) {
-	userID, err := e.create(ctx, record, false)
+	userID, err := e.create(ctx, record, false, 0)
 	if err != nil {
 		return 0, fmt.Errorf("profileCreate: %w", err)
 	}
@@ -118,27 +118,70 @@ func (e *Repository) Create(ctx context.Context, record sporenet.UserRecord) (in
 
 // CreateRegistered commits a genuine signup and its anonymous daily total atomically.
 func (e *Repository) CreateRegistered(ctx context.Context, record sporenet.UserRecord) (int64, error) {
-	userID, err := e.create(ctx, record, true)
+	userID, err := e.create(ctx, record, true, 0)
 	if err != nil {
 		return 0, fmt.Errorf("registrationCreate: %w", err)
 	}
 	return userID, nil
 }
 
-func (e *Repository) create(ctx context.Context, record sporenet.UserRecord, isRegistration bool) (int64, error) {
+// IsSporeProfileImported also recognizes copies subsequently deleted by the player.
+func (e *Repository) IsSporeProfileImported(ctx context.Context, sourceID int64) (bool, error) {
+	_, err := e.db.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS spore_profile_import (source_id INTEGER PRIMARY KEY)")
+	if err != nil {
+		return false, fmt.Errorf("importTable: %w", err)
+	}
+	var isImported bool
+	err = e.db.GetContext(ctx, &isImported, "SELECT EXISTS(SELECT 1 FROM spore_profile_import WHERE source_id=?)", sourceID)
+	if err != nil {
+		return false, fmt.Errorf("importCheck: %w", err)
+	}
+	return isImported, nil
+}
+
+// ImportSporeProfile records the source identity in the same transaction as the copy.
+// The marker survives later profile renames or deletion.
+func (e *Repository) ImportSporeProfile(ctx context.Context, record sporenet.UserRecord) (int64, error) {
+	if record.Account.ID <= 0 || e.db.DriverName() != "sqlite" {
+		return 0, errors.New("invalid local Spore profile")
+	}
+	id, err := e.create(ctx, record, false, record.Account.ID)
+	if err != nil {
+		return 0, fmt.Errorf("sporeImport: %w", err)
+	}
+	return id, nil
+}
+
+func (e *Repository) create(ctx context.Context, record sporenet.UserRecord, isRegistration bool, legacyID int64) (int64, error) {
 	if ctx == nil {
 		return 0, errors.New("nil context")
 	}
 	if record.LoginName == "" {
 		return 0, fmt.Errorf("createRecord: %w", sporenet.ErrInvalidUser)
 	}
-	record.CreateDT = time.Now().UTC()
-	record.LastConnectionDT = time.Time{}
+	if legacyID == 0 {
+		record.CreateDT = time.Now().UTC()
+		record.LastConnectionDT = time.Time{}
+	}
 	tx, err := e.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return 0, fmt.Errorf("createBegin: %w", err)
 	}
 	defer rollback(tx)
+	if legacyID != 0 {
+		_, err = tx.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS spore_profile_import (source_id INTEGER PRIMARY KEY)")
+		if err != nil {
+			return 0, fmt.Errorf("importTable: %w", err)
+		}
+		var sourceID int64
+		err = tx.GetContext(ctx, &sourceID, "INSERT INTO spore_profile_import(source_id) VALUES (?) ON CONFLICT DO NOTHING RETURNING source_id", legacyID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, nil
+		}
+		if err != nil {
+			return 0, fmt.Errorf("importClaim: %w", err)
+		}
+	}
 	row := userRowFromRecord(record)
 	query, arguments, err := sqlx.Named(insertUserQuery+` ON CONFLICT DO NOTHING RETURNING id`, row)
 	if err != nil {

@@ -9,9 +9,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Progress } from '@/components/ui/progress'
 import LauncherDialog from '@/components/LauncherDialog.vue'
-import ModPage from '@/components/ModPage.vue'
 import LaunchCrogenitorPicker from '@/components/LaunchCrogenitorPicker.vue'
-import SporeConfiguration from '@/components/SporeConfiguration.vue'
+import AddonConfiguration from '@/components/AddonConfiguration.vue'
 import LuaPage from '@/components/LuaPage.vue'
 import { GetLuaConsole } from './platform'
 import ProfileSummary from '@/components/ProfileSummary.vue'
@@ -26,11 +25,11 @@ import { remoteErrorText, remoteUsernameError, remotePasswordError } from './rem
 import { GetLauncherLanguageConfiguration, SetElevatedLaunchAllowed, SetLauncherLocale } from './platform'
 import { campaignDetailFor, campaignLabelFor, profileCreateDate, profileLastPlayedDate, profileLastPlayedTime } from './profile'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { BrowserOpenURL, CancelPatch, CheckRemoteServers, ClipboardSetText, CompactSnapshots, CloseRunningGame, CloseRunningProfile, CreateProfile, DeleteModProfile, DeleteProfile, DeleteRemoteConnection, DeleteRemoteProfile, DiscardInterruptedMission, EventsOn, GetInstallationStatus, GetInterruptedMission, GetLongGamePath, GetLauncherAutomationConfiguration, GetLauncherIntegrationStatus, GetProfileAvatars, GetProfiles, GetRemoteProfiles, GetServerConfiguration, GetMatchmakingConfiguration, SetMatchmakingConfiguration, GetSquadSnapshot, GetStatus, GetWineRunnerConfiguration, HasDetachedGameInstances, IsProfileRunning, LaunchRemoteProfile, LoginRemoteProfile, OpenReportFolder, OpenSteamDemoInstall, Patch, Play, Quit, RefreshInstallationStatus, RegisterRemoteProfile, RelocateToGameRoot, RemoveLauncherIntegration, RepairLauncherIntegration, ResetModProfileDisplay, ResetProfileDisplay, RestartLauncher, ScanRemoteServers, ScanWineRunners, SendReport, SetAutoPatch, SetAutoPlay, SetIdentity, SetLocalServicesRequired, SetServerConfiguration, SetSkipCinematic, SetSkipIntro, SetWineRunner, StartDetachedGameInstance, UninstallDarkspinner } from './platform'
+import { BrowserOpenURL, CancelPatch, CheckRemoteServers, ClipboardSetText, CompactSnapshots, CloseRunningGame, CloseRunningProfile, CreateProfile, DeleteProfile, DeleteRemoteConnection, DeleteRemoteProfile, DiscardInterruptedMission, EventsOn, GetInstallationStatus, GetInterruptedMission, GetLongGamePath, GetLauncherAutomationConfiguration, GetLauncherIntegrationStatus, GetProfileAvatars, GetProfiles, GetRemoteProfiles, GetServerConfiguration, GetMatchmakingConfiguration, SetMatchmakingConfiguration, GetSquadSnapshot, GetStatus, GetWineRunnerConfiguration, HasDetachedGameInstances, IsProfileRunning, LaunchRemoteProfile, LoginRemoteProfile, OpenReportFolder, OpenSteamDemoInstall, Patch, Play, Quit, RefreshInstallationStatus, RegisterRemoteProfile, RelocateToGameRoot, RemoveLauncherIntegration, RepairLauncherIntegration, ResetProfileDisplay, RestartLauncher, ScanRemoteServers, ScanWineRunners, SendReport, SetAutoPatch, SetAutoPlay, SetIdentity, SetLocalServicesRequired, SetServerConfiguration, SetSkipCinematic, SetSkipIntro, SetWineRunner, StartDetachedGameInstance, UninstallDarkspinner } from './platform'
 
 const status = ref({ state:'starting', message:'Starting DarkSpinner', identity:'', auth:'Starting', server:'Starting', patch:'Pending', game:'Checking', avatar:'Preparing', profile:'Starting', content:'Pending', identityError:'', authError:'', serverError:'', patchError:'', gameError:'', avatarError:'', profileError:'', contentError:'', lastRun:'', launcherNotice:'', version:'', buildChannel:'production', progress:0, patchProgress:0, avatarProgress:0, contentProgress:0, isAuthenticated:false, isAuthOnline:false, isServerOnline:false, isPatchComplete:false, isPatchActive:false, isGameReady:false, isAvatarReady:false, isProfileStoreReady:false, isContentReady:false, isPlayReady:false, isCinematicSkipped:false, isIntroSkipped:false, isLastRunFailure:false, isStartupBlocked:false })
 const retainedProfileName = localStorage.getItem('darkspinner.selectedProfile') || localStorage.getItem('darkspinner.identity') || ''
-const retainedLaunchKey = localStorage.getItem('darkspinner.launchProfile') || ''
+const retainedLaunchKey = (localStorage.getItem('darkspinner.launchProfile') || '').replace(/^mod:/, 'play:')
 const identity = ref(localStorage.getItem('darkspinner.identity') || '')
 const selectedProfile = ref(retainedLaunchKey.startsWith('play:') ? retainedLaunchKey.slice(5) : retainedProfileName)
 const newProfileName = ref('')
@@ -56,15 +55,10 @@ const isProfileDisplayResetBusy = ref(false)
 const isRemoteDeletionBusy = ref(false)
 const remoteDeletionError = ref('')
 const remoteDeletionPassword = ref('')
-const activePage = ref(retainedLaunchKey.startsWith('remote:') ? 'remote' : retainedLaunchKey.startsWith('mod:') ? 'mod' : 'play')
+const activePage = ref(retainedLaunchKey.startsWith('remote:') ? 'remote' : 'play')
 const isServiceSelectionReady = ref(false)
 const luaConsole = ref({ isAvailable:false, isSelected:false })
 const luaPage = ref(null)
-const modPage = ref(null)
-const isModPlayReady = ref(false)
-const modProfiles = ref([])
-const selectedModProfile = ref('')
-const isModBusy = ref(false)
 const launchPage = ref(activePage.value)
 const remoteServers = ref([])
 const remoteProfiles = ref([])
@@ -385,7 +379,7 @@ const isAdditionalLaunchReady = computed(() => activePage.value === 'play' && !!
   status.value.isAuthOnline && status.value.isServerOnline && status.value.isPatchComplete && status.value.isGameReady &&
   !['authorizing', 'patching', 'launching'].includes(status.value.state) && !isAdditionalLaunchBusy.value && !isMissionChoiceBusy.value)
 const isActiveRouteRunning = computed(() => status.value.state === 'running' && activeClientRoute.value === activePage.value)
-const isAttachedKillVisible = computed(() => ['play', 'remote', 'mod'].includes(activePage.value) && isActiveRouteRunning.value)
+const isAttachedKillVisible = computed(() => ['play', 'remote'].includes(activePage.value) && isActiveRouteRunning.value)
 const dockPlayLabel = computed(() => {
   if (activePage.value === 'play' && isShiftHeld.value) return isAdditionalLaunchBusy.value ? 'STARTING INSTANCE…' : 'PLAY ANOTHER INSTANCE'
   if (isAutoLaunchCounting.value) return `PLAY IN ${autoLaunchCountdown.value} · CANCEL`
@@ -464,17 +458,14 @@ const isRemoteFormReady = computed(() => !!remoteServerAddress.value &&
 const isServerPortValid = computed(() => isPortValid(configuredServerPort.value) && Number(configuredServerPort.value) <= 65534)
 const launchProfiles = computed(() => [
   ...profiles.value.map(profile => ({ key:`play:${profile.loginName}`, kind:'play', profile })),
-  ...modProfiles.value.map(profile => ({ key:`mod:${profile.loginName}`, kind:'mod', profile })),
   ...remoteProfiles.value.map(profile => ({ key:`remote:${profile.serverAddress}:${profile.loginName}`, kind:'remote', profile })),
 ].sort((first, second) => profileLastPlayedTime(second.profile) - profileLastPlayedTime(first.profile)))
 const selectedLaunchKey = computed(() => {
-  if (activePage.value === 'mod') return selectedModProfile.value ? `mod:${selectedModProfile.value}` : ''
   if (activePage.value === 'remote') return selectedRemoteProfile.value ? `remote:${selectedRemoteProfile.value.serverAddress}:${selectedRemoteProfile.value.loginName}` : ''
   return selectedProfileRecord.value ? `play:${selectedProfileRecord.value.loginName}` : ''
 })
 const isAutoLaunchReady = computed(() => {
   if (!isAutomationConfigurationLoaded.value || !isServiceSelectionReady.value || !selectedLaunchKey.value || luaConsole.value.isSelected) return false
-  if (activePage.value === 'mod') return isModPlayReady.value
   if (activePage.value === 'remote') return !!selectedRemoteProfile.value && !isRemoteRegistration.value && isHeaderPlayEnabled.value
   return activePage.value === 'play' && isPlayEnabled.value && !isSelectedProfileRunning.value
 })
@@ -484,7 +475,7 @@ watch(isAutoLaunchReady, isReady => {
 })
 
 watch(selectedLaunchKey, key => {
-  if (key && ['play', 'remote', 'mod'].includes(activePage.value)) localStorage.setItem('darkspinner.launchProfile', key)
+  if (key && ['play', 'remote'].includes(activePage.value)) localStorage.setItem('darkspinner.launchProfile', key)
 })
 async function syncSelectedLocalServices() {
   if (!isServiceSelectionReady.value) return
@@ -498,7 +489,6 @@ function chooseLaunchProfile(key) {
   if (!entry) return
   suppressAutoLaunch()
   if (entry.kind === 'remote') selectRemoteProfile(entry.profile)
-  else if (entry.kind === 'mod') modPage.value?.selectProfile(entry.profile.loginName)
   else void chooseProfile(entry.profile.loginName)
   const isSameLaunchPage = entry.kind === launchPage.value
   showPage(entry.kind)
@@ -506,11 +496,6 @@ function chooseLaunchProfile(key) {
 }
 
 async function createLaunchProfile(kind) {
-  if (kind === 'mod') {
-    modPage.value?.newProfile()
-    showPage(kind)
-    return
-  }
   if (kind === 'remote') beginRemoteRegistration()
   showPage(kind)
   await nextTick()
@@ -830,7 +815,7 @@ watch(suggestedSkin, () => {
 
 const showcaseLogin = computed(() => {
   if (!['game', 'squad'].includes(appliedTheme.value) || !status.value.isContentReady || launchPage.value === 'remote') return ''
-  return launchPage.value === 'mod' ? selectedModProfile.value : selectedProfileRecord.value?.loginName
+  return selectedProfileRecord.value?.loginName
 })
 watch([showcaseLogin, launchPage, () => status.value.state === 'running' || isSelectedProfileRunning.value],
   async ([login, page, isRunning], previous, onCleanup) => {
@@ -839,7 +824,7 @@ watch([showcaseLogin, launchPage, () => status.value.state === 'running' || isSe
     let isStale = false
     onCleanup(() => { isStale = true })
     try {
-      const sources = await GetSquadPortraits(login, page === 'mod') || []
+      const sources = await GetSquadPortraits(login) || []
       if (isStale) return
       const portraits = (await Promise.all(sources.map(centerSquadPortrait))).filter(Boolean)
       if (isStale) return
@@ -1389,12 +1374,6 @@ async function deleteProfile() {
   if (!profile || isBusy.value) return
   isProfileDeletionBusy.value = true
   try {
-    if (profile.isModded) {
-      await DeleteModProfile(profile.loginName)
-      profilePendingDelete.value = null
-      await modPage.value?.refresh()
-      return
-    }
     await DeleteProfile(profile.loginName)
     if (identity.value === profile.loginName) {
       localStorage.removeItem('darkspinner.identity')
@@ -1413,20 +1392,15 @@ async function deleteProfile() {
 
 function requestDeleteProfile() {
   if (isProfileActionDisabled.value) return
-  const isModded = activePage.value === 'mod'
-  const profile = isModded
-    ? modProfiles.value.find(candidate => candidate.loginName === selectedModProfile.value)
-    : selectedProfileRecord.value
+  const profile = selectedProfileRecord.value
   if (!profile) return
-  profilePendingDelete.value = { ...profile, isModded }
+  profilePendingDelete.value = { ...profile }
 }
 
 
 function requestResetProfileDisplay(profile) {
-  const isModded = activePage.value === 'mod'
-  if (isModded) profile = modProfiles.value.find(candidate => candidate.loginName === selectedModProfile.value)
   if (!profile || isProfileActionDisabled.value) return
-  profilePendingDisplayReset.value = { ...profile, isModded }
+  profilePendingDisplayReset.value = { ...profile }
 }
 
 async function resetProfileDisplay() {
@@ -1434,8 +1408,7 @@ async function resetProfileDisplay() {
   if (!profile || isProfileActionDisabled.value) return
   isProfileDisplayResetBusy.value = true
   try {
-    if (profile.isModded) await ResetModProfileDisplay(profile.loginName)
-    else await ResetProfileDisplay(profile.loginName, profile.serverAddress || '')
+    await ResetProfileDisplay(profile.loginName, profile.serverAddress || '')
     profilePendingDisplayReset.value = null
   }
   catch (error) { recordError(error) }
@@ -1791,11 +1764,11 @@ async function requestLaunch(action = 'play') {
   suppressAutoLaunch()
   const page = activePage.value
   const key = selectedLaunchKey.value
-  const name = page === 'mod' ? selectedModProfile.value : page === 'remote' ? remoteIdentity.value.trim() : selectedProfile.value
+  const name = page === 'remote' ? remoteIdentity.value.trim() : selectedProfile.value
   const address = page === 'remote' ? remoteServerAddress.value : ''
   isPathCheckBusy.value = true
   try {
-    const path = await GetLongGamePath(name, address, page === 'mod')
+    const path = await GetLongGamePath(name, address)
     if (page !== activePage.value || key !== selectedLaunchKey.value) return
     if (path && localStorage.getItem(acceptedPathKey) !== path) {
       isPathAcceptedAlways.value = false
@@ -1818,7 +1791,6 @@ function acceptLongPath() {
 async function launchAfterPathCheck(action) {
   if (action === 'fresh') return startFresh()
   if (action === 'additional') return startAdditionalLocalGame()
-  if (activePage.value === 'mod') return modPage.value?.launch()
   if (activePage.value === 'remote') return launchRemote()
   return play()
 }
@@ -1847,7 +1819,7 @@ function showPage(page) {
     void refreshServerConfiguration()
     void refreshIntegrations()
   }
-  if (['play', 'remote', 'mod'].includes(page)) launchPage.value = page
+  if (['play', 'remote'].includes(page)) launchPage.value = page
   activePage.value = page
 }
 
@@ -1947,7 +1919,7 @@ async function copyLauncherFailure() {
 </script>
 
 <template>
-  <main class="spinner-shell" :class="{ onboarding:isInstallationRequired, management:['remote', 'config', 'mod'].includes(activePage), 'remote-accent':activePage === 'remote', 'mod-accent':activePage === 'mod' }" @pointerdown.capture="handleLauncherInteraction" @keydown.capture="handleLauncherInteraction">
+  <main class="spinner-shell" :class="{ onboarding:isInstallationRequired, management:['remote', 'config'].includes(activePage), 'remote-accent':activePage === 'remote' }" @pointerdown.capture="handleLauncherInteraction" @keydown.capture="handleLauncherInteraction">
     <Tabs v-if="!status.isStartupBlocked" :model-value="activePage" @update:model-value="showPage" class="workspace" :class="{ 'navigation-hidden':isInstallationRequired }">
       <div v-if="!isInstallationRequired" class="workspace-navigation">
         <button class="workspace-wordmark" type="button" :aria-label='$t("Show Dark Spin credits")' @click="isCreditsOpen = true"><span>DARK</span><strong>SPIN</strong></button>
@@ -2003,7 +1975,7 @@ async function copyLauncherFailure() {
         <Card class="bay launcher-bay">
           <div class="launch-pane">
             <div class="profile-core remote-profile-core">
-              <LaunchCrogenitorPicker :is-shift-held="isShiftHeld" :profiles="launchProfiles" :selected-key="selectedLaunchKey" :is-creation-disabled="isBusy" :is-disabled="isRemoteBusy || (activePage === 'mod' && isModBusy)" :is-action-disabled="isProfileActionDisabled" :is-mod="activePage === 'mod'" @select="chooseLaunchProfile" @create="createLaunchProfile" @control-panel="activePage === 'remote' ? controlPanel?.open() : localControlPanel?.open()" @edit="modPage?.editProfile()" @reset-display="requestResetProfileDisplay(activePage === 'remote' ? selectedRemoteProfile : selectedProfileRecord)" @delete="activePage === 'remote' ? requestRemoteProfileDelete($event) : requestDeleteProfile()" />
+              <LaunchCrogenitorPicker :is-spore-enabled="status.isServerOnline && status.isSporeEnabled" :is-shift-held="isShiftHeld" :profiles="launchProfiles" :selected-key="selectedLaunchKey" :is-creation-disabled="isBusy" :is-disabled="isRemoteBusy" :is-action-disabled="isProfileActionDisabled" @select="chooseLaunchProfile" @create="createLaunchProfile" @control-panel="activePage === 'remote' ? controlPanel?.open() : localControlPanel?.open()" @reset-display="requestResetProfileDisplay(activePage === 'remote' ? selectedRemoteProfile : selectedProfileRecord)" @delete="activePage === 'remote' ? requestRemoteProfileDelete($event) : requestDeleteProfile()" />
               <div v-if="selectedRemoteProfile" class="launch-profile-summary">
                 <div class="profile-info-card remote-profile-info-card" :aria-label="$t(`${selectedRemoteProfileLabel} remote profile summary`)">
                   <time v-if="profileCreateDate(selectedRemoteProfile)" class="profile-create-date" :datetime="selectedRemoteProfile.createDt">{{ $t(profileCreateDate(selectedRemoteProfile)) }}</time>
@@ -2043,14 +2015,18 @@ async function copyLauncherFailure() {
       </div>
     </section></TabsContent>
 
-    <TabsContent v-else-if="activePage === 'config'" value="config" as-child><section class="management-frame config-frame">
+    <TabsContent v-else-if="activePage === 'config'" value="config" as-child><section class="management-frame config-frame" :class="{ 'addons-active':configTab === 'addons' }">
       <Tabs v-model="configTab" :unmount-on-hide="false" class="config-tabs">
         <TabsList :aria-label='$t("Configuration sections")'>
           <TabsTrigger value="general">{{ $t("General") }}</TabsTrigger>
           <TabsTrigger value="skin">{{ $t("Skin") }}</TabsTrigger>
+          <TabsTrigger value="addons">{{ $t("Addons") }}</TabsTrigger>
           <TabsTrigger value="server">{{ $t("Server") }}</TabsTrigger>
           <TabsTrigger value="advanced">{{ $t("Advanced") }}</TabsTrigger>
         </TabsList>
+        <TabsContent value="addons" class="min-h-0">
+          <AddonConfiguration v-if="configTab === 'addons'" />
+        </TabsContent>
         <TabsContent value="general">
           <div class="config-general-grid">
             <Card class="management-card config-port-card">
@@ -2082,7 +2058,6 @@ async function copyLauncherFailure() {
                 </Select>
               </template>
             </Card>
-            <SporeConfiguration />
           </div>
           <p v-if="serverConfigurationError" class="management-message configuration-error" role="alert">{{ $t(serverConfigurationError) }}</p>
         </TabsContent>
@@ -2097,7 +2072,7 @@ async function copyLauncherFailure() {
                 </SelectContent>
               </Select>
               <small v-if="skinTheme === 'suggested'" class="mt-2">{{ $t("Currently suggested: {0}. Choose a specific skin to keep it across patches.", [suggestedSkinLabel]) }}</small>
-              <small v-if="isSquadSkin" class="mt-2">{{ $t("Features a random hero from your active Local or Modded PvE squad. Select a portrait to switch heroes.") }}</small>
+              <small v-if="isSquadSkin" class="mt-2">{{ $t("Features a random hero from your active Local PvE squad. Select a portrait to switch heroes.") }}</small>
               <template v-if="artworkCount">
                 <label class="config-locale" for="config-launcher-art"><strong>{{ $t("LAUNCHER ARTWORK") }}</strong></label>
                 <Select :key="skinTheme" :model-value="configuredSkin" :disabled="isSkinBusy" @update:model-value="applyLauncherSkin">
@@ -2198,7 +2173,7 @@ async function copyLauncherFailure() {
         <Card class="bay launcher-bay">
           <div class="launch-pane">
             <div class="profile-core">
-              <LaunchCrogenitorPicker :is-shift-held="isShiftHeld" :profiles="launchProfiles" :selected-key="selectedLaunchKey" :is-creation-disabled="isBusy" :is-disabled="isRemoteBusy || (activePage === 'mod' && isModBusy)" :is-action-disabled="isProfileActionDisabled" :is-mod="activePage === 'mod'" @select="chooseLaunchProfile" @create="createLaunchProfile" @control-panel="activePage === 'remote' ? controlPanel?.open() : localControlPanel?.open()" @edit="modPage?.editProfile()" @reset-display="requestResetProfileDisplay(activePage === 'remote' ? selectedRemoteProfile : selectedProfileRecord)" @delete="activePage === 'remote' ? requestRemoteProfileDelete($event) : requestDeleteProfile()" />
+              <LaunchCrogenitorPicker :is-spore-enabled="status.isServerOnline && status.isSporeEnabled" :is-shift-held="isShiftHeld" :profiles="launchProfiles" :selected-key="selectedLaunchKey" :is-creation-disabled="isBusy" :is-disabled="isRemoteBusy" :is-action-disabled="isProfileActionDisabled" @select="chooseLaunchProfile" @create="createLaunchProfile" @control-panel="activePage === 'remote' ? controlPanel?.open() : localControlPanel?.open()" @reset-display="requestResetProfileDisplay(activePage === 'remote' ? selectedRemoteProfile : selectedProfileRecord)" @delete="activePage === 'remote' ? requestRemoteProfileDelete($event) : requestDeleteProfile()" />
               <template v-if="profiles.length">
                 <div class="launch-profile-summary">
                   <ProfileSummary v-if="selectedProfileRecord" :profile="selectedProfileRecord" :theme="appliedTheme" :portraits="squadPortraits" />
@@ -2211,10 +2186,6 @@ async function copyLauncherFailure() {
     </section></TabsContent>
 
 
-    <TabsContent v-if="!isInstallationRequired && !luaConsole.isSelected" v-show="activePage === 'mod'" value="mod" force-mount as-child><ModPage ref="modPage" :status="status" :is-active="activePage === 'mod'" @configure="configTab = 'general'; showPage('config')" @profiles="modProfiles = $event" @selection="selectedModProfile = $event" @busy="isModBusy = $event" @readiness="isModPlayReady = $event" @launch="activeClientRoute = 'mod'">
-      <template #scene><SkinScene v-if="isSquadSkin" v-model="featuredMember" :portraits="squadPortraits" /></template>
-      <template #summary="{ profile }"><ProfileSummary :profile="profile" :label="$t('MODDED CROGENITOR')" :theme="appliedTheme" :portraits="squadPortraits" /></template>
-      <template #picker><LaunchCrogenitorPicker :is-shift-held="isShiftHeld" :profiles="launchProfiles" :selected-key="selectedLaunchKey" :is-creation-disabled="isBusy" :is-disabled="isRemoteBusy || (activePage === 'mod' && isModBusy)" :is-action-disabled="isProfileActionDisabled" :is-mod="activePage === 'mod'" @select="chooseLaunchProfile" @create="createLaunchProfile" @control-panel="activePage === 'remote' ? controlPanel?.open() : localControlPanel?.open()" @edit="modPage?.editProfile()" @reset-display="requestResetProfileDisplay(activePage === 'remote' ? selectedRemoteProfile : selectedProfileRecord)" @delete="activePage === 'remote' ? requestRemoteProfileDelete($event) : requestDeleteProfile()" /></template></ModPage></TabsContent>
     </Tabs>
 
     <footer v-if="!status.isStartupBlocked && !isInstallationRequired" class="launch-footer">
@@ -2246,7 +2217,7 @@ async function copyLauncherFailure() {
             <template v-else>
 			<Button variant="destructive" v-if="isAttachedKillVisible" class="launcher-action detach-action kill-detached-action" type="button" :disabled="isClientStopBusy" :title='$t("Close the active game client")' @click="stopActiveClient">{{ $t(isClientStopBusy ? 'CLOSING...' : 'KILL') }}</Button>
             <Button variant="outline" v-else-if="activeInterruptedMission" class="launcher-action detach-action mission-fresh" type="button" :disabled="!isHeaderPlayEnabled || isMissionChoiceBusy" :title='$t("Discard the interrupted deployment and start fresh")' @click="requestLaunch('fresh')">{{ $t(isMissionChoiceBusy ? 'STARTING...' : 'START FRESH') }}</Button>
-            <Button variant="default" class="launcher-action play-action" type="button" :class="{ counting:isAutoLaunchCounting }" :disabled="activePage === 'mod' ? !isModPlayReady : activePage === 'config' || (!(activePage === 'play' && isShiftHeld ? isAdditionalLaunchReady : isHeaderPlayEnabled) && !isAutoLaunchCounting)" :title="$t(activePage === 'mod' ? 'Launch the selected modded Crogenitor' : dockPlayTitle)" @click="handlePlayButton($event)">{{ $t(isAutoLaunchCounting ? dockPlayLabel : activePage === 'mod' ? 'LAUNCH MODDED' : dockPlayLabel) }}</Button>
+            <Button variant="default" class="launcher-action play-action" type="button" :class="{ counting:isAutoLaunchCounting }" :disabled="activePage === 'config' || (!(activePage === 'play' && isShiftHeld ? isAdditionalLaunchReady : isHeaderPlayEnabled) && !isAutoLaunchCounting)" :title="$t(dockPlayTitle)" @click="handlePlayButton($event)">{{ $t(isAutoLaunchCounting ? dockPlayLabel : dockPlayLabel) }}</Button>
             </template>
           </div>
         </div>
@@ -2254,7 +2225,7 @@ async function copyLauncherFailure() {
     </footer>
 
 
-    <LauncherDialog @interact="handleLauncherInteraction" v-if="isCreatingProfile && !['remote','config','mod'].includes(activePage)" :is-dismissible="!isFirstRunOnboarding && !isProfileCreationBusy" @close="cancelProfileCreation">
+    <LauncherDialog @interact="handleLauncherInteraction" v-if="isCreatingProfile && !['remote','config'].includes(activePage)" :is-dismissible="!isFirstRunOnboarding && !isProfileCreationBusy" @close="cancelProfileCreation">
       <div class="notice-card onboarding-card profile-creation-notice">
         <p v-if="isFirstRunOnboarding" class="eyebrow">{{ $t("FIRST CONTACT") }}</p>
         <DialogTitle as="h2">{{ $t(isFirstRunOnboarding ? 'CREATE YOUR CROGENITOR' : 'ADD A CROGENITOR') }}</DialogTitle>

@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	creationreader "github.com/darkspinnet/darkspin/content/creation"
 	contentsqlite "github.com/darkspinnet/darkspin/content/sqlite"
@@ -24,7 +23,6 @@ type ModCreature struct {
 type modState struct {
 	userPath  string
 	creations []creationreader.Creation
-	isRunning bool
 }
 
 type ModHero struct {
@@ -42,26 +40,11 @@ type ModBinding struct {
 	CreationID string `json:"creationId"`
 }
 
-type ModProfile struct {
-	LoginName                   string       `json:"loginName"`
-	DisplayName                 string       `json:"displayName"`
-	CreateDT                    string       `json:"createDt"`
-	LastConnectionDT            string       `json:"lastConnectionDt"`
-	CrogenitorLevel             uint32       `json:"crogenitorLevel"`
-	CumulativeXP                uint32       `json:"cumulativeXp"`
-	HighestCampaignUnlocked     uint32       `json:"highestCampaignUnlocked"`
-	IsTutorialCompleted         bool         `json:"isTutorialCompleted"`
-	IsTutorialCompletionPending bool         `json:"isTutorialCompletionPending"`
-	AvatarID                    uint32       `json:"avatarId"`
-	AvatarURL                   string       `json:"avatarUrl"`
-	Bindings                    []ModBinding `json:"bindings"`
-}
-
 type ModConfiguration struct {
 	SporePath   string        `json:"sporePath"`
 	Creatures   []ModCreature `json:"creatures"`
 	Heroes      []ModHero     `json:"heroes"`
-	Profiles    []ModProfile  `json:"profiles"`
+	Bindings    []ModBinding  `json:"bindings"`
 	SourceError string        `json:"sourceError"`
 }
 
@@ -119,9 +102,13 @@ func detectSporeInstallation() string {
 	return ""
 }
 
-// GetModConfiguration performs the first automatic detection once. Invalid
-// sources remain visible for correction without silently replacing user choices.
-func (a *App) GetModConfiguration() (ModConfiguration, error) {
+// GetModConfiguration uses the same installation as the addon list and game.
+func (a *App) GetModConfiguration(loginName string) (ModConfiguration, error) {
+	a.serverMu.Lock()
+	defer a.serverMu.Unlock()
+	if !a.isSporeActive() {
+		return ModConfiguration{}, errors.New("Spore addon is inactive")
+	}
 	a.modMu.Lock()
 	defer a.modMu.Unlock()
 	paths, err := a.modPaths()
@@ -132,15 +119,7 @@ func (a *App) GetModConfiguration() (ModConfiguration, error) {
 	if err != nil {
 		return ModConfiguration{}, fmt.Errorf("modSettings: %w", err)
 	}
-	if !settings.Mod.IsDetectionAttempted && settings.Mod.SporePath == "" {
-		settings.Mod.SporePath = detectSporeInstallation()
-		settings.Mod.IsDetectionAttempted = true
-		err = writeLauncherSettings(paths.configPath, settings)
-		if err != nil {
-			return ModConfiguration{}, fmt.Errorf("detectSave: %w", err)
-		}
-	}
-	configuration := ModConfiguration{SporePath: settings.Mod.SporePath, Creatures: []ModCreature{}, Heroes: []ModHero{}, Profiles: []ModProfile{}}
+	configuration := ModConfiguration{SporePath: detectAddon(paths, settings).SporePath, Creatures: []ModCreature{}, Heroes: []ModHero{}, Bindings: []ModBinding{}}
 	if configuration.SporePath != "" {
 		creations, scanErr := a.scanModCreations(configuration.SporePath)
 		if scanErr != nil {
@@ -154,48 +133,24 @@ func (a *App) GetModConfiguration() (ModConfiguration, error) {
 	if err != nil {
 		return configuration, fmt.Errorf("heroList: %w", err)
 	}
-	configuration.Profiles, err = a.modProfiles(paths)
+	ctx := a.modContext()
+	repository, err := a.openProfileRepositoryAt(ctx, paths.userPath)
 	if err != nil {
-		return configuration, fmt.Errorf("modProfiles: %w", err)
+		return ModConfiguration{}, fmt.Errorf("profileOpen: %w", err)
+	}
+	defer a.closeModRepository(repository)
+	record, err := repository.LoadByLoginName(ctx, loginName)
+	if err != nil {
+		return ModConfiguration{}, fmt.Errorf("profileLoad: %w", err)
+	}
+	bindings, err := modprofile.Bindings(record)
+	if err != nil {
+		return ModConfiguration{}, fmt.Errorf("profileBindings: %w", err)
+	}
+	for _, binding := range bindings {
+		configuration.Bindings = append(configuration.Bindings, ModBinding{HeroNoun: binding.HeroNoun, CreationID: binding.CreationID})
 	}
 	return configuration, nil
-}
-
-func (a *App) SetModSporePath(path string) error {
-	a.modMu.Lock()
-	defer a.modMu.Unlock()
-	root, err := creationreader.Installation(path)
-	if err != nil {
-		return fmt.Errorf("sporeValidate: %w", err)
-	}
-	paths, err := a.modPaths()
-	if err != nil {
-		return fmt.Errorf("modResolve: %w", err)
-	}
-	settings, err := readLauncherSettings(paths.configPath)
-	if err != nil {
-		return fmt.Errorf("modSettings: %w", err)
-	}
-	settings.Mod.SporePath = root
-	a.modState.creations = nil
-	settings.Mod.IsDetectionAttempted = true
-	err = writeLauncherSettings(paths.configPath, settings)
-	if err != nil {
-		return fmt.Errorf("sourceSave: %w", err)
-	}
-	return nil
-}
-
-func (a *App) DetectModSporePath() (string, error) {
-	root := detectSporeInstallation()
-	if root == "" {
-		return "", errors.New("Spore was not found in the detected Steam libraries; select SporeApp.exe manually")
-	}
-	err := a.SetModSporePath(root)
-	if err != nil {
-		return "", fmt.Errorf("detectSet: %w", err)
-	}
-	return root, nil
 }
 
 func (a *App) scanModCreations(root string) ([]creationreader.Creation, error) {
@@ -211,56 +166,19 @@ func (a *App) scanModCreations(root string) ([]creationreader.Creation, error) {
 	return creations, nil
 }
 
-func (a *App) modProfiles(paths *spinnerPathSet) ([]ModProfile, error) {
-	ctx := a.modContext()
-	repository, err := a.openProfileRepositoryAt(ctx, modDatabasePath(paths))
-	if err != nil {
-		return nil, fmt.Errorf("modOpen: %w", err)
-	}
-	defer a.closeModRepository(repository)
-	identities, err := repository.ListIdentities(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("modList: %w", err)
-	}
-	profiles := make([]ModProfile, 0, len(identities))
-	for _, identity := range identities {
-		record, loadErr := repository.LoadByLoginName(ctx, identity.LoginName)
-		if loadErr != nil {
-			return nil, fmt.Errorf("modLoad: %w", loadErr)
-		}
-		bindings, bindingErr := modprofile.Bindings(record)
-		if bindingErr != nil {
-			return nil, fmt.Errorf("modBindings: %w", bindingErr)
-		}
-		avatarURL, avatarErr := a.profileAvatarURL(identity.AvatarID)
-		if avatarErr != nil && !errors.Is(avatarErr, os.ErrNotExist) {
-			return nil, fmt.Errorf("modAvatar: %w", avatarErr)
-		}
-		lastConnectionDT := ""
-		if !identity.LastConnectionDT.IsZero() {
-			lastConnectionDT = identity.LastConnectionDT.UTC().Format(time.RFC3339Nano)
-		}
-		profile := ModProfile{
-			LoginName: identity.LoginName, DisplayName: identity.DisplayName,
-			CreateDT:         identity.CreateDT.UTC().Format(time.RFC3339Nano),
-			LastConnectionDT: lastConnectionDT, CrogenitorLevel: identity.Level,
-			CumulativeXP: identity.XP, HighestCampaignUnlocked: identity.ChainProgression + 1,
-			IsTutorialCompleted:         identity.IsTutorialCompleted,
-			IsTutorialCompletionPending: identity.IsTutorialCompletionPending,
-			AvatarID:                    identity.AvatarID, AvatarURL: avatarURL, Bindings: []ModBinding{},
-		}
-		for _, binding := range bindings {
-			profile.Bindings = append(profile.Bindings, ModBinding{HeroNoun: binding.HeroNoun, CreationID: binding.CreationID})
-		}
-		profiles = append(profiles, profile)
-	}
-	return profiles, nil
+func (e *App) isSporeActive() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.status.IsServerOnline && e.serviceSet.isSporeEnabled
 }
 
-// SaveModProfile uses the ordinary account defaults in a separate repository.
-// Creation bytes are cached before accepting a binding, preserving the PNG's
-// native payload rather than re-encoding it as an ordinary thumbnail.
+// SaveModProfile caches the original creation bytes before accepting a binding.
 func (a *App) SaveModProfile(req ModProfileRequest) error {
+	a.serverMu.Lock()
+	defer a.serverMu.Unlock()
+	if !a.isSporeActive() {
+		return errors.New("Spore addon is inactive")
+	}
 	a.modMu.Lock()
 	defer a.modMu.Unlock()
 	err := validateNewProfileIdentity(req.LoginName)
@@ -268,10 +186,7 @@ func (a *App) SaveModProfile(req ModProfileRequest) error {
 		return fmt.Errorf("modIdentity: %w", err)
 	}
 	if req.IsNew {
-		err = validateProfileAvatarID(req.AvatarID)
-		if err != nil {
-			return fmt.Errorf("modAvatar: %w", err)
-		}
+		return errors.New("create a local Crogenitor before editing bindings")
 	}
 	err = a.requireModIdle()
 	if err != nil {
@@ -305,7 +220,7 @@ func (a *App) SaveModProfile(req ModProfileRequest) error {
 		}
 		bindings = append(bindings, modprofile.Binding{HeroNoun: binding.HeroNoun, CreationID: binding.CreationID, HeroName: heroName})
 	}
-	repository, err := a.openProfileRepositoryAt(a.modContext(), modDatabasePath(paths))
+	repository, err := a.openProfileRepositoryAt(a.modContext(), paths.userPath)
 	if err != nil {
 		return fmt.Errorf("modOpen: %w", err)
 	}
@@ -321,7 +236,6 @@ type ModDirectory struct {
 	Path        string   `json:"path"`
 	Parent      string   `json:"parent"`
 	Directories []string `json:"directories"`
-	Executables []string `json:"executables"`
 }
 
 func (a *App) closeModContent(store *contentsqlite.Store) {
@@ -338,11 +252,23 @@ func (a *App) closeModRepository(repository *sporenetsqlite.Repository) {
 	}
 }
 
-// BrowseModSporeDirectory backs the themed in-window executable picker.
-func (a *App) BrowseModSporeDirectory(path string) (ModDirectory, error) {
+// BrowseAddonDirectory backs the themed in-window folder picker.
+func (e *App) BrowseAddonDirectory(path string) (ModDirectory, error) {
 	if strings.TrimSpace(path) == "" {
-		path = filepath.VolumeName(os.TempDir()) + string(os.PathSeparator)
+		roots, err := addonRoots()
+		if err != nil {
+			return ModDirectory{}, fmt.Errorf("browseRoots: %w", err)
+		}
+		return roots, nil
 	}
+	dir, err := browseAddonDirectory(path)
+	if err != nil {
+		return ModDirectory{}, fmt.Errorf("browseFolder: %w", err)
+	}
+	return dir, nil
+}
+
+func browseAddonDirectory(path string) (ModDirectory, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return ModDirectory{}, fmt.Errorf("browsePath: %w", err)
@@ -355,14 +281,13 @@ func (a *App) BrowseModSporeDirectory(path string) (ModDirectory, error) {
 	if err != nil {
 		return ModDirectory{}, fmt.Errorf("browseRead: %w", err)
 	}
-	directory := ModDirectory{Path: absolute, Parent: filepath.Dir(absolute), Directories: []string{}, Executables: []string{}}
+	directory := ModDirectory{Path: absolute, Parent: filepath.Dir(absolute), Directories: []string{}}
+	if directory.Parent == absolute && filepath.VolumeName(absolute) != "" {
+		directory.Parent = ""
+	}
 	for _, entry := range entries {
 		if entry.IsDir() {
 			directory.Directories = append(directory.Directories, filepath.Join(absolute, entry.Name()))
-			continue
-		}
-		if strings.EqualFold(entry.Name(), "SporeApp.exe") || strings.EqualFold(entry.Name(), "SporeBin.exe") {
-			directory.Executables = append(directory.Executables, filepath.Join(absolute, entry.Name()))
 		}
 	}
 	return directory, nil

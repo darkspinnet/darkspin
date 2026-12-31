@@ -36,29 +36,22 @@ export const CloseRunningGame = () => call('CloseRunningGame')
 export const CloseRunningProfile = identity => call('CloseRunningProfile', identity)
 export const CreateProfile = (identity, avatarID, isTutorialSkipped) => call('CreateProfile', identity, avatarID, isTutorialSkipped)
 export const DeleteProfile = identity => call('DeleteProfile', identity)
-export const DeleteModProfile = identity => isWails()
-  ? window.go.main.App.DeleteModProfile(identity)
-  : call('DeleteModProfile', identity)
 export const DeleteRemoteConnection = (serverAddress, identity) => call('DeleteRemoteConnection', serverAddress, identity)
 export const DeleteRemoteProfile = (serverAddress, identity, password) => call('DeleteRemoteProfile', serverAddress, identity, password)
 export const ResetProfileDisplay = (identity, serverAddress = '') => call('ResetProfileDisplay', identity, serverAddress)
-export const ResetModProfileDisplay = identity => isWails()
-  ? window.go.main.App.ResetModProfileDisplay(identity)
-  : call('ResetModProfileDisplay', identity)
 export const DiscardInterruptedMission = identity => call('DiscardInterruptedMission', identity)
 export const GetInstallationStatus = () => call('GetInstallationStatus')
 export const GetInterruptedMission = identity => call('GetInterruptedMission', identity)
-export const GetLongGamePath = (identity, serverAddress, isModded) => call('GetLongGamePath', identity, serverAddress, isModded)
+export const GetLongGamePath = (identity, serverAddress) => call('GetLongGamePath', identity, serverAddress)
 export const GetLauncherIntegrationStatus = () => call('GetLauncherIntegrationStatus')
 export const GetProfileAvatars = () => call('GetProfileAvatars')
 export const GetProfiles = () => call('GetProfiles')
-export const GetModConfiguration = () => call('GetModConfiguration')
+export const GetModConfiguration = loginName => call('GetModConfiguration', loginName)
 export const GetModPortrait = id => call('GetModPortrait', id)
-export const SetModSporePath = path => call('SetModSporePath', path)
-export const DetectModSporePath = () => call('DetectModSporePath')
-export const BrowseModSporeDirectory = path => call('BrowseModSporeDirectory', path)
+export const ScanAddonPaths = req => call('ScanAddonPaths', req)
+export const OpenAddonFolder = () => call('OpenAddonFolder')
+export const BrowseAddonDirectory = path => call('BrowseAddonDirectory', path)
 export const SaveModProfile = request => call('SaveModProfile', request)
-export const LaunchModProfile = identity => call('LaunchModProfile', identity)
 export const GetRemoteProfiles = () => call('GetRemoteProfiles')
 // Preserve selection/sign-out order across component unmounts and HTTP RPC arrival.
 let controlPanelQueue = Promise.resolve()
@@ -121,7 +114,31 @@ export const GetLauncherLanguageConfiguration = () => isWails()
   ? window.go.main.App.GetLauncherLanguageConfiguration()
   : call('GetLauncherLanguageConfiguration')
 export const GetGameSkinAssets = skin => call('GetGameSkinAssets', skin)
-export const GetSquadPortraits = (login, isMod) => call('GetSquadPortraits', login, isMod)
+export const GetAddonConfiguration = () => isWails()
+  ? window.go.main.App.GetAddonConfiguration()
+  : call('GetAddonConfiguration')
+export async function SaveAddonConfiguration(req) {
+  if (isWails()) return window.go.main.App.SaveAddonConfiguration(req)
+  try {
+    return await call('SaveAddonConfiguration', req)
+  } catch (error) {
+    // Restarting the local server can close the browser connection mid-response.
+    if (!(error instanceof TypeError)) throw error
+    for (let attempt = 0; attempt < 30; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 500))
+      let current
+      try {
+        current = await GetAddonConfiguration()
+      } catch (reconnectError) {
+        if (reconnectError instanceof TypeError) continue
+        throw reconnectError
+      }
+      if (current.isActive && Object.keys(req).every(key => JSON.stringify(current.preference[key]) === JSON.stringify(req[key]))) return current
+    }
+    throw error
+  }
+}
+export const GetSquadPortraits = login => call('GetSquadPortraits', login)
 export const SetLauncherSkin = skin => call('SetLauncherSkin', skin)
 export const SetLauncherLocale = locale => isWails()
   ? window.go.main.App.SetLauncherLocale(locale)

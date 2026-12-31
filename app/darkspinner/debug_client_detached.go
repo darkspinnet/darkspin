@@ -101,7 +101,7 @@ func (e *debugOwnedClient) launchDetached(ctx context.Context, req debugClientLa
 	if req.IsCinematicSkipped {
 		arguments = append(arguments, "--skip-cinematic")
 	}
-	if req.IsModded {
+	if req.ModManifest != "" {
 		arguments = append(arguments, "--mod-manifest", req.ModManifest)
 	}
 	if req.IsIntroSkipped {

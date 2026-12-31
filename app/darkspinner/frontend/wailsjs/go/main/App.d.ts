@@ -4,7 +4,7 @@ import {main} from '../models';
 
 export function Authorize(arg1:string):Promise<void>;
 
-export function BrowseModSporeDirectory(arg1:string):Promise<main.ModDirectory>;
+export function BrowseAddonDirectory(arg1:string):Promise<main.ModDirectory>;
 
 export function Cancel():Promise<void>;
 
@@ -32,8 +32,6 @@ export function CompactSnapshots():Promise<main.SnapshotCompactResult>;
 
 export function CreateProfile(arg1:string,arg2:number,arg3:boolean):Promise<void>;
 
-export function DeleteModProfile(arg1:string):Promise<void>;
-
 export function DeleteProfile(arg1:string):Promise<void>;
 
 export function DeleteRemoteConnection(arg1:string,arg2:string):Promise<void>;
@@ -44,13 +42,13 @@ export function DeleteRemoteControlDiagnostic(arg1:string,arg2:string,arg3:strin
 
 export function DeleteRemoteProfile(arg1:string,arg2:string,arg3:string):Promise<void>;
 
-export function DetectModSporePath():Promise<string>;
-
 export function DiscardInterruptedMission(arg1:string):Promise<void>;
 
 export function DownloadRemoteControlDiagnostic(arg1:string,arg2:string,arg3:string,arg4:string):Promise<main.RemoteControlDiagnosticDownload>;
 
 export function FilterRemoteControlHistory(arg1:string,arg2:string,arg3:main.RemoteControlHistoryFilter):Promise<main.RemoteControlHistory>;
+
+export function GetAddonConfiguration():Promise<main.AddonConfiguration>;
 
 export function GetGameSkinAssets(arg1:string):Promise<Record<string, string>>;
 
@@ -64,13 +62,13 @@ export function GetLauncherIntegrationStatus():Promise<main.LauncherIntegrationS
 
 export function GetLauncherLanguageConfiguration():Promise<main.LauncherLanguageConfiguration>;
 
-export function GetLongGamePath(arg1:string,arg2:string,arg3:boolean):Promise<string>;
+export function GetLongGamePath(arg1:string,arg2:string):Promise<string>;
 
 export function GetLuaConsole():Promise<main.LuaConsoleSnapshot>;
 
 export function GetMatchmakingConfiguration():Promise<main.MatchmakingConfiguration>;
 
-export function GetModConfiguration():Promise<main.ModConfiguration>;
+export function GetModConfiguration(arg1:string):Promise<main.ModConfiguration>;
 
 export function GetModPortrait(arg1:string):Promise<string>;
 
@@ -102,7 +100,7 @@ export function GetRemoteProfiles():Promise<Array<main.RemoteProfile>>;
 
 export function GetServerConfiguration():Promise<main.ServerConfiguration>;
 
-export function GetSquadPortraits(arg1:string,arg2:boolean):Promise<Array<string>>;
+export function GetSquadPortraits(arg1:string):Promise<Array<string>>;
 
 export function GetSquadSnapshot(arg1:Array<string>):Promise<main.squadShareSnapshot>;
 
@@ -120,8 +118,6 @@ export function IsProfileRunning(arg1:string):Promise<boolean>;
 
 export function KillLuaSession():Promise<void>;
 
-export function LaunchModProfile(arg1:string):Promise<void>;
-
 export function LaunchRemoteProfile(arg1:string,arg2:string,arg3:string,arg4:boolean):Promise<void>;
 
 export function ListRemoteControlDiagnostics(arg1:string,arg2:string,arg3:string,arg4:string):Promise<main.RemoteControlDiagnosticList>;
@@ -135,6 +131,8 @@ export function ListRemoteControlUsers(arg1:string,arg2:string,arg3:string,arg4:
 export function LoginRemoteProfile(arg1:string,arg2:string,arg3:string,arg4:boolean):Promise<void>;
 
 export function ModerateRemoteControlUser(arg1:string,arg2:string,arg3:number,arg4:string,arg5:string):Promise<main.RemoteControlActionResult>;
+
+export function OpenAddonFolder():Promise<void>;
 
 export function OpenControlDiagnosticFolder(arg1:string):Promise<void>;
 
@@ -166,8 +164,6 @@ export function RenameRemoteControlAccount(arg1:string,arg2:string,arg3:string,a
 
 export function RepairLauncherIntegration(arg1:string):Promise<main.LauncherIntegrationStatus>;
 
-export function ResetModProfileDisplay(arg1:string):Promise<void>;
-
 export function ResetProfileDisplay(arg1:string,arg2:string):Promise<void>;
 
 export function RestartLauncher():Promise<void>;
@@ -178,7 +174,11 @@ export function RevokeRemoteControlSession(arg1:string,arg2:string,arg3:string,a
 
 export function RunLuaScript(arg1:string):Promise<void>;
 
+export function SaveAddonConfiguration(arg1:main.AddonPreference):Promise<main.AddonConfiguration>;
+
 export function SaveModProfile(arg1:main.ModProfileRequest):Promise<void>;
+
+export function ScanAddonPaths(arg1:main.AddonPreference):Promise<main.AddonConfiguration>;
 
 export function ScanRemoteServers(arg1:string):Promise<Array<main.RemoteServer>>;
 
@@ -203,8 +203,6 @@ export function SetLauncherSkin(arg1:string):Promise<void>;
 export function SetLocalServicesRequired(arg1:boolean):Promise<void>;
 
 export function SetMatchmakingConfiguration(arg1:main.MatchmakingConfiguration):Promise<main.MatchmakingConfiguration>;
-
-export function SetModSporePath(arg1:string):Promise<void>;
 
 export function SetRemoteControlCapacity(arg1:string,arg2:string,arg3:main.RemoteControlCapacity):Promise<main.RemoteControlCapacity>;
 

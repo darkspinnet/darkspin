@@ -43,6 +43,7 @@ type GameplayBinding struct {
 	GameID                      uint32
 	RunSeed                     uint64
 	Level                       string
+	IsTutorialV2Enabled         bool
 	PlayerMask                  uint32
 	UserID                      uint64
 	IsServerBot                 bool
@@ -483,6 +484,13 @@ func (o *GameplayJoin) Execute(ctx context.Context, userID int64) (GameplayBindi
 		IsNoReplay:             instance.Info.IsNoReplay,
 		IsCheckpointRestore:    instance.IsCheckpointRestore(),
 		SquadID:                squadID,
+	}
+	if !o.gameManager.levelAddons.allowsLevel(binding.Level, binding.Mode) {
+		return GameplayBinding{}, fmt.Errorf("levelUnavailable: %q", binding.Level)
+	}
+	binding.IsTutorialV2Enabled = o.gameManager.levelAddons.IsTutorialEnabled && IsTutorialLevel(binding.Level)
+	if binding.IsTutorialV2Enabled {
+		binding.Level = TutorialLevel
 	}
 	binding.SidekickRule = o.partCatalog.sidekickRule()
 	matchCatalog := o.partCatalog.forGameplayBinding(binding)

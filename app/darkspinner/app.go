@@ -108,6 +108,7 @@ type LauncherStatus struct {
 	IsAuthenticated           bool   `json:"isAuthenticated"`
 	IsAuthOnline              bool   `json:"isAuthOnline"`
 	IsServerOnline            bool   `json:"isServerOnline"`
+	IsSporeEnabled            bool   `json:"isSporeEnabled"`
 	IsPatchComplete           bool   `json:"isPatchComplete"`
 	IsPatchActive             bool   `json:"isPatchActive"`
 	IsGameReady               bool   `json:"isGameReady"`
@@ -581,6 +582,13 @@ func (a *App) runGameLaunch(ctx context.Context, req gameLaunchRequest) {
 		}
 	}
 	a.setState("launching", "Launching", 100)
+	if !req.isRemoteServer {
+		req.arguments, err = a.localAddonArguments(req.arguments, req.account, req.serverAddress)
+		if err != nil {
+			a.finishGameLaunchFailure(fmt.Errorf("localAddons: %w", err))
+			return
+		}
+	}
 	token := req.token
 	if token == "" {
 		var isAuthorized bool

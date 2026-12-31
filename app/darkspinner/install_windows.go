@@ -11,8 +11,23 @@ import (
 	"strings"
 	"syscall"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
+
+func addonRoots() (ModDirectory, error) {
+	mask, err := windows.GetLogicalDrives()
+	if err != nil {
+		return ModDirectory{}, fmt.Errorf("driveList: %w", err)
+	}
+	roots := ModDirectory{Directories: []string{}}
+	for letter := 'A'; letter <= 'Z'; letter++ {
+		if mask&(1<<(letter-'A')) != 0 {
+			roots.Directories = append(roots.Directories, string(letter)+":\\")
+		}
+	}
+	return roots, nil
+}
 
 func isAutomaticRelocationSupported() bool {
 	return true

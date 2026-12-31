@@ -1,5 +1,64 @@
 export namespace main {
 	
+	export class AddonPreference {
+	    isSporeEnabled: boolean;
+	    sourcePaths: string[];
+	    isPalaceEnabled: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new AddonPreference(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.isSporeEnabled = source["isSporeEnabled"];
+	        this.sourcePaths = source["sourcePaths"];
+	        this.isPalaceEnabled = source["isPalaceEnabled"];
+	    }
+	}
+	export class AddonConfiguration {
+	    preference: AddonPreference;
+	    dataPath: string;
+	    sporePath: string;
+	    automaticPath: string;
+	    addonPath: string;
+	    isDetected: boolean;
+	    isActive: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new AddonConfiguration(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.preference = this.convertValues(source["preference"], AddonPreference);
+	        this.dataPath = source["dataPath"];
+	        this.sporePath = source["sporePath"];
+	        this.automaticPath = source["automaticPath"];
+	        this.addonPath = source["addonPath"];
+	        this.isDetected = source["isDetected"];
+	        this.isActive = source["isActive"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
 	export class ReportResult {
 	    name: string;
 	    names: string[];
@@ -229,6 +288,7 @@ export namespace main {
 	    isAuthenticated: boolean;
 	    isAuthOnline: boolean;
 	    isServerOnline: boolean;
+	    isSporeEnabled: boolean;
 	    isPatchComplete: boolean;
 	    isPatchActive: boolean;
 	    isGameReady: boolean;
@@ -291,6 +351,7 @@ export namespace main {
 	        this.isAuthenticated = source["isAuthenticated"];
 	        this.isAuthOnline = source["isAuthOnline"];
 	        this.isServerOnline = source["isServerOnline"];
+	        this.isSporeEnabled = source["isSporeEnabled"];
 	        this.isPatchComplete = source["isPatchComplete"];
 	        this.isPatchActive = source["isPatchActive"];
 	        this.isGameReady = source["isGameReady"];
@@ -435,58 +496,6 @@ export namespace main {
 	        this.creationId = source["creationId"];
 	    }
 	}
-	export class ModProfile {
-	    loginName: string;
-	    displayName: string;
-	    createDt: string;
-	    lastConnectionDt: string;
-	    crogenitorLevel: number;
-	    cumulativeXp: number;
-	    highestCampaignUnlocked: number;
-	    isTutorialCompleted: boolean;
-	    isTutorialCompletionPending: boolean;
-	    avatarId: number;
-	    avatarUrl: string;
-	    bindings: ModBinding[];
-	
-	    static createFrom(source: any = {}) {
-	        return new ModProfile(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.loginName = source["loginName"];
-	        this.displayName = source["displayName"];
-	        this.createDt = source["createDt"];
-	        this.lastConnectionDt = source["lastConnectionDt"];
-	        this.crogenitorLevel = source["crogenitorLevel"];
-	        this.cumulativeXp = source["cumulativeXp"];
-	        this.highestCampaignUnlocked = source["highestCampaignUnlocked"];
-	        this.isTutorialCompleted = source["isTutorialCompleted"];
-	        this.isTutorialCompletionPending = source["isTutorialCompletionPending"];
-	        this.avatarId = source["avatarId"];
-	        this.avatarUrl = source["avatarUrl"];
-	        this.bindings = this.convertValues(source["bindings"], ModBinding);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
 	export class ModHero {
 	    noun: number;
 	    name: string;
@@ -531,7 +540,7 @@ export namespace main {
 	    sporePath: string;
 	    creatures: ModCreature[];
 	    heroes: ModHero[];
-	    profiles: ModProfile[];
+	    bindings: ModBinding[];
 	    sourceError: string;
 	
 	    static createFrom(source: any = {}) {
@@ -543,7 +552,7 @@ export namespace main {
 	        this.sporePath = source["sporePath"];
 	        this.creatures = this.convertValues(source["creatures"], ModCreature);
 	        this.heroes = this.convertValues(source["heroes"], ModHero);
-	        this.profiles = this.convertValues(source["profiles"], ModProfile);
+	        this.bindings = this.convertValues(source["bindings"], ModBinding);
 	        this.sourceError = source["sourceError"];
 	    }
 	
@@ -570,7 +579,6 @@ export namespace main {
 	    path: string;
 	    parent: string;
 	    directories: string[];
-	    executables: string[];
 	
 	    static createFrom(source: any = {}) {
 	        return new ModDirectory(source);
@@ -581,10 +589,8 @@ export namespace main {
 	        this.path = source["path"];
 	        this.parent = source["parent"];
 	        this.directories = source["directories"];
-	        this.executables = source["executables"];
 	    }
 	}
-	
 	
 	export class ModProfileRequest {
 	    loginName: string;

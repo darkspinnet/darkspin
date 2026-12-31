@@ -6,7 +6,7 @@
 #include <string.h>
 #include <wchar.h>
 
-/* Mod-only build-103 compatibility: mount read-only Spore databases behind the
+/* Build-103 compatibility: mount read-only Spore databases behind the
  * game's own resources. Appearance selection remains server-owned. No package
  * bytes or client defaults are changed. DBBF resources use an in-memory DBPF
  * index and source-backed stream. Called only on the native update thread.
@@ -95,6 +95,106 @@ static int mod_mount(BYTE* base, void* manager, const wchar_t* path, int priorit
     return is_added != 0;
 }
 
+static char* level_string(BYTE** cursor, BYTE* end) {
+    char* start = (char*)*cursor;
+    BYTE* zero = memchr(start, 0, end - *cursor);
+    if (!zero || zero - *cursor > 1024) return NULL;
+    *cursor = zero + 1;
+    return start;
+}
+
+/* Build 103 sub_9C8A50 registers 40-byte records through sub_9C8990.
+ * Reconstruct pointers from the bounded tail, never trust serialized addresses. */
+static int register_level_catalog(BYTE* base, BYTE* data, DWORD size) {
+    typedef void (__cdecl* register_fn)(void*);
+    typedef void* (__cdecl* lookup_fn)(const char*);
+    DWORD count, i, j, added = 0;
+    BYTE* cursor;
+    BYTE* end = data + size;
+    if (size < 8 || sizeof(void*) != 4) return 0;
+    count = ((DWORD*)data)[1];
+    if (!count || count > (size - 8) / 40) return 0;
+    cursor = data + 8 + count * 40;
+    for (i = 0; i < count; ++i) {
+        DWORD* record = (DWORD*)(data + 8 + i * 40);
+        char* name = level_string(&cursor, end);
+        char* source = level_string(&cursor, end);
+        const char* suffix = name ? strchr(name, '.') : NULL;
+        DWORD* tags;
+        if (!record[0] || !record[7] || !suffix || !source || !*source ||
+            (_stricmp(suffix, ".Level") && _stricmp(suffix, ".Markerset") && _stricmp(suffix, ".Noun"))) return 0;
+        record[0] = (DWORD)(uintptr_t)name;
+        record[7] = (DWORD)(uintptr_t)source;
+        if (record[9] > (DWORD)(end - cursor) / 4) return 0;
+        tags = (DWORD*)cursor;
+        record[8] = (DWORD)(uintptr_t)tags;
+        cursor += record[9] * 4;
+        for (j = 0; j < record[9]; ++j) {
+            char* tag = level_string(&cursor, end);
+            if (!tag) return 0;
+            tags[j] = (DWORD)(uintptr_t)tag;
+        }
+    }
+    if (cursor != end) return 0;
+    for (i = 0; i < count; ++i) {
+        DWORD* record = (DWORD*)(data + 8 + i * 40);
+        const char* name = (const char*)(uintptr_t)record[0];
+        lookup_fn lookup = (lookup_fn)(base + 0x5c5f20);
+        if (!lookup(name)) {
+            ((register_fn)(base + 0x5c8990))(record);
+            if (!lookup(name)) return 0;
+            ++added;
+        }
+    }
+    trace_client_state("addon_catalog_added", added);
+    return 1;
+}
+
+static int load_level_catalog(BYTE* base, const wchar_t* path) {
+    HANDLE r = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    DWORD size, bytes = 0;
+    BYTE* data;
+    int loaded = 0;
+    if (r == INVALID_HANDLE_VALUE) return 0;
+    size = GetFileSize(r, NULL);
+    data = size && size <= 2097152 ? HeapAlloc(GetProcessHeap(), 0, size) : NULL;
+    if (data) {
+        if (ReadFile(r, data, size, &bytes, NULL) && bytes == size)
+            loaded = register_level_catalog(base, data, size);
+        HeapFree(GetProcessHeap(), 0, data);
+    }
+    CloseHandle(r);
+    return loaded;
+}
+
+static int mount_levels(BYTE* base, void* manager, wchar_t* path) {
+    static const BYTE lookup[] = {0x83,0xec,0x0c,0x8b,0x44,0x24,0x10,0x56,0x6a,0x01,0x68,0xc5};
+    static const BYTE insert[] = {0x53,0x8b,0x5c,0x24,0x08,0x56,0x57,0x8b,0x3b,0x57,0xe8,0x81};
+    unsigned int i, count = 0;
+    wchar_t key[32];
+    if (!GetPrivateProfileStringW(L"levels", L"package1", L"", path, 32768, mod_manifest)) return 1;
+    if (!mod_signature(base, 0x5c5f20, lookup, sizeof(lookup)) ||
+        !mod_signature(base, 0x5c8990, insert, sizeof(insert))) {
+        trace_client_state("addon_catalog_unsupported", 1);
+        return 0;
+    }
+    for (i = 1; i <= 6; ++i) {
+        _snwprintf(key, 32, L"package%u", i);
+        if (!GetPrivateProfileStringW(L"levels", key, L"", path, 32768, mod_manifest)) break;
+        if (!mod_mount(base, manager, path, 2000 + (int)i, i + 11, NULL, 0)) return 0;
+        trace_client_state("addon_package_mounted", i);
+        ++count;
+    }
+    if (count % 3) return 0;
+    for (i = 1; i <= count / 3; ++i) {
+        _snwprintf(key, 32, L"catalog%u", i);
+        if (!GetPrivateProfileStringW(L"levels", key, L"", path, 32768, mod_manifest) ||
+            !load_level_catalog(base, path)) return 0;
+        trace_client_state("addon_catalog_ready", i);
+    }
+    return 1;
+}
+
 // Reads/modifies: advances Mod updates, mounts configured resources once, installs native compatibility hooks, and records initialization state and traces.
 void fang_update_mod(void) {
     BYTE* base;
@@ -138,7 +238,17 @@ void fang_update_mod(void) {
     }
     /* Never retry partially mounted manifests. The native manager owns each
      * successfully registered database for the rest of this client process. */
+    if (GetPrivateProfileStringW(L"levels", L"package1", L"", path, 32768, mod_manifest) &&
+        (!readable_range(base + 0x10c44d0, 4) || !*(void**)(base + 0x10c44d0))) {
+        if (++mod_attempts >= 3600) {
+            trace_client_state("addon_catalog_timeout", 1);
+            mod_state = 2;
+        }
+        return;
+    }
     mod_state = 2;
+    if (!mount_levels(base, manager, path)) trace_client_state("addon_catalog_failed", 1);
+    if (GetPrivateProfileIntW(L"levels", L"only", 0, mod_manifest)) return;
     trace_client_state("mod_png_observer", fang_mod_observe_import(base, mod_manifest));
     fang_mod_install_baseline(base, mod_manifest);
     fang_mod_install_scale(base, mod_manifest);

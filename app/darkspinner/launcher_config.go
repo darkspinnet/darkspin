@@ -17,6 +17,7 @@ var launcherConfigMu sync.Mutex
 
 // launcherSettings lives in [launcher] and its subtables in darkspin.toml.
 type launcherSettings struct {
+	Addon                   AddonPreference      `toml:"addon"`
 	Skin                    string               `toml:"skin"`
 	IsGameSkinEnabled       *bool                `toml:"is_game_skin_enabled"`
 	Locale                  string               `toml:"locale"`

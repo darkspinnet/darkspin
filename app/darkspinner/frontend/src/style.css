@@ -177,6 +177,8 @@ body:has(.mod-accent) {
 .remote-server-account:hover, .remote-server-admin:hover { background:var(--muted); }
 .remote-refresh-button { width:28px; height:28px; padding:0; color:var(--muted-foreground); }
 .config-tabs { gap:16px; }
+.config-frame.addons-active { overflow:hidden; }
+.addons-active .config-tabs { height:100%; }
 .config-tabs > [data-slot="tabs-list"] { position:sticky; top:0; z-index:10; flex-shrink:0; width:100%; justify-content:flex-start; background:var(--background); }
 .config-general-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); align-items:start; gap:16px; }
 .management-card { padding: 18px; gap: 0; }

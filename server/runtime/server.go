@@ -196,23 +196,25 @@ func CompleteTutorialProfile(
 // Options controls construction of a Server.
 type Options struct {
 	// Postgres is supplied only by the dedicated darkrun host.
-	Postgres              *pgx.ConnConfig
-	IsModded              bool
-	ModNames              []string
-	GamePath              string
-	ConfigPath            string
-	IsTimestampingEnabled bool
-	Logger                *log.Logger
-	Output                io.Writer
-	BlazeCertificatePath  string
-	BlazePrivateKeyPath   string
-	TracePath             string
-	RuntimePath           string
-	UserDatabasePath      string
-	ContentDatabasePath   string
-	StaticPath            string
-	HTTPRoutes            []HTTPRoute
-	MaintenanceSchedule   *maintenance.ScheduleOptions
+	Postgres                *pgx.ConnConfig
+	IsModded                bool
+	LevelAddons             game.LevelAddons
+	ModNames                []string
+	GamePath                string
+	ConfigPath              string
+	IsTimestampingEnabled   bool
+	Logger                  *log.Logger
+	Output                  io.Writer
+	BlazeCertificatePath    string
+	BlazePrivateKeyPath     string
+	TracePath               string
+	RuntimePath             string
+	UserDatabasePath        string
+	ContentDatabasePath     string
+	BaseContentDatabasePath string
+	StaticPath              string
+	HTTPRoutes              []HTTPRoute
+	MaintenanceSchedule     *maintenance.ScheduleOptions
 	// InstanceLease transfers an already acquired startup lease to the server.
 	// When nil, New acquires the runtime lease before opening persistent stores.
 	InstanceLease    *instance.Lease
@@ -628,8 +630,17 @@ func New(options Options) (application *Server, resultErr error) {
 	}
 	// Every host, including scenario/direct runtime hosts, crosses the same
 	// cache readiness boundary before any feature queries the schema.
+	// Retail verification rebuilds any catalog whose resource counts differ from build 103.
+	basePath := contentDatabasePath
+	if options.LevelAddons != (game.LevelAddons{}) {
+		if options.Postgres != nil || options.BaseContentDatabasePath == "" || options.BaseContentDatabasePath == contentDatabasePath {
+			return nil, errors.New("addon catalog requires a separate local build 103 database")
+		}
+		basePath = options.BaseContentDatabasePath
+		logger.Printf("Local level addons: %+v", options.LevelAddons)
+	}
 	err = contentruntime.Ensure(context.Background(), contentruntime.Options{
-		GamePath: gamePath, DatabasePath: contentDatabasePath,
+		GamePath: gamePath, DatabasePath: basePath,
 		OnProgress: func(progress contentsqlite.BuildProgress) {
 			logger.Printf("Content: %s (%d/%d)", progress.Phase, progress.Completed, progress.Total)
 		},
@@ -879,7 +890,7 @@ func New(options Options) (application *Server, resultErr error) {
 	}
 	roomManager := sporenet.NewRoomManager()
 	userManager.SetRoomManager(roomManager)
-	gameManager := game.NewManager()
+	gameManager := game.NewManagerWithAddons(options.LevelAddons)
 	partyService := party.NewService(partylocal.NewMembership(userManager))
 	relayAddress, err := netip.ParseAddrPort(
 		net.JoinHostPort(host, fmt.Sprintf("%d", ports.partyRelay)),

@@ -2229,7 +2229,7 @@ func writeContentDatabase(
 		return fmt.Errorf("packageClose: %w", err)
 	}
 	progress.next("Importing runtime resources", 4, 20)
-	err = insertResources(ctx, transaction, installPath, packages)
+	err = insertResources(ctx, transaction, installPath, packages, 1)
 	if err != nil {
 		return fmt.Errorf("resourceInsert: %w", err)
 	}
@@ -2443,14 +2443,13 @@ func createContentIndexes(ctx context.Context, transaction *sql.Tx) error {
 	return nil
 }
 
-func insertResources(ctx context.Context, transaction *sql.Tx, installPath string, packages []inspectedPackage) error {
+func insertResources(ctx context.Context, transaction *sql.Tx, installPath string, packages []inspectedPackage, resourceID int64) error {
 	packageID, err := loadContentPackageIDs(ctx, transaction)
 	if err != nil {
 		return fmt.Errorf("packageID: %w", err)
 	}
 	resourceRows := make([]contentResourceRow, 0, resourceInsertBatchSize)
 	serverDataRows := make([]serverDataResourceRow, 0, resourceInsertBatchSize)
-	resourceID := int64(1)
 	for _, packageInst := range packages {
 		if !packageInst.spec.isResourceStored {
 			continue

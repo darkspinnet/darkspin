@@ -40,26 +40,6 @@ func (a *App) ResetProfileDisplay(identity, serverAddress string) error {
 	return nil
 }
 
-// ResetModProfileDisplay resets the separate client settings used by mod launches.
-func (e *App) ResetModProfileDisplay(identity string) error {
-	e.modMu.Lock()
-	defer e.modMu.Unlock()
-	identity = strings.TrimSpace(identity)
-	err := validateProfileIdentity(identity)
-	if err != nil {
-		return fmt.Errorf("modIdentity: %w", err)
-	}
-	err = e.requireModIdle()
-	if err != nil {
-		return fmt.Errorf("modIdle: %w", err)
-	}
-	err = e.resetClientProfileDisplay(modClientProfile(identity))
-	if err != nil {
-		return fmt.Errorf("modDisplay: %w", err)
-	}
-	return nil
-}
-
 func (e *App) resetClientProfileDisplay(identity string) error {
 	isRunning, err := appwindow.IsRunning(gameProcessName)
 	if err != nil {
