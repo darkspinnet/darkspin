@@ -2,6 +2,8 @@
 
 ### 2026-12-30
 
+- #355 Increase enemy recovery after landing from hero swap knockback from 500 ms to 700 ms.
+- #355 Keep campaign enemies from targeting a replacement hero until the beam-in animation finishes.
 - #356 Give every active campaign player and AI companion with Overdrive unlocked full charge credit for each eligible enemy kill.
 - #356 Let AI companions activate Overdrive against elites, captains, bosses or groups of at least three enemies in campaign missions.
 - #354 Favor reachable spots near the opener for obelisk catalysts and equipment, and prevent delayed obelisk interactions from losing objective credit.

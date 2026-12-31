@@ -17,10 +17,39 @@ import (
 const heroSwapKnockbackRadius = float32(3)
 const heroSwapKnockbackDistance = float32(4)
 const heroSwapKnockbackSpeed = float32(12)
+const heroSwapExtraRecovery = 200 * time.Millisecond
 const surefootedNPCAffixModifierName = "Surefooted_NPCAffixModifier"
 
 type gameplaySwitchLandingStep struct {
 	arrival gameplaySwitchArrivalStep
+}
+
+func (e *gameplaySwitchArrivalStep) scheduleTargetRefresh() {
+	if e.packet.ScheduleFunc == nil {
+		return
+	}
+	err := e.packet.ScheduleFunc(heroArrivalLockDuration, e.refreshTargets)
+	if err != nil && e.runtime.logger != nil {
+		e.runtime.logger.Printf("RakNet hero swap target refresh failed target=%d: %v", e.targetObjectID, err)
+	}
+}
+
+func (e *gameplaySwitchArrivalStep) refreshTargets() ([][]byte, error) {
+	registry := e.runtime.registry
+	registry.mutex.RLock()
+	member, isFound := registry.sessions[e.sessionKey]
+	isCurrent := isFound && member.generation == e.generation && member.deployedObjectID == e.targetObjectID &&
+		member.zone != nil && !member.isZoneTerminal() && member.deployedHitPoint() > 0
+	registry.mutex.RUnlock()
+	if !isCurrent {
+		return nil, nil
+	}
+	packets, err := e.runtime.damage.refreshNPCTargets(e.packet, e.sessionKey, e.generation,
+		e.timestamp+uint64(heroArrivalLockDuration/time.Millisecond))
+	if err != nil {
+		return nil, fmt.Errorf("swapTargetRefresh: %w", err)
+	}
+	return packets, nil
 }
 
 func (e gameplaySwitchLandingStep) produce() ([][]byte, error) {
@@ -172,7 +201,8 @@ func (r gameplaySwitchRuntime) heroSwapArrivalKnockback(
 		if !isNativeJump {
 			return packets, errors.New("missing deploy knockback profile")
 		}
-		err = peerSession.zone.NPCs().BeginForcedJump(plan, destination, r.now(), movementDuration, jump.Outro)
+		recovery := jump.Outro + heroSwapExtraRecovery
+		err = peerSession.zone.NPCs().BeginForcedJump(plan, destination, r.now(), movementDuration, recovery)
 		if err != nil {
 			return packets, fmt.Errorf(
 				"swapKnockbackMove[%d]: %w", target.Plan.ObjectID, err,

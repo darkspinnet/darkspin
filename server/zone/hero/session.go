@@ -6,11 +6,13 @@ import (
 	"math"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/darkspinnet/darkspin/server/game"
 )
 
 type Actor struct {
+	SwapEndsAt       time.Time
 	DeathRevision    uint64
 	UserID           uint64
 	PeerGeneration   uint64
@@ -69,6 +71,9 @@ func (s *Session) Put(actor Actor) error {
 		)
 	}
 	if isFound && actor.ObjectID == current.ObjectID {
+		if actor.PeerGeneration == current.PeerGeneration && actor.SwapEndsAt.IsZero() {
+			actor.SwapEndsAt = current.SwapEndsAt
+		}
 		actor.DeathRevision = max(actor.DeathRevision, current.DeathRevision)
 		if current.HitPoint > 0 && actor.HitPoint <= 0 {
 			actor.DeathRevision++
@@ -77,6 +82,17 @@ func (s *Session) Put(actor Actor) error {
 	s.actors[actor.UserID] = actor
 	delete(s.retiredActors, actor.UserID)
 	return nil
+}
+
+func (e *Session) SetSwapEnd(userID, generation uint64, objectID uint32, until time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	actor, isFound := e.actors[userID]
+	if !isFound || actor.PeerGeneration != generation || actor.ObjectID != objectID {
+		return
+	}
+	actor.SwapEndsAt = until
+	e.actors[userID] = actor
 }
 
 func (s *Session) Snapshot(userID uint64, peerGeneration uint64) (Actor, bool) {

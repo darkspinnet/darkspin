@@ -2,6 +2,15 @@
 
 ### 2026-12-30
 
+- [#355](https://github.com/darkspinnet/darkspin/issues/355) Increase enemy recovery after landing from hero swap knockback from 500 ms to 700 ms.
+- [#355](https://github.com/darkspinnet/darkspin/issues/355) Keep campaign enemies from targeting a replacement hero until the beam-in animation finishes.
+- [#356](https://github.com/darkspinnet/darkspin/issues/356) Give every active campaign player and AI companion with Overdrive unlocked full charge credit for each eligible enemy kill.
+- [#356](https://github.com/darkspinnet/darkspin/issues/356) Let AI companions activate Overdrive against elites, captains, bosses or groups of at least three enemies in campaign missions.
+- [#354](https://github.com/darkspinnet/darkspin/issues/354) Favor reachable spots near the opener for obelisk catalysts and equipment, and prevent delayed obelisk interactions from losing objective credit.
+- [#353](https://github.com/darkspinnet/darkspin/issues/353) Give Ghostly Trackers and Shade Drifters time to charge through heroes and stop snapping them to the end of the dash.
+- [#352](https://github.com/darkspinnet/darkspin/issues/352) Fix a Doppler appearing alive and invincible when the same projectile wave kills it and hits its disappearing clone.
+- [#351](https://github.com/darkspinnet/darkspin/issues/351) Choose directly walkable destinations for random Fear movement in campaign to reduce sudden hero position changes when Fear ends.
+- [#350](https://github.com/darkspinnet/darkspin/issues/350) Start Orcus’s boss music cue when his entrance animation begins, about 7.6 seconds earlier.
 - [#349](https://github.com/darkspinnet/darkspin/issues/349) Open Campaign and 1v1 leaderboards with all players shown by default. The friends-only filter remains available.
 - [#348](https://github.com/darkspinnet/darkspin/issues/348) Refresh Molten Crawler’s burn without duplicating fire icons and clear the flames when the burn expires.
 - [#347](https://github.com/darkspinnet/darkspin/issues/347) Let co-op AI Zrin cast Pain Hounds and use Plasma Column when enemies are within its radius.

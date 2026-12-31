@@ -1869,6 +1869,14 @@ func (s *gameplayPeerSession) resetRetainedTransportState() {
 }
 
 func (s *gameplayPeerSession) syncZoneHero() error {
+	err := s.syncZoneHeroWithSwapEnd(time.Time{})
+	if err != nil {
+		return fmt.Errorf("heroSync: %w", err)
+	}
+	return nil
+}
+
+func (s *gameplayPeerSession) syncZoneHeroWithSwapEnd(swapEndsAt time.Time) error {
 	if s == nil || s.zone == nil || s.deployedObjectID == 0 {
 		return nil
 	}
@@ -1886,6 +1894,7 @@ func (s *gameplayPeerSession) syncZoneHero() error {
 		s.deployedCreatureIndex,
 	)
 	err = s.zone.Hero().Put(zonehero.Actor{
+		SwapEndsAt:     swapEndsAt,
 		UserID:         s.binding.UserID,
 		PeerGeneration: s.generation,
 		ObjectID:       s.deployedObjectID,
@@ -4599,6 +4608,7 @@ func (s *gameplaySwitchArrivalStep) produce() ([][]byte, error) {
 		return nil, nil
 	}
 	isCurrent := true
+	isCampaignSwap := false
 	controlPackets := make([][]byte, 0)
 	if s.runtime.registry != nil {
 		s.runtime.registry.mutex.Lock()
@@ -4608,6 +4618,10 @@ func (s *gameplaySwitchArrivalStep) produce() ([][]byte, error) {
 		if isCurrent {
 			at := s.runtime.now()
 			peerSession.beginHeroArrival(at)
+			isCampaignSwap = peerSession.zone != nil && peerSession.binding.Mode != game.ModeArena
+			if isCampaignSwap {
+				peerSession.zone.Hero().SetSwapEnd(peerSession.binding.UserID, s.generation, s.targetObjectID, peerSession.heroInputLockedUntil)
+			}
 			var controlErr error
 			controlPackets, controlErr = peerSession.refreshEnemyImmobilizedAttributes(at)
 			if controlErr != nil {
@@ -4625,6 +4639,9 @@ func (s *gameplaySwitchArrivalStep) produce() ([][]byte, error) {
 	packets := clonePendingPackets(s.packets)
 	packets = append(packets, controlPackets...)
 	s.publishedPackets = packets
+	if isCampaignSwap {
+		s.scheduleTargetRefresh()
+	}
 	if !s.isKnockback {
 		return packets, nil
 	}
@@ -5358,7 +5375,11 @@ func (r gameplaySwitchRuntime) handle(
 		}
 	}
 	commandSession.playerPosition = peerSession.playerPosition
-	err = peerSession.syncZoneHero()
+	swapEndsAt := r.now().Add(heroArrivalLockDuration)
+	if isVoluntarySwitch {
+		swapEndsAt = swapEndsAt.Add(campaignCreatureWarpOutDelay)
+	}
+	err = peerSession.syncZoneHeroWithSwapEnd(swapEndsAt)
 	if err != nil {
 		r.logger.Printf(
 			"RakNet campaign hero zone sync omitted after switch remote=%s: %v",

@@ -1283,6 +1283,11 @@ func (e *Zone) livePlayerAlignedTargets() []zonenpc.Target {
 }
 
 func (e *Zone) playerHeroTargets(isStealthIncluded bool) []zonenpc.Target {
+	return e.heroCandidates(isStealthIncluded, false)
+}
+
+func (e *Zone) heroCandidates(isStealthIncluded, isContact bool) []zonenpc.Target {
+	now := time.Now()
 	actors := e.info.Hero.Snapshots()
 	targets := make([]zonenpc.Target, 0, len(actors))
 	for _, current := range actors {
@@ -1291,7 +1296,7 @@ func (e *Zone) playerHeroTargets(isStealthIncluded bool) []zonenpc.Target {
 			member.PeerGeneration != current.PeerGeneration {
 			continue
 		}
-		if current.IsStealthed && !isStealthIncluded {
+		if !isContact && now.Before(current.SwapEndsAt) || current.IsStealthed && !isStealthIncluded {
 			continue
 		}
 		targets = append(targets, zonenpc.Target{
@@ -1308,7 +1313,10 @@ func (e *Zone) playerHeroTargets(isStealthIncluded bool) []zonenpc.Target {
 }
 
 func (e *Zone) playerAlignedTargets(isStealthIncluded bool) []zonenpc.Target {
-	targets := e.playerHeroTargets(isStealthIncluded)
+	return e.appendCompanionTargets(e.playerHeroTargets(isStealthIncluded))
+}
+
+func (e *Zone) appendCompanionTargets(targets []zonenpc.Target) []zonenpc.Target {
 	for _, current := range e.info.Companion.Snapshots() {
 		member, isMemberFound := e.members[current.UserID]
 		if !isMemberFound || !member.IsConnected ||
@@ -1417,13 +1425,13 @@ func (e *Zone) NPCContactTarget(objectID uint32) (NPCTarget, bool) {
 	return e.npcTarget(0, objectID, true)
 }
 
-func (e *Zone) npcTarget(sourceObjectID uint32, objectID uint32, isStealthIncluded bool) (NPCTarget, bool) {
+func (e *Zone) npcTarget(sourceObjectID uint32, objectID uint32, isContact bool) (NPCTarget, bool) {
 	if e == nil || objectID == 0 {
 		return NPCTarget{}, false
 	}
 	hero, isHeroFound := e.info.Hero.SnapshotByObjectID(objectID)
 	if isHeroFound && hero.HitPoint > 0 {
-		if hero.IsStealthed && !isStealthIncluded && !e.info.NPCs.CanDetectStealth(sourceObjectID) {
+		if !isContact && (time.Now().Before(hero.SwapEndsAt) || hero.IsStealthed && !e.info.NPCs.CanDetectStealth(sourceObjectID)) {
 			return NPCTarget{}, false
 		}
 		return NPCTarget{
@@ -1512,7 +1520,7 @@ func (e *Zone) LiveNPCContactTargets() []NPCTarget {
 	if e == nil {
 		return nil
 	}
-	candidates := e.playerAlignedTargets(true)
+	candidates := e.appendCompanionTargets(e.heroCandidates(true, true))
 	targets := make([]NPCTarget, 0, len(candidates))
 	for _, candidate := range candidates {
 		target, isFound := e.NPCContactTarget(candidate.ObjectID)
@@ -3272,7 +3280,7 @@ func (e *Zone) wakeDamagedRaytheoid(damage zonenpc.DamageEvent) error {
 		return nil
 	}
 	hero, isFound := e.info.Hero.SnapshotByObjectID(damage.SourceObjectID)
-	if !isFound || hero.IsStealthed || hero.HitPoint <= 0 {
+	if !isFound || hero.IsStealthed || hero.HitPoint <= 0 || time.Now().Before(hero.SwapEndsAt) {
 		return nil
 	}
 	owner := zonenpc.ActionOwner{UserID: hero.UserID, PeerGeneration: hero.PeerGeneration}
