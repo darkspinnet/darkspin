@@ -1063,6 +1063,12 @@ func (r *ProjectileRun) Stop() {
 	r.Finish()
 }
 
+func (e *ProjectileRun) IsFinished() bool {
+	e.motionMutex.Lock()
+	defer e.motionMutex.Unlock()
+	return e.isFinished
+}
+
 func (r *ProjectileRun) Finish() {
 	if r == nil {
 		return

@@ -1570,7 +1570,7 @@ func (r campaignAbilityCommandRuntime) handleHeroCharge(
 		}
 		producer = schedule.appendBeastChargeSteps(producer)
 	}
-	if isPredicted {
+	if isPredicted && relaxDelay > 0 {
 		producer = append(producer, raknet.ScheduledPacketProducer{Delay: relaxDelay, Produce: schedule.predictRelax})
 	}
 	producer = append(producer,

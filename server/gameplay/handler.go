@@ -2418,6 +2418,14 @@ func (r gameplayJoinRuntime) handle(
 		r.registry.retireHeroInfectionsLocked(&previousSession)
 		r.registry.retirePlasmaWreathLocked(&previousSession)
 	}
+	expired, isExpired := r.registry.expiredCampaigns[memberKey]
+	if isExpired {
+		if binding.Mode != game.ModeChain || expired != campaignIdentity(binding) || isRetained || binding.IsCheckpointRestore {
+			delete(r.registry.expiredCampaigns, memberKey)
+		} else {
+			nextSession.stage.AwaitResume()
+		}
+	}
 	r.registry.sessions[sessionKey] = nextSession
 	r.registry.memberTransports[memberKey] = transportGeneration
 	r.registry.memberEndpoints[memberKey] = sessionKey
@@ -2875,6 +2883,7 @@ func (r gameplayPendingRuntime) pollWorld(
 	}
 	r.registry.mutex.Lock()
 	r.registry.commitChannelRemovalsLocked()
+	r.registry.retireFinishedCampaignProjectilesLocked(r.now())
 	peerSession, isFound = r.registry.sessions[packet.Address.String()]
 	// Follow must advance while the ally is moving, even between input packets.
 	playerFollowPublications := r.registry.updatePlayerFollowersLocked(
@@ -5915,8 +5924,9 @@ func (r gameplaySetupRuntime) handle(
 		}
 		if isPrepared {
 			r.logger.Printf(
-				"RakNet checkpoint resume loading started for %s level=%q",
+				"RakNet campaign resume loading started for %s level=%q checkpoint=%t retained=%t",
 				packet.Address, peerSession.binding.Level,
+				peerSession.binding.IsCheckpointRestore, peerSession.isRejoinPending,
 			)
 		}
 		return packets, nil

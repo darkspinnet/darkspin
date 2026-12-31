@@ -307,7 +307,7 @@ func (e campaignAbilityCommandRuntime) handleArenaHeroCharge(
 			producers = append(producers, raknet.ScheduledPacketProducer{Delay: arenaBeastWindup, Produce: step.launch})
 		}
 	}
-	if isPredicted {
+	if isPredicted && relaxDelay > 0 {
 		producers = append(producers, raknet.ScheduledPacketProducer{Delay: relaxDelay, Produce: run.predictRelax})
 	}
 	sortScheduledPacketProducersByDelay(producers)

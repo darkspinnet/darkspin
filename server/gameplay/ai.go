@@ -496,17 +496,27 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 				active.Name == "ArborealMight" && !target.isRescue && member.heroModifier(active.RootModifierID) == nil
 			isPainHounds := isCampaignBot && active.Name == "PlasmaSentinelActive" && !target.isRescue &&
 				(member.plasmaSentinelActive == nil || !member.plasmaSentinelActive.isShieldActive)
+			isSavageAlly := isCampaignBot && active.Name == "SummonBeast" && !target.isRescue &&
+				member.zone != nil && member.zone.Companion() != nil
+			if isSavageAlly && member.beastPetObjectID != 0 {
+				pet, isPresent := member.zone.Companion().Snapshot(member.beastPetObjectID)
+				if isPresent && pet.HitPoint > 0 {
+					continue
+				}
+			}
+			isSelfSupport := isMight || isPainHounds || isSavageAlly
 			isPlasmaColumn := isCampaignBot && active.Name == "PlasmaSentinelSupport"
-			if !isFound || !isActive || (!isOffensive && !isControl && !isMight && !isPainHounds) ||
+			if !isFound || !isActive || (!isOffensive && !isControl && !isSelfSupport) ||
 				(target.isRescue && active.Kind == sim.AbilityKindModifier) || (isPlasmaColumn && member.heroTimedArea != nil) ||
 				!member.abilityCooldownSession().IsReady(zoneability.HeroAbilityCooldown(abilityID), now) {
 				continue
 			}
 			isCone := member.binding.Mode == game.ModeChain && active.Kind == sim.AbilityKindCone
-			if isCone || isPlasmaColumn {
-				// Build 103 uses radius for directional cones and Zrin's caster-centered ticks.
+			isWebTransfusion := isCampaignBot && active.Name == "VoodooTempestActive"
+			if isCone || isPlasmaColumn || isWebTransfusion {
+				// Build 103 checks caster-centered pulses against the enemy's spatial radius.
 				radius := active.Radius
-				if active.IsAreaRadiusScaled {
+				if active.IsAreaRadiusScaled || isWebTransfusion {
 					scaledRadius, radiusErr := zoneability.ProjectAreaRadius(creature, radius)
 					if radiusErr != nil {
 						return command, false, fmt.Errorf("aiAreaRadius: %w", radiusErr)
@@ -514,10 +524,14 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 					radius = scaledRadius
 				}
 				enemy, isLive := member.zone.NPCs().LiveNPC(target.objectID)
-				if !isLive || (isCone && distance <= 0) || distance >= radius+enemy.Plan.SpatialRadius() {
+				if !isLive {
 					continue
 				}
-			} else if !isMight && !isPainHounds && distance > heroAbilityAdmissionRange(creature, active) {
+				areaDistance := zonegeometry.Distance(game.Vec3(member.playerPosition), enemy.Plan.Position)
+				if (isCone && areaDistance <= 0) || areaDistance >= radius+enemy.Plan.SpatialRadius() {
+					continue
+				}
+			} else if !isSelfSupport && distance > heroAbilityAdmissionRange(creature, active) {
 				continue
 			}
 			manaCost, manaErr := game.ResolveAbilityManaCost(active.ManaCost,
@@ -533,7 +547,7 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 				(!(member.binding.IsServerBot && member.binding.Mode == game.ModeChain) &&
 					target.healthRatio <= 0.15 && member.deployedManaPoint() >= manaCost) {
 				abilityIndex, definition = candidateIndex, active
-				isSelfCast = active.Kind == sim.AbilityKindModifier || isPainHounds || isPlasmaColumn
+				isSelfCast = active.Kind == sim.AbilityKindModifier || isSelfSupport || isPlasmaColumn
 				break
 			}
 		}

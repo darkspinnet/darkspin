@@ -2370,10 +2370,12 @@ type gameplaySessionRegistry struct {
 	auraRuns                 map[*heroAuraAreaRun]struct{}
 	fireVulnerabilities      map[*zone.Zone]map[uint32]*heroEnergyVulnerabilityRun
 	projectileRetirements    map[*abilityraknet.ProjectileRun]*campaignProjectileRetirement
+	nextProjectileCleanup    time.Time
 	projectileFreezes        map[*abilityraknet.ProjectileRun]map[uint32]*hostileProjectileFreezeStep
 	chargeRuns               map[*heroChargeRun]struct{}
 	nextChannelCastRevision  uint64
 	retainedSessions         map[gameplayMemberKey]*gameplayRetainedSession
+	expiredCampaigns         map[gameplayMemberKey]expiredCampaign
 	memberTransports         map[gameplayMemberKey]uint64
 	memberEndpoints          map[gameplayMemberKey]string
 	actionLeases             map[gameplayActionLeaseKey]gameplayActionLease
@@ -2411,6 +2413,30 @@ type gameplayDiagnosticDecision struct {
 type gameplayMemberKey struct {
 	gameID uint32
 	userID uint64
+}
+
+type expiredCampaign struct {
+	seed  uint64
+	level string
+	stage uint32
+	star  uint32
+}
+
+func campaignIdentity(binding game.GameplayBinding) expiredCampaign {
+	return expiredCampaign{seed: binding.RunSeed, level: binding.Level, stage: binding.ChainLevelIndex, star: binding.StarLevel}
+}
+
+func (e *gameplaySessionRegistry) expireMembershipLocked(key gameplayMemberKey, retained *gameplayRetainedSession) {
+	delete(e.retainedSessions, key)
+	binding := retained.peerSession.binding
+	if binding.Mode != game.ModeChain || binding.IsServerBot || e.isClosed {
+		return
+	}
+	// Blaze keeps the campaign membership after the live zone has expired.
+	if e.expiredCampaigns == nil {
+		e.expiredCampaigns = make(map[gameplayMemberKey]expiredCampaign)
+	}
+	e.expiredCampaigns[key] = campaignIdentity(binding)
 }
 
 type gameplayRetainedSession struct {
@@ -2562,7 +2588,7 @@ func (e *gameplaySessionRegistry) takeRetained(
 		return gameplayPeerSession{}, false
 	}
 	if e.now().After(retained.expiresAt) {
-		delete(e.retainedSessions, key)
+		e.expireMembershipLocked(key, retained)
 		if retained.cancel != nil {
 			retained.cancel()
 		}
@@ -2761,6 +2787,11 @@ func (e gameplaySessionLifecycle) discardGame(
 		)
 		delete(e.registry.retainedSessions, key)
 	}
+	for key := range e.registry.expiredCampaigns {
+		if key.gameID == gameID {
+			delete(e.registry.expiredCampaigns, key)
+		}
+	}
 	for key := range e.registry.memberTransports {
 		if key.gameID == gameID {
 			delete(e.registry.memberTransports, key)
@@ -2875,6 +2906,7 @@ func (e gameplaySessionLifecycle) discardMember(
 		delete(e.registry.retainedSessions, memberKey)
 	}
 	delete(e.registry.memberTransports, memberKey)
+	delete(e.registry.expiredCampaigns, memberKey)
 	delete(e.registry.memberEndpoints, memberKey)
 	for _, departed := range peerSessions {
 		e.registry.departLoadingPlayerLocked(departed)
@@ -3362,7 +3394,7 @@ func (e gameplaySessionLifecycle) disconnectMember(
 		e.registry.mutex.Lock()
 		isRetainedOwned := e.registry.retainedSessions[key] == retained
 		if isRetainedOwned {
-			delete(e.registry.retainedSessions, key)
+			e.registry.expireMembershipLocked(key, retained)
 		}
 		e.registry.mutex.Unlock()
 		if previous != nil && previous.cancel != nil {
@@ -3417,7 +3449,7 @@ func (e gameplaySessionLifecycle) expireRetained(
 		e.registry.mutex.Unlock()
 		return
 	}
-	delete(e.registry.retainedSessions, key)
+	e.registry.expireMembershipLocked(key, retained)
 	e.registry.mutex.Unlock()
 	leaveGameplayPeerMembership(retained.peerSession)
 	if e.registry.logger != nil {

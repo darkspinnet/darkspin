@@ -99,3 +99,18 @@ func LeaderDefeated() ([]byte, error) {
 	}
 	return packet, nil
 }
+
+// PartyDefeated clears the encounter cues without signaling boss completion.
+func PartyDefeated() ([]byte, error) {
+	packet, err := raknet.MarshalApplication(raknet.DirectorStateMessage{
+		IsBossSpawnedPresent:    true,
+		IsBossHordePresent:      true,
+		IsCaptainSpawnedPresent: true,
+		IsHordeSpawnedPresent:   true,
+		IsBossIDPresent:         true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("partyDefeatedMarshal: %w", err)
+	}
+	return packet, nil
+}

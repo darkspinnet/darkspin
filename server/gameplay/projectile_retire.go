@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/darkspinnet/darkspin/server/raknet"
 	"github.com/darkspinnet/darkspin/server/zone"
@@ -68,6 +69,23 @@ func (e *gameplaySessionRegistry) retireHeroBasicProjectilesLocked(member *gamep
 		}
 	}
 	*member = e.sessions[ownerSessionKey]
+}
+
+func (e *gameplaySessionRegistry) retireFinishedCampaignProjectilesLocked(now time.Time) {
+	if len(e.projectileRetirements) == 0 || now.Before(e.nextProjectileCleanup) {
+		return
+	}
+	e.nextProjectileCleanup = now.Add(time.Second)
+	for run, req := range e.projectileRetirements {
+		if req.originalZone == nil || req.arenaGameID != 0 || !req.isAdmitted || !req.isPublished ||
+			req.activeProducerCount != 0 || !run.IsFinished() {
+			continue
+		}
+		err := e.retireCampaignProjectileLocked(req)
+		if err != nil && e.logger != nil {
+			e.logger.Printf("RakNet finished projectile cleanup failed projectile=%d: %v", req.objectID, err)
+		}
+	}
 }
 
 // retireCampaignProjectileLocked queues reliable cleanup before retiring the

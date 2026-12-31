@@ -4,6 +4,8 @@ import (
 	"fmt"
 
 	"github.com/darkspinnet/darkspin/server/game"
+	zoneboss "github.com/darkspinnet/darkspin/server/zone/boss"
+	bossraknet "github.com/darkspinnet/darkspin/server/zone/boss/raknet103"
 	outcomeraknet "github.com/darkspinnet/darkspin/server/zone/outcome/raknet103"
 )
 
@@ -20,8 +22,17 @@ func (e *gameplayPeerSession) queuePartyDefeat() error {
 	if err != nil {
 		return fmt.Errorf("partyDefeatMarshal: %w", err)
 	}
+	packets := [][]byte{packet}
+	phase := e.zone.Boss().Snapshot().Phase
+	if phase == zoneboss.PhaseActive || phase == zoneboss.PhaseArming {
+		clearPacket, clearErr := bossraknet.PartyDefeated()
+		if clearErr != nil {
+			return fmt.Errorf("partyDefeatBoss: %w", clearErr)
+		}
+		packets = [][]byte{clearPacket, packet}
+	}
 	// Flush shared removals before changing the client's mission state.
-	err = e.queueCampaignPresentation([][]byte{packet})
+	err = e.queueCampaignPresentation(packets)
 	if err != nil {
 		return fmt.Errorf("partyDefeatPresentation: %w", err)
 	}

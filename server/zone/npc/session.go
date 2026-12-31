@@ -1837,6 +1837,10 @@ func (s *Session) resurrect(
 	}
 	now := time.Now()
 	npc.stalkerResurrection.revive(now)
+	if isLootSuppressed && HasStalkerResurrection(npc.Plan) {
+		// Idle AI can reacquire the hunter before gen_death_resurrected finishes.
+		npc.actionRetryAt = now.Add(StalkerResurrectionDuration)
+	}
 	if isAffixResurrection {
 		npc.status.affixResurrectionEffectEnd = now.Add(AffixResurrectionDuration)
 	}

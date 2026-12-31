@@ -276,6 +276,31 @@ func (e campaignResurrectionSchedule) hit() ([][]byte, error) {
 		e.runtime.registry.mutex.Unlock()
 		return nil, nil
 	}
+	if zonenpc.HasStalkerResurrection(revived.Plan) {
+		hunter, isTargeted, targetErr := peerSession.zone.NPCs().Retarget(revived.Plan.ObjectID, zonenpc.Target{
+			ObjectID: peerSession.deployedObjectID, Position: game.Vec3(peerSession.playerPosition),
+			FootprintRadius: peerSession.deployedCampaignFootprintRadius(),
+			Faction:         zonenpc.FactionPlayerAligned, IsAlive: true,
+			Owner: zonenpc.ActionOwner{UserID: peerSession.binding.UserID, PeerGeneration: e.generation},
+		})
+		e.runtime.registry.mutex.Unlock()
+		if targetErr != nil {
+			e.runtime.logger.Printf("RakNet revived hunter target unavailable object=%d: %v", revived.Plan.ObjectID, targetErr)
+		}
+		if !isTargeted {
+			hunter = revived
+		}
+		packets, hitErr := npcraknet.ResurrectionHit(e.sourceObjectID, hunter, e.profile)
+		if hitErr != nil {
+			return e.fail("hunterHit", hitErr)
+		}
+		timestamp := e.timestamp + uint64(e.profile.HitDelay/time.Millisecond)
+		animation, animationErr := npcraknet.AnimationState(hunter.Plan.ObjectID, campaignSelfResurrectionAnimation, timestamp)
+		if animationErr != nil {
+			return e.fail("hunterAnimation", animationErr)
+		}
+		return append(packets, animation), nil
+	}
 	_, _, err = peerSession.zone.NPCs().AcquireTarget(
 		revived.Plan.ObjectID, peerSession.deployedObjectID,
 	)

@@ -29,6 +29,15 @@ type voodooActor struct {
 	isCompanion   bool
 }
 
+func (e *voodooActor) isAlly(target *voodooActor) bool {
+	if e.key.zone != target.key.zone || e.key.member.gameID != target.key.member.gameID ||
+		e.member.binding.Mode != target.member.binding.Mode {
+		return false
+	}
+	// Campaign bots have team 1 even when human players have no assigned team.
+	return e.member.binding.Mode == game.ModeChain || e.member.binding.Team == target.member.binding.Team
+}
+
 type voodooCharmProvider struct {
 	isOverdrive   bool
 	radius        float32
@@ -187,7 +196,7 @@ func (e *gameplaySessionRegistry) refreshVoodooCharmsLocked(now time.Time) {
 		}
 		for targetKey := range provider.contacts {
 			target, isTargetFound := targets[targetKey]
-			if !isTargetFound || target.member.binding.Team != source.member.binding.Team ||
+			if !isTargetFound || !source.isAlly(&target) ||
 				target.footprint.AuraDistance(source.position, target.position, 1) > provider.radius {
 				world.removeContact(key, targetKey)
 			}
@@ -220,8 +229,7 @@ func (e *gameplaySessionRegistry) refreshVoodooCharmsLocked(now time.Time) {
 			world.providers[source.key] = provider
 		}
 		for _, target := range actors {
-			if target.key.zone != source.key.zone || target.key.member.gameID != source.key.member.gameID ||
-				target.member.binding.Team != source.member.binding.Team ||
+			if !source.isAlly(&target) ||
 				target.footprint.AuraDistance(source.position, target.position, 1) > provider.radius ||
 				target.hitPoint <= 0 {
 				continue

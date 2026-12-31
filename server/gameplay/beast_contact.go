@@ -66,7 +66,12 @@ func preparePredictedCharge(definition *sim.AbilityDefinition, relax, travel tim
 	if definition.Name == "BeastCharge" {
 		definition.ReleaseDelay = 100 * time.Millisecond
 	}
-	return max(0, travel-relax/4), true
+	delay := max(0, travel-relax/4)
+	if delay == 0 && definition.OutAnimationName != "" {
+		// A zero-delay end packet can arrive before the loop and leave it playing.
+		definition.AnimationName = definition.OutAnimationName
+	}
+	return delay, true
 }
 
 type arenaBeastChargeStep struct {
