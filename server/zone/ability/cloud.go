@@ -207,6 +207,15 @@ func PlanCloudLobAt(req CloudLobRequest) (CloudLobPlan, error) {
 	}, nil
 }
 
+// CloudOverlapsTarget includes build 103's object-tree bounds for breakables
+// because a spore can hit their surface well above the placement origin.
+func CloudOverlapsTarget(center game.Vec3, radius float32, target *zonenpc.SpawnPlan) bool {
+	if target.IsFixture || target.NPCProfile.NounType == game.NounTypeDestructibleOrnament {
+		radius += target.SpatialRadius()
+	}
+	return Distance(center, target.Position) <= radius
+}
+
 func ResolveCloudLobLanding(
 	enemies *zonenpc.Session, plan CloudLobPlan,
 ) (AreaPlan, error) {
@@ -227,8 +236,7 @@ func ResolveCloudLobLanding(
 	for _, enemy := range enemies.LiveSnapshots() {
 		if enemy.Faction != zonenpc.FactionNonPlayerAligned || !enemy.IsPublished ||
 			enemy.IsDefeated || enemy.HitPoint <= 0 ||
-			Distance(center, enemy.Plan.Position) >
-				plan.Definition.CloudLob.CloudRadius {
+			!CloudOverlapsTarget(center, plan.Definition.CloudLob.CloudRadius, &enemy.Plan) {
 			continue
 		}
 		target = append(target, enemy)
@@ -365,7 +373,7 @@ func (e *CloudPoisonRuntime) resolve(
 		_, isTracked := e.state.tailTicksByObjectID[enemy.Plan.ObjectID]
 		isInside := false
 		for _, region := range e.regionsByRunID {
-			if Distance(region.center, enemy.Plan.Position) <= region.radius {
+			if CloudOverlapsTarget(region.center, region.radius, &enemy.Plan) {
 				isInside = true
 				break
 			}

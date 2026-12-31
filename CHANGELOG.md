@@ -2,6 +2,8 @@
 
 ### 2026-12-31
 
+- #379 Reduce repeated stat bonuses across Cash Out rewards by giving each item a separate random draw.
+- #377 Let Tork’s Sprout damage breakable objects when its poison cloud overlaps their surface even if their center is outside the cloud.
 - #358 Make AI companions retreat from curled Acid Shells and keep melee bots from pursuing enemies inside the acid cloud.
 - #376 Let fallen AI teammates qualify the party for resurrection capsules and count eligible summoned enemies, including Orcus’s minions, toward the defeat requirement.
 - #375 Alert campaign enemies when a projectile deals damage instead of when the player selects a target.

@@ -85,14 +85,14 @@ func (e *campaignCloudPoisonWorld) liveRegions(at time.Time, pendingRun *campaig
 	return regions
 }
 
-func cloudPoisonRegionAt(regions []campaignCloudPoisonRegion, position game.Vec3) (campaignCloudPoisonRegion, bool) {
+func isInsidePoisonCloud(regions []campaignCloudPoisonRegion, target *zonenpc.SpawnPlan) bool {
 	for _, region := range regions {
 		plan := region.schedule.plan
-		if game.Vec3(plan.Destination).Sub(position).Length() <= plan.Definition.CloudLob.CloudRadius {
-			return region, true
+		if zoneability.CloudOverlapsTarget(game.Vec3(plan.Destination), plan.Definition.CloudLob.CloudRadius, target) {
+			return true
 		}
 	}
-	return campaignCloudPoisonRegion{}, false
+	return false
 }
 
 func (e campaignCloudLobSchedule) resolveCloudPoisonsLocked(world *campaignCloudPoisonWorld, regions []campaignCloudPoisonRegion, at time.Time) ([]campaignCloudPoisonPublication, error) {
@@ -112,7 +112,7 @@ func (e campaignCloudLobSchedule) resolveCloudPoisonsLocked(world *campaignCloud
 		}
 		objectID := enemy.Plan.ObjectID
 		liveTargets[objectID] = struct{}{}
-		_, isInside := cloudPoisonRegionAt(regions, enemy.Plan.Position)
+		isInside := isInsidePoisonCloud(regions, &enemy.Plan)
 		region, isEnteredRegion := enteredRegions[objectID]
 		target := world.targets[objectID]
 		if target != nil && target.isCreated {
@@ -271,7 +271,8 @@ func (e *campaignCloudPoisonWorld) observeEntries(regions []campaignCloudPoisonR
 		occupants := make(map[uint32]struct{})
 		plan := region.schedule.plan
 		for _, enemy := range enemies {
-			if enemy.Faction != zonenpc.FactionNonPlayerAligned || !enemy.IsPublished || enemy.IsDefeated || enemy.HitPoint <= 0 || game.Vec3(plan.Destination).Sub(enemy.Plan.Position).Length() > plan.Definition.CloudLob.CloudRadius {
+			if enemy.Faction != zonenpc.FactionNonPlayerAligned || !enemy.IsPublished || enemy.IsDefeated || enemy.HitPoint <= 0 ||
+				!zoneability.CloudOverlapsTarget(game.Vec3(plan.Destination), plan.Definition.CloudLob.CloudRadius, &enemy.Plan) {
 				continue
 			}
 			objectID := enemy.Plan.ObjectID

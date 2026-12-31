@@ -138,7 +138,7 @@ func CollectCashOut(
 			part, generateErr := generator.GenerateCampaignPart(
 				command.Subject,
 				rewardLevel,
-				uint32(snapshot.ResultID)+uint32(rewardIndex)*0x103,
+				cashOutPartChoice(snapshot.ResultID, rewardIndex),
 				tier,
 			)
 			if generateErr != nil {

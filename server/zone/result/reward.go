@@ -58,13 +58,24 @@ func CashOutRewardRoll(resultID uint64, rewardIndex int) uint32 {
 	if resultID == 0 || rewardIndex < 0 {
 		return 0
 	}
-	draw := resultID + uint64(rewardIndex+1)*0x9e3779b97f4a7c15
+	draw := cashOutDraw(resultID, rewardIndex)
+	return uint32(draw%uint64(cashOutRollMaximum) + 1)
+}
+
+func cashOutPartChoice(resultID uint64, rewardIndex int) uint32 {
+	// Nearby seeds produce nearly identical first affix rolls. Reserve the
+	// first four draws for displayed rarity and mix each item separately.
+	return uint32(cashOutDraw(resultID, maximumReward+rewardIndex))
+}
+
+func cashOutDraw(resultID uint64, index int) uint64 {
+	draw := resultID + uint64(index+1)*0x9e3779b97f4a7c15
 	draw ^= draw >> 30
 	draw *= 0xbf58476d1ce4e5b9
 	draw ^= draw >> 27
 	draw *= 0x94d049bb133111eb
 	draw ^= draw >> 31
-	return uint32(draw%uint64(cashOutRollMaximum) + 1)
+	return draw
 }
 
 // CashOutRarityBands follows LootRules' order: cap the medal average, add the
