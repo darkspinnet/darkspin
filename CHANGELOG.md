@@ -2,6 +2,11 @@
 
 ### 2026-12-31
 
+- #384 Make melee and ranged AI companions retreat from Orcus’s Ground Slam and sidestep his Disease Cone until the attacks finish.
+- #387 Let campaign AI companions summon Healing Sprite when they or a nearby teammate fall to 60% health or below.
+- #386 Pause idle AI companions near Scaldron death mines and correct their final position after stopping to prevent stuck walking animations.
+- #385 Fix Physical Vulnerability icons lingering on heroes and AI companions after repeated hits, expiry or defeat.
+- #383 Clear Arakna’s orbiting souls and other borrowed passive effects from AI companions when Overdrive or Soul Link expires.
 - #382 Prevent repeated Kinetic Wave inputs from restarting the windup and delaying damage and knockback in campaign missions.
 - #380 Fix Tork’s Sporogenesis leaving spreading plague and poison on allies when another teammate’s session tracked the damage.
 - #368 Keep multiplayer sessions running when teammates reconnect or a player becomes unreachable.

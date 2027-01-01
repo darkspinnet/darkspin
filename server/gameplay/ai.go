@@ -23,6 +23,7 @@ const playerAIFleeHealthRatio = float32(0.15)
 
 type playerAIState struct {
 	acidClouds         []botAcidCloud
+	orcusArea          orcusAttackArea
 	medicTargetID      uint32
 	medicPendingUntil  time.Time
 	isEnabled          bool
@@ -257,6 +258,18 @@ func (e gameplayPendingRuntime) planPlayerAILocked(
 		return command, false, nil
 	}
 	member.playerAI.acidClouds = e.botAcidCloudsLocked(member)
+	member.playerAI.orcusArea = e.botOrcusAreaLocked(member, now)
+	area := member.playerAI.orcusArea
+	if area.radius > 0 && !member.isEnemyRootActive(now) {
+		if area.contains(member, member.playerPosition) {
+			member.playerAI.moveUntil = time.Time{}
+			member.playerAI.isIdleWandering = false
+			return e.playerAIMoveLocked(member, command, area.escapeGoal(member))
+		}
+		if member.playerAI.isMoving && area.contains(member, member.playerMovementGoal) {
+			return playerAIMove(member, command, member.playerPosition)
+		}
+	}
 	target := e.playerAIRescueTargetLocked(member, now)
 	supportCommand, isSupportReady, supportErr := e.planPlayerAISupportLocked(member, command, now, target.isRescue)
 	if supportErr != nil {
@@ -669,6 +682,10 @@ func playerAIMove(member *gameplayPeerSession, command raknet.ActionCommandData,
 	goal raknet.Vector3,
 ) (raknet.ActionCommandData, bool, error) {
 	goal = member.avoidAcidGoal(goal)
+	area := member.playerAI.orcusArea
+	if area.contains(member, goal) && !area.contains(member, member.playerPosition) {
+		goal = member.playerPosition
+	}
 	isMoving := zonegeometry.Distance(game.Vec3(member.playerPosition), game.Vec3(goal)) > 0.5
 	if !isMoving && !member.playerAI.isMoving {
 		return command, false, nil

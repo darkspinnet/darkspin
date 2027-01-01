@@ -6,8 +6,80 @@ import (
 
 	"github.com/darkspinnet/darkspin/server/game"
 	"github.com/darkspinnet/darkspin/server/raknet"
+	"github.com/darkspinnet/darkspin/server/zone"
 	abilityraknet "github.com/darkspinnet/darkspin/server/zone/ability/raknet103"
 )
+
+type orcusAttackArea struct {
+	actionGeneration uint64
+	until            time.Time
+	origin           game.Vec3
+	facing           game.Vec3
+	radius           float32
+	angle            float32
+}
+
+func (e gameplayPendingRuntime) botOrcusAreaLocked(member *gameplayPeerSession, now time.Time) orcusAttackArea {
+	if !member.binding.IsServerBot || member.binding.Mode != game.ModeChain || member.zone == nil {
+		return orcusAttackArea{}
+	}
+	for _, owner := range e.registry.sessions {
+		if owner.zone != member.zone {
+			continue
+		}
+		for id, state := range owner.campaignNPCOrcusStates {
+			area := state.area
+			if !now.Before(area.until) || !owner.isCampaignNPCSourceGenerationActive(owner.generation, id, area.actionGeneration) ||
+				!owner.isCampaignNPCActionActiveAt(owner.generation, id, now) {
+				continue
+			}
+			// Ground Slam stays at the cast point. Disease Cone samples Orcus's facing on each pulse.
+			if area.angle < 360 {
+				boss, isFound := member.zone.NPCs().NPC(id)
+				if !isFound {
+					continue
+				}
+				area.origin, area.facing = boss.Plan.Position, boss.Facing
+			}
+			return area
+		}
+	}
+	return orcusAttackArea{}
+}
+
+func (e orcusAttackArea) contains(member *gameplayPeerSession, position raknet.Vector3) bool {
+	if e.radius <= 0 {
+		return false
+	}
+	target := zone.NPCTarget{Position: game.Vec3(position), ActorFootprintRadius: member.deployedCampaignActorFootprintRadius()}
+	return isCampaignConeTarget(e.origin, e.facing, target, e.radius, e.angle)
+}
+
+func (e orcusAttackArea) escapeGoal(member *gameplayPeerSession) raknet.Vector3 {
+	position := member.playerPosition
+	origin := raknet.Vector3(e.origin)
+	origin.Z = position.Z
+	dx, dy := position.X-origin.X, position.Y-origin.Y
+	distance := float32(math.Hypot(float64(dx), float64(dy)))
+	outward := e.radius + member.deployedCampaignActorFootprintRadius() - distance
+	if e.angle < 360 {
+		// Leave through the nearer side of the cone when that is shorter than backing out.
+		side := 1.0
+		if e.facing.X*dy-e.facing.Y*dx < 0 {
+			side = -1
+		}
+		edge := math.Atan2(float64(e.facing.Y), float64(e.facing.X)) + side*float64(e.angle)*math.Pi/360
+		sine, cosine := math.Sincos(edge)
+		nx, ny := float32(-side*sine), float32(side*cosine)
+		lateral := -(dx*nx + dy*ny)
+		if lateral < outward {
+			position.X += nx * (lateral + 2)
+			position.Y += ny * (lateral + 2)
+			return position
+		}
+	}
+	return playerAIFlee(position, origin, outward+2)
+}
 
 // Read projectile motion without consuming collision samples or changing the
 // simulation. NPC attacks may be owned by any peer in the shared zone.

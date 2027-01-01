@@ -320,6 +320,13 @@ func (e gameplayPendingRuntime) pollServerBots(ctx context.Context, packet rakne
 			err = errors.Join(err, fmt.Errorf("botControl: %w", controlErr))
 			continue
 		}
+		if member.binding.Mode == game.ModeChain {
+			borrowedPackets, borrowedErr := e.pollBorrowedPassives(botPacket, packet)
+			packets = append(packets, borrowedPackets...)
+			if borrowedErr != nil {
+				err = errors.Join(err, fmt.Errorf("botBorrowed: %w", borrowedErr))
+			}
+		}
 		botPackets, botErr := e.pollPlayerAI(ctx, botPacket)
 		if botErr != nil {
 			err = errors.Join(err, fmt.Errorf("botPoll: %w", botErr))

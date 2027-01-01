@@ -53,6 +53,11 @@ func playerAIIsHeal(definition sim.AbilityDefinition) bool {
 	return definition.Kind == sim.AbilityKindHealingTicks || definition.Kind == sim.AbilityKindAreaHealing
 }
 
+func (e playerAISkill) isHealingSprite() bool {
+	return e.index == 3 && e.definition.Kind == sim.AbilityKindSummonBuff &&
+		e.definition.Name == "SummonSprite" && e.definition.SpawnNoun == "SpritePet.Noun"
+}
+
 func playerAIPowerRatio(member gameplayPeerSession) float32 {
 	maximum := member.characterResourceMaximums(member.deployedCreatureIndex).manaPoint
 	if maximum <= 0 {
@@ -64,6 +69,7 @@ func playerAIPowerRatio(member gameplayPeerSession) float32 {
 func (e gameplayPendingRuntime) playerAIManaReserve(member gameplayPeerSession, now time.Time, isPriorityTarget, isMight bool) (float32, error) {
 	if member.binding.IsServerBot && member.binding.Mode == game.ModeChain {
 		maximum := member.characterResourceMaximums(member.deployedCreatureIndex).manaPoint
+		spriteReserve := float32(0)
 		for _, skill := range e.playerAISkills(member) {
 			if isMight && skill.definition.Name == "TreeOfLife" {
 				cost, err := game.ResolveAbilityManaCost(skill.definition.ManaCost, skill.creature.DamageProfile.PrimaryAttribute,
@@ -73,14 +79,23 @@ func (e gameplayPendingRuntime) playerAIManaReserve(member gameplayPeerSession, 
 				}
 				return cost, nil
 			}
+			if skill.isHealingSprite() && len(member.heroSummons) == 0 &&
+				member.abilityCooldownSession().IsReady(zoneability.HeroAbilityCooldown(skill.id), now) {
+				cost, err := game.ResolveAbilityManaCost(skill.definition.ManaCost, skill.creature.DamageProfile.PrimaryAttribute,
+					skill.definition.ManaCoefficient, member.isOverdriveActiveAt(now))
+				if err != nil {
+					return 0, fmt.Errorf("spriteReserve: %w", err)
+				}
+				spriteReserve = cost
+			}
 			if playerAIIsHeal(skill.definition) {
-				return maximum * 0.80, nil
+				return max(spriteReserve, maximum*0.80), nil
 			}
 		}
 		if isPriorityTarget {
-			return 0, nil
+			return spriteReserve, nil
 		}
-		return maximum * 0.50, nil
+		return max(spriteReserve, maximum*0.50), nil
 	}
 	reserve := float32(0)
 	for _, skill := range e.playerAISkills(member) {
@@ -144,14 +159,16 @@ func (e gameplayPendingRuntime) planPlayerAISupportLocked(
 		isShift := isCampaignBot && !isRescue && skill.definition.Name == "FieldMedicActive" &&
 			member.heroHealingTicks == nil && !member.isEnemySilenceActive(now)
 		isTree := isCampaignBot && skill.definition.Name == "TreeOfLife"
-		if (!isHeal && !isDefense && !isShift) ||
+		isSprite := isCampaignBot && skill.isHealingSprite() && len(member.heroSummons) == 0 &&
+			member.heroHealingTicks == nil && !member.isEnemySilenceActive(now)
+		if (!isHeal && !isDefense && !isShift && !isSprite) ||
 			!member.abilityCooldownSession().IsReady(zoneability.HeroAbilityCooldown(skill.id), now) ||
 			(isHeal && (member.heroHealingTicks != nil || member.treeOfLifeRun != nil)) ||
 			(isDefense && member.heroModifier(skill.definition.RootModifierID) != nil) {
 			continue
 		}
 		isMedic := isCampaignBot && skill.definition.Name == "FieldMedicSupport"
-		if isMedic || isShift || isTree {
+		if isMedic || isShift || isTree || isSprite {
 			skill.creature = e.registry.projectPassiveCreature(*member, member.deployedCreatureIndex, now)
 		}
 		cost, err := game.ResolveAbilityManaCost(skill.definition.ManaCost, skill.creature.DamageProfile.PrimaryAttribute,
@@ -191,11 +208,17 @@ func (e gameplayPendingRuntime) planPlayerAISupportLocked(
 			isAreaHeal := skill.definition.Kind == sim.AbilityKindAreaHealing
 			// Area heals can be placed near an ally; other non-targeted skills
 			// remain centered on the caster.
-			if !isSelf && skill.definition.Name != "FieldMedicSupport" && !isAreaHeal {
+			if !isSelf && skill.definition.Name != "FieldMedicSupport" && !isAreaHeal && !isSprite {
 				continue
 			}
 			castPosition := candidate.playerPosition
-			if !isSelf {
+			if isSprite {
+				if candidate.isHeroIntangible(now) ||
+					zonegeometry.Distance(game.Vec3(member.playerPosition), game.Vec3(candidate.playerPosition)) >= spriteTargetRadius {
+					continue
+				}
+				castPosition = member.playerPosition
+			} else if !isSelf {
 				candidateDistance := zonegeometry.Distance(game.Vec3(member.playerPosition), game.Vec3(candidate.playerPosition))
 				admissionRange := heroAbilityAdmissionRange(skill.creature, skill.definition)
 				// Build 103 searches around the selected point. An unset cast
@@ -241,6 +264,12 @@ func (e gameplayPendingRuntime) planPlayerAISupportLocked(
 				if ratio <= 0.30 && !candidate.binding.IsServerBot {
 					score += 100
 				}
+			}
+			if isSprite {
+				if !isActivePartyRecipient(candidate, *member) {
+					continue
+				}
+				score += 25
 			}
 			if isHeal {
 				healing, healErr := zoneability.ProjectHealing(skill.creature, skill.definition, skill.definition.MinimumHealingPerTick)
@@ -293,6 +322,10 @@ func (e gameplayPendingRuntime) planPlayerAISupportLocked(
 	// Give healing time to land before considering a swap that would cancel it.
 	member.playerAI.survival.nextRollAt = now.Add(max(delay, min(4*time.Second, bestTiming.Duration)))
 	command.Common.Type = raknet.ActionUseCharacterAbility
+	if bestSkill.isHealingSprite() {
+		// The summon belongs to the caster. The sprite picks its own healing target.
+		bestTarget = *member
+	}
 	if bestSkill.index >= 6 && !isGenericHeroActiveKind(bestSkill.definition.Kind) {
 		command.Common.Type = raknet.ActionUseSquadAbility
 	}

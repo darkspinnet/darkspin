@@ -30,6 +30,7 @@ type campaignOrcusServantStep struct {
 }
 
 type campaignOrcusState struct {
+	area                    orcusAttackArea
 	nextSpawnTimestamp      uint64
 	nextGroundSlamTimestamp uint64
 	nextDiseaseTimestamp    uint64
@@ -483,6 +484,10 @@ func (r campaignNPCActionRuntime) produceOrcusAbility(
 		return r.pursueOrcusAbility(request, orcus, target, profile)
 	}
 	previousState := state
+	state.area = orcusAttackArea{
+		actionGeneration: plan.ActionGeneration, until: r.now().Add(profile.ReleaseDelay),
+		origin: plan.SourcePosition, radius: profile.Radius, angle: profile.Angle,
+	}
 	if isGroundSlam {
 		state.nextGroundSlamTimestamp = timestamp +
 			uint64(profile.Cooldown/time.Millisecond)

@@ -5125,7 +5125,7 @@ func (e campaignNPCAttackSchedule) hit() ([][]byte, error) {
 	if isPhysicalVulnerabilityApplied {
 		modifierPackets, modifierErr :=
 			runtime.applyCampaignNPCPhysicalVulnerability(
-				req.packet, req.sessionKey, req.generation,
+				req.sessionKey, req.generation,
 				currentPlan, req.timestamp,
 			)
 		if modifierErr != nil {
@@ -8421,11 +8421,11 @@ func (r campaignNPCActionRuntime) applyEnemyDamage(
 		)
 	}
 	var vulnerabilityRun *campaignNPCPhysicalVulnerabilityRun
-	result.Damage, vulnerabilityRun = peerSession.preparePhysicalVulnerability(
+	debuffOwner := vulnerabilityOwner(peerSession, targetSession)
+	result.Damage, vulnerabilityRun = debuffOwner.preparePhysicalVulnerability(
 		plan.TargetObjectID, result.Damage, plan.Profile.DamageSource,
 	)
-	energyOwner := energyVulnerabilityOwner(peerSession, targetSession)
-	result.Damage = energyOwner.applyCampaignNPCEnergyVulnerability(
+	result.Damage = debuffOwner.applyCampaignNPCEnergyVulnerability(
 		plan.TargetObjectID, result.Damage, plan.Profile.DamageSource,
 	)
 	distribution := soulLinkDistribution{activeDamage: result.Damage}
@@ -8593,22 +8593,17 @@ func (r campaignNPCActionRuntime) applyEnemyDamage(
 		}
 		return packets, statDelta, isFinished, finishErr
 	}
-	vulnerabilityPackets, err := peerSession.commitPhysicalVulnerability(
-		plan.TargetObjectID, vulnerabilityRun, r.modifierPool,
+	vulnerabilityPackets, err := debuffOwner.commitPhysicalVulnerability(
+		plan.TargetObjectID, vulnerabilityRun, r.modifierPool, damage.IsDefeated,
 	)
 	if err != nil {
 		return nil, sporenet.PlayerStatDelta{}, false,
 			fmt.Errorf("enemyDamageVulnerability: %w", err)
 	}
-	if damage.IsDefeated {
-		peerSession.retirePhysicalVulnerability(
-			plan.TargetObjectID, r.modifierPool,
-		)
-	}
 	energyVulnerabilityPackets := [][]byte(nil)
 	if damage.IsDefeated {
 		energyVulnerabilityPackets, err =
-			energyOwner.retireCampaignNPCEnergyVulnerability(
+			debuffOwner.retireCampaignNPCEnergyVulnerability(
 				plan.TargetObjectID, r.modifierPool,
 			)
 		if err != nil {

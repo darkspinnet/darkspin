@@ -61,6 +61,32 @@ func isCampaignSupportHero(creature game.GameplayCreature) bool {
 	return strings.EqualFold(creature.ClassType, "tempest")
 }
 
+func (e gameplayPendingRuntime) botMineHoldLocked(member *gameplayPeerSession, ally raknet.Vector3, now time.Time) bool {
+	position := game.Vec3(member.playerPosition)
+	isNearby := false
+	for _, owner := range e.registry.sessions {
+		if owner.zone != member.zone || len(owner.campaignNPCDeathMines) == 0 {
+			continue
+		}
+		footprint := member.deployedCampaignFootprintRadius()
+		for _, mine := range owner.campaignNPCDeathMines {
+			if mine == nil || !now.Before(mine.expiresAt) {
+				continue
+			}
+			trigger := mine.triggerRange + footprint
+			distance := zonegeometry.Distance(position, mine.position)
+			if distance <= trigger {
+				// Standing inside the trigger cannot prevent detonation.
+				return false
+			}
+			if distance <= trigger+4 || zonegeometry.SegmentIntersectsSphere(position, game.Vec3(ally), mine.position, trigger) {
+				isNearby = true
+			}
+		}
+	}
+	return isNearby
+}
+
 // Idle campaign bots make occasional short moves near their human teammate.
 // Combat planning takes priority and clears any unfinished wander.
 func (e gameplayPendingRuntime) playerAICampaignIdleLocked(
@@ -69,6 +95,11 @@ func (e gameplayPendingRuntime) playerAICampaignIdleLocked(
 ) (raknet.ActionCommandData, bool, error) {
 	state := &member.playerAI
 	allyPosition := ally.playerPosition
+	if e.botMineHoldLocked(member, allyPosition, now) {
+		state.isIdleWandering = false
+		state.nextIdleWanderAt = time.Time{}
+		return playerAIMove(member, command, member.playerPosition)
+	}
 	allyDistance := zonegeometry.Distance(game.Vec3(member.playerPosition), game.Vec3(allyPosition))
 	if allyDistance > campaignBotIdleLeash {
 		state.isIdleWandering = false

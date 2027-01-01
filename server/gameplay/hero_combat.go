@@ -36,7 +36,7 @@ func (e gameplayPendingRuntime) poll(ctx context.Context, req raknet.Packet) ([]
 	botPackets, err := e.pollServerBots(ctx, req)
 	e.reportStage("serverBotPoll", err)
 	packets = append(packets, botPackets...)
-	borrowedPackets, err := e.pollBorrowedPassives(req)
+	borrowedPackets, err := e.pollBorrowedPassives(req, req)
 	e.reportStage("borrowedPoll", err)
 	packets = append(packets, borrowedPackets...)
 	companionPackets, err := e.pollCampaignCompanions(req)

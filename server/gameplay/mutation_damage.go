@@ -433,19 +433,17 @@ func (e campaignNPCActionRuntime) finishEnemyDamage(peerSession *gameplayPeerSes
 		receipt.Phase = 2
 	}
 	if receipt.Phase == 0 {
-		packets, err := peerSession.commitPhysicalVulnerability(plan.TargetObjectID, receipt.Vulnerability, e.modifierPool)
+		owner := vulnerabilityOwner(peerSession, targetSession)
+		packets, err := owner.commitPhysicalVulnerability(plan.TargetObjectID, receipt.Vulnerability, e.modifierPool, damage.IsDefeated)
 		if err != nil {
 			return nil, sporenet.PlayerStatDelta{}, true, fmt.Errorf("damageVulnerability: %w", err)
 		}
 		receipt.VulnerabilityPackets = packets
-		if damage.IsDefeated {
-			peerSession.retirePhysicalVulnerability(plan.TargetObjectID, e.modifierPool)
-		}
 		receipt.Phase = 1
 	}
 	if receipt.Phase == 1 {
 		if damage.IsDefeated {
-			owner := energyVulnerabilityOwner(peerSession, targetSession)
+			owner := vulnerabilityOwner(peerSession, targetSession)
 			packets, err := owner.retireCampaignNPCEnergyVulnerability(plan.TargetObjectID, e.modifierPool)
 			if err != nil {
 				return nil, sporenet.PlayerStatDelta{}, true, fmt.Errorf("damageEnergy: %w", err)

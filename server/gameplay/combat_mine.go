@@ -31,6 +31,8 @@ type campaignScaldronDeathMineRun struct {
 	projectileObjectID uint32
 	mineObjectID       uint32
 	position           game.Vec3
+	triggerRange       float32
+	expiresAt          time.Time
 }
 
 type campaignScaldronDeathMineSchedule struct {
@@ -319,6 +321,8 @@ func (r campaignNPCActionRuntime) spawnScaldronDeathMines(
 		run := &campaignScaldronDeathMineRun{
 			projectileObjectID: projectileObjectID,
 			mineObjectID:       mineObjectID, position: game.Vec3(flight.Destination),
+			triggerRange: profile.MinimumRange,
+			expiresAt:    r.now().Add(flight.Lob.Duration + profile.HitDelay + profile.ModifierDuration),
 		}
 		peerSession.campaignNPCDeathMines[mineObjectID] = run
 		schedules = append(schedules, campaignScaldronDeathMineSchedule{

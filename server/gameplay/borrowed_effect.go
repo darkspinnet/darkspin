@@ -34,7 +34,7 @@ func (e gameplayPeerSession) currentBorrowedEffects(at time.Time) borrowedPassiv
 	return grant
 }
 
-func (e gameplayPendingRuntime) pollBorrowedPassives(req raknet.Packet) ([][]byte, error) {
+func (e gameplayPendingRuntime) pollBorrowedPassives(req, transport raknet.Packet) ([][]byte, error) {
 	key := req.Address.String()
 	e.registry.mutex.Lock()
 	member, isFound := e.registry.sessions[key]
@@ -60,7 +60,8 @@ func (e gameplayPendingRuntime) pollBorrowedPassives(req raknet.Packet) ([][]byt
 	if len(packets) != 0 {
 		// Finished packets go out even when a later passive failed. The state
 		// behind them is committed and would never be sent again.
-		publishErr := publishCampaignPeersAfterCommit(e.registry, req, packets)
+		// A bot's owner receives these packets directly in the poll response.
+		publishErr := publishCampaignPeersAfterCommit(e.registry, transport, packets)
 		if publishErr != nil {
 			err = errors.Join(err, fmt.Errorf("borrowedPublish: %w", publishErr))
 		}

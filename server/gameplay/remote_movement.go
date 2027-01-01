@@ -8,9 +8,10 @@ import (
 )
 
 type remoteHeroPosition struct {
-	position   game.Vec3
-	generation uint64
-	sentAt     time.Time
+	position         game.Vec3
+	generation       uint64
+	sentAt           time.Time
+	isBotStopPending bool
 }
 
 // isHeroSlidingLocked reports a charge or Quantum Blink that has not arrived.
@@ -50,17 +51,40 @@ func (r gameplayPendingRuntime) appendRemoteHeroPositions(packet raknet.Packet, 
 			r.registry.isHeroSlidingLocked(member) {
 			continue
 		}
-		position, err := member.playerMotion.SamplePosition(now)
+		movement, err := member.playerMotion.SampleMovement(now)
 		if err != nil {
 			if r.logger != nil {
 				r.logger.Printf("RakNet remote hero movement sample omitted object=%d: %v", member.deployedObjectID, err)
 			}
 			continue
 		}
+		position := movement.Position
 		last, isSampled := observer.remoteHeroPositions[member.deployedObjectID]
 		delta := game.Vec3(position).Sub(last.position)
 		distanceSquared := delta.X*delta.X + delta.Y*delta.Y + delta.Z*delta.Z
-		if isSampled && last.generation == member.generation &&
+		isSameHero := isSampled && last.generation == member.generation
+		isCampaignBot := member.binding.IsServerBot && member.binding.Mode == game.ModeChain
+		// Build 103 can accept the stop goal without moving the model to it.
+		// Reconcile once after the bot settles, never during a cast or forced move.
+		if isCampaignBot && isSameHero && last.isBotStopPending && distanceSquared == 0 &&
+			!movement.IsMoving && !member.playerAI.isMoving && now.Sub(last.sentAt) >= time.Second &&
+			member.isAbilityReleaseReady(now) && member.heroInputLockRemaining(now) == 0 &&
+			!member.attackPose.isActiveAt(now) && member.heroHealingTicks == nil && !member.isOperativeCaged(now) {
+			corrections, correctionErr := marshalPlayerMovementCorrection(
+				member.deployedObjectID, toRakNetPosition(position), member.deployedOrientation(),
+			)
+			if correctionErr != nil {
+				if r.logger != nil {
+					r.logger.Printf("Bot stop correction omitted object=%d: %v", member.deployedObjectID, correctionErr)
+				}
+				continue
+			}
+			last.isBotStopPending = false
+			observer.remoteHeroPositions[member.deployedObjectID] = last
+			packets = append(packets, corrections...)
+			continue
+		}
+		if isSameHero &&
 			(distanceSquared == 0 || (distanceSquared <= 1 && now.Sub(last.sentAt) < time.Second)) {
 			continue
 		}
@@ -78,6 +102,7 @@ func (r gameplayPendingRuntime) appendRemoteHeroPositions(packet raknet.Packet, 
 		}
 		observer.remoteHeroPositions[member.deployedObjectID] = remoteHeroPosition{
 			position: game.Vec3(position), generation: member.generation, sentAt: now,
+			isBotStopPending: isCampaignBot && (movement.IsMoving || member.playerAI.isMoving || isSameHero && last.isBotStopPending),
 		}
 		packets = append(packets, move)
 	}
