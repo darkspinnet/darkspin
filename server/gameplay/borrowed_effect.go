@@ -49,14 +49,19 @@ func (e gameplayPendingRuntime) pollBorrowedPassives(req, transport raknet.Packe
 	previous := member.borrowedEffects
 	settled := previous
 	settled.isIncomplete = false
+	var packets [][]byte
+	var err error
 	if settled == next && (!previous.isIncomplete || now.Before(member.borrowedRetryAt)) {
+		packets, err = member.retireOverdriveDrones(now)
+		if len(packets) != 0 {
+			e.registry.sessions[key] = member
+		}
 		e.registry.mutex.Unlock()
-		return nil, nil
+	} else {
+		// Repeating a failed grant every poll would make its effects blink.
+		member.borrowedRetryAt = now.Add(time.Second)
+		packets, err = e.exchangeBorrowedPassives(req, key, member, previous, next, now)
 	}
-	// A failed grant is repeated, but not with every poll: what it did send
-	// would blink on every screen.
-	member.borrowedRetryAt = now.Add(time.Second)
-	packets, err := e.exchangeBorrowedPassives(req, key, member, previous, next, now)
 	if len(packets) != 0 {
 		// Finished packets go out even when a later passive failed. The state
 		// behind them is committed and would never be sent again.

@@ -159,6 +159,26 @@ func (e gameplayPeerSession) fieldMedicOwnerPosition(at time.Time) (game.Vec3, e
 	return game.Vec3(position), nil
 }
 
+func (e *gameplayPeerSession) retireOverdriveDrones(now time.Time) ([][]byte, error) {
+	if len(e.fieldMedicDroneObjectIDs) <= 1 || e.isOverdriveActiveAt(now) ||
+		e.deployedCreatureIndex >= uint32(len(e.binding.Creatures)) ||
+		e.binding.Creatures[e.deployedCreatureIndex].PassiveAbility != util.HashID("FieldMedicPassive") ||
+		e.zone == nil || e.zone.Companion() == nil {
+		return nil, nil
+	}
+	// Keep the original orbit and let lasers already in flight finish normally.
+	extraIDs := e.fieldMedicDroneObjectIDs[1:]
+	packet, err := raknet.MarshalApplication(raknet.ObjectDeleteMessage{ObjectID: extraIDs})
+	if err != nil {
+		return nil, fmt.Errorf("overdriveDroneDelete: %w", err)
+	}
+	for _, id := range extraIDs {
+		e.zone.Companion().Remove(id)
+	}
+	e.fieldMedicDroneObjectIDs = e.fieldMedicDroneObjectIDs[:1]
+	return [][]byte{packet}, nil
+}
+
 func (e *gameplayPeerSession) stopFieldMedicDrone() ([][]byte, error) {
 	if e == nil {
 		return nil, nil

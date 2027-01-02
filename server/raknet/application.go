@@ -2250,6 +2250,7 @@ type LabsPlayerCharacterResourceMessage struct {
 	PlayerSlot    uint8
 	CreatureIndex uint32
 	Resource      LabsCharacterResource
+	CoreBonuses   *[3]float32
 }
 
 func (LabsPlayerCharacterResourceMessage) PacketID() PacketID { return LabsPlayerUpdate }
@@ -2264,6 +2265,13 @@ func (m LabsPlayerCharacterResourceMessage) EncodePayload() []byte {
 	} {
 		payload = append(payload, byte(7+index))
 		payload = binary.LittleEndian.AppendUint32(payload, math.Float32bits(amount))
+	}
+	if m.CoreBonuses != nil {
+		// Match the full character reflection, including zeros when the last catalyst is removed.
+		for index, amount := range m.CoreBonuses {
+			payload = append(payload, byte(13+index))
+			payload = binary.LittleEndian.AppendUint32(payload, math.Float32bits(amount))
+		}
 	}
 	return append(payload, 0xff)
 }

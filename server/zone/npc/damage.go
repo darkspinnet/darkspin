@@ -13,6 +13,7 @@ type DamageMetadata struct {
 	DamageType        uint32
 	DescriptorMask    uint32
 	IsDamageTypeKnown bool
+	IsFieldDamage     bool
 	isForcedDefeat    bool
 }
 

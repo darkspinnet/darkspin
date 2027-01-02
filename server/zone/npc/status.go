@@ -1357,10 +1357,15 @@ func isStatusBlockedByShield(npc Snapshot) bool {
 	if npc.IsTurtleActive {
 		return true
 	}
-	if !npc.IsShieldActive {
+	return npc.IsFullyShielded()
+}
+
+// IsFullyShielded excludes directional shields that still allow hits from behind.
+func (e *Snapshot) IsFullyShielded() bool {
+	if !e.IsShieldActive {
 		return false
 	}
-	_, isDirectional := NomadShielderDirectionalShieldProfile(npc.Plan)
+	_, isDirectional := NomadShielderDirectionalShieldProfile(e.Plan)
 	return !isDirectional
 }
 

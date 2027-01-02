@@ -1381,7 +1381,7 @@ func (s *Session) damage(
 	}
 	// Multi-target selection alone does not turn a melee/projectile strike
 	// into a field. Preserve their frontal interception even in area plans.
-	isFieldDamage := isAreaAttack && meta.DescriptorMask&(1<<1|1<<7) == 0
+	isFieldDamage := isAreaAttack && (meta.IsFieldDamage || meta.DescriptorMask&(1<<1|1<<7) == 0)
 	if !meta.isForcedDefeat && (npc.Plan.IsIntroductionHidden || now.Before(npc.status.intangibleExpiresAt) || now.Before(npc.status.damageImmunityEnd) || now.Before(npc.cinematic.intangibleUntil) ||
 		now.Before(npc.status.banishEnd()) || now.Before(npc.status.chargeProtectionEnd) ||
 		(npc.IsTurtleActive && (len(damageSource) == 0 || damageSource[0] == 0)) ||

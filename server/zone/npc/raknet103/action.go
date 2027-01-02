@@ -851,6 +851,16 @@ func AttackImpact(plan zonenpc.AttackPlan) ([]byte, error) {
 		plan.Profile.ImpactEffectName == "" {
 		return nil, errors.New("npc attack impact invalid")
 	}
+	// Build 103 FastSwipe notifies only the victim. A vertical facing can make the effect rotation singular.
+	if plan.Profile.AbilityName == "FastSwipe" {
+		packet, err := raknet.MarshalApplication(raknet.ObjectPresentationMessage{
+			Asset: util.HashID(plan.Profile.ImpactEffectName), ObjectID: plan.TargetObjectID,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("fastSwipeImpact: %w", err)
+		}
+		return packet, nil
+	}
 	facing := plan.TargetPosition.Sub(plan.SourcePosition)
 	if distance := facing.Length(); distance > 0 {
 		facing = facing.Scale(1 / distance)

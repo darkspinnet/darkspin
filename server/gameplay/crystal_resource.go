@@ -8,6 +8,7 @@ import (
 	"github.com/darkspinnet/darkspin/server/sim"
 	"github.com/darkspinnet/darkspin/server/zone"
 	zonehero "github.com/darkspinnet/darkspin/server/zone/hero"
+	heroraknet "github.com/darkspinnet/darkspin/server/zone/hero/raknet103"
 )
 
 // Binding creatures and their part attributes are fixed arrays, so this value
@@ -101,14 +102,23 @@ func (e gameplayPeerSession) marshalCrystalResources() ([][]byte, error) {
 			continue
 		}
 		maximum := e.characterResourceMaximums(uint32(index))
-		capacityPacket, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
+		attributePacket, err := raknet.MarshalApplication(raknet.AttributeDataUpdateMessage{
 			ObjectID: zonehero.ObjectID(e.binding.Slot, uint32(index)),
-			Value:    map[uint8]float32{4: maximum.hitPoint, 5: maximum.manaPoint},
+			Value: map[uint8]float32{
+				0: creature.Strength, 1: creature.Dexterity, 2: creature.Mind,
+				4: maximum.hitPoint, 5: maximum.manaPoint,
+				7: creature.PhysicalDefense, 9: creature.EnergyDefense, 10: creature.CriticalRating,
+			},
 		})
 		if err != nil {
-			return nil, fmt.Errorf("crystalCapacity[%d]: %w", index, err)
+			return nil, fmt.Errorf("crystalAttributes[%d]: %w", index, err)
 		}
-		resourcePacket, err := e.marshalCampaignCharacterResource(uint32(index))
+		resourcePacket, err := heroraknet.Resource(heroraknet.ResourceRequest{
+			PlayerIndex: uint8(e.binding.Slot), CreatureIndex: uint32(index),
+			HitPoint: character.HitPoints, MaximumHitPoint: maximum.hitPoint,
+			ManaPoint: character.ManaPoints, MaximumManaPoint: maximum.manaPoint,
+			CoreBonuses: (*[3]float32)(creature.PartAttribute[:3]),
+		})
 		if err != nil {
 			return nil, fmt.Errorf("crystalResource[%d]: %w", index, err)
 		}
@@ -120,7 +130,7 @@ func (e gameplayPeerSession) marshalCrystalResources() ([][]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("crystalCurrent[%d]: %w", index, err)
 		}
-		packets = append(packets, capacityPacket, currentPacket, resourcePacket)
+		packets = append(packets, attributePacket, currentPacket, resourcePacket)
 	}
 	return packets, nil
 }

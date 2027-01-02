@@ -1,5 +1,14 @@
 # Changelog
 
+### 2027-01-01
+
+- #393 Refresh squad heroes’ Strength, Dexterity, Mind and related combat ratings when catalysts change during a mission.
+- #392 Restore Fast Swipe’s original hit effect placement to prevent invalid rotations when Zhenn overlaps a hero.
+- #391 Have AI companions skip fully shielded enemies such as Invincitron Alpha until the shield drops.
+- #390 Fix Polaris and other bosses appearing invisible when the encounter starts without an opening wave.
+- #389 Return Meditron to one Sentry Drone after Overdrive ends for players and AI companions in campaign missions.
+- #388 Let area effects such as Magnos’s Gravity Well and Kinetic Wave hit through Grenadier Protector frontal shields while preserving direct strike and projectile blocking.
+
 ### 2026-12-31
 
 - #384 Make melee and ranged AI companions retreat from Orcus’s Ground Slam and sidestep his Disease Cone until the attacks finish.

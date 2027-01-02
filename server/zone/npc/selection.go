@@ -174,6 +174,9 @@ func (e *Session) TargetSnapshots() []TargetSnapshot {
 			continue
 		}
 		npc := e.npcs[objectID]
+		if npc.IsFullyShielded() {
+			continue
+		}
 		targets = append(targets, TargetSnapshot{ObjectID: npc.Plan.ObjectID, Position: npc.Plan.Position,
 			Radius: npc.Plan.ActorFootprintRadius(), TargetObjectID: npc.TargetObjectID,
 			HealthRatio:    npc.HitPoint / max(float32(1), npc.Plan.NPCProfile.HitPoint),

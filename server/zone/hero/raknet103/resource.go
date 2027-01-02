@@ -16,6 +16,7 @@ type ResourceRequest struct {
 	MaximumHitPoint  float32
 	ManaPoint        float32
 	MaximumManaPoint float32
+	CoreBonuses      *[3]float32
 }
 
 // AttributeSnapshot publishes the live stats that build 103's tooltip reader
@@ -57,6 +58,7 @@ func Resource(req ResourceRequest) ([]byte, error) {
 	}
 	packet, err := raknet.MarshalApplication(raknet.LabsPlayerCharacterResourceMessage{
 		PlayerSlot: req.PlayerIndex, CreatureIndex: req.CreatureIndex,
+		CoreBonuses: req.CoreBonuses,
 		Resource: raknet.LabsCharacterResource{
 			Health: req.HitPoint, MaxHealth: req.MaximumHitPoint,
 			Mana: req.ManaPoint, MaxMana: req.MaximumManaPoint,

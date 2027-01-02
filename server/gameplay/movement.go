@@ -1795,7 +1795,13 @@ func (s *campaignBossAdmissionStep) admit() error {
 func (s campaignBossAdmissionStep) admitAndPublish() error {
 	err := s.admit()
 	if err != nil {
-		return err
+		return fmt.Errorf("bossAdmit: %w", err)
+	}
+	leader := s.plans[0]
+	livePlans := s.plans
+	isDeferred := len(s.plans) > 1
+	if isDeferred {
+		livePlans = s.plans[1:]
 	}
 	if s.runtime.logger != nil {
 		s.runtime.logger.Printf(
@@ -1804,16 +1810,17 @@ func (s campaignBossAdmissionStep) admitAndPublish() error {
 		)
 	}
 	err = s.zone.PublishNPCSpawn(zoneprojection.NPCSpawn{
-		Plans: s.plans[1:], TargetObjectID: s.targetObjectID,
-		IsBossAddPhase: true,
+		Plans: livePlans, TargetObjectID: s.targetObjectID,
+		IsBossAddPhase: isDeferred, IsBossActive: !isDeferred,
+		BossObjectID: leader.ObjectID, IsFinalBoss: zoneboss.IsFinalBossNoun(leader.NounName),
 	}, 0, 0)
 	if err != nil {
 		return fmt.Errorf("campaignBossPublish: %w", err)
 	}
 	if s.runtime.logger != nil {
 		s.runtime.logger.Printf(
-			"Campaign boss admission stage=published marker_set=%q leader=%d actors=%d deferred=true source=initial",
-			s.markerSetName, s.plans[0].ObjectID, len(s.plans)-1,
+			"Campaign boss admission stage=published marker_set=%q leader=%d actors=%d deferred=%t source=initial",
+			s.markerSetName, leader.ObjectID, len(livePlans), isDeferred,
 		)
 	}
 	return nil
@@ -1826,12 +1833,7 @@ func (s campaignBossAdmissionStep) execute() {
 			"Campaign instance boss admission failed marker_set=%q: %v",
 			s.markerSetName, err,
 		)
-		return
 	}
-	s.runtime.logger.Printf(
-		"Campaign instance boss add phase admitted marker_set=%q reserved_leader=%d actors=%d",
-		s.markerSetName, s.plans[0].ObjectID, len(s.plans)-1,
-	)
 }
 
 type campaignSupportActivationStep struct {

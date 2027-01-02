@@ -63,7 +63,7 @@ func playerAITreeRangedThreat(member gameplayPeerSession, attackReach float32) p
 	for _, npc := range member.zone.NPCs().Snapshots() {
 		if !npc.IsPublished || npc.IsDefeated || npc.HitPoint <= 0 ||
 			npc.TargetObjectID != member.deployedObjectID || npc.Faction != zonenpc.FactionNonPlayerAligned ||
-			npc.IsSpawnStealthActive || !npc.Plan.NPCProfile.IsTargetable {
+			npc.IsSpawnStealthActive || !npc.Plan.NPCProfile.IsTargetable || npc.IsFullyShielded() {
 			continue
 		}
 		position := raknet.Vector3(npc.Plan.Position)

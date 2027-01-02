@@ -575,6 +575,14 @@ func CommitArea(
 	if plan.IsSingleTarget && len(plan.Target) > 1 {
 		return nil, errors.New("single target hit has multiple targets")
 	}
+	metadata := NPCDamageMetadata(plan.Definition)
+	// Build 103 gives both Magnos cones mask 0x88 despite neither firing a projectile.
+	switch plan.Definition.Kind {
+	case sim.AbilityKindCone, sim.AbilityKindCursorArea, sim.AbilityKindPointBlank,
+		sim.AbilityKindTimedArea, sim.AbilityKindChannelArea, sim.AbilityKindAuraArea,
+		sim.AbilityKindStatusArea, sim.AbilityKindTargetedAOE, sim.AbilityKindTeleportArea:
+		metadata.IsFieldDamage = !plan.IsSingleTarget
+	}
 	results := make([]AreaResult, 0, len(plan.Target))
 	for _, target := range plan.Target {
 		live, isFound := enemies.NPC(target.Plan.ObjectID)
@@ -608,7 +616,7 @@ func CommitArea(
 		damage, err := enemies.Hit(zonenpc.HitRequest{
 			SourceObjectID: plan.SourceObjectID, TargetObjectID: target.Plan.ObjectID, Damage: critical.Damage,
 			IsCritical: critical.IsCritical,
-			IsArea:     !plan.IsSingleTarget, SourcePosition: &plan.Center, Metadata: NPCDamageMetadata(plan.Definition),
+			IsArea:     !plan.IsSingleTarget, SourcePosition: &plan.Center, Metadata: metadata,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("areaApply[%d]: %w", target.Plan.ObjectID, err)
