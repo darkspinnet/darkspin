@@ -6,6 +6,10 @@ const defaultInventoryCapacity uint32 = 180
 const defaultEditorFlairSlotCount uint32 = 3
 const defaultFuelTankCapacity uint32 = 2
 
+// Build 103 WebUnlocksTuning grants one Arena deck at level 10 for zero DNA.
+const pvpUpgradeID uint32 = 38
+const pvpUpgradeLevel uint32 = 10
+
 // Account contains persistent Game progression and unlock state.
 type Account struct {
 	IsAllAccessGranted      bool
@@ -51,7 +55,6 @@ func defaultAccount() Account {
 		Level:                   1,
 		UnlockFuelTanks:         defaultFuelTankCapacity,
 		UnlockPVEDecks:          1,
-		UnlockPVPDecks:          1,
 		UnlockInventoryIdentify: defaultInventoryCapacity,
 		UnlockEditorFlairSlots:  defaultEditorFlairSlotCount,
 	}
@@ -62,9 +65,6 @@ func normalizeAccount(account Account) Account {
 	account.IsOnlineAccessGranted = true
 	if account.UnlockPVEDecks == 0 {
 		account.UnlockPVEDecks = 1
-	}
-	if account.UnlockPVPDecks == 0 {
-		account.UnlockPVPDecks = 1
 	}
 	if account.UnlockInventoryIdentify == 0 {
 		account.UnlockInventoryIdentify = defaultInventoryCapacity
@@ -82,6 +82,13 @@ func normalizeAccount(account Account) Account {
 		account.UnlockEditorFlairSlots = defaultEditorFlairSlotCount
 	}
 	return account
+}
+
+// IsPVPUnlocked reports whether the player has claimed the Arena upgrade.
+func (e *User) IsPVPUnlocked() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.Account.UnlockPVPDecks > 0
 }
 
 // IsTutorialPending reports whether a game request belongs to first-run play.

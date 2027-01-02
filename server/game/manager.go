@@ -218,6 +218,10 @@ func (g *Instance) AddPlayer(user *sporenet.User) bool {
 		return false
 	}
 	g.mu.Lock()
+	if g.Info.Mode == ModeArena && !user.IsPVPUnlocked() {
+		g.mu.Unlock()
+		return false
+	}
 	if _, isKicked := g.kickedMembers[user.Account.ID]; isKicked {
 		g.mu.Unlock()
 		return false
@@ -282,6 +286,10 @@ func (g *Instance) addPlayerAtSlot(
 		return errors.New("game member invalid")
 	}
 	g.mu.Lock()
+	if g.Info.Mode == ModeArena && !user.IsPVPUnlocked() {
+		g.mu.Unlock()
+		return errors.New("arena upgrade required")
+	}
 	if _, isKicked := g.kickedMembers[user.Account.ID]; isKicked {
 		g.mu.Unlock()
 		return errors.New("campaign membership ended by vote")

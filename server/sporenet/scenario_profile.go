@@ -134,7 +134,7 @@ func (e *UserManager) CreateDebugProfile(ctx context.Context, req DebugProfileRe
 		return DebugProfile{}, fmt.Errorf("debugLookup: %w", lookupErr)
 	}
 	user := NewUser("Scenario "+req.ClientName, loginName, storedPassword)
-	isAccountChanged := completeTutorialAccount(&user.Account)
+	isAccountChanged := completeTutorialAccount(&user.Account, true)
 	if !isAccountChanged {
 		return DebugProfile{}, errors.New("new debug profile onboarding was already complete")
 	}
@@ -216,6 +216,7 @@ func seedDebugPVPProfile(user *User, templates [3]*TemplateCreature) (uint32, [3
 	squad.IsLocked = false
 	squad.CreatureIDs = creatureIDs
 	user.Account.UnlockPVPDecks = max(uint32(1), user.Account.UnlockPVPDecks)
+	user.appendEvents(upgradeUnlockedEvent(pvpUpgradeID))
 	user.Account.DefaultDeckPVPID = squad.ID
 	return squad.ID, creatureIDs
 }

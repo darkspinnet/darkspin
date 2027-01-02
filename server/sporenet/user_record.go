@@ -101,6 +101,17 @@ func NewUserFromRecord(record UserRecord, templateDatabase *TemplateDatabase) *U
 		Settings:                    cloneSettings(record.Settings),
 		extensions:                  cloneOpaqueFields(record.Extensions),
 	}
+	// Older profiles received a free deck on login without an upgrade event.
+	if user.Account.UnlockPVPDecks > 0 {
+		user.Account.UnlockPVPDecks = 0
+		upgrade := upgradeUnlockedEvent(pvpUpgradeID)
+		for _, event := range user.Events {
+			if event.Key == upgrade.Key && event.MessageID == upgrade.MessageID {
+				user.Account.UnlockPVPDecks = record.Account.UnlockPVPDecks
+				break
+			}
+		}
+	}
 	for _, creature := range user.Creatures {
 		if creature != nil {
 			creature.Normalize(templateDatabase)

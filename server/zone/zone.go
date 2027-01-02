@@ -1266,8 +1266,9 @@ func (e *Zone) RefreshNPCTargets() ([]zonenpc.Snapshot, error) {
 	if e.state != StateActive {
 		return nil, errors.New("campaign zone not active")
 	}
-	acquired, err := e.info.NPCs.AcquireTargets(
-		e.playerAlignedTargets(true), true,
+	heroes := e.playerHeroTargets(true)
+	acquired, err := e.info.NPCs.RefreshTargets(
+		e.appendCompanionTargets(heroes), heroes, e.info.Boss.LiveAddObjectIDs(),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("instanceNPCTargetAcquire: %w", err)

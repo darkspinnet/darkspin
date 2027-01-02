@@ -1,7 +1,36 @@
 # Changelog
 
+### 2027-01-02
+
+- [#397](https://github.com/darkspinnet/darkspin/issues/397) Require the free Arena upgrade at Crogenitor level 10 to unlock PvP, including for profiles that received automatic access at level 1.
+- [#404](https://github.com/darkspinnet/darkspin/issues/404) Keep boss waves chasing heroes after a squad switch even when the new hero is beyond normal detection range.
+- [#403](https://github.com/darkspinnet/darkspin/issues/403) Block early squad ability casts until Helix's boss platform lesson on the first run of 1-1.
+- [#401](https://github.com/darkspinnet/darkspin/issues/401) Keep the first Collect Reward or Continue warning available after playing the tutorial.
+- [#400](https://github.com/darkspinnet/darkspin/issues/400) Give new Crogenitors six cosmetic Details for the Editor when they complete or skip the tutorial.
+- [#399](https://github.com/darkspinnet/darkspin/issues/399) Keep the first Editor and Navigation lessons available after assembling the starter squad.
+- [#398](https://github.com/darkspinnet/darkspin/issues/398) Let idle Dendrones check for nearby enemies in combat while Sage stands still during the tutorial.
+- [#397](https://github.com/darkspinnet/darkspin/issues/397) Restore the Arsenal guides for activating a third hero and adding them to the squad after playing the tutorial.
+- [#396](https://github.com/darkspinnet/darkspin/issues/396) Keep tutorial obelisk pickups in the Arsenal as unequipped white Plasma gear for Blitz, including Electro Claws with item stats.
+- [#395](https://github.com/darkspinnet/darkspin/issues/395) Unlock only the first active ability during the tutorial lesson, keeping the second locked until campaign progression.
+
+### 2027-01-01
+
+- [#393](https://github.com/darkspinnet/darkspin/issues/393) Refresh squad heroes’ Strength, Dexterity, Mind and related combat ratings when catalysts change during a mission.
+- [#392](https://github.com/darkspinnet/darkspin/issues/392) Restore Fast Swipe’s original hit effect placement to prevent invalid rotations when Zhenn overlaps a hero.
+- [#391](https://github.com/darkspinnet/darkspin/issues/391) Have AI companions skip fully shielded enemies such as Invincitron Alpha until the shield drops.
+- [#390](https://github.com/darkspinnet/darkspin/issues/390) Fix Polaris and other bosses appearing invisible when the encounter starts without an opening wave.
+- [#389](https://github.com/darkspinnet/darkspin/issues/389) Return Meditron to one Sentry Drone after Overdrive ends for players and AI companions in campaign missions.
+- [#388](https://github.com/darkspinnet/darkspin/issues/388) Let area effects such as Magnos’s Gravity Well and Kinetic Wave hit through Grenadier Protector frontal shields while preserving direct strike and projectile blocking.
+
 ### 2026-12-31
 
+- [#384](https://github.com/darkspinnet/darkspin/issues/384) Make melee and ranged AI companions retreat from Orcus’s Ground Slam and sidestep his Disease Cone until the attacks finish.
+- [#387](https://github.com/darkspinnet/darkspin/issues/387) Let campaign AI companions summon Healing Sprite when they or a nearby teammate fall to 60% health or below.
+- [#386](https://github.com/darkspinnet/darkspin/issues/386) Pause idle AI companions near Scaldron death mines and correct their final position after stopping to prevent stuck walking animations.
+- [#385](https://github.com/darkspinnet/darkspin/issues/385) Fix Physical Vulnerability icons lingering on heroes and AI companions after repeated hits, expiry or defeat.
+- [#383](https://github.com/darkspinnet/darkspin/issues/383) Clear Arakna’s orbiting souls and other borrowed passive effects from AI companions when Overdrive or Soul Link expires.
+- [#382](https://github.com/darkspinnet/darkspin/issues/382) Prevent repeated Kinetic Wave inputs from restarting the windup and delaying damage and knockback in campaign missions.
+- [#380](https://github.com/darkspinnet/darkspin/issues/380) Fix Tork’s Sporogenesis leaving spreading plague and poison on allies when another teammate’s session tracked the damage.
 - [#368](https://github.com/darkspinnet/darkspin/issues/368) Keep multiplayer sessions running when teammates reconnect or a player becomes unreachable.
 - [#368](https://github.com/darkspinnet/darkspin/issues/368) Acknowledge packets sooner and group small updates to reduce network traffic in busy fights.
 - [#368](https://github.com/darkspinnet/darkspin/issues/368) Keep enemies fighting after a teammate dies and prevent extra attacks after knockback.

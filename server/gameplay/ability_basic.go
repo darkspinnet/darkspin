@@ -25,6 +25,7 @@ import (
 	zonenavigation "github.com/darkspinnet/darkspin/server/zone/navigation"
 	zonenpc "github.com/darkspinnet/darkspin/server/zone/npc"
 	npcraknet "github.com/darkspinnet/darkspin/server/zone/npc/raknet103"
+	zoneunlock "github.com/darkspinnet/darkspin/server/zone/unlock"
 )
 
 const campaignHeldMeleeCursorRadius = float32(3)
@@ -1325,9 +1326,12 @@ func (r campaignAbilityCommandRuntime) handle(
 			commandSession.binding.Mode != game.ModeTutorial) {
 		return nil, nil
 	}
-	if commandSession.binding.Mode == game.ModeTutorial && command.Ability != nil && command.Ability.Index != 0 {
+	isLessonActive := commandSession.binding.Mode == game.ModeTutorial || zoneunlock.IsFirstClear(commandSession.binding)
+	if isLessonActive && command.Ability != nil && command.Ability.Index != 0 {
 		abilityCount, isAbilityCountFound := commandSession.zone.AbilityCount(zoneResultMember(commandSession))
-		if !isAbilityCountFound || command.Ability.Index >= abilityCount {
+		if !isAbilityCountFound || !zoneunlock.IsAbilityUnlocked(
+			abilityCount, command.Ability.Index, commandSession.deployedCreatureIndex,
+		) {
 			req := campaignCharacterAbilityRequest{runtime: r, command: command, targetObjectID: command.Ability.TargetID}
 			return req.reject("tutorial ability locked")
 		}

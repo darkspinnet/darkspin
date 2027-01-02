@@ -643,6 +643,25 @@ func (s *Session) DisplayedBoss(leaderObjectID uint32) uint32 {
 	return leaderObjectID
 }
 
+// LiveAddObjectIDs excludes the leader, which has its own pursuit recovery.
+func (e *Session) LiveAddObjectIDs() []uint32 {
+	if e == nil {
+		return nil
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.phase != PhaseActive && e.phase != PhaseArming {
+		return nil
+	}
+	ids := make([]uint32, 0, len(e.liveObjectIDs))
+	for id := range e.liveObjectIDs {
+		if id != e.leaderObjectID {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 func (s *Session) clone() Snapshot {
 	liveObjectIDs := make([]uint32, 0, len(s.liveObjectIDs))
 	for objectID := range s.liveObjectIDs {

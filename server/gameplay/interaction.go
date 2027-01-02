@@ -1151,7 +1151,8 @@ func (s *gameplayPeerSession) spawnCampaignEquipmentWithPolicy(
 	// Native compares the float32 threshold against the unrounded Float64 draw.
 	roll.ChanceDraw = s.zone.DropRandom().Float64()
 	roll.IsNaturalDrop = roll.ChanceDraw < float64(roll.ChanceThreshold)
-	if !roll.IsNaturalDrop && !isDebugGuaranteed {
+	isTutorialObelisk := s.binding.Mode == game.ModeTutorial && invocation.CallbackName == "InteractWithObelisk"
+	if !roll.IsNaturalDrop && !isDebugGuaranteed && !isTutorialObelisk {
 		return nil, 0, roll, nil
 	}
 	if s.deployedCreatureIndex >= uint32(len(s.binding.Creatures)) {
@@ -1189,7 +1190,9 @@ func (s *gameplayPeerSession) spawnCampaignEquipmentWithPolicy(
 			roll.LimitedEditionRigblockID = limitedEditionRigblockID
 		}
 	}
-	if limitedEditionRigblockID != 0 {
+	if isTutorialObelisk {
+		roll.Part, err = gameplayJoin.GenerateTutorialPart(invocation.MarkerID, roll.PartChoice)
+	} else if limitedEditionRigblockID != 0 {
 		if partRarityBag != nil {
 			roll.Part, err = gameplayJoin.GenerateCampaignSpecialPartFromBag(
 				roll.PartSubject, s.binding.Difficulty, s.binding.ChainLevelIndex,

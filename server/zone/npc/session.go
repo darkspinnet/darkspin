@@ -652,7 +652,7 @@ func (s *Session) AcquireReadyNearby(
 func (s *Session) AcquireTargets(
 	targets []Target, isCurrentTargetIncluded bool,
 ) ([]Snapshot, error) {
-	acquired, err := s.acquireTargets(targets, isCurrentTargetIncluded, 0, false)
+	acquired, err := s.acquireTargets(targets, isCurrentTargetIncluded, 0, false, bossWaveTargets{})
 	if err != nil {
 		return nil, fmt.Errorf("targetsAcquire: %w", err)
 	}
@@ -664,7 +664,7 @@ func (e *Session) ReacquireBossTarget(objectID uint32, targets []Target) ([]Snap
 	if objectID == 0 {
 		return nil, errors.New("boss target object unavailable")
 	}
-	acquired, err := e.acquireTargets(targets, true, objectID, true)
+	acquired, err := e.acquireTargets(targets, true, objectID, true, bossWaveTargets{})
 	if err != nil {
 		return nil, fmt.Errorf("bossAcquire: %w", err)
 	}
@@ -675,15 +675,30 @@ func (e *Session) AcquireWanderTarget(objectID uint32, targets []Target) (bool, 
 	if objectID == 0 {
 		return false, errors.New("wander object unavailable")
 	}
-	acquired, err := e.acquireTargets(targets, false, objectID, false)
+	acquired, err := e.acquireTargets(targets, false, objectID, false, bossWaveTargets{})
 	if err != nil {
 		return false, fmt.Errorf("wanderAcquire: %w", err)
 	}
 	return len(acquired) != 0, nil
 }
 
+type bossWaveTargets struct {
+	addIDs []uint32
+	heroes []Target
+}
+
+// RefreshTargets lets boss waves resume pursuit after a hero swap clears their target.
+func (e *Session) RefreshTargets(targets, heroes []Target, addIDs []uint32) ([]Snapshot, error) {
+	acquired, err := e.acquireTargets(targets, true, 0, false, bossWaveTargets{addIDs: addIDs, heroes: heroes})
+	if err != nil {
+		return nil, fmt.Errorf("targetRefresh: %w", err)
+	}
+	return acquired, nil
+}
+
 func (s *Session) acquireTargets(
 	targets []Target, isCurrentTargetIncluded bool, sourceID uint32, isBossRecovery bool,
+	wave bossWaveTargets,
 ) ([]Snapshot, error) {
 	if s == nil {
 		return nil, errors.New("nil npc session")
@@ -725,6 +740,9 @@ func (s *Session) acquireTargets(
 			continue
 		}
 		selected := s.selectAcquisitionTarget(npc, targets, 0, isBossRecovery)
+		if selected.ObjectID == 0 && npc.TargetObjectID == 0 && slices.Contains(wave.addIDs, objectID) {
+			selected = s.selectAcquisitionTarget(npc, wave.heroes, 0, true)
+		}
 		if selected.ObjectID == 0 {
 			if npc.TargetObjectID != 0 && IsHerbipod(npc.Plan) {
 				for _, target := range targets {

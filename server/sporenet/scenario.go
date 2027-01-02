@@ -87,7 +87,7 @@ func (e *UserManager) CreateScenarioProfile(
 	user := NewUser("Scenario", req.LoginName, storedPassword)
 	// Reuse the normal completed-onboarding account defaults without the
 	// tutorial's fixed starter roster, reward part, login, or extra writes.
-	isAccountChanged := completeTutorialAccount(&user.Account)
+	isAccountChanged := completeTutorialAccount(&user.Account, true)
 	if !isAccountChanged {
 		return ScenarioProfile{}, errors.New("fresh scenario onboarding defaults were already complete")
 	}

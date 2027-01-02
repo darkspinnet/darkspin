@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"sort"
 	"time"
 
@@ -56,8 +55,8 @@ const tutorialCompletionDNA = uint32(100)
 const tutorialCompletionMaximumExperience = uint32(1<<31 - 1)
 const tutorialBlitzTemplateName = "Blitz Alpha"
 const tutorialSageTemplateName = "Sage Alpha"
-const tutorialElectroClawsRigblock = uint16(268)
-const tutorialElectroClawsLevel = uint16(5)
+const TutorialElectroClawsRigblock = uint16(268)
+const TutorialElectroClawsLevel = uint16(5)
 const maximumFunctionalItemCount = 6
 
 // TutorialCompletion is the durable account snapshot sent to build 103 when
@@ -512,6 +511,9 @@ func (u *User) updateDecks(command DeckUpdate) (Account, []Squad, bool, error) {
 	// edit because its placeholder slot is not an Arena destination.
 	isPVERequested := len(command.PVECreatures) != 0
 	isPVPRequested := len(command.PVPCreatures) != 0
+	if isPVERequested && u.Account.UnlockPVPDecks == 0 {
+		isPVPRequested = false
+	}
 	if isPVPRequested && !hasCreatureID(command.PVPCreatures) &&
 		!hasSquadCategory(u.Squads, "pvp") {
 		isPVPRequested = false
@@ -519,7 +521,7 @@ func (u *User) updateDecks(command DeckUpdate) (Account, []Squad, bool, error) {
 	if isPVERequested && command.PVEActiveSlot > max(uint32(1), u.Account.UnlockPVEDecks) {
 		return previousAccount, previousSquads, false, ErrSquadLocked
 	}
-	if isPVPRequested && command.PVPActiveSlot > u.Account.UnlockPVPDecks {
+	if isPVPRequested && (u.Account.UnlockPVPDecks == 0 || command.PVPActiveSlot > u.Account.UnlockPVPDecks) {
 		return previousAccount, previousSquads, false, ErrSquadLocked
 	}
 	isChanged := false
@@ -885,32 +887,20 @@ func (u *User) recoverThirdHeroLesson() (Account, []Squad, bool) {
 	defer u.mu.Unlock()
 	previousAccount := u.Account
 	previousSquad := append([]Squad(nil), u.Squads...)
-	if u.Account.OnboardingProgress != tutorialCompletedProgress {
+	if u.Account.OnboardingProgress != tutorialCompletedProgress && u.Account.OnboardingProgress != 4000 {
 		return previousAccount, previousSquad, false
 	}
+	// Build 103 keeps activation (4000) and squad placement (5000) local until the Editor lesson.
 	if len(u.Creatures) >= 3 {
 		u.Account.OnboardingProgress = 4000
-		for index := range u.Squads {
-			squad := &u.Squads[index]
-			if squad.ID != u.Account.DefaultDeckPVEID || squad.Category != "pve" ||
-				squad.CreatureIDs[0] == 0 || squad.CreatureIDs[1] == 0 || squad.CreatureIDs[2] != 0 {
-				continue
+		for _, squad := range u.Squads {
+			if squad.ID == u.Account.DefaultDeckPVEID && squad.Category == "pve" &&
+				squad.CreatureIDs[0] != 0 && squad.CreatureIDs[1] != 0 && squad.CreatureIDs[2] != 0 {
+				u.Account.OnboardingProgress = 5000
+				break
 			}
-			var reserveID uint32
-			for _, creature := range u.Creatures {
-				if creature == nil || creature.ID == squad.CreatureIDs[0] ||
-					creature.ID == squad.CreatureIDs[1] || creature.ID <= reserveID {
-					continue
-				}
-				reserveID = creature.ID
-			}
-			if reserveID != 0 {
-				squad.CreatureIDs[2] = reserveID
-			}
-			break
 		}
-		return previousAccount, previousSquad,
-			u.Account != previousAccount || !slices.Equal(u.Squads, previousSquad)
+		return previousAccount, previousSquad, u.Account != previousAccount
 	}
 	if len(u.Creatures) != 2 || u.Account.CreatureRewards != 0 {
 		return previousAccount, previousSquad, false
@@ -1063,10 +1053,24 @@ func (m *UserManager) CompleteTutorial(ctx context.Context, userID int64) (Tutor
 	if user == nil {
 		return TutorialCompletion{}, ErrInvalidUser
 	}
-	return m.completeTutorial(ctx, user, false)
+	return m.completeTutorial(ctx, user, false, nil)
 }
 
-func (e *UserManager) completeTutorial(ctx context.Context, user *User, isOffline bool) (TutorialCompletion, error) {
+// CompleteTutorialWithLoot saves the picked-up parts and first completion together.
+func (e *UserManager) CompleteTutorialWithLoot(ctx context.Context, userID int64, parts []Part) (TutorialCompletion, error) {
+	user := e.UserByID(userID)
+	if user == nil {
+		return TutorialCompletion{}, ErrInvalidUser
+	}
+	for index, part := range parts {
+		if part.RigblockAssetID == 0 || part.EquippedToCreatureID != 0 || part.MarketStatus != PartMarketOwned {
+			return TutorialCompletion{}, fmt.Errorf("tutorialPart[%d]: invalid pickup", index)
+		}
+	}
+	return e.completeTutorial(ctx, user, false, parts)
+}
+
+func (e *UserManager) completeTutorial(ctx context.Context, user *User, isOffline bool, parts []Part) (TutorialCompletion, error) {
 	user.mutation.Lock()
 	defer user.mutation.Unlock()
 	e.mu.RLock()
@@ -1084,6 +1088,7 @@ func (e *UserManager) completeTutorial(ctx context.Context, user *User, isOfflin
 	previous := user.Record()
 	user.mu.Lock()
 	isFirstCompletion := user.Account.IsTutorialPending()
+	isStarterNeeded := isFirstCompletion || user.IsTutorialCompletionPending
 	if user.Account.XP > tutorialCompletionMaximumExperience {
 		user.mu.Unlock()
 		return TutorialCompletion{}, errors.New("tutorial experience exceeds build-103 width")
@@ -1094,7 +1099,7 @@ func (e *UserManager) completeTutorial(ctx context.Context, user *User, isOfflin
 		user.mu.Unlock()
 		return TutorialCompletion{}, fmt.Errorf("tutorialDNA: %w", err)
 	}
-	isChanged := completeTutorialAccount(&user.Account)
+	isChanged := completeTutorialAccount(&user.Account, user.IsTutorialCompletionPending)
 	blitzID := uint32(0)
 	if blitzTemplate != nil && sageTemplate != nil {
 		starterChanged := user.completeTutorialStarterSquad(blitzTemplate, sageTemplate)
@@ -1109,18 +1114,45 @@ func (e *UserManager) completeTutorial(ctx context.Context, user *User, isOfflin
 			isChanged = true
 		}
 	}
-	part := NewPart(tutorialElectroClawsRigblock)
-	part.Level = tutorialElectroClawsLevel
-	part.Rarity = PartBasic
-	partChanged, err := user.grantPartOnce(user.Account.ID, part)
-	if err != nil {
-		user.mu.Unlock()
-		user.restoreTutorialCompletion(previous)
-		return TutorialCompletion{}, fmt.Errorf("tutorialPart: %w", err)
+	if isFirstCompletion && len(parts) > 0 {
+		for index, part := range parts {
+			err = user.appendInventoryPart(user.Account.ID, part)
+			if err != nil {
+				user.mu.Unlock()
+				user.restoreTutorialCompletion(previous)
+				return TutorialCompletion{}, fmt.Errorf("tutorialPickup[%d]: %w", index, err)
+			}
+		}
+		isChanged = true
+	} else if isStarterNeeded && len(parts) == 0 {
+		part := NewPart(TutorialElectroClawsRigblock)
+		part.Level = TutorialElectroClawsLevel
+		part.Rarity = PartBasic
+		partChanged, grantErr := user.grantPartOnce(user.Account.ID, part)
+		if grantErr != nil {
+			user.mu.Unlock()
+			user.restoreTutorialCompletion(previous)
+			return TutorialCompletion{}, fmt.Errorf("tutorialPart: %w", grantErr)
+		}
+		partEquipped := user.equipTutorialPart(part, blitzID)
+		scoredCreature := user.scoreTutorialGearLocked(partScorer, blitzID, partEquipped)
+		isChanged = isChanged || partChanged || partEquipped || scoredCreature != nil
 	}
-	partEquipped := user.equipTutorialPart(part, blitzID)
-	scoredCreature := user.scoreTutorialGearLocked(partScorer, blitzID, partEquipped)
-	isChanged = isChanged || partChanged || partEquipped || scoredCreature != nil
+	if isFirstCompletion {
+		// These build-103 icons match the original starter palette. Several rigblocks share artwork.
+		for _, rigblockID := range [...]uint16{600, 519, 204, 535, 525, 356} {
+			detail := NewPart(rigblockID)
+			detail.IsFlair = true
+			detail.Level = 6
+			isGranted, grantErr := user.grantPartOnce(user.Account.ID, detail)
+			if grantErr != nil {
+				user.mu.Unlock()
+				user.restoreTutorialCompletion(previous)
+				return TutorialCompletion{}, fmt.Errorf("tutorialDetail[%d]: %w", rigblockID, grantErr)
+			}
+			isChanged = isChanged || isGranted
+		}
+	}
 	completion := TutorialCompletion{CumulativeXP: int32(user.Account.XP), IsChanged: isChanged}
 	user.mu.Unlock()
 	if !isChanged {
@@ -1162,7 +1194,7 @@ func (e *UserManager) CompletePendingTutorial(ctx context.Context, loginName str
 		return false, fmt.Errorf("pendingTemplates: %w", ErrCreatureTemplateNotFound)
 	}
 	user := NewUserFromRecord(record, e.template)
-	completion, err := e.completeTutorial(ctx, user, true)
+	completion, err := e.completeTutorial(ctx, user, true, nil)
 	if err != nil {
 		return false, fmt.Errorf("pendingStarter: %w", err)
 	}
@@ -1258,7 +1290,7 @@ func (e *User) scoreTutorialGearLocked(partScorer PartScorer, creatureID uint32,
 		}
 		for _, part := range e.Parts {
 			if part.EquippedToCreatureID != creatureID || part.IsFlair || part.MarketStatus != PartMarketOwned ||
-				part.RigblockAssetID != tutorialElectroClawsRigblock || part.Level != tutorialElectroClawsLevel {
+				part.RigblockAssetID != TutorialElectroClawsRigblock || part.Level != TutorialElectroClawsLevel {
 				continue
 			}
 			gearScore, itemPoints := e.equipmentScoreLocked(partScorer, creatureID)
@@ -1273,18 +1305,18 @@ func (e *User) scoreTutorialGearLocked(partScorer PartScorer, creatureID uint32,
 	return nil
 }
 
-func completeTutorialAccount(account *Account) bool {
+func completeTutorialAccount(account *Account, isSkipped bool) bool {
 	if account == nil {
 		return false
 	}
 	previous := *account
 	isFirstCompletion := account.IsTutorialPending()
-	// Build 103 continues from combat completion at 3000 through mandatory ship
-	// guides. The local server deliberately completes that onboarding chain so a
-	// victorious player reaches an immediately usable ship instead of another
-	// resumable soft-lock boundary.
-	account.OnboardingProgress = max(account.OnboardingProgress, shipOnboardingCompletedProgress)
-	account.NewPlayerInventory = max(account.NewPlayerInventory, uint32(1))
+	// Build 103 starts the Arsenal guide at 3000 and reports the inventory guide separately.
+	account.OnboardingProgress = max(account.OnboardingProgress, tutorialCompletedProgress)
+	if isSkipped {
+		account.OnboardingProgress = max(account.OnboardingProgress, shipOnboardingCompletedProgress)
+		account.NewPlayerInventory = max(account.NewPlayerInventory, uint32(1))
+	}
 	if isFirstCompletion {
 		account.XP = tutorialCompletionExperience
 		account.Level = tutorialCompletionLevel
@@ -1515,24 +1547,32 @@ func (u *User) grantPartOnce(userID int64, part Part) (bool, error) {
 			return false, nil
 		}
 	}
-	part.ID = max(uint64(1), u.PartShop.NextPartID)
-	for _, existing := range u.Parts {
+	err := u.appendInventoryPart(userID, part)
+	if err != nil {
+		return false, fmt.Errorf("grantAppend: %w", err)
+	}
+	return true, nil
+}
+
+func (e *User) appendInventoryPart(userID int64, part Part) error {
+	part.ID = max(uint64(1), e.PartShop.NextPartID)
+	for _, existing := range e.Parts {
 		if existing.ID >= part.ID {
 			if existing.ID >= uint64(^uint32(0)) {
-				return false, ErrPartExists
+				return ErrPartExists
 			}
 			part.ID = existing.ID + 1
 		}
 	}
 	if userID <= 0 || uint64(userID) > uint64(^uint32(0)>>1) || part.ID > uint64(^uint32(0)) {
-		return false, ErrPartExists
+		return ErrPartExists
 	}
 	part.ReferenceID = uint64(userID)<<32 | part.ID
 	if part.CreationDate == 0 {
 		part.CreationDate = uint64(time.Now().Unix())
 	}
-	u.Parts = append(u.Parts, part)
-	return true, nil
+	e.Parts = append(e.Parts, part)
+	return nil
 }
 
 // GrantPart durably appends one explicitly identified inventory item. Unlike
@@ -1871,6 +1911,9 @@ func (u *User) unlockUpgrade(unlockID uint32) (Account, bool, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	inventoryTier, isInventoryUpgrade := inventoryUpgradeTier(unlockID)
+	if unlockID == pvpUpgradeID && (u.Account.Level < pvpUpgradeLevel || u.Account.UnlockPVPDecks != 0) {
+		return Account{}, false, ErrUpgradeInvalid
+	}
 	if unlockID >= 42 && unlockID <= 44 && unlockID-39 != u.Account.UnlockFuelTanks+1 {
 		return Account{}, false, ErrUpgradeInvalid
 	}
@@ -1895,7 +1938,7 @@ func (u *User) unlockUpgrade(unlockID uint32) (Account, bool, error) {
 		u.Account.UnlockInventoryIdentify = 180 + 30*u.Account.UnlockInventory
 	case unlockID >= 36 && unlockID <= 37:
 		u.Account.UnlockPVEDecks = unlockID - 34
-	case unlockID == 38:
+	case unlockID == pvpUpgradeID:
 		u.Account.UnlockPVPDecks = 1
 	case unlockID >= 42 && unlockID <= 44:
 		u.Account.UnlockFuelTanks = unlockID - 39

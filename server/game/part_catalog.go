@@ -589,8 +589,40 @@ func (c *PartCatalog) generateCampaignPart(
 	}
 	rigblockChoice := campaignPartChoice(choice, campaignRigblockStream)
 	index := int(rigblockChoice % uint32(len(eligibleIDs)))
-	part := sporenet.NewPart(eligibleIDs[index])
-	if part.RigblockAssetID != eligibleIDs[index] {
+	return c.rollPart(eligibleIDs[index], level, choice, rarity)
+}
+
+// GenerateTutorialPart keeps the simulation's equipment usable by Blitz after switching to Sage.
+func (e *GameplayJoin) GenerateTutorialPart(markerID, choice uint32) (sporenet.Part, error) {
+	if e == nil || e.partCatalog == nil {
+		return sporenet.Part{}, errors.New("tutorial part catalog unavailable")
+	}
+	const level = uint32(sporenet.TutorialElectroClawsLevel)
+	// Build 103's first equipment obelisk precedes the Sage switch.
+	if markerID == 2655870385 {
+		return e.partCatalog.rollPart(sporenet.TutorialElectroClawsRigblock, level, choice, sporenet.PartBasic)
+	}
+	slots := partSlotBit("offense") | partSlotBit("defense") | partSlotBit("utility")
+	eligibleIDs := make([]uint16, 0, 16)
+	for _, definition := range e.partCatalog.rigblocks {
+		if definition.ScienceType != "plasma" || !strings.Contains(","+definition.ClassType+",", ",ravager,") ||
+			!isCampaignRigblockEligible(definition, slots, partScienceMask("plasma"), level, false) ||
+			!e.partCatalog.isPartSlotUnlocked(definition, 1) {
+			continue
+		}
+		eligibleIDs = append(eligibleIDs, definition.RigblockID)
+	}
+	if len(eligibleIDs) == 0 {
+		return sporenet.Part{}, errors.New("tutorial part pool empty")
+	}
+	return e.partCatalog.rollPart(eligibleIDs[choice%uint32(len(eligibleIDs))], level, choice, sporenet.PartBasic)
+}
+
+func (c *PartCatalog) rollPart(
+	rigblockID uint16, level, choice uint32, rarity sporenet.PartRarity,
+) (sporenet.Part, error) {
+	part := sporenet.NewPart(rigblockID)
+	if part.RigblockAssetID != rigblockID {
 		return sporenet.Part{}, errors.New("campaign rigblock invalid")
 	}
 	part.Level = uint16(max(uint32(1), min(level, uint32(^uint16(0)))))

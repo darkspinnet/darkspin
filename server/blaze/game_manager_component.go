@@ -159,6 +159,10 @@ func resetDedicatedServerHandler(
 			instance.Info.Level = game.TutorialLevel
 			instance.Info.Attributes["SelectedDifficulty"] = "0"
 		} else if !isRestored && instance.Info.Attributes["GameType"] == "3" {
+			if account.UnlockPVPDecks == 0 {
+				gameManager.Remove(instance.ID)
+				return &Response{ErrorCode: gameManagerErrorEntryCriteria}, nil
+			}
 			instance.Info.Mode = game.ModeArena
 			instance.Info.Level = game.RandomArenaLevel()
 			instance.Info.Name = "Darkspin Arena"
@@ -1128,6 +1132,9 @@ func matchmakingUsers(
 		return nil, 0, errors.New("matchmaking user unavailable")
 	}
 	userIDs := []int64{user.Account.ID}
+	if criteria.GameType == pvp.ArenaGameType && !user.IsPVPUnlocked() {
+		return nil, 0, matchmakingRejection{matchmakingEntryCriteriaFailed, errors.New("arena upgrade required")}
+	}
 	isCampaign := criteria.GameType == pvp.CampaignGameType
 	requestedPartyID := uint64(0)
 	if isCampaign {
@@ -1186,6 +1193,9 @@ func matchmakingUsers(
 			return nil, 0, matchmakingRejection{
 				code: matchmakingUserSessionMissing, err: fmt.Errorf("matchmaking party member %d unavailable", member.JoinOrdinal),
 			}
+		}
+		if !isCampaign && !memberUser.IsPVPUnlocked() {
+			return nil, 0, matchmakingRejection{matchmakingEntryCriteriaFailed, errors.New("party member requires arena upgrade")}
 		}
 		if memberUser.CurrentGameID() != 0 {
 			return nil, 0, matchmakingRejection{

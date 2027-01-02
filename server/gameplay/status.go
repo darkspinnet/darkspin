@@ -916,6 +916,32 @@ func zoneResultMember(peerSession gameplayPeerSession) zone.Member {
 	}
 }
 
+type tutorialLootProgression interface {
+	CompleteTutorialWithLoot(context.Context, int64, []sporenet.Part) (sporenet.TutorialCompletion, error)
+}
+
+func (r gameplayStatusRuntime) completeTutorialRewards(
+	ctx context.Context, session gameplayPeerSession,
+) (tutorialprogress.Completion, error) {
+	userID := session.binding.UserID
+	inventory := session.zone.MissionEquipment(userID)
+	if len(inventory.Equipments) == 0 {
+		return tutorialprogress.Complete(ctx, r.progression, int64(userID))
+	}
+	if inventory.UserID != userID || inventory.IsForfeited || inventory.IsCommitted {
+		return tutorialprogress.Completion{}, errors.New("tutorial inventory unavailable")
+	}
+	store, isSupported := r.progression.(tutorialLootProgression)
+	if !isSupported {
+		return tutorialprogress.Completion{}, errors.New("tutorial loot progression unavailable")
+	}
+	parts := make([]sporenet.Part, 0, len(inventory.Equipments))
+	for _, equipment := range inventory.Equipments {
+		parts = append(parts, lootsporenet.Part(equipment))
+	}
+	return store.CompleteTutorialWithLoot(ctx, int64(userID), parts)
+}
+
 func (r gameplayStatusRuntime) completeTutorial(
 	ctx context.Context, packet raknet.Packet, peerSession gameplayPeerSession,
 ) ([][]byte, error) {
@@ -972,9 +998,7 @@ func (r gameplayStatusRuntime) completeTutorial(
 		rollbackErr := r.rollbackTutorialCompletion(sessionKey, generation)
 		return nil, fmt.Errorf("statusBeamPresentation: %w", errors.Join(err, rollbackErr))
 	}
-	completion, err := tutorialprogress.Complete(
-		ctx, r.progression, int64(currentSession.binding.UserID),
-	)
+	completion, err := r.completeTutorialRewards(ctx, currentSession)
 	if err != nil {
 		rollbackErr := r.rollbackTutorialCompletion(sessionKey, generation)
 		return nil, fmt.Errorf(

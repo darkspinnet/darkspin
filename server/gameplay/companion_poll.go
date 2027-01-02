@@ -16,7 +16,8 @@ func (e gameplayPendingRuntime) pollCampaignCompanions(req raknet.Packet) ([][]b
 	e.registry.mutex.Lock()
 	member, isFound := e.registry.sessions[sessionKey]
 	if !isFound || member.transportGeneration != req.TransportGeneration ||
-		member.binding.Mode != game.ModeChain || !member.stage.IsDungeon() ||
+		(member.binding.Mode != game.ModeChain && member.binding.Mode != game.ModeTutorial) ||
+		!member.stage.IsDungeon() ||
 		member.isRejoinPending || !member.dungeonSetup.IsCommitted() ||
 		member.zone == nil || member.zone.Companion() == nil ||
 		now.Before(member.nextCompanionScan) || member.deployedHitPoint() <= 0 ||

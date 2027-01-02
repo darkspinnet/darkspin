@@ -9,12 +9,13 @@ import (
 )
 
 const (
-	FirstChainLevelIndex      = 1
-	SecondChainLevelIndex     = 2
-	CatalystChainLevelIndex   = 3
-	OverdriveChainLevelIndex  = 5
-	TutorialInitialBoundary   = 2
-	TutorialAbilityBoundary   = 4
+	FirstChainLevelIndex     = 1
+	SecondChainLevelIndex    = 2
+	CatalystChainLevelIndex  = 3
+	OverdriveChainLevelIndex = 5
+	// Start with basic only so build 103's two unlocks reach the highlighted first active slot.
+	TutorialInitialBoundary   = 1
+	TutorialAbilityBoundary   = TutorialInitialBoundary + 2
 	InitialAbilityBoundary    = 3
 	RandomAbilityBoundary     = 4
 	FullAbilityBoundary       = 5
@@ -67,6 +68,12 @@ func OverdriveDeadlines() []time.Duration {
 func IsFirstClear(binding game.GameplayBinding) bool {
 	return !binding.IsWarped && binding.ChainLevelIndex == FirstChainLevelIndex &&
 		binding.ChainProgression < FirstChainLevelIndex
+}
+
+// IsAbilityUnlocked mirrors build 103's deployed-slot exception at 0x9C2A60.
+func IsAbilityUnlocked(boundary, index, deployedIndex uint32) bool {
+	return index < boundary ||
+		(boundary == FullAbilityBoundary && deployedIndex < 3 && index == 6+deployedIndex)
 }
 
 func AreCatalystDropsUnlocked(binding game.GameplayBinding) bool {
